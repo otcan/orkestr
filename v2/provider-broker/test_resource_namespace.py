@@ -327,6 +327,52 @@ class ResourceNamespaceTests(unittest.TestCase):
         self.assertEqual(ns('mnt'),initial)
         self.assertFalse(list(Path(self.selected['receipt_directory']).iterdir()))
 
+    def test_a_second_refresh_during_the_rebind_is_attached_on_the_next_pass(self):
+        from unittest.mock import patch
+        from codex_service import resource_mount
+        real=resource_mount.clone_in;later=[]
+        def clone_then_refresh(namespace,source):
+            tree=real(namespace,source)
+            if not later:later.append(self.refresh(b'synthetic-refresh-during-rebind'))
+            return tree
+        with Activation(self.selected,self.ctx):
+            self.refresh()
+            with patch.object(resource_mount,'clone_in',clone_then_refresh):
+                receipt=self.running()
+            auth_target=next(t for t in receipt['targets'] if t['target']==self.profile['auth_file'])
+            self.assertEqual(auth_target['source_inode'],later[0])
+            view=Path(self.profile['auth_file']).stat()
+            self.assertEqual((view.st_ino,view.st_nlink),(later[0],1))
+            self.assertEqual(Path(self.profile['auth_file']).read_bytes(),b'synthetic-refresh-during-rebind')
+
+    def test_a_refresh_right_after_the_attach_is_recorded_and_attached_next(self):
+        from unittest.mock import patch
+        from codex_service import resource_mount
+        import ctypes
+        real=resource_mount.attach;later=[]
+        def refresh_on_the_host(namespace,content):
+            # Like host Codex: from the original namespace, where the fresh
+            # file is no mountpoint (inside, the beneath step makes it one).
+            child=os.fork()
+            if child==0:
+                try:
+                    ctypes.CDLL(None,use_errno=True).setns(namespace,0x20000)==0 or os._exit(3)
+                    self.refresh(content);os._exit(0)
+                except BaseException:os._exit(2)
+            self.assertEqual(os.waitpid(child,0)[1],0)
+            return self.auth.stat().st_ino
+        with Activation(self.selected,self.ctx) as activation:
+            def attach_then_refresh(*args,**kwargs):
+                real(*args,**kwargs)
+                if kwargs.get('beneath') and not later:
+                    later.append(refresh_on_the_host(activation.original,b'synthetic-refresh-after-attach'))
+            self.refresh()
+            with patch.object(resource_mount,'attach',attach_then_refresh):
+                receipt=self.running()
+            auth_target=next(t for t in receipt['targets'] if t['target']==self.profile['auth_file'])
+            self.assertEqual(auth_target['source_inode'],later[0])
+            self.assertEqual(Path(self.profile['auth_file']).read_bytes(),b'synthetic-refresh-after-attach')
+
     def test_running_refresh_seen_mid_write_is_checked_again_then_refused(self):
         with Activation(self.selected,self.ctx):
             # The fresh file is not yet private: re-checked, attached once it is.

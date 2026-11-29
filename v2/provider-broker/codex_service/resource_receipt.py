@@ -245,8 +245,8 @@ def verify_running(package,sleep=time.sleep):
                     # Refuses unless this process holds the namespace, the
                     # target is the recorded inode now unlinked, and the fresh
                     # credential passes the activation's own source checks.
-                    rebind_rotated_auth()
-                    _note('resource codex auth rotated: fresh credential attached')
+                    if rebind_rotated_auth():
+                        _note('resource codex auth rotated: fresh credential attached')
                     continue
                 except (Refused,FileNotFoundError) as fresh:
                     if not _transient(fresh):raise
