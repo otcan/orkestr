@@ -287,4 +287,100 @@ class ResourceNamespaceTests(unittest.TestCase):
                 verify(self.selected,self.ctx)
         self.assertEqual(ns('mnt'),initial)
 
+    def refresh(self,content=b'synthetic-refreshed-auth',mode=0o600):
+        """Codex's login refresh: write a new file, then rename it over auth.json.
+        The replaced inode is unlinked; only the namespace mount still holds it."""
+        fresh=self.auth.with_name('auth.json.refresh');fresh.write_bytes(content)
+        fresh.chmod(mode);os.chown(fresh,OLD,OLD);os.replace(fresh,self.auth)
+        return self.auth.stat().st_ino
+
+    def running(self,sleep=None):
+        from unittest.mock import patch
+        from codex_service import resource_receipt
+        with patch.object(resource_receipt,'verify_package',lambda _package:verify(self.selected,self.ctx)):
+            return resource_receipt.verify_running(None,sleep=sleep or (lambda _s:None))
+
+    def test_running_login_refresh_attaches_the_fresh_credential_instead_of_stopping(self):
+        # 2026-11-29: a running manager stopped on resource_auth_custody the
+        # second Codex replaced auth.json (the bound old inode had nlink 0).
+        initial=ns('mnt')
+        with Activation(self.selected,self.ctx):
+            before=Path(self.profile['auth_file']).stat().st_ino
+            fresh=self.refresh()
+            self.assertEqual(Path(self.profile['auth_file']).stat().st_nlink,0)
+            with self.assertRaisesRegex(Refused,'resource_auth_rotated'):verify(self.selected,self.ctx)
+            receipt=self.running()
+            auth_target=next(t for t in receipt['targets'] if t['target']==self.profile['auth_file'])
+            self.assertEqual(auth_target['source_inode'],fresh)
+            self.assertNotEqual(fresh,before)
+            view=Path(self.profile['auth_file']).stat()
+            self.assertEqual((view.st_ino,view.st_nlink,view.st_uid),(fresh,1,EXEC))
+            self.assertEqual(Path(self.profile['auth_file']).read_bytes(),b'synthetic-refreshed-auth')
+            # The receipt on disk is the new one, same custody; a second refresh works too.
+            self.assertEqual(verify(self.selected,self.ctx)['targets'],receipt['targets'])
+            second=self.refresh(b'synthetic-second-refresh')
+            self.running()
+            self.assertEqual(Path(self.profile['auth_file']).stat().st_ino,second)
+            receipts=list(Path(self.selected['receipt_directory']).iterdir())
+            self.assertEqual(len(receipts),1,'no temporary receipt is left behind')
+            self.assertEqual(receipts[0].stat().st_mode&0o777,0o440)
+        self.assertEqual(ns('mnt'),initial)
+        self.assertFalse(list(Path(self.selected['receipt_directory']).iterdir()))
+
+    def test_running_refresh_seen_mid_write_is_checked_again_then_refused(self):
+        with Activation(self.selected,self.ctx):
+            # The fresh file is not yet private: re-checked, attached once it is.
+            self.refresh(mode=0o644);pauses=[]
+            def sleep(seconds):
+                pauses.append(seconds)
+                if len(pauses)==2:self.auth.chmod(0o600)
+            self.running(sleep)
+            self.assertEqual(len(pauses),2)
+            self.assertEqual(Path(self.profile['auth_file']).stat().st_ino,self.auth.stat().st_ino)
+            # A credential that stays outside custody still stops the manager.
+            self.refresh(b'',0o600);pauses.clear()
+            with self.assertRaisesRegex(Refused,'resource_auth_custody|resource_auth_rotated'):
+                self.running(lambda seconds:pauses.append(seconds))
+            self.assertTrue(pauses)
+
+    def test_running_in_place_write_is_retried_and_other_faults_are_not(self):
+        with Activation(self.selected,self.ctx):
+            # An in-place rewrite truncates the bound inode for a moment.
+            self.auth.write_bytes(b'')
+            def sleep(_seconds):self.auth.write_bytes(b'synthetic-rewritten-auth')
+            self.running(sleep)
+            # Mode changes on the bound inode are refused after the same pauses.
+            self.auth.chmod(0o640)
+            with self.assertRaisesRegex(Refused,'resource_auth_custody'):self.running()
+            self.auth.chmod(0o600)
+            # Any other resource fault is refused at once, without a pause.
+            os.chmod(self.lock,0o644);pauses=[]
+            with self.assertRaises(Refused):self.running(lambda seconds:pauses.append(seconds))
+            self.assertEqual(pauses,[])
+
+    def test_a_process_without_the_activation_never_rebinds(self):
+        from unittest.mock import patch
+        from codex_service import resource_namespace
+        with Activation(self.selected,self.ctx):
+            self.refresh()
+            with patch.object(resource_namespace,'_ACTIVE',None):
+                with self.assertRaisesRegex(Refused,'resource_auth_rotated'):self.running()
+
+    def test_custody_refusal_names_the_field_and_never_content(self):
+        import io
+        from unittest.mock import patch
+        from codex_service import resource_receipt
+        self.auth.write_bytes(b'synthetic-secret-bytes');self.auth.chmod(0o644)
+        with patch.object(resource_receipt.sys,'stderr',io.StringIO()) as output:
+            with self.assertRaisesRegex(Refused,'resource_auth_custody'):
+                resource_receipt.auth_metadata(self.auth.stat())
+        self.assertIn('field=mode',output.getvalue())
+        self.assertNotIn('synthetic-secret-bytes',output.getvalue())
+        self.auth.chmod(0o600);alias=self.auth.with_suffix('.alias');os.link(self.auth,alias)
+        self.assertEqual(resource_receipt.auth_fault(self.auth.stat()),'links')
+        alias.unlink();self.auth.write_bytes(b'')
+        self.assertEqual(resource_receipt.auth_fault(self.auth.stat()),'size')
+        self.auth.write_bytes(b'synthetic-auth')
+        self.assertIsNone(resource_receipt.auth_fault(self.auth.stat()))
+
 if __name__=='__main__':unittest.main()

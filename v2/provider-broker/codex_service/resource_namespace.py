@@ -4,9 +4,11 @@ Original credential data is never read or copied. Existing Root process/child
 custody owns the namespace; there is no service, general command or RPC port.
 """
 import ctypes
+import json
 import os
 from pathlib import Path
 import stat
+import uuid
 
 from codex_bounded.trust import protected,private,process
 from .contract import require
@@ -15,6 +17,14 @@ from .resource_receipt import ns,receipt_path,mount_id,verify,checked_source,FOR
 from .resource_probe import denied
 
 CLONE_NEWNS=0x20000
+# The one activation this process holds (its manager), for a running rebind.
+_ACTIVE=None
+
+
+def rebind_rotated_auth():
+    """Attach Codex's replaced credential afresh in this process's namespace."""
+    require(_ACTIVE is not None,'resource_auth_rotated')
+    _ACTIVE.rebind_auth()
 
 
 def target(ctx,row):
@@ -127,10 +137,99 @@ class Activation:
             self.receipt_identity=(os.fstat(fd).st_dev,os.fstat(fd).st_ino)
         finally:os.close(fd)
         verify(self.selected,self.ctx)
+        global _ACTIVE
+        _ACTIVE=self
         return self
+
+    def rebind_auth(self):
+        """Codex refreshed its login by replacing auth.json, so the target still
+        shows the replaced inode, now unlinked. Attach the current source in its
+        place after the same source checks as activation (a restart does exactly
+        this), then record the fresh inode and mount in a new receipt."""
+        require(os.geteuid()==0 and self.receipt is not None,'resource_auth_rotated')
+        doc=self.doc
+        indexes=[i for i,row in enumerate(doc['resources']) if row['kind']=='codex_auth']
+        require(len(indexes)==1,'resource_auth_rotated')
+        index=indexes[0];row=doc['resources'][index]
+        value=self._receipt_value()
+        current=value['targets'][index]
+        require(current.get('target')==row['target'],'resource_target_binding')
+        f=os.open(row['target'],os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            meta=os.fstat(f)
+            require((meta.st_dev,meta.st_ino)==(row['device'],current['source_inode'])
+                    and mount_id(f)==current['mount_id'] and meta.st_nlink==0,'resource_auth_rotated')
+        finally:os.close(f)
+        source=checked_source(row,self.homes,process(os.getpid()),doc['source_homes'])
+        try:
+            from .resource_mount import attach,clone_in
+            fresh=os.fstat(source).st_ino
+            # The source is reachable only through the original namespace.
+            tree=clone_in(self.original,source)
+        finally:os.close(source)
+        self.sources.append(tree)
+        replaced=[fd for fd in self.mounted if mount_id(fd)==current['mount_id']]
+        require(len(replaced)==1,'resource_auth_rotated')
+        # The fresh mount goes beneath the replaced one, which is then detached:
+        # the target never shows the empty placeholder; open descriptors keep
+        # the replaced file until they close.
+        top=os.open(row['target'],os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            attach(tree,top,row['uid'],row['gid'],self.ctx['executor_uid'],self.ctx['executor_gid'],
+                   row['kind'] in READONLY,row['kind']!='toolchain',tree=tree,beneath=True)
+        finally:os.close(top)
+        libc=ctypes.CDLL(None,use_errno=True)
+        require(libc.umount2(('/proc/self/fd/'+str(replaced[0])).encode(),2)==0,'resource_unmount')
+        self.mounted.remove(replaced[0]);os.close(replaced[0])
+        mounted=os.open(row['target'],os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC)
+        self.mounted.append(mounted)
+        view=os.fstat(mounted)
+        require((view.st_dev,view.st_ino,view.st_uid,view.st_gid)==
+                (row['device'],fresh,self.ctx['executor_uid'],self.ctx['executor_gid'])
+                and view.st_nlink==1,'resource_auth_rotated')
+        denied(self.ctx['authority_uid'],self.ctx['authority_gid'],[{'path':row['target'],'operation':'read'}])
+        targets=list(value['targets'])
+        targets[index]=dict(current,mount_id=mount_id(mounted),source_inode=fresh)
+        self._replace_receipt(dict(value,targets=targets))
+        verify(self.selected,self.ctx)
+
+    def _receipt_value(self):
+        fd=os.open(protected(self.receipt),os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            info=os.fstat(fd)
+            require((info.st_dev,info.st_ino)==self.receipt_identity and info.st_size<=262144,
+                    'resource_receipt_custody')
+            raw=os.read(fd,262145)
+            require(len(raw)==info.st_size,'resource_receipt_custody')
+            return json.loads(raw)
+        finally:os.close(fd)
+
+    def _replace_receipt(self,value):
+        """Same custody as the first receipt; readers see the old or the new one."""
+        directory=self.receipt.parent
+        temporary=directory/('.'+self.receipt.name+'.'+uuid.uuid4().hex)
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o440)
+        try:
+            try:
+                os.fchown(fd,0,self.ctx['executor_gid']);os.fchmod(fd,0o440)
+                with os.fdopen(fd,'wb',closefd=False) as out:
+                    out.write(encoded(value));out.flush();os.fsync(fd)
+                identity=(os.fstat(fd).st_dev,os.fstat(fd).st_ino)
+            finally:os.close(fd)
+            os.replace(temporary,self.receipt)
+        except BaseException:
+            try:temporary.unlink()
+            except FileNotFoundError:pass
+            raise
+        folder=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+        try:os.fsync(folder)
+        finally:os.close(folder)
+        self.receipt_identity=identity
 
     def __exit__(self,*_):
         if self.selected is None:return
+        global _ACTIVE
+        if _ACTIVE is self:_ACTIVE=None
         errors=[]
         if self.receipt is not None:
             try:
