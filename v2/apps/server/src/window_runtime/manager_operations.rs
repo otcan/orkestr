@@ -81,6 +81,23 @@ fn managed_proof(r: &Value, operation_id: &str, run_id: &Value) -> Result<Manage
     }
 }
 impl ManagerClient {
+    /// A managed operation's refusal code, logged before the answer is judged:
+    /// a refusal otherwise reached the log only as `Protocol` (2026-11-29, a
+    /// `managed_run_open` refused three windows in a row with no code shown).
+    fn note_managed_refusal(&self, operation: &str, value: &Value) {
+        if value["ok"] != false {
+            return;
+        }
+        let reason = self
+            .refusal(value)
+            .ok()
+            .flatten()
+            .and_then(|refusal| refusal.reason);
+        eprintln!(
+            "owned manager refused {operation}: {}",
+            reason.as_deref().unwrap_or("unknown")
+        );
+    }
     pub(crate) async fn renew_managed(
         &self,
         store: &Store,
@@ -169,6 +186,7 @@ impl ManagerClient {
                 .map_err(|_| ManagerError::Refused)?
             })
             .await?;
+        self.note_managed_refusal("managed_run_open", &value);
         success_fields(&value, Some("managed_run"))?;
         self.window_receipt(&value["receipt"], window)?;
         if !fields(&value["managed_run"], &["run_id"])
@@ -195,6 +213,7 @@ impl ManagerClient {
         )?;
         request["run_id"] = run.clone();
         let (value, _) = self.exchange(request, deadline).await?;
+        self.note_managed_refusal("managed_run_close", &value);
         success_fields(&value, Some("managed_run"))?;
         self.window_receipt(&value["receipt"], window)?;
         if !fields(&value["managed_run"], &["run_id"]) || value["managed_run"]["run_id"] != run {
@@ -260,6 +279,7 @@ impl ManagerClient {
             Some(window),
         )?;
         let (value, _) = self.exchange(request, deadline).await?;
+        self.note_managed_refusal("managed_pending", &value);
         success_fields(&value, Some("managed_pending"))?;
         self.window_receipt(&value["receipt"], window)?;
         let mut requests: Vec<ObservedManagedRequest> =
@@ -407,6 +427,14 @@ impl ManagerClient {
         )?;
         request["operation_id"] = json!(operation.id());
         let (value, _) = self.exchange(request, deadline).await?;
+        self.note_managed_refusal(
+            if cancel {
+                "managed_cancel"
+            } else {
+                "managed_poll"
+            },
+            &value,
+        );
         success_fields(&value, Some("managed_operation"))?;
         self.window_receipt(&value["receipt"], window)?;
         let r = &value["managed_operation"];
@@ -427,6 +455,7 @@ impl ManagerClient {
         window: &Window,
         operation: &ConsumedManagedOperation,
     ) -> Result<ManagedReceipt> {
+        self.note_managed_refusal("managed_operation", &value);
         success_fields(&value, Some("managed_operation"))?;
         self.window_receipt(&value["receipt"], window)?;
         let r = &value["managed_operation"];

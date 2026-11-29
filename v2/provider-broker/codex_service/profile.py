@@ -46,9 +46,8 @@ class Configuration:
                 return host_command(self.profile.native, self.host_environment,
                                     self.host_environment_files, fast_host_options(),
                                     {"CODEX_HOME": str(home)}), ()
-            from .managed_advertisement import codex_options
             return host_command(self.profile.native, self.host_environment,
-                                self.host_environment_files,codex_options(self.package)), ()
+                                self.host_environment_files,host_options(self.package)), ()
         descriptor = policy.filter_fd(allow_inet=True)
         try:
             command = self.profile._command(descriptor, "codex-bounded")
@@ -197,6 +196,23 @@ FAST_DISABLED_FEATURES = (
 # to the operator's global Codex default (a Deep-class model at high effort).
 FAST_DEFAULT_MODEL = "gpt-6-luna"
 FAST_DEFAULT_EFFORT = "low"
+
+
+# Deep and Worker natives on the host. A Codex thread goal starts turns of its
+# own (turn_trigger "goal"); the broker accepts only turns it started, so a
+# goal the agent sets wedges the thread: every later resume is refused before
+# its turn commits (2026-11-28/29). Disabled at launch, whatever the operator's
+# Codex config says; Fast disables goals with its own list below.
+HOST_DISABLED_FEATURES = ("goals",)
+
+
+def host_options(package):
+    """App-server options for a host Deep or Worker native."""
+    from .managed_advertisement import codex_options
+    options = list(codex_options(package))
+    for feature in HOST_DISABLED_FEATURES:
+        options += ["--disable", feature]
+    return tuple(options)
 
 
 def fast_host_options():
