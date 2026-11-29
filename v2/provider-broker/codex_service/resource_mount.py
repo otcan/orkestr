@@ -55,7 +55,7 @@ def mapping(uid,gid,target_uid,target_gid):
             os.waitpid(child,0)
 
 
-def attach(source,target,uid,gid,target_uid,target_gid,readonly=False,noexec=True,idmap=True,tree=None):
+def attach(source,target,uid,gid,target_uid,target_gid,readonly=False,noexec=True,idmap=True,tree=None,beneath=False):
     require(os.geteuid()==0 and platform.machine() in ('x86_64','aarch64'),'resource_mount_host')
     userns=mapping(uid,gid,target_uid,target_gid) if uid!=0 and idmap else None
     detached=clone_source(source) if tree is None else os.dup(tree)
@@ -64,7 +64,10 @@ def attach(source,target,uid,gid,target_uid,target_gid,readonly=False,noexec=Tru
         attributes=Attributes((0x100000 if userns is not None else 0)|2|4|(1 if readonly else 0)|(8 if noexec else 0),0,0,userns or 0)
         require(LIBC.syscall(442,detached,b'',0x1000,ctypes.byref(attributes),ctypes.sizeof(attributes))==0,
                 'resource_mount_setattr')
-        require(LIBC.syscall(429,detached,b'',target,b'',0x4|0x40)==0,'resource_move_mount')
+        # MOVE_MOUNT_BENEATH: under the mount on top of `target`, which may
+        # show an unlinked file (a replaced credential) and so take no mount.
+        flags=0x4|0x40|(0x200 if beneath else 0)
+        require(LIBC.syscall(429,detached,b'',target,b'',flags)==0,'resource_move_mount')
     finally:
         if detached>=0:os.close(detached)
         if userns is not None:os.close(userns)
@@ -99,3 +102,42 @@ def clone_source(source):
     result=LIBC.syscall(428,source,b'',0x1000|1|os.O_CLOEXEC)
     require(result>=0,'resource_open_tree')
     return result
+
+
+def clone_in(namespace,source):
+    """`clone_source` from the mount namespace `namespace`. open_tree clones
+    only mounts of the caller's own namespace, and a threaded process cannot
+    join another one, so a short-lived child joins it and returns the
+    detached mount over a socket pair. No command, data or surviving child."""
+    import socket
+    ours,theirs=socket.socketpair(socket.AF_UNIX,socket.SOCK_STREAM)
+    parent=os.getpid();child=os.fork()
+    if child==0:
+        try:
+            keep={0,1,2,theirs.fileno(),namespace,source}
+            for name in os.listdir('/proc/self/fd'):
+                fd=int(name)
+                if fd not in keep:
+                    try:os.close(fd)
+                    except OSError:pass
+            require(LIBC.prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==parent,'resource_clone_parent')
+            require(LIBC.setns(namespace,0x20000)==0,'resource_clone_setns')
+            tree=LIBC.syscall(428,source,b'',0x1000|1|os.O_CLOEXEC)
+            require(tree>=0,'resource_open_tree')
+            socket.send_fds(theirs,[b'1'],[tree])
+            os._exit(0)
+        except BaseException:os._exit(2)
+    theirs.close();received=[]
+    try:
+        require(select.select([ours],[],[],3)[0],'resource_open_tree')
+        message,received,_flags,_address=socket.recv_fds(ours,1,1)
+        _,status=os.waitpid(child,0);child=None
+        require(status==0 and message==b'1' and len(received)==1,'resource_open_tree')
+        result=received[0];received=[];return result
+    finally:
+        for fd in received:os.close(fd)
+        ours.close()
+        if child is not None:
+            try:os.kill(child,signal.SIGKILL)
+            except ProcessLookupError:pass
+            os.waitpid(child,0)
