@@ -15,7 +15,9 @@ import { createBridgeReplyDeliveryIntent } from "./reply-delivery-intent.js";
 import { remoteBridgeStatus, remoteStatusUnavailable, sameRemoteBinding } from "./thread-bridge-remote-status.js";
 
 export const BRIDGE_MESSAGE_SOURCE = "thread_bridge_message";
-const MAX_MESSAGES_PER_HOUR = 30;
+const DEFAULT_MESSAGES_PER_HOUR = 30;
+const MAX_CONFIGURED_MESSAGES_PER_HOUR = 120;
+const MESSAGE_WINDOW_MS = 60 * 60 * 1_000;
 const MAX_WAIT_SECONDS = 45;
 const recentSends = new Map();
 
@@ -23,11 +25,28 @@ function fail(code, statusCode = 400) {
   throw Object.assign(new Error(code), { statusCode });
 }
 
-function rateLimit(agentId, now = Date.now()) {
-  const recent = (recentSends.get(agentId) || []).filter((stamp) => now - stamp < 3_600_000);
-  if (recent.length >= MAX_MESSAGES_PER_HOUR) fail("bridge_message_rate_limited", 429);
-  recent.push(now);
+function messagesPerHour(env) {
+  const raw = String(env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR ?? "").trim();
+  const configured = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return configured >= 1 && configured <= MAX_CONFIGURED_MESSAGES_PER_HOUR
+    ? configured : DEFAULT_MESSAGES_PER_HOUR;
+}
+
+function rateLimit(agentId, env, now = Date.now()) {
+  const limit = messagesPerHour(env);
+  const recent = (recentSends.get(agentId) || []).filter((stamp) => now - stamp < MESSAGE_WINDOW_MS);
   recentSends.set(agentId, recent);
+  if (recent.length >= limit) {
+    // When the cap is lowered, wait until enough existing slots expire, not
+    // just the oldest hit. This is a relative delay rounded up for callers.
+    const availableAt = recent[recent.length - limit] + MESSAGE_WINDOW_MS;
+    throw Object.assign(new Error("bridge_message_rate_limited"), {
+      statusCode: 429,
+      retryAfterSeconds: Math.max(1, Math.ceil((availableAt - now) / 1_000)),
+      limitPerHour: limit,
+    });
+  }
+  recent.push(now);
 }
 
 // `options.deliver` (tests) replaces the runtime delivery kick.
@@ -43,7 +62,7 @@ export async function sendBridgeMessage(threadId, input = {}, principal, env = p
   const existing = await listThreadMessageCandidates(threadId, { tailLimit: 200 }, env);
   const duplicate = existing.find((message) => message.clientMessageId === clientMessageId);
   if (duplicate) return { threadId, messageId: duplicate.id, state: duplicate.state, duplicate: true };
-  rateLimit(principal.agentId);
+  rateLimit(principal.agentId, env, options.now);
   const message = await enqueueThreadInput(threadId, {
     source: BRIDGE_MESSAGE_SOURCE,
     text,
