@@ -342,6 +342,12 @@ impl ManagedTools {
                 .await;
             // A definite refusal fails only this delivery (managed_result.rs).
             let release = observed_rpc(ManagedRpc::Result, started, release);
+            if let Err(error) = &release {
+                if crate::window_runtime::manager_stall::transient(error) {
+                    self.settle_unanswered_release(*error, &result).await;
+                    return Ok(());
+                }
+            }
             if let result_release::Released::Undeliverable(refused) =
                 result_release::released(release)?
             {

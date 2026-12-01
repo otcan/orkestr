@@ -320,6 +320,18 @@ class RootCallerTests(unittest.TestCase):
         # The result is authorized against the renewed lease.
         self.assertTrue(self.release_result(ingress,record)['result_authorization'])
 
+    def test_the_receipt_proves_whether_a_result_was_authorized(self):
+        # Core reads this after an unanswered release (managed_poll, read-only).
+        from codex_service import managed_control
+        ingress,peer,cap=self.pending_request();record=managed_control.consume(ingress,cap)
+        before=managed_control.receipt(record)
+        self.assertEqual((before['state'],before['consumed'],before['result_authorized']),('completed',True,False))
+        record=self.release_result(ingress,record)
+        after=managed_control.receipt(json.loads(peer.path.read_text()))
+        self.assertTrue(after['result_authorized'])
+        self.assertEqual(set(after),{'operation_id','run_id','window_id','generation','state','result','consumed',
+                                     'result_authorized'})
+
     def test_actual_separate_uid_nnp_cli_roundtrip_to_protected_intake(self):
         from codex_service import managed_client,managed_control
         client=self.root/'client.py';client.write_bytes(Path(managed_client.__file__).read_bytes());client.chmod(0o644)
