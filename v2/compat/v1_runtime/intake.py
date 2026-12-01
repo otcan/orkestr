@@ -145,6 +145,10 @@ def window(worker, data):
             window_staleness.note_uncertain(worker, data, error)
             raise
         window_staleness.settled(data)
+        if status == 202 and isinstance(reply, dict) and reply.get("state") == "queued" \
+                and not data.get("window_server_queued"):
+            data["window_server_queued"] = True  # never rebuilt from now on (window_staleness.py)
+            worker.ledger.save(data)
         if status == 202:
             # Durably queued in Core (capacity, or a follow-up that would get
             # under ten minutes of work time): Core's dispatcher opens the

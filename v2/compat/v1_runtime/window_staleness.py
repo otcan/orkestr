@@ -12,7 +12,8 @@ After UNCERTAIN_LIMIT uncertain answers (5xx/408) to one frozen request, the
 adapter reads Core's current window. Only when the request is provably
 outdated is it dropped, under a fresh window key, so the next pass freezes a
 new request from the current window. An unreadable window, an unchanged one,
-a definite refusal, and an input held for review (`window_refusal`, see
+a definite refusal, a request Core ever answered `queued` (its queue entry may
+still dispatch it), and an input held for review (`window_refusal`, see
 window_adoption.py) all keep the frozen request.
 
 No duplicate is possible: Core answers a replay of a request it admitted with
@@ -46,6 +47,10 @@ def outdated(request, current):
 def note_uncertain(worker, data, error):
     """Count an uncertain answer to the frozen request; drop it once provably outdated."""
     if not _uncertain(error) or "window_request" not in data or data.get("window_refusal"):
+        return False
+    if data.get("window_server_queued"):
+        # Core durably queued this exact request once: its queue entry may still dispatch it, and a
+        # new key could never replace that entry (UNIQUE event_id). Keep watching the frozen request.
         return False
     data["window_uncertain"] = data.get("window_uncertain", 0) + 1
     if data["window_uncertain"] < UNCERTAIN_LIMIT:

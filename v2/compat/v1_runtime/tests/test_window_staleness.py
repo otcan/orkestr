@@ -34,6 +34,9 @@ class WindowStalenessTests(unittest.TestCase):
                     raise ClientError("unexpected_status", 503)
                 if self.mode == "refused":
                     return 409, {"error": {"code": "window_fenced"}}
+                if self.mode == "queued":
+                    return 202, dict(state="queued", **{k: body[k] for k in (
+                        "request_key", "input_message_id", "input_event_id", "input_request_key")})
             return original(method, route, body=body, allowed=allowed)
 
         self.f.peer.request = request
@@ -98,6 +101,17 @@ class WindowStalenessTests(unittest.TestCase):
         row = self.row()
         self.assertEqual(row["window_request"], self.frozen)
         self.assertIn("window_refusal", row)
+
+    def test_a_request_core_once_queued_is_never_rebuilt(self):
+        # Review: Core's queue entry may still dispatch the frozen request; a new key cannot replace it.
+        self.mode = "queued"
+        self.passes(1)
+        self.assertTrue(self.row()["window_server_queued"])
+        self.mode = "unknown"
+        self.moved_on()
+        self.passes(4)
+        self.assertEqual(self.row()["window_request"], self.frozen)
+        self.assertEqual({b["request_key"] for b in self.posts}, {self.frozen["request_key"]})
 
     def test_outdated_rule(self):
         active = {"window_id": "w", "state": "active", "generation": 4}
