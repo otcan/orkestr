@@ -108,18 +108,23 @@ export function replyEntrySendFields(stored) {
 }
 
 // Largest end <= `end` that does not split a surrogate pair or a grapheme
-// cluster (emoji ZWJ sequences, flags, skin tones, combining marks).
+// cluster (emoji ZWJ sequences, flags, skin tones, combining marks). Segments
+// from the start of the line holding `end` (a position after a line feed is
+// always a grapheme boundary): a window starting at an arbitrary point inside
+// a run of flags (regional indicator pairs) or a long combining sequence would
+// pair them wrongly. Only a first grapheme longer than `end` is hard cut
+// (surrogate-safe).
 function safeEnd(text, end) {
   if (end >= text.length) return text.length;
   let safe = end;
   if (segmenter) {
-    const start = Math.max(0, end - 128);
+    const start = end > 0 ? text.lastIndexOf('\n', end - 1) + 1 : 0;
     let boundary = start;
     for (const {index} of segmenter.segment(text.slice(start, Math.min(text.length, end + 128)))) {
       if (start + index > end) break;
       boundary = start + index;
     }
-    if (boundary > 0 && (boundary > start || start === 0)) safe = boundary;
+    if (boundary > 0) safe = boundary;
   }
   const code = text.charCodeAt(safe);
   if (safe > 0 && code >= 0xDC00 && code <= 0xDFFF) safe--;
@@ -155,10 +160,12 @@ export function scopedReplyPreview(text, limit) {
 // "<prefix> (i/n)" on the first line, then the next part, cut like a preview
 // (paragraph, line, sentence end or space in the window's last quarter, never
 // inside a grapheme). Whitespace at a cut is dropped, nothing else. Null when
-// the reply needs more than SCOPED_REPLY_MAX_PARTS parts.
+// the reply needs more than SCOPED_REPLY_MAX_PARTS parts, or when the label
+// would take more than half of a part (an oversized prefix).
 export function scopedReplyParts(text, size, prefix = '') {
   const head = (index, count) => `${prefix ? `${prefix} ` : ''}(${index}/${count})`;
   const room = size - head(SCOPED_REPLY_MAX_PARTS, SCOPED_REPLY_MAX_PARTS).length - 1;
+  if (room < size / 2) return null;
   const parts = [];
   for (let rest = text.trim(); rest; rest = rest.slice(parts.at(-1).length).trimStart()) {
     if (parts.length === SCOPED_REPLY_MAX_PARTS) return null;
@@ -205,7 +212,8 @@ export function scopedGroupReplyChunks({text, message, thread, messages, config,
   const embedded = suffix ? null : body.match(/\n\n((?:dbg: |🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n[^\n]+){0,4})$/);
   if (embedded && embedded[1].length <= SCOPED_FOOTER_MAX_CHARS) suffix = `\n\n${embedded[1]}`;
   const lead = embedded && suffix ? body.slice(0, embedded.index).trimEnd() : body;
-  if (body.length <= limit) {
+  // The budget counts the reply text, not an embedded footer.
+  if (lead.length <= limit) {
     // Every part carries the reply prefix; the reply's own leading prefix is
     // not repeated after the label.
     const prefixed = prefix && lead.toLowerCase().startsWith(prefix.toLowerCase());

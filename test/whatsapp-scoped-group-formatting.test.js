@@ -139,6 +139,35 @@ test('emoji, surrogate pairs and joined emoji sequences are never split by the p
   assert.equal(scopedReplyPreview('😀'.repeat(5000), 4001), '😀'.repeat(2000));
 });
 
+test('a long run of flags is never cut between the two halves of a flag', () => {
+  for (let lead = 3790; lead < 3800; lead++) {
+    const text = 'x'.repeat(lead) + '🇹🇷'.repeat(80) + 'z'.repeat(1000);
+    const preview = scopedReplyPreview(text, 4000);
+    assert.ok(/^x+(?:🇹🇷)*$/u.test(preview), `preview after ${lead}`);
+    const parts = scopedReplyParts(text, 4000).map(part => part.replace(label, ''));
+    assert.ok(parts.every(part => /^(?:x*)(?:🇹🇷)*(?:z*)$/u.test(part)), `parts after ${lead}`);
+    assert.equal(parts.join(''), text);
+  }
+});
+
+test('an embedded footer does not count against the budget', () => {
+  const footer = `dbg: claude-code/example · rt:coordinator · ${'f'.repeat(150)}`;
+  const reply = words(8000).slice(0, 39950).trim();
+  const entries = chunk(`${reply}\n\n${footer}`);
+  assert.ok(entries.length > 1 && entries.every(entry => typeof entry === 'string'), 'numbered parts, no document');
+  assert.ok(entries.at(-1).endsWith(`\n\n${footer}`));
+  assert.equal(compact(entries.map(entry => entry.replace(label, '')).join('').replace(`\n\n${footer}`, '')), compact(reply));
+});
+
+test('an oversized reply prefix falls back to the document instead of overfull parts', () => {
+  const replyPrefix = `${'p'.repeat(2500)}:`;
+  assert.equal(scopedReplyParts(words(2000), SCOPED_REPLY_PART_CHARS, replyPrefix), null);
+  const entries = chunk(words(2000), {replyPrefix});
+  assert.equal(entries.length, 2);
+  assert.ok(entries[0].length <= SCOPED_REPLY_PART_CHARS && entries[0].endsWith(SCOPED_ATTACHED_MARKER));
+  assert.ok(entries[1].document);
+});
+
 test('the footer rides on the last part only', () => {
   const text = Array.from({length: 6}, (_, i) => `Section ${i}. ${words(250)}`).join('\n\n');
   const entries = chunk(text, {appendDebugFooter: true}, {}, true);
