@@ -5,6 +5,7 @@ import sys
 import time
 from codex_bounded.trust import exists, process
 from .contract import require
+from .manager_launch_release import released as launch_released
 from .ownership import Process, Vanished
 
 
@@ -69,8 +70,8 @@ def close(self):
     except Exception:errors.append('adopted_cleanup')
     if getattr(self, "launcher", None) is not None:
         try:
-            self.launcher.poll(lambda window_id,generation,broker:bool(self.windows.get(window_id) and
-                self.windows[window_id].generation==generation and self.windows[window_id].children.released_broker(broker)))
+            # Also releases handles of windows reconcile or retire already removed.
+            self.launcher.poll(lambda *handle: launch_released(self, *handle))
             self.launcher.close()
         except Exception:
             errors.append("managed_launch_cleanup")

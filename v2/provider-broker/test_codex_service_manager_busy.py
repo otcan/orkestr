@@ -1,14 +1,20 @@
 """A busy ledger delays custody housekeeping; it no longer stops the service.
 
 main() used to end the service with exit 2 and no logged cause for any manager
-failure, a busy ledger included.
+failure, a busy ledger included. A launch handle left behind by a reconciled
+window made every later close unclean (exit 2) as well.
 Synthetic objects only; no account, provider or network.
 """
 import contextlib
 import io
+import json
 import os
+from pathlib import Path
+import socket
 import sqlite3
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 import unittest.mock
 
@@ -16,6 +22,8 @@ from codex_service import manager as manager_module
 from codex_service.contract import Refused
 from codex_service.ledger import Ledger
 from codex_service.manager import Manager, TICK_BUSY_GRACE_S
+from codex_service.manager_launch_release import (
+    forget_window, prune as prune_launch_releases, released as launch_released)
 from test_codex_service_ledger import Clock, uid
 
 
@@ -97,6 +105,100 @@ class MainReportsTheCauseTests(unittest.TestCase):
         self.assertIn("manager stopping after: OperationalError: database is locked", stderr.getvalue())
         self.assertIn("Traceback", stderr.getvalue())
         self.assertIn('"clean_shutdown": false', stdout.getvalue())
+
+
+class ReleasedWindowLaunchTests(unittest.TestCase):
+    """A launch handle outlived the window that reconcile or retire removed.
+
+    Its broker had exited, but the launcher's release check could no longer
+    find the window, so the handle stayed for the manager's life and the next
+    close reported managed_launch_cleanup (clean_shutdown false, exit 2)."""
+
+    WINDOW, GENERATION = "window-a", 7
+
+    class Children:
+        def __init__(self, released=True):
+            self.released, self.closed = released, False
+
+        def released_broker(self, _broker):
+            return self.released
+
+        def close(self):
+            self.closed = True
+
+    class Exited:
+        def poll(self):
+            return 73
+
+    class LiveProxy:
+        def exited(self):
+            return False
+
+    def launcher(self):
+        from codex_bounded.trust import process
+        from codex_service.launch import Handle, Launcher
+        temp = tempfile.TemporaryDirectory(prefix="synthetic-launches-")
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "launch.json"
+        path.write_text(json.dumps({"state": "spawned"}))
+        ours, theirs = socket.socketpair()
+        ours.setblocking(False)
+        self.addCleanup(theirs.close)
+        self.addCleanup(ours.close)
+        launcher = Launcher.__new__(Launcher)
+        launcher.children, launcher.proxies = {}, {}
+        launcher.server = process(os.getpid())
+        launcher.children["broker"] = Handle(self.Exited(), path, ours, self.LiveProxy(),
+                                             self.WINDOW, self.GENERATION, {"pid": 1, "start": 1})
+        return launcher, path
+
+    def manager(self, launcher):
+        manager = Manager.__new__(Manager)
+        manager.guard = threading.RLock()
+        manager.launcher = launcher
+        window = SimpleNamespace(window=self.WINDOW, generation=self.GENERATION, children=self.Children())
+        manager.windows = {self.WINDOW: window}
+        return manager, window
+
+    def test_a_reconciled_window_no_longer_blocks_launcher_close(self):
+        launcher, path = self.launcher()
+        manager, window = self.manager(launcher)
+        forget_window(manager, window)
+        self.assertEqual(manager.windows, {})
+        self.assertTrue(window.children.closed)
+        launcher.poll(lambda *handle: launch_released(manager, *handle))
+        self.assertEqual(launcher.children, {})
+        self.assertEqual(json.loads(path.read_text()), {"exit_code": 73, "state": "exited"})
+        launcher.close()
+        prune_launch_releases(manager)
+        self.assertEqual(manager.released_launch_windows, set())
+
+    def test_before_the_fix_the_handle_stayed_and_close_refused(self):
+        launcher, _ = self.launcher()
+        manager, window = self.manager(launcher)
+        manager.windows.pop(window.window)  # The old removal kept no release proof.
+        launcher.poll(lambda *handle: launch_released(manager, *handle))
+        self.assertEqual(len(launcher.children), 1)
+        with self.assertRaisesRegex(Refused, "managed_launch_children_not_reaped"):
+            launcher.close()
+
+    def test_a_held_window_still_needs_its_own_broker_proof(self):
+        launcher, _ = self.launcher()
+        manager, window = self.manager(launcher)
+        window.children.released = False
+        launcher.poll(lambda *handle: launch_released(manager, *handle))
+        self.assertEqual(len(launcher.children), 1)
+        self.assertFalse(launch_released(manager, self.WINDOW, self.GENERATION + 1, {}))
+
+    def test_only_windows_with_remaining_handles_are_remembered(self):
+        launcher, _ = self.launcher()
+        manager, _ = self.manager(launcher)
+        other = SimpleNamespace(window="window-b", generation=3, children=self.Children())
+        manager.windows[other.window] = other
+        forget_window(manager, other)
+        self.assertEqual(getattr(manager, "released_launch_windows", set()), set())
+        self.assertFalse(launch_released(manager, "window-b", 3, {}))
+        self.assertFalse(launch_released(manager, "window-unknown", 1, {}))
 
 
 class LedgerCommitFailureTests(unittest.TestCase):
