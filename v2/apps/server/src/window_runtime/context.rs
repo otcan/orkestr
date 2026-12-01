@@ -249,14 +249,17 @@ impl Context {
             )
             .await
             .map_err(|_| "window retirement transition refused")?;
-        self.manager
-            .drain(
-                &format!("drain:{}", uuid::Uuid::new_v4()),
-                &self.window,
-                Instant::now() + std::time::Duration::from_secs(2),
-            )
-            .await
-            .map_err(|_| "manager drain uncertain")?;
+        // Drain only moves the window to draining (a replay is accepted), so a
+        // late answer from a stalled Root is retried, not taken as uncertainty.
+        let request_id = format!("drain:{}", uuid::Uuid::new_v4());
+        super::manager_stall::across_stall(
+            (Instant::now() + super::manager_stall::STALL_GRACE)
+                .min(self.cleanup_deadline().into_std()),
+            std::time::Duration::from_secs(2),
+            |deadline| self.manager.drain(&request_id, &self.window, deadline),
+        )
+        .await
+        .map_err(|_| "manager drain uncertain")?;
         self.retiring
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
