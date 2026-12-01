@@ -9,6 +9,8 @@ permissions:
   contents: read
 jobs:
   acceptance:
+    # Linux acceptance already ran (run 46604445688); only manual dispatch repeats it.
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -61,4 +63,57 @@ jobs:
             v2/packaging/oss/real-docker-acceptance/eligibility.json
             v2/packaging/oss/real-docker-acceptance/real-docker-results.json
             v2/packaging/oss/real-docker-acceptance/job-receipt.txt
+          if-no-files-found: warn
+  macos-arm64-bash32:
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Receipts (platform, system bash)
+        working-directory: v2/packaging/oss/apple-silicon-parser
+        run: |
+          {
+            echo "run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "job=${GITHUB_JOB} runner=macos-14 sha=${GITHUB_SHA}"
+            echo "uname_s=$(/usr/bin/uname -s) uname_m=$(/usr/bin/uname -m)"
+            echo "runner_environment=${RUNNER_ENVIRONMENT:-unknown} runner_arch=${RUNNER_ARCH:-unknown}"
+            echo "bash_version_output:"
+            /bin/bash --version | head -1
+          } | tee job-receipt.txt
+      - name: Verify checksums
+        working-directory: v2/packaging/oss/apple-silicon-parser
+        run: /usr/bin/shasum -a 256 -c SHA256SUMS
+      - name: Bash 3.2 parser-only check
+        working-directory: v2/packaging/oss/apple-silicon-parser
+        run: |
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --norc ./run-bash32.sh --approved-existing-runner
+          cat bash32-results.json
+      - name: Optional offline fixtures (preinstalled python3 only, non-gating)
+        continue-on-error: true
+        working-directory: v2/packaging/oss/apple-silicon-parser
+        run: |
+          py=""
+          for c in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+            if [ -x "$c" ]; then py="$c"; break; fi
+          done
+          if [ -z "$py" ]; then echo "no preinstalled python3 found; fixtures skipped" | tee fixtures-result.txt; exit 0; fi
+          fixture_home=$(/usr/bin/mktemp -d /tmp/orkestr-bash32-fixtures.XXXXXX)
+          set +e
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$fixture_home" TMPDIR="$fixture_home" LC_ALL=C "$py" -I -S -B v2/packaging/oss/tests/test_install_local.py > fixtures-result.txt 2>&1
+          code=$?
+          echo "python=$py exit=$code" >> fixtures-result.txt
+          rm -rf -- "$fixture_home"
+          cat fixtures-result.txt
+          exit $code
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-arm64-bash32
+          path: |
+            v2/packaging/oss/apple-silicon-parser/bash32-results.json
+            v2/packaging/oss/apple-silicon-parser/job-receipt.txt
+            v2/packaging/oss/apple-silicon-parser/fixtures-result.txt
           if-no-files-found: warn

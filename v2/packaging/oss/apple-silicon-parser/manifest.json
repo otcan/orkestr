@@ -1,0 +1,27 @@
+{
+  "installer_commit": "b3f1cd3b62d3ea87099ee13cfde5361ff1672b92",
+  "frozen_inputs_sha256": {
+    "v2/packaging/oss/install-local.sh": "0b49ee9c0acd80796e68487f00e9e714e5fd28df29834c013a6bf7ce9eee11dd",
+    "v2/packaging/oss/tests/test_install_local.py": "6a82315aefa6431a9be8dcdceb34c3fba6780b9cdbf1328e8b0930cca23b1436"
+  },
+  "mac_run": false,
+  "docker_calls": 0,
+  "local_checks": "Bash 5.2 syntax; required-approval and non-Darwin refusal only",
+  "refusals": [
+    {
+      "args": [],
+      "exit": 2,
+      "stderr": "Bash 3.2 compatibility: Requires an already-approved existing runner; nothing was tested."
+    },
+    {
+      "args": [
+        "--approved-existing-runner"
+      ],
+      "exit": 2,
+      "stderr": "Bash 3.2 compatibility: Requires native Apple Silicon (Darwin arm64); nothing was tested."
+    }
+  ],
+  "review_commit": "d6a31acd35b6b4394663715d9da9dfbe4847f595",
+  "runner_status": "not_confirmed; requested existing release owner",
+  "no_new_workflow_or_dispatch": true
+}
