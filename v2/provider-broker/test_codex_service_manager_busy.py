@@ -312,6 +312,36 @@ class ProcessIdentityTests(unittest.TestCase):
             trust.read_small(os.path.join(temp.name, "missing"))
 
 
+class NativePriorityTests(unittest.TestCase):
+    """Natives run below the manager; an already lower priority is kept."""
+
+    def child_nice(self, start):
+        from codex_service.launch_child import lower_native_priority
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(read)
+                os.setpriority(os.PRIO_PROCESS, 0, start)
+                lower_native_priority()
+                os.write(write, str(os.getpriority(os.PRIO_PROCESS, 0)).encode())
+            finally:
+                os._exit(0)
+        os.close(write)
+        with os.fdopen(read) as stream:
+            value = stream.read()
+        os.waitpid(pid, 0)
+        return int(value)
+
+    def test_a_native_starts_at_the_native_nice(self):
+        from codex_service.launch_child import NATIVE_NICE
+        base = os.getpriority(os.PRIO_PROCESS, 0)
+        self.assertEqual(self.child_nice(base), max(base, NATIVE_NICE))
+
+    def test_a_lower_priority_is_never_raised(self):
+        self.assertEqual(self.child_nice(15), 15)
+
+
 class LedgerCommitFailureTests(unittest.TestCase):
     def test_a_failed_commit_ends_the_transaction(self):
         temp = tempfile.TemporaryDirectory(prefix="synthetic-ledger-commit-")
