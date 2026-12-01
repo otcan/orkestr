@@ -223,8 +223,11 @@ impl ManagedTools {
                     found
                 }
                 // Root's shared queue did not answer this read-only check in
-                // time; nothing changed there. Retry at the idle pace.
+                // time; nothing changed there. Retry at the idle pace, unless
+                // the work or lease bound itself has passed meanwhile.
                 Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
+                    self.control_deadline()
+                        .map_err(|_| "managed Root source unavailable")?;
                     self.pending_pace.idle(Instant::now());
                     return Ok(());
                 }
@@ -301,9 +304,16 @@ impl ManagedTools {
                 receipt
             }
             // A read-only poll: the claim keeps running in Root and the next
-            // pass asks again, within the same grace as the idle checks.
+            // pass asks again, within the same grace as the idle checks. A
+            // passed work or lease bound stays fatal, before and after the
+            // pause, so nothing continues past it.
             Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
-                tokio::time::sleep(RETRY_PAUSE).await;
+                let bound = self
+                    .control_deadline()
+                    .map_err(|_| "managed Root result unknown")?;
+                tokio::time::sleep_until((Instant::now() + RETRY_PAUSE).min(bound).into()).await;
+                self.control_deadline()
+                    .map_err(|_| "managed Root result unknown")?;
                 return Ok(());
             }
             Err(_) => return Err("managed Root result unknown"),
