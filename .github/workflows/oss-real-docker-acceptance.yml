@@ -9,8 +9,8 @@ permissions:
   contents: read
 jobs:
   acceptance:
-    # Linux acceptance already ran (run 46604445688); only manual dispatch repeats it.
-    if: github.event_name == 'workflow_dispatch'
+    # Re-runs on the endpoint-pinned installer via the branch-only push trigger.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
