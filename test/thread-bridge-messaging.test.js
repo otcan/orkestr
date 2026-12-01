@@ -106,7 +106,49 @@ test("sending is rate-limited per assistant", async (t) => {
   const limited = { ...principal, agentId: "agent-rate" };
   await fs.writeFile(path.join(env.ORKESTR_HOME, "thread-bridge-grants.json"), JSON.stringify([{ ...grant, agentId: "agent-rate" }]));
   for (let index = 0; index < 30; index += 1) await sendBridgeMessage("thread-a", { text: `m${index}`, requestId: `rate-${index}` }, limited, env, NO_DELIVERY);
-  await assert.rejects(sendBridgeMessage("thread-a", { text: "one more", requestId: "rate-31" }, limited, env), /bridge_message_rate_limited/);
+  const denied = await callThreadBridgeTool("send_message", {
+    thread_id: "thread-a", text: "one more", request_id: "rate-31",
+  }, limited, env);
+  assert.equal(denied.isError, true);
+  const error = JSON.parse(denied.content[0].text);
+  assert.equal(error.error, "bridge_message_rate_limited");
+  assert.equal(error.limit_per_hour, 30);
+  assert.ok(Number.isInteger(error.retry_after_seconds));
+  assert.ok(error.retry_after_seconds > 0 && error.retry_after_seconds <= 3600);
+});
+
+test("operator cap spans threads, never queues denied inputs and permits idempotent replay", async (t) => {
+  const agentId = "agent-custom-rate";
+  const env = await fixture(t, { agentId });
+  env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = "2";
+  const sender = { ...principal, agentId };
+  await createThread({ id: "thread-b", ownerUserId: "owner-a", name: "Support" }, env);
+  const start = 10_000_000;
+  const send = (target, requestId, delta = 0) => sendBridgeMessage(
+    target, { text: "Synthetic request", requestId }, sender, env, { ...NO_DELIVERY, now: start + delta },
+  );
+  const first = await send("thread-a", "one");
+  await send("thread-b", "two", 2000);
+  await assert.rejects(send("thread-b", "three", 3_598_500), {
+    message: "bridge_message_rate_limited", retryAfterSeconds: 2, limitPerHour: 2,
+  });
+  assert.equal((await send("thread-a", "one", 3_599_000)).messageId, first.messageId);
+  assert.equal((await listThreadMessages("thread-b", env)).length, 1, "rejected request was never queued");
+  assert.equal((await send("thread-b", "three", 3_600_000)).state, "queued");
+});
+
+test("invalid settings fall back to the protected default", async (t) => {
+  const agentId = "agent-invalid-rate";
+  const env = await fixture(t, { agentId });
+  const sender = { ...principal, agentId };
+  const send = (requestId) => sendBridgeMessage("thread-a", { text: "Synthetic request", requestId }, sender, env, NO_DELIVERY);
+  for (let index = 0; index < 30; index += 1) await send("invalid-" + index);
+  for (const value of ["0", "-1", "1.5", "1e2", "121", "99999999999", "off"]) {
+    env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = value;
+    await assert.rejects(send("protected"), { message: "bridge_message_rate_limited", limitPerHour: 30 }, value);
+  }
+  env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = "120";
+  assert.equal((await send("operator-raised-cap")).state, "queued");
 });
 
 // --- wait_for_reply: timing and precise input-to-reply correlation ---------
