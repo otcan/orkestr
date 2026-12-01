@@ -23,6 +23,13 @@ class Refusal(Exception):
     pass
 
 
+class NoHealthRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        # Return the original response as an HTTPError, which health() closes.
+        # The fixed local health endpoint must never lead to a second URL.
+        return None
+
+
 def child_environment():
     # Keep the selected Docker context, but never source inherited shell files.
     return {key: value for key, value in os.environ.items() if key not in ('BASH_ENV', 'ENV')}
@@ -74,7 +81,7 @@ def preflight(approved):
 
 
 def health():
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoHealthRedirect())
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         try:
@@ -84,6 +91,8 @@ def health():
                 return
         except urllib.error.HTTPError as error:
             error.close()
+            if 300 <= error.code < 400:
+                raise Refusal('health_redirect_refused') from None
         except (OSError, ValueError):
             pass
         time.sleep(1)
@@ -96,6 +105,22 @@ def installer(source):
                               env=child_environment(), capture_output=True, text=True, timeout=1200)
     except (OSError, subprocess.TimeoutExpired):
         raise Refusal('installer_unavailable_or_timed_out') from None
+
+
+def validate_mounts(mounts):
+    expected = {'orkestr-state': '/state', 'orkestr-credentials': '/credentials'}
+    if not isinstance(mounts, list) or len(mounts) != len(expected):
+        raise Refusal('unexpected_mount_inventory')
+    seen = set()
+    for mount in mounts:
+        if not isinstance(mount, dict):
+            raise Refusal('unexpected_mount_inventory')
+        name = mount.get('Name')
+        if (not isinstance(name, str) or name not in expected or name in seen
+                or mount.get('Type') != 'volume' or mount.get('Destination') != expected[name]
+                or mount.get('RW') is not True):
+            raise Refusal('unexpected_mount_inventory')
+        seen.add(name)
 
 
 def run(approved=False, check_only=False):
@@ -122,8 +147,7 @@ def run(approved=False, check_only=False):
     if docker('container', 'inspect', '--format', '{{.Config.Image}}', cid) != IMAGE:
         raise Refusal('unexpected_image')
     mounts = json.loads(docker('container', 'inspect', '--format', '{{json .Mounts}}', cid))
-    if sorted(m.get('Name', '') for m in mounts) != VOLUMES or any(m['Type'] != 'volume' for m in mounts):
-        raise Refusal('unexpected_mount_inventory')
+    validate_mounts(mounts)
     ports = json.loads(docker('container', 'inspect', '--format', '{{json .NetworkSettings.Ports}}', cid))
     if ports.get('19823/tcp') != [{'HostIp': '127.0.0.1', 'HostPort': '19822'}]:
         raise Refusal('unexpected_port_binding')
