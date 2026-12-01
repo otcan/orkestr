@@ -65,7 +65,7 @@ jobs:
             v2/packaging/oss/real-docker-acceptance/job-receipt.txt
           if-no-files-found: warn
   macos-arm64-bash32:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -76,7 +76,7 @@ jobs:
         run: |
           {
             echo "run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            echo "job=${GITHUB_JOB} runner=macos-14 sha=${GITHUB_SHA}"
+            echo "job=${GITHUB_JOB} runner=macos-15 sha=${GITHUB_SHA}"
             echo "uname_s=$(/usr/bin/uname -s) uname_m=$(/usr/bin/uname -m)"
             echo "runner_environment=${RUNNER_ENVIRONMENT:-unknown} runner_arch=${RUNNER_ARCH:-unknown}"
             echo "bash_version_output:"
