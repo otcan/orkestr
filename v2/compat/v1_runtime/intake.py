@@ -2,7 +2,8 @@
 import time
 import sys
 
-from . import continuation_guard, queued_replay
+from . import continuation_guard, queued_replay, window_staleness
+from .rust_client import ClientError
 from .execution_mode import freeze
 from .participants import compose
 
@@ -136,7 +137,14 @@ def window(worker, data):
             worker.ledger.save(data)
         if data.get("phase") == "waiting_for_window_dispatch" and not queued_replay.due(worker, data):
             return False
-        status, reply = worker.client.request("POST", "/window", body=data["window_request"], allowed=(200, 201, 202, 409))
+        try:
+            status, reply = worker.client.request("POST", "/window", body=data["window_request"],
+                                                  allowed=(200, 201, 202, 409))
+        except ClientError as error:
+            # Replayed as frozen; only a provably outdated request is rebuilt (window_staleness.py).
+            window_staleness.note_uncertain(worker, data, error)
+            raise
+        window_staleness.settled(data)
         if status == 202:
             # Durably queued in Core (capacity, or a follow-up that would get
             # under ten minutes of work time): Core's dispatcher opens the
