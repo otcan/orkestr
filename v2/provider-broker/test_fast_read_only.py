@@ -237,8 +237,9 @@ class FastCodexToolTests(unittest.TestCase):
         self.assertEqual(fast[native + 1], "app-server")
         self.assertIn("hooks", fast)
         for role in ("deep", "worker-0"):
-            self.assertEqual(commands[role][-4:], ["/opt/example/native", "app-server",
-                                                   "--listen", "stdio://"])
+            # A Codex thread goal would start turns the broker never started.
+            self.assertEqual(commands[role][-6:], ["/opt/example/native", "app-server",
+                                                   "--disable", "goals", "--listen", "stdio://"])
             self.assertIn(f"CODEX_HOME={operator}", commands[role])
             self.assertNotIn(f"CODEX_HOME={self.expected_home(operator, state)}", commands[role])
 

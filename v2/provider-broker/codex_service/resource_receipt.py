@@ -4,9 +4,11 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
+import time
 
 from codex_bounded.trust import process,protected,metadata
-from .contract import require
+from .contract import Refused,require
 from .resource_contract import (encoded,selection,validate,open_source,DIRECTORIES,READONLY)
 
 FORMAT='orkestr-resource-namespace-receipt-v2'
@@ -85,10 +87,22 @@ def original_source(row,lookups=(),creator=None,homes=(),native_writers=(),nativ
         if fd is not None:os.close(fd)
 
 
+def auth_fault(info):
+    """The first custody field a Codex credential fails, or None. Metadata only."""
+    if not stat.S_ISREG(info.st_mode):return 'type'
+    if info.st_nlink!=1:return 'links'
+    if stat.S_IMODE(info.st_mode)!=0o600:return 'mode'
+    if not 0<info.st_size<=CODEX_AUTH_MAX_BYTES:return 'size'
+    return None
+
+
 def auth_metadata(info):
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1
-            and stat.S_IMODE(info.st_mode)==0o600
-            and 0<info.st_size<=CODEX_AUTH_MAX_BYTES,'resource_auth_custody')
+    fault=auth_fault(info)
+    if fault is not None:
+        # Which field, never content: links, mode and size values only.
+        _note('resource codex auth custody refused: field=%s links=%d mode=%o size=%d'
+              % (fault,info.st_nlink,stat.S_IMODE(info.st_mode),info.st_size))
+    require(fault is None,'resource_auth_custody')
 
 
 def checked_source(row,lookups=(),creator=None,homes=()):
@@ -167,7 +181,12 @@ def verify(selected,ctx):
                     (row['device'],inode,ctx['executor_uid'] if row['uid']!=0 else 0,
                      ctx['executor_gid'] if row['uid']!=0 else row['gid'])
                     and mid==target['mount_id'],'resource_target_identity')
-                if row['kind']=='codex_auth':auth_metadata(meta)
+                if row['kind']=='codex_auth':
+                    # Codex refreshes its login by replacing auth.json; the
+                    # namespace still holds the replaced inode, now unlinked.
+                    # Only the activation holder can attach the fresh one.
+                    require(meta.st_nlink!=0,'resource_auth_rotated')
+                    auth_metadata(meta)
                 flags=options(mid,row['target'],mounts)
                 required={'nosuid','nodev'}
                 if row['kind']!='toolchain':required.add('noexec')
@@ -194,3 +213,42 @@ def verify_package(package):
     from .resource_contract import context
     claude=metadata(package.root/'claude-private.json') if 'claude' in package.beta else None
     return verify(selected,context(package.runtime,package.beta,package.profile,claude,package.root))
+
+
+# A running manager re-checks its namespace every tick. Codex's own login
+# refresh must not stop it: a replaced credential is attached afresh, and a
+# custody fault seen mid-write is checked again briefly before it is refused.
+RUNNING_ATTEMPTS=9
+RUNNING_PAUSE_S=0.25
+
+
+def _note(line):
+    try:sys.stderr.write(line+'\n');sys.stderr.flush()
+    except (OSError,ValueError):pass
+
+
+def _transient(error):
+    """A credential seen mid-replacement: absent or not yet in custody."""
+    return isinstance(error,FileNotFoundError) or str(error)=='resource_auth_custody'
+
+
+def verify_running(package,sleep=time.sleep):
+    """`verify_package` for the running manager (startup stays strict)."""
+    for attempt in range(RUNNING_ATTEMPTS):
+        try:
+            return verify_package(package)
+        except (Refused,FileNotFoundError) as error:
+            if attempt+1==RUNNING_ATTEMPTS:raise
+            if str(error)=='resource_auth_rotated':
+                from .resource_namespace import rebind_rotated_auth
+                try:
+                    # Refuses unless this process holds the namespace, the
+                    # target is the recorded inode now unlinked, and the fresh
+                    # credential passes the activation's own source checks.
+                    if rebind_rotated_auth():
+                        _note('resource codex auth rotated: fresh credential attached')
+                    continue
+                except (Refused,FileNotFoundError) as fresh:
+                    if not _transient(fresh):raise
+            elif not _transient(error):raise
+            sleep(RUNNING_PAUSE_S)
