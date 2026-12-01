@@ -12,6 +12,26 @@ import struct
 from .contract import require
 from .identity import enforce_no_new_privs
 
+# Native providers and every tool they start (builds, browsers, test runners)
+# run below the root manager and the Core server, which share their cgroup.
+# Under host contention the manager's single control loop otherwise waited for
+# a CPU behind chat workloads until every window's control call missed its
+# deadline (2026-12-01). A relative weight, never a cap: an idle CPU is still
+# used in full. Descendants inherit it; without CAP_SYS_NICE (and with the
+# default RLIMIT_NICE of 0) they cannot raise it back.
+NATIVE_NICE = 5
+
+
+def lower_native_priority():
+    """Run this process (and so its descendants) at NATIVE_NICE or lower priority.
+
+    Best effort: a host policy that refuses the call (seccomp, LSM) keeps the
+    previous behaviour instead of failing the launch."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, max(os.getpriority(os.PRIO_PROCESS, 0), NATIVE_NICE))
+    except OSError:
+        pass
+
 
 def main(package, arguments):
     from codex_bounded.trust import process
@@ -53,6 +73,7 @@ def main(package, arguments):
     os.closerange(11,1048576)
     os.closerange(5,6)
     if c is None:os.closerange(4,5)
+    lower_native_priority()
     os.setgroups([])
     os.setgid(package.executor_gid)
     os.setuid(package.executor_uid)

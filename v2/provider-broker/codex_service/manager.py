@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import sqlite3
@@ -26,6 +27,8 @@ from .package import Package
 # deadlines) runs at most once per TICK_S instead of on every 50 ms accept
 # timeout, which kept the manager at a quarter of a core while idle.
 TICK_S = 0.25
+# Control requests served back to back before custody housekeeping may run again.
+CONTROL_BATCH = 16
 # A busy ledger (sqlite "database is locked" past its 0.5 s timeout) only delays
 # custody housekeeping: the next pass re-reads the ledger and repeats. It is
 # tolerated this long before the manager stops as before.
@@ -288,7 +291,11 @@ class Manager:
         if operation == "uncertain":
             self.ledger.uncertain(request["window_id"], request["generation"], request["reason"])
             if window is not None:
-                self._terminate(window)
+                # Same short wait as a refused bind: the killed broker is the
+                # waiting server's child and is reaped only after this reply, so
+                # a longer wait only stalls every other window's control request
+                # (the caller gives up after 2 s). Reconcile re-checks the reap.
+                self._terminate(window, wait=0.25)
             return {"ok": True, "receipt": self.ledger.status(request["conversation_id"])}
         if operation == "reconcile":
             require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -473,10 +480,27 @@ class Manager:
     def once(self):
         if self.due():
             self.guarded_tick()
-        try:
-            connection, _ = self.control.socket.accept()
-        except socket.timeout:
-            return
+        # Serve every request already queued before housekeeping can run again:
+        # a pass that is slower than TICK_S (a busy host, many windows) used to
+        # answer one request per tick, so a short stall left every window's
+        # control call past its deadline. The first accept keeps the idle pace.
+        for served in range(CONTROL_BATCH):
+            if served and not self._control_queued():
+                return
+            try:
+                connection, _ = self.control.socket.accept()
+            except socket.timeout:
+                return
+            self._serve(connection)
+
+    def _control_queued(self):
+        """Whether another control connection already waits, without blocking."""
+        listener = self.control.socket
+        if not hasattr(listener, "fileno"):
+            return False
+        return bool(select.select([listener], [], [], 0)[0])
+
+    def _serve(self, connection):
         with connection:
             # A foreign same-UID process receives no parser or status oracle.
             if not self.peer.accepts(connection):

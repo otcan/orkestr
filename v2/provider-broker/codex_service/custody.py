@@ -72,7 +72,9 @@ class OwnedSocket:
             info = self.path.lstat()
             self.identity = (info.st_dev, info.st_ino)
             ledger.set_endpoint(name, self.identity)
-            self.socket.listen(12)
+            # Every Deep window polls this socket about once a second; a short
+            # manager stall must not overflow the backlog into refused connects.
+            self.socket.listen(64)
             # accept() returns at once for a waiting peer; the timeout only
             # paces the owner's idle loop.
             self.socket.settimeout(timeout)

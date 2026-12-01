@@ -114,12 +114,22 @@ def consume(ingress,cap,deadline_ms=None):
 
 def renew(ingress,cap):
     cap=capability(cap);path=ingress.directory/(cap['operation_id']+'.json');record=metadata(protected(path),32768)
-    require(record['state'] in ('consumed','completed') and record['request']['operation']=='desk_login','managed_renewal_not_active')
+    # A completed claim of any operation still follows its run's lease: Core
+    # renews every in-flight call, and authorize_result checks the result
+    # against the latest capability. Only a running desk login holds an effect.
+    require(record['state']=='completed' or (record['state']=='consumed' and record['request']['operation']=='desk_login'),
+            'managed_renewal_not_active')
     previous=record.get('latest_capability',record['capability'])
     fixed=set(cap)-{'lease_generation','expires_at_ms'}
     require(all(cap[field]==previous[field] for field in fixed) and cap['lease_generation']==previous['lease_generation']+1
             and cap['expires_at_ms']>previous['expires_at_ms'],'managed_renewal_scope')
-    if record['state']=='completed':return record  # A terminal receipt is not a renewed effect.
+    if record['state']=='completed':
+        # A terminal receipt is not a renewed effect: record the lease only, so
+        # the result is still released after a renewal (2026-12-01: a stall
+        # delayed a Root request's result poll past a lease renewal, the refused
+        # renewal paused the window and cancelled the run).
+        record['latest_capability']=cap;atomic(path,record)
+        return record
     source=record['source'];manager=ingress.manager
     require(manager._desk_window_active(source['window_id'],source['window_generation'])
             and any(peer.request==record['request_id'] and not peer.proof.exited() for peer in ingress.peers),

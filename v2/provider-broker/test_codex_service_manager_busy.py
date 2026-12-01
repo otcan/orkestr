@@ -2,7 +2,10 @@
 
 main() used to end the service with exit 2 and no logged cause for any manager
 failure, a busy ledger included. A launch handle left behind by a reconciled
-window made every later close unclean (exit 2) as well.
+window made every later close unclean (exit 2) as well. Under load the
+single control loop answered one request per housekeeping pass and walked the
+owned process trees with buffered reads, so short stalls passed every window's
+5 s control deadline.
 Synthetic objects only; no account, provider or network.
 """
 import contextlib
@@ -21,7 +24,8 @@ import unittest.mock
 from codex_service import manager as manager_module
 from codex_service.contract import Refused
 from codex_service.ledger import Ledger
-from codex_service.manager import Manager, TICK_BUSY_GRACE_S
+from codex_bounded import trust
+from codex_service.manager import CONTROL_BATCH, Manager, TICK_BUSY_GRACE_S
 from codex_service.manager_launch_release import (
     forget_window, prune as prune_launch_releases, released as launch_released)
 from test_codex_service_ledger import Clock, uid
@@ -199,6 +203,144 @@ class ReleasedWindowLaunchTests(unittest.TestCase):
         self.assertEqual(getattr(manager, "released_launch_windows", set()), set())
         self.assertFalse(launch_released(manager, "window-b", 3, {}))
         self.assertFalse(launch_released(manager, "window-unknown", 1, {}))
+
+
+class ControlBatchTests(unittest.TestCase):
+    """Queued control requests are all answered before housekeeping runs again."""
+
+    def manager(self, ticks):
+        temp = tempfile.TemporaryDirectory(prefix="synthetic-control-")
+        self.addCleanup(temp.cleanup)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        path = os.path.join(temp.name, "control.sock")
+        listener.bind(path)
+        listener.listen(64)
+        listener.settimeout(0.05)
+        manager = Manager.__new__(Manager)
+        manager.control = SimpleNamespace(socket=listener)
+        manager.due = lambda: True
+        manager.guarded_tick = lambda: ticks.append(1)
+        served = []
+
+        def serve(connection):
+            served.append(1)
+            connection.close()
+        manager._serve = serve
+        return manager, path, served
+
+    def connect(self, path, count):
+        clients = []
+        for _ in range(count):
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(path)
+            self.addCleanup(client.close)
+            clients.append(client)
+        return clients
+
+    def test_every_queued_request_is_served_in_one_pass(self):
+        ticks = []
+        manager, path, served = self.manager(ticks)
+        self.connect(path, 5)
+        manager.once()
+        self.assertEqual((len(ticks), len(served)), (1, 5))
+
+    def test_one_pass_serves_at_most_one_batch(self):
+        ticks = []
+        manager, path, served = self.manager(ticks)
+        self.connect(path, CONTROL_BATCH + 3)
+        manager.once()
+        self.assertEqual(len(served), CONTROL_BATCH)
+        manager.once()
+        self.assertEqual((len(ticks), len(served)), (2, CONTROL_BATCH + 3))
+
+    def test_an_idle_pass_waits_once_then_returns(self):
+        ticks = []
+        manager, _, served = self.manager(ticks)
+        manager.once()
+        self.assertEqual((len(ticks), len(served)), (1, 0))
+
+
+class UncertainCleanupTests(unittest.TestCase):
+    def test_uncertain_terminates_with_the_short_wait(self):
+        waits = []
+        manager = Manager.__new__(Manager)
+        window = SimpleNamespace(window="window-a", generation=3)
+        manager.windows = {"window-a": window}
+        manager.ledger = SimpleNamespace(
+            _scope=lambda request: None,
+            details=lambda window_id, generation: {"conversation": "conv-a"},
+            uncertain=lambda window_id, generation, reason: None,
+            status=lambda conversation: {"state": "reconciliation"})
+        manager._capture_orphans = lambda: None
+        manager._terminate = lambda target, wait=2: waits.append((target, wait))
+        answer = manager.dispatch({"operation": "uncertain", "conversation_id": "conv-a",
+                                   "window_id": "window-a", "generation": 3, "reason": "runtime_refused"})
+        self.assertTrue(answer["ok"])
+        self.assertEqual(waits, [(window, 0.25)])
+
+
+class ProcessIdentityTests(unittest.TestCase):
+    """The unbuffered /proc reads return exactly what the buffered ones did."""
+
+    @staticmethod
+    def buffered(pid):
+        try:
+            path = Path("/proc") / str(pid)
+            fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+            return {"pid": pid, "ppid": int(fields[1]), "start": int(fields[19]),
+                    "uid": path.stat().st_uid}
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def test_process_matches_the_buffered_reader(self):
+        for pid in (os.getpid(), os.getppid(), 1, str(os.getpid())):
+            self.assertEqual(trust.process(pid), self.buffered(pid))
+
+    def test_a_missing_process_is_none(self):
+        self.assertIsNone(trust.process(2 ** 22 + 7))
+
+    def test_read_small_reads_a_whole_file_and_raises_like_open(self):
+        temp = tempfile.TemporaryDirectory(prefix="synthetic-read-")
+        self.addCleanup(temp.cleanup)
+        path = os.path.join(temp.name, "children")
+        body = b" ".join(str(n).encode() for n in range(40000))
+        with open(path, "wb") as stream:
+            stream.write(body)
+        self.assertEqual(trust.read_small(path), body)
+        with self.assertRaises(FileNotFoundError):
+            trust.read_small(os.path.join(temp.name, "missing"))
+
+
+class NativePriorityTests(unittest.TestCase):
+    """Natives run below the manager; an already lower priority is kept."""
+
+    def child_nice(self, start):
+        from codex_service.launch_child import lower_native_priority
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(read)
+                os.setpriority(os.PRIO_PROCESS, 0, start)
+                lower_native_priority()
+                os.write(write, str(os.getpriority(os.PRIO_PROCESS, 0)).encode())
+            finally:
+                os._exit(0)
+        os.close(write)
+        with os.fdopen(read) as stream:
+            value = stream.read()
+        os.waitpid(pid, 0)
+        return int(value)
+
+    def test_a_native_starts_at_the_native_nice(self):
+        from codex_service.launch_child import NATIVE_NICE
+        base = os.getpriority(os.PRIO_PROCESS, 0)
+        self.assertEqual(self.child_nice(base), max(base, NATIVE_NICE))
+
+    def test_a_lower_priority_is_never_raised(self):
+        lower = max(os.getpriority(os.PRIO_PROCESS, 0), 15)  # a CI runner may already run niced
+        self.assertEqual(self.child_nice(lower), lower)
 
 
 class LedgerCommitFailureTests(unittest.TestCase):
