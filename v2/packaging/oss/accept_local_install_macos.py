@@ -31,7 +31,8 @@ class NoHealthRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def child_environment():
-    # Keep the selected Docker context, but never source inherited shell files.
+    # Preflight pins the validated Docker endpoint for every later child.
+    # Never source inherited shell files.
     return {key: value for key, value in os.environ.items() if key not in ('BASH_ENV', 'ENV')}
 
 
@@ -48,6 +49,25 @@ def command(args, timeout=30):
 
 def docker(*args):
     return command(['docker', *args], timeout=60)
+
+
+def pin_local_engine():
+    # Match Docker's precedence without contacting the selected engine. Context
+    # inspection reads local CLI metadata; every engine call follows this guard.
+    context = os.environ.get('DOCKER_CONTEXT', '')
+    endpoint = os.environ.get('DOCKER_HOST', '')
+    if context:
+        endpoint = docker('context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}')
+    elif not endpoint:
+        endpoint = docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
+    tcp = re.fullmatch(r'tcp://(?:127[.]0[.]0[.]1|localhost):([1-9][0-9]{0,4})', endpoint)
+    unix = endpoint.startswith('unix:///') and not any(char in endpoint for char in '\x00\r\n')
+    if not unix and not (tcp and int(tcp.group(1)) <= 65535):
+        raise Refusal('local_docker_endpoint_required')
+    # A context switch during installation must not redirect inspection or
+    # cleanup to a different engine. DOCKER_CONTEXT would override DOCKER_HOST.
+    os.environ['DOCKER_HOST'] = endpoint
+    os.environ.pop('DOCKER_CONTEXT', None)
 
 
 def port_free():
@@ -67,6 +87,7 @@ def preflight(approved):
     bash_version = command(['/bin/bash', '--noprofile', '--norc', '--version'])
     if not re.search(r'version 3\.2\.', bash_version):
         raise Refusal('system_bash_32_required')
+    pin_local_engine()
     if docker('info', '--format', '{{.OSType}}|{{.Architecture}}') not in (
             'linux|arm64', 'linux|aarch64'):
         raise Refusal('unsupported_engine_platform')

@@ -17,6 +17,10 @@ import accept_local_install_macos as runner
 
 class Guards(unittest.TestCase):
     def setUp(self):
+        environment = patch.dict(os.environ, {'DOCKER_HOST': 'unix:///synthetic-docker.sock',
+                                            'DOCKER_CONTEXT': ''})
+        environment.start()
+        self.addCleanup(environment.stop)
         for name, value in (('system', 'Darwin'), ('machine', 'arm64')):
             mock = patch.object(runner.platform, name, return_value=value)
             mock.start()
@@ -191,13 +195,14 @@ class Guards(unittest.TestCase):
             {'Name': 'orkestr-state', 'Type': 'volume', 'Destination': '/state', 'RW': True},
             {'Name': 'orkestr-credentials', 'Type': 'volume', 'Destination': '/credentials', 'RW': True},
         ]
-        bad = []
+        bad = [None, {}, [None, valid[1]], ['synthetic-invalid', valid[1]]]
         swapped = [dict(valid[0], Destination='/credentials'), dict(valid[1], Destination='/state')]
         bad.append(swapped)
         missing_rw = dict(valid[0])
         del missing_rw['RW']
         bad.append([missing_rw, valid[1]])
-        for field, value in (('RW', False), ('RW', 'true'), ('Type', 'bind'),
+        for field, value in (('RW', False), ('RW', 'true'), ('RW', 1), ('Type', 'bind'),
+                             ('Name', 'synthetic-unknown'),
                              ('Destination', '/synthetic-private-path')):
             bad.append([dict(valid[0], **{field: value}), valid[1]])
         bad.append([dict(valid[0]), dict(valid[0])])
@@ -236,6 +241,115 @@ class Guards(unittest.TestCase):
         ]
         runner.validate_mounts(mounts)
         runner.validate_mounts(list(reversed(mounts)))
+
+
+class LocalEngineGuards(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(os.environ, {}, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name, value in (('system', 'Darwin'), ('machine', 'arm64')):
+            mock = patch.object(runner.platform, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_explicit_nonlocal_or_malformed_host_refused_before_engine_access(self):
+        hosts = ('ssh://outside.example', 'tcp://outside.example:2375',
+                 'tcp://127.0.0.1:2375@outside.example:2375',
+                 'tcp://127.0.0.1:2375/path', 'tcp://localhost:2375?query',
+                 'tcp://localhost:0', 'tcp://localhost:65536',
+                 'tcp://localhost:02375', 'tcp://localhost:not-a-port',
+                 'tcp://localhost:2375\n', 'unix://relative.sock')
+        for endpoint in hosts:
+            with self.subTest(endpoint=endpoint), \
+                    patch.dict(os.environ, {'DOCKER_HOST': endpoint}, clear=True), \
+                    patch.object(runner, 'command', return_value='GNU bash, version 3.2.57'), \
+                    patch.object(runner, 'docker') as docker:
+                with self.assertRaisesRegex(runner.Refusal, '^local_docker_endpoint_required$'):
+                    runner.preflight(True)
+                docker.assert_not_called()
+
+    def test_nonlocal_explicit_or_selected_context_refused_before_engine_access(self):
+        for context in ('synthetic-selected-context', ''):
+            calls = []
+
+            def docker(*args):
+                calls.append(args)
+                if args[:2] == ('context', 'inspect'):
+                    return 'tcp://outside.example:2375'
+                self.fail('engine was contacted before endpoint refusal')
+
+            with self.subTest(context=context), patch.dict(os.environ, {
+                    'DOCKER_CONTEXT': context,
+                    'DOCKER_HOST': 'unix:///synthetic-local.sock' if context else ''}, clear=True), \
+                    patch.object(runner, 'command', return_value='GNU bash, version 3.2.57'), \
+                    patch.object(runner, 'docker', side_effect=docker):
+                with self.assertRaisesRegex(runner.Refusal, '^local_docker_endpoint_required$'):
+                    runner.preflight(True)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][:2], ('context', 'inspect'))
+                self.assertEqual(calls[0][2:-2], (context,) if context else ())
+
+    def test_validated_endpoint_pins_engine_and_installer_children_after_context_switch(self):
+        # Exercise the actual command()/child_environment() boundary. Only the
+        # process transport is synthetic; no Docker daemon or shell is started.
+        for endpoint in ('unix:///synthetic-docker.sock', 'tcp://127.0.0.1:1',
+                         'tcp://localhost:65535'):
+            for mode in ('host', 'explicit-context', 'selected-context'):
+                calls, selected = [], [endpoint]
+                environment = {'BASH_ENV': 'synthetic-startup', 'ENV': 'synthetic-startup'}
+                if mode == 'host':
+                    environment['DOCKER_HOST'] = endpoint
+                elif mode == 'explicit-context':
+                    environment.update(DOCKER_CONTEXT='synthetic-context',
+                                       DOCKER_HOST='tcp://outside.example:2375')
+
+                def process(args, **kwargs):
+                    calls.append(args)
+                    output = ''
+                    if args[0] == 'docker' and args[1:3] == ['context', 'inspect']:
+                        output = selected[0]
+                    elif args[:4] == ['/bin/bash', '--noprofile', '--norc', '--version']:
+                        output = 'GNU bash, version 3.2.57'
+                    else:
+                        self.assertEqual(kwargs['env'].get('DOCKER_HOST'), endpoint)
+                        self.assertNotIn('DOCKER_CONTEXT', kwargs['env'])
+                        self.assertNotIn('BASH_ENV', kwargs['env'])
+                        self.assertNotIn('ENV', kwargs['env'])
+                        # A concurrent context-file change must not redirect a
+                        # later engine command, installer, or owned cleanup.
+                        selected[0] = 'tcp://outside.example:2375'
+                        if args[:2] == ['docker', 'info']:
+                            output = 'linux|arm64'
+                    return runner.subprocess.CompletedProcess(args, 0, stdout=output, stderr='')
+
+                with self.subTest(endpoint=endpoint, mode=mode), \
+                        patch.dict(os.environ, environment, clear=True), \
+                        patch.object(runner.subprocess, 'run', side_effect=process), \
+                        patch.object(runner, 'port_free', return_value=True):
+                    runner.preflight(True)
+                    runner.installer(Path('synthetic-installer.sh'))
+                    runner.docker('rm', '--force', 'synthetic-owned-id')
+                    inspections = [call for call in calls if call[:3] == ['docker', 'context', 'inspect']]
+                    self.assertEqual(len(inspections), 0 if mode == 'host' else 1)
+                    if mode == 'explicit-context':
+                        self.assertEqual(inspections[0][3], 'synthetic-context')
+
+    def test_cli_endpoint_refusal_does_not_expose_host_context_or_traceback(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {'DOCKER_HOST': 'ssh://synthetic-private-host'}, clear=True), \
+                patch.object(runner, 'command', return_value='GNU bash, version 3.2.57'), \
+                patch.object(runner, 'docker') as docker, \
+                patch.object(sys, 'argv', ['accept', '--approved-disposable-runner', '--check-only',
+                                          '--report', str(Path(folder) / 'result.json')]), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = runner.main()
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue())['reason'], 'local_docker_endpoint_required')
+            docker.assert_not_called()
+        self.assertNotIn('synthetic-private-host', output.getvalue() + errors.getvalue())
+        self.assertEqual(errors.getvalue(), '')
 
 
 if __name__ == '__main__':
