@@ -1,0 +1,7 @@
+{
+  "state": "refused_or_failed",
+  "passed": false,
+  "reason": "approved_disposable_runner_required",
+  "installer_commit": "b3f1cd3b62d3ea87099ee13cfde5361ff1672b92",
+  "no_automatic_retry": true
+}

@@ -1,0 +1,60 @@
+name: OSS real Docker acceptance
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: amd64
+            runner: ubuntu-24.04
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Receipts (job, platform, runner)
+        working-directory: v2/packaging/oss/real-docker-acceptance
+        run: |
+          {
+            echo "run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "job=${GITHUB_JOB} matrix_platform=${{ matrix.platform }} runner=${{ matrix.runner }}"
+            echo "sha=${GITHUB_SHA}"
+            echo "uname=$(uname -sm)"
+            echo "runner_environment=${RUNNER_ENVIRONMENT:-unknown} runner_name=${RUNNER_NAME:-unknown}"
+            echo "docker_server=$(docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}')"
+          } | tee job-receipt.txt
+      - name: Verify package checksums
+        working-directory: v2/packaging/oss/real-docker-acceptance
+        run: sha256sum -c SHA256SUMS
+      - name: Guard tests (no Docker)
+        working-directory: v2/packaging/oss/real-docker-acceptance
+        run: python3 -B -m unittest -v test_guards.py
+      - name: Pre-check, no containers running and port 19822 free
+        run: |
+          running="$(docker ps --quiet)"
+          if [ -n "$running" ]; then echo "containers running" >&2; docker ps >&2; exit 1; fi
+          if ss -ltn | awk '{print $4}' | grep -Eq '(^|:)19822$'; then echo "port 19822 busy" >&2; exit 1; fi
+          echo "no running containers, port 19822 free"
+      - name: Eligibility check
+        working-directory: v2/packaging/oss/real-docker-acceptance
+        run: python3 -B accept_install.py --approved-disposable-runner --check-only --report eligibility.json
+      - name: Real Docker acceptance
+        working-directory: v2/packaging/oss/real-docker-acceptance
+        run: python3 -B accept_install.py --approved-disposable-runner --report real-docker-results.json
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: real-docker-${{ matrix.platform }}
+          path: |
+            v2/packaging/oss/real-docker-acceptance/eligibility.json
+            v2/packaging/oss/real-docker-acceptance/real-docker-results.json
+            v2/packaging/oss/real-docker-acceptance/job-receipt.txt
+          if-no-files-found: warn
