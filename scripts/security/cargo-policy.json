@@ -30,6 +30,16 @@
       "approvedAt": "2026-11-26T12:45:00Z",
       "expiresAt": "2026-12-03T12:45:00Z",
       "rationale": "Marvin timing attack on RSA private-key decryption. Locked only through sqlx-mysql 0.8.6, sqlx's optional MySQL driver; the workspace enables only sqlite. cargo tree --all-features --target all (2026-11-12) finds rsa and sqlx-mysql in no build graph: they are lockfile-only. Orkestr has no RSA code and no MySQL connection, so there is no decryption oracle. Fixed in rsa 0.10.0, which only sqlx 0.9 uses; that upgrade needs the vendored sqlx-sqlite 0.8.6 patch ported."
+    },
+    {
+      "package": "curve25519-dalek",
+      "version": "4.1.3",
+      "advisoryId": "RUSTSEC-2026-0620",
+      "approvedBy": "release-owner-coordinator",
+      "reviewRef": "ORK-856",
+      "approvedAt": "2026-12-01T06:55:00Z",
+      "expiresAt": "2026-12-08T06:55:00Z",
+      "rationale": "AVX-512 backend scalar-multiplication bug. Locked only via x25519-dalek 2.0.1 <- age 0.11.2 (attachment encryption). In 4.0.0-4.1.3 that backend is selected only when built with a nightly compiler; V2 pins stable 1.99.1, so 4.1.3 builds the serial/AVX2 backends only. age uses X25519 x-only multiplication, which the advisory states is unaffected. Fixed only in 5.1.0, which needs x25519-dalek 3 via an age 0.12 upgrade."
     }
   ]
 }
