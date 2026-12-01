@@ -297,6 +297,29 @@ class RootCallerTests(unittest.TestCase):
         ingress.runs.contexts[key(record['source'])]=saved
         self.assertTrue(self.release_result(ingress,record)['result_authorization'])
 
+    def test_a_completed_submission_follows_lease_renewals_and_still_releases(self):
+        # 2026-12-01: a stall delayed the result poll of a completed submission
+        # past a lease renewal; Root refused the renewal (not a desk login),
+        # the window paused and the run was cancelled.
+        from codex_service import managed_control
+        ingress,peer,cap=self.pending_request();record=managed_control.consume(ingress,cap)
+        self.assertEqual(record['state'],'completed')
+        renewed=json.loads(json.dumps(cap))
+        renewed['lease_generation']=cap['lease_generation']+1
+        renewed['expires_at_ms']=min(cap['expires_at_ms']+1_000,cap['hard_deadline_ms'],int(time.time()*1000)+29_000)
+        self.assertGreater(renewed['expires_at_ms'],cap['expires_at_ms'])
+        with patch('codex_service.managed_control.publish',side_effect=AssertionError('cannot republish')):
+            record=managed_control.renew(ingress,renewed)
+        self.assertEqual(record['state'],'completed')
+        self.assertEqual(record['latest_capability']['lease_generation'],renewed['lease_generation'])
+        self.assertEqual(json.loads(peer.path.read_text())['latest_capability'],record['latest_capability'])
+        # The renewal only follows the lease: a replay or a skipped generation is refused.
+        with self.assertRaisesRegex(Refused,'managed_renewal_scope'):managed_control.renew(ingress,renewed)
+        skipped=json.loads(json.dumps(renewed));skipped['lease_generation']+=2
+        with self.assertRaisesRegex(Refused,'managed_renewal_scope'):managed_control.renew(ingress,skipped)
+        # The result is authorized against the renewed lease.
+        self.assertTrue(self.release_result(ingress,record)['result_authorization'])
+
     def test_actual_separate_uid_nnp_cli_roundtrip_to_protected_intake(self):
         from codex_service import managed_client,managed_control
         client=self.root/'client.py';client.write_bytes(Path(managed_client.__file__).read_bytes());client.chmod(0o644)

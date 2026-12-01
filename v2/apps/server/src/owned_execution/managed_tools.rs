@@ -170,14 +170,6 @@ impl ManagedTools {
                 .renew_managed_operation(&self.credential, operation, authority)
                 .await
                 .map_err(|_| "managed scope renewal refused")?;
-            if !pace::renews_root_effect(&renewal.root_request()) {
-                // Core has transferred the lease; Root holds nothing to extend.
-                return self
-                    .store
-                    .refresh_managed_operation_parent(&self.credential, &mut self.parent, authority)
-                    .await
-                    .map_err(|_| "managed parent lease transfer refused");
-            }
             let started = Instant::now();
             let result = self
                 .context
