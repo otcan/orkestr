@@ -50,6 +50,45 @@ issues. Create your local account, connect your provider and verify a real
 conversation using the release's instructions. A successful page probe proves
 neither provider login nor a model answer.
 
+## Reopen an existing installation
+
+If the helper reports `Container orkestr already exists`, it has left that
+container intact. Start Docker Desktop or your local Docker Engine, then inspect
+the container instead of running the first-install helper again:
+
+```bash
+docker container inspect --format '{{.Config.Image}} {{.State.Status}}' orkestr
+```
+
+For an installation made by this helper, the image should be
+`ghcr.io/otcan/orkestr:v2.0.0-beta.6`. If it differs, use that installation's
+instructions. If its state is `running`, open **http://127.0.0.1:19822**. If it
+is `exited`, start the existing container:
+
+```bash
+docker container start orkestr
+```
+
+This uses the existing container and its two named volumes; it does not pull an
+image, recreate an account or replace stored data. Allow it time to start, then
+check the application's health with beta.6's shipped administration CLI:
+
+```bash
+docker exec orkestr orkestr-beta health
+```
+
+The health command is silent on success (exit 0). A failure or a state such as
+`restarting` needs investigation; do not loop starts or rerun the installer.
+Health confirms the local application endpoint, not provider sign-in or a model
+answer. Use your existing account at the same browser URL once it is healthy.
+
+If inspection says the container is missing but the helper reports existing
+data volumes, stop here and preserve those volumes. This first-install helper
+does not reconstruct a missing container or qualify a stopped-state restore.
+The [beta.6 release notes](../releases/v2.0.0-beta.6.md) describe the named-volume
+layout and the release's recovery limitations. These commands do not change the
+real-install qualification status below.
+
 ## Validation and release boundary
 
 The Python fixture tests substitute Docker, curl and the host OS query. They
