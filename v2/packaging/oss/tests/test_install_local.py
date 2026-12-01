@@ -22,6 +22,11 @@ if kind=='docker':
     step=args[0]
     if step=='container': step='containers'
     if step=='volume': step='volumes'
+    if step!='context':
+        host=os.environ.get('DOCKER_HOST')
+        context=os.environ.get('DOCKER_CONTEXT')
+        endpoint=state.get('endpoint','unix:///synthetic/docker.sock') if context or not host else host
+        state.setdefault('engine_calls',[]).append({'step':step,'host':host,'context':context,'endpoint':endpoint})
 elif kind=='curl': step='page'
 else: step='host'
 if state.get('hang')==step:
@@ -30,6 +35,8 @@ if state.get('hang')==step:
     time.sleep(30)
 if step=='pull' and state.get('volume_during_pull'):
     state['existing_volume']=state['volume_during_pull']
+if step=='pull' and state.get('context_during_pull'):
+    state['endpoint']=state['context_during_pull']
 state_file.write_text(json.dumps(state))
 print('synthetic-private-diagnostic',file=sys.stderr)
 if state.get('fail')==step: sys.exit(7)
@@ -114,6 +121,51 @@ class LocalInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(any(c[:2] == ['docker', 'info'] for c in state.get('calls', [])))
             self.assertEqual(self.mutations(state), [])
+
+    def test_tcp_authority_and_port_must_be_exact_before_engine_contact(self):
+        endpoints = (
+            'tcp://127.0.0.1:2375@remote.example:2375',
+            'tcp://localhost:2375@remote.example:2375',
+            'tcp://127.0.0.1:2375/path', 'tcp://localhost:2375?host=remote.example',
+            'tcp://127.0.0.1:0', 'tcp://localhost:65536',
+            'tcp://localhost:00080', 'tcp://127.0.0.1:not-a-port',
+            'unix://relative.sock',
+        )
+        for endpoint in endpoints:
+            for overrides in ({}, {'DOCKER_HOST': endpoint}):
+                with self.subTest(endpoint=endpoint, overrides=overrides):
+                    result, state = self.run_install({'endpoint': endpoint}, '--dry-run',
+                                                     overrides=overrides)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(state.get('engine_calls', []), [])
+                    self.assertEqual(self.mutations(state), [])
+
+    def test_valid_local_endpoint_is_pinned_before_info(self):
+        for endpoint in ('unix:///synthetic/docker.sock', 'tcp://127.0.0.1:1',
+                         'tcp://localhost:65535'):
+            with self.subTest(endpoint=endpoint):
+                result, state = self.run_install({'endpoint': endpoint}, '--dry-run')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(state['engine_calls'])
+                for call in state['engine_calls']:
+                    self.assertEqual(call['host'], endpoint)
+                    self.assertIsNone(call['context'])
+
+    def test_context_switch_during_pull_cannot_change_target_engine(self):
+        for overrides in ({}, {'DOCKER_CONTEXT': 'synthetic-selected',
+                               'DOCKER_HOST': 'ssh://unselected.example'}):
+            with self.subTest(overrides=overrides):
+                endpoint = 'unix:///synthetic/original.sock'
+                result, state = self.run_install(
+                    {'endpoint': endpoint, 'context_during_pull': 'ssh://remote.example'},
+                    overrides=overrides)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(state['endpoint'], 'ssh://remote.example')
+                self.assertEqual([x[1] for x in self.mutations(state)], ['pull', 'run'])
+                for call in state['engine_calls']:
+                    self.assertEqual(call['endpoint'], endpoint)
+                    self.assertEqual(call['host'], endpoint)
+                    self.assertIsNone(call['context'])
 
     def test_existing_container_or_either_volume_is_preserved(self):
         for state in ({'existing_container': True}, {'existing_volume': 'orkestr-state'},

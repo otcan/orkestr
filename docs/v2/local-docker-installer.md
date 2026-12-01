@@ -26,6 +26,10 @@ The dry run queries Docker and prints the planned command. It does not pull an
 image, create a container or contact the local app. Neither mode installs
 Docker or changes your contexts, groups, socket permissions or host services.
 It rejects remote Docker endpoints before querying the remote engine.
+It accepts absolute Unix socket paths or exact `127.0.0.1`/`localhost` TCP
+addresses with a numeric port from 1 to 65535. It pins the validated address for
+all subsequent Docker commands, so changing the selected context during the
+download cannot redirect the installation. Your terminal's context is unchanged.
 
 The helper reserves the quick start's names: container `orkestr`, volumes
 `orkestr-state` and `orkestr-credentials`, and local port `19822`. If that
