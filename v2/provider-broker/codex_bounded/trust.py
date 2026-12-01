@@ -118,12 +118,31 @@ def metadata(path, maximum=32768):
     return value
 
 
+def read_small(path):
+    """Whole content of a small /proc file with open, read and close only.
+
+    The manager walks every owned process tree several times a second; a
+    buffered `Path.read_text()`/`open()` adds fstat, isatty and lseek calls and
+    their objects to each read and made those walks about five times as
+    expensive (measured 2026-12-01). Same errors as `open()`."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
 def process(pid):
     try:
-        path = Path("/proc") / str(pid)
-        fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+        path = "/proc/%s" % pid
+        fields = read_small(path + "/stat").decode().rsplit(")", 1)[1].split()
         return {"pid": pid, "ppid": int(fields[1]), "start": int(fields[19]),
-                "uid": path.stat().st_uid}
+                "uid": os.stat(path).st_uid}
     except (OSError, ValueError, IndexError):
         return None
 

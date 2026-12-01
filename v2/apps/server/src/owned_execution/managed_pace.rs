@@ -55,6 +55,18 @@ impl PendingPace {
     }
 }
 
+/// Whether a lease renewal of this in-flight managed call must also reach
+/// Root. Only a desk login keeps a Root-side effect (its helper) whose
+/// deadline the renewal extends. A Root request submission is final in Root
+/// the moment it is consumed, and Root refuses to renew it
+/// (`managed_renewal_not_active`): sending that renewal could only pause the
+/// window, which happened when a stall delayed the call's result poll past a
+/// lease renewal (2026-12-01). Core still transfers the lease for every call;
+/// an unknown kind keeps the old behaviour.
+pub(super) fn renews_root_effect(root_request: &serde_json::Value) -> bool {
+    root_request["evidence"]["request"]["operation"].as_str() != Some("root_request_submit")
+}
+
 /// How long idle checks may stay unanswered before the window pauses.
 ///
 /// A `managed_pending` check only reads Root's queue: an unanswered one
@@ -220,6 +232,17 @@ mod tests {
             let mut outage = PendingOutage::default();
             assert!(outage.tolerates(error, now), "{error:?}");
         }
+    }
+
+    #[test]
+    fn only_calls_with_a_root_effect_renew_at_root() {
+        let call = |operation: &str| serde_json::json!({"operation_id": "x", "evidence": {"request": {"operation": operation}}});
+        assert!(!renews_root_effect(&call("root_request_submit")));
+        assert!(renews_root_effect(&call("desk_login")));
+        // Anything else, or a malformed request, keeps the previous behaviour.
+        assert!(renews_root_effect(&call("worker_wait")));
+        assert!(renews_root_effect(&serde_json::json!({"evidence": {}})));
+        assert!(renews_root_effect(&serde_json::json!(null)));
     }
 
     #[test]
