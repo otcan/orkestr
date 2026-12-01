@@ -48,22 +48,30 @@ fn deadline_ms_at(wall: Duration, now: Instant, deadline: Instant) -> Result<u64
     u64::try_from(wall.saturating_add(remaining).as_millis()).map_err(|_| ManagerError::Deadline)
 }
 
+/// The fields of Root's record of one claim. `result_authorized` is newer: a
+/// receipt without it is still accepted, so it only adds a proof.
+pub(super) fn managed_operation_fields(r: &Value) -> bool {
+    const BASE: [&str; 7] = [
+        "operation_id",
+        "run_id",
+        "window_id",
+        "generation",
+        "state",
+        "result",
+        "consumed",
+    ];
+    fields(r, &BASE)
+        || (r["result_authorized"].is_boolean() && {
+            let mut with: Vec<&str> = BASE.to_vec();
+            with.push("result_authorized");
+            fields(r, &with)
+        })
+}
+
 /// Read `managed_poll` (or `managed_cancel`) as proof of whether the claim's
 /// consumption was ever applied (the manager's `consumed`).
 fn managed_proof(r: &Value, operation_id: &str, run_id: &Value) -> Result<ManagedProof> {
-    if !fields(
-        r,
-        &[
-            "operation_id",
-            "run_id",
-            "window_id",
-            "generation",
-            "state",
-            "result",
-            "consumed",
-        ],
-    ) || r["operation_id"] != operation_id
-    {
+    if !managed_operation_fields(r) || r["operation_id"] != operation_id {
         return Err(ManagerError::Protocol);
     }
     let consumed = r["consumed"].as_bool().ok_or(ManagerError::Protocol)?;
@@ -459,18 +467,8 @@ impl ManagerClient {
         success_fields(&value, Some("managed_operation"))?;
         self.window_receipt(&value["receipt"], window)?;
         let r = &value["managed_operation"];
-        if !fields(
-            r,
-            &[
-                "operation_id",
-                "run_id",
-                "window_id",
-                "generation",
-                "state",
-                "result",
-                "consumed",
-            ],
-        ) || r["operation_id"] != operation.id().to_string()
+        if !managed_operation_fields(r)
+            || r["operation_id"] != operation.id().to_string()
             || r["run_id"] != operation.root_request()["run_id"]
             || r["window_id"] != window.window_id.to_string()
             || r["generation"].as_u64() != Some(window.generation)

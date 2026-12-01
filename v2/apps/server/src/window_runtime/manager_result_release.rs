@@ -13,6 +13,12 @@
 //! - unknown (`ManagerError`): the frame may have been applied and the answer
 //!   lost (deadline, unavailable peer, a Core commit that failed after the
 //!   write, a malformed reply).
+//!
+//! Core keeps no release state: `with_managed_result_fence` only re-checks the
+//! completed operation under the writer lock and writes the frame; nothing is
+//! committed. So after an unknown release Core's record is the same whatever
+//! the manager did, and `prove_result_release` can read from Root's own record
+//! (`managed_poll`, read-only) whether it authorized the result.
 use super::*;
 use orkestr_v2_store_sqlite::{CompletedManagedOperation, Store};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,7 +87,53 @@ fn closed_code(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Read `managed_poll` as proof of whether Root authorized this completed
+/// operation's result. A manager that does not report it proves nothing.
+fn result_authorized(r: &Value, operation_id: &str, run_id: &Value) -> Result<bool> {
+    if !super::managed_operations::managed_operation_fields(r)
+        || r["operation_id"] != operation_id
+        || &r["run_id"] != run_id
+        || r["state"] != "completed"
+        || r["consumed"] != true
+    {
+        return Err(ManagerError::Protocol);
+    }
+    r["result_authorized"]
+        .as_bool()
+        .ok_or(ManagerError::Protocol)
+}
+
 impl ManagerClient {
+    /// Whether Root authorized `result` for its caller, from its own record
+    /// (`managed_poll`, read-only; safe to ask again across a stall).
+    pub(crate) async fn prove_result_release(
+        &self,
+        window: &Window,
+        result: &CompletedManagedOperation,
+        deadline: Instant,
+    ) -> Result<bool> {
+        let mut request = self.request(
+            "managed_poll",
+            &format!("managed:{}", result.id()),
+            Some(window),
+        )?;
+        request["operation_id"] = json!(result.id());
+        let (value, _) = self.exchange(request, deadline).await?;
+        success_fields(&value, Some("managed_operation"))?;
+        self.window_receipt(&value["receipt"], window)?;
+        let r = &value["managed_operation"];
+        if r["window_id"] != window.window_id.to_string()
+            || r["generation"].as_u64() != Some(window.generation)
+        {
+            return Err(ManagerError::Protocol);
+        }
+        result_authorized(
+            r,
+            &result.id().to_string(),
+            &result.root_request()["run_id"],
+        )
+    }
+
     pub(crate) async fn release_managed_result(
         &self,
         store: &Store,
@@ -162,6 +214,76 @@ impl ManagerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OPERATION: &str = "55555555-5555-4555-8555-555555555555";
+    const RUN: &str = "44444444-4444-4444-8444-444444444444";
+
+    fn record(state: &str, consumed: bool, authorized: Option<bool>) -> Value {
+        let mut r = json!({"operation_id": OPERATION, "run_id": RUN, "window_id": "w",
+                           "generation": 1, "state": state, "result": null, "consumed": consumed});
+        if let Some(authorized) = authorized {
+            r["result_authorized"] = json!(authorized);
+        }
+        r
+    }
+
+    #[test]
+    fn roots_record_proves_whether_it_authorized_the_result() {
+        let run = json!(RUN);
+        assert_eq!(
+            result_authorized(&record("completed", true, Some(true)), OPERATION, &run),
+            Ok(true)
+        );
+        assert_eq!(
+            result_authorized(&record("completed", true, Some(false)), OPERATION, &run),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn anything_but_an_exact_completed_record_proves_nothing() {
+        let run = json!(RUN);
+        for r in [
+            record("completed", true, None),         // an older manager
+            record("consumed", true, Some(false)),   // not completed
+            record("completed", false, Some(false)), // never consumed
+            record("unknown", true, Some(true)),
+            json!({"operation_id": OPERATION, "run_id": RUN, "window_id": "w", "generation": 1,
+                   "state": "completed", "result": null, "consumed": true, "result_authorized": "yes"}),
+        ] {
+            assert_eq!(
+                result_authorized(&r, OPERATION, &run),
+                Err(ManagerError::Protocol),
+                "{r}"
+            );
+        }
+        let other = json!("66666666-6666-4666-8666-666666666666");
+        assert_eq!(
+            result_authorized(&record("completed", true, Some(true)), OPERATION, &other),
+            Err(ManagerError::Protocol)
+        );
+        assert_eq!(
+            result_authorized(&record("completed", true, Some(true)), RUN, &json!(RUN)),
+            Err(ManagerError::Protocol)
+        );
+    }
+
+    #[test]
+    fn the_newer_receipt_field_is_optional_and_typed() {
+        use super::super::managed_operations::managed_operation_fields;
+        assert!(managed_operation_fields(&record("completed", true, None)));
+        assert!(managed_operation_fields(&record(
+            "completed",
+            true,
+            Some(false)
+        )));
+        let mut extra = record("completed", true, Some(true));
+        extra["other"] = json!(1);
+        assert!(!managed_operation_fields(&extra));
+        let mut untyped = record("completed", true, None);
+        untyped["result_authorized"] = json!(null);
+        assert!(!managed_operation_fields(&untyped));
+    }
 
     fn receipt() -> Value {
         json!({"owner_id": "o", "conversation_id": "c", "window_id": null,
