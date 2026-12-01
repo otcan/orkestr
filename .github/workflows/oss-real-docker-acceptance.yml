@@ -1,6 +1,10 @@
 name: OSS real Docker acceptance
 on:
   workflow_dispatch:
+  # GitHub only registers dispatch for default-branch workflows; this branch-only
+  # push trigger runs it once for this acceptance branch.
+  push:
+    branches: ['oss/real-docker-acceptance-20261201']
 permissions:
   contents: read
 jobs:
