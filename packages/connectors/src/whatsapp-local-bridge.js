@@ -353,10 +353,34 @@ async function localWhatsAppHostNativeGmailRepairNotifyTargets(env = process.env
   return account ? [localWhatsAppRepairNotifyTarget(account, "", "host_native_gog", account)] : [];
 }
 
+const RESERVED_EMAIL_DOMAINS = new Set(["example.com", "example.org", "example.net"]);
+const RESERVED_EMAIL_TLDS = new Set(["test", "example", "invalid", "localhost"]);
+
+// RFC 2606 reserved names can never be a real mailbox, so mail to them is a
+// test fixture or a typo and must never leave through the host's real account.
+export function isReservedEmailRecipient(value = "") {
+  const email = normalizeEmailRecipient(value);
+  const domain = email.includes("@") ? email.slice(email.lastIndexOf("@") + 1).toLowerCase() : "";
+  if (!domain) return false;
+  const labels = domain.split(".");
+  return RESERVED_EMAIL_TLDS.has(labels[labels.length - 1]) ||
+    [...RESERVED_EMAIL_DOMAINS].some((reserved) => domain === reserved || domain.endsWith(`.${reserved}`));
+}
+
+// True when a real host-native (gog) sender could be used. Injected listers and
+// senders are test doubles and are always allowed.
+function realHostNativeAllowed(recipients = [], env = process.env, options = {}) {
+  if (options.listHostNativeGmailAccounts || options.sendHostNativeGmailMessage) return true;
+  if (String(env?.NODE_ENV || process.env.NODE_ENV || "").trim() === "test") return false;
+  return !recipients.some(isReservedEmailRecipient);
+}
+
 async function localWhatsAppRepairNotifyTargets(env = process.env, options = {}) {
   const configured = localWhatsAppRepairNotifyRecipientEnv(env).map(normalizeEmailRecipient).filter(Boolean);
   const gmailTargets = await localWhatsAppGmailRepairNotifyTargets(env, options);
-  const hostNativeTargets = await localWhatsAppHostNativeGmailRepairNotifyTargets(env, options);
+  const hostNativeTargets = realHostNativeAllowed(configured, env, options)
+    ? await localWhatsAppHostNativeGmailRepairNotifyTargets(env, options)
+    : [];
   if (configured.length) {
     const sender = gmailTargets[0] || hostNativeTargets[0] || { userId: String(options.gmailUserId || "").trim() };
     return uniqueLocalWhatsAppRepairNotifyTargets([...new Set(configured)].map((email) => ({
@@ -486,6 +510,7 @@ export async function notifyLocalWhatsAppPairingRequired(input = {}, env = proce
         text: lines.join("\n"),
       };
       if (group.sendMode === "host_native_gog") {
+        if (!realHostNativeAllowed(group.recipients, env, options)) throw new Error("host_native_send_refused_reserved_recipient");
         const sendHostNative = options.sendHostNativeGmailMessage || sendHostNativeGmailMessage;
         sent.push(await sendHostNative({
           ...message,
@@ -644,6 +669,7 @@ export async function sendLocalWhatsAppRepairQrEmail(input = {}, env = process.e
     for (const group of localWhatsAppRepairNotifySendGroups(targets)) {
       const groupMessage = { ...message, to: group.recipients.join(", ") };
       if (group.sendMode === "host_native_gog") {
+        if (!realHostNativeAllowed(group.recipients, env, options)) throw new Error("host_native_send_refused_reserved_recipient");
         const sendHostNative = options.sendHostNativeGmailMessage || sendHostNativeGmailMessage;
         sent.push(await sendHostNative({
           ...groupMessage,
