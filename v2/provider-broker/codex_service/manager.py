@@ -18,6 +18,7 @@ from .contract import BIND_REPLY_SECONDS, DRAIN_SECONDS, Refused, require
 from .custody import OwnedSocket, StateLock
 from .egress import Endpoint, Window
 from .ledger import Ledger
+from .manager_launch_release import forget_window, prune as prune_launch_releases, released as launch_released
 from .package import Package
 
 # Idle pace of the control loop. A waiting control request is accepted at once;
@@ -53,6 +54,7 @@ class Manager:
         self.guard = threading.RLock()
         self.failed = self.closed = False
         self.launcher = None
+        self.released_launch_windows = set()  # See manager_launch_release.
         self.desk = None
         self.provider_login = None
         self.workspace_projects = None
@@ -323,9 +325,7 @@ class Manager:
             require(not getattr(self,'custody_fault',False),'manager_custody_fault')
             receipt = self.ledger.reconcile(request)
             if window is not None:
-                with self.guard:
-                    self.windows.pop(window.window, None)
-                window.children.close()
+                forget_window(self, window)
             return {"ok": True, "receipt": receipt}
         require(operation == "retire", "operation")
         require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -340,9 +340,7 @@ class Manager:
         require(not getattr(self,'custody_fault',False),'manager_custody_fault')
         receipt = self.ledger.retire(request)
         if window is not None:
-            with self.guard:
-                self.windows.pop(window.window, None)
-            window.children.close()
+            forget_window(self, window)
         return {"ok": True, "receipt": receipt}
 
     @staticmethod
@@ -403,14 +401,12 @@ class Manager:
             tick(self.managed);self.managed.tick()
         self._capture_orphans()
         if getattr(self, "launcher", None) is not None:
-            def released(window_id, generation, broker):
-                window=self.windows.get(window_id)
-                return bool(window and window.generation==generation and window.children.released_broker(broker))
-            for window_id,generation in self.launcher.poll(released):
+            for window_id,generation in self.launcher.poll(lambda *handle: launch_released(self, *handle)):
                 window=self.windows.get(window_id)
                 if window and window.generation==generation:
                     self._uncertain(window_id,generation,"runtime_refused")
                     self._terminate(window,wait=.25)
+            prune_launch_releases(self)
         require(self.child is not None, "server_not_started")
         if self.child.poll() is not None and not self.closed:
             self.failed = True  # Even exit0 is unexpected outside close().
