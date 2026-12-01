@@ -25,8 +25,12 @@ function fail(code, statusCode = 400) {
   throw Object.assign(new Error(code), { statusCode });
 }
 
+// The hourly cap, or null when the operator switched it off with exactly "0"
+// or "unlimited". Anything else that is not an integer from 1 to 120 keeps
+// the default, so a typo never removes the cap.
 function messagesPerHour(env) {
   const raw = String(env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR ?? "").trim();
+  if (raw === "0" || raw.toLowerCase() === "unlimited") return null;
   const configured = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
   return configured >= 1 && configured <= MAX_CONFIGURED_MESSAGES_PER_HOUR
     ? configured : DEFAULT_MESSAGES_PER_HOUR;
@@ -34,6 +38,11 @@ function messagesPerHour(env) {
 
 function rateLimit(agentId, env, now = Date.now()) {
   const limit = messagesPerHour(env);
+  if (limit === null) {
+    // No hourly budget: nothing is counted or kept.
+    recentSends.delete(agentId);
+    return;
+  }
   const recent = (recentSends.get(agentId) || []).filter((stamp) => now - stamp < MESSAGE_WINDOW_MS);
   recentSends.set(agentId, recent);
   if (recent.length >= limit) {
