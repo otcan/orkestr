@@ -186,6 +186,8 @@ def window(worker, data):
             # (ORK-837) already queued this input in Core: the same frozen
             # request is retried and reports that queue row.
             if code in ("window_busy", "provider_policy_handoff_blocked"):
+                if code == "provider_policy_handoff_blocked":
+                    data["window_server_queued"] = True  # Core queued it: never rebuilt (window_staleness.py)
                 data["phase"] = "waiting_for_window"
                 worker.ledger.save(data)
                 return False

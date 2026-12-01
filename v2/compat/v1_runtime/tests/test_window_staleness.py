@@ -34,6 +34,8 @@ class WindowStalenessTests(unittest.TestCase):
                     raise ClientError("unexpected_status", 503)
                 if self.mode == "refused":
                     return 409, {"error": {"code": "window_fenced"}}
+                if self.mode == "handoff":
+                    return 409, {"error": {"code": "provider_policy_handoff_blocked"}}
                 if self.mode == "queued":
                     return 202, dict(state="queued", **{k: body[k] for k in (
                         "request_key", "input_message_id", "input_event_id", "input_request_key")})
@@ -111,6 +113,16 @@ class WindowStalenessTests(unittest.TestCase):
         self.moved_on()
         self.passes(4)
         self.assertEqual(self.row()["window_request"], self.frozen)
+        self.assertEqual({b["request_key"] for b in self.posts}, {self.frozen["request_key"]})
+
+    def test_a_request_queued_behind_a_provider_handoff_is_never_rebuilt(self):
+        # "Input is queued" (ORK-837): Core holds the request durably, like a 202 queue row.
+        self.mode = "handoff"
+        self.passes(1)
+        self.assertTrue(self.row()["window_server_queued"])
+        self.mode = "unknown"
+        self.moved_on()
+        self.passes(4)
         self.assertEqual({b["request_key"] for b in self.posts}, {self.frozen["request_key"]})
 
     def test_outdated_rule(self):
