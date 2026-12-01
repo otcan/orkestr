@@ -17,13 +17,20 @@ from .identity import enforce_no_new_privs
 # Under host contention the manager's single control loop otherwise waited for
 # a CPU behind chat workloads until every window's control call missed its
 # deadline (2026-12-01). A relative weight, never a cap: an idle CPU is still
-# used in full. Descendants inherit it and, without CAP_SYS_NICE, cannot undo it.
+# used in full. Descendants inherit it; without CAP_SYS_NICE (and with the
+# default RLIMIT_NICE of 0) they cannot raise it back.
 NATIVE_NICE = 5
 
 
 def lower_native_priority():
-    """Run this process (and so its descendants) at NATIVE_NICE or lower priority."""
-    os.setpriority(os.PRIO_PROCESS, 0, max(os.getpriority(os.PRIO_PROCESS, 0), NATIVE_NICE))
+    """Run this process (and so its descendants) at NATIVE_NICE or lower priority.
+
+    Best effort: a host policy that refuses the call (seccomp, LSM) keeps the
+    previous behaviour instead of failing the launch."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, max(os.getpriority(os.PRIO_PROCESS, 0), NATIVE_NICE))
+    except OSError:
+        pass
 
 
 def main(package, arguments):

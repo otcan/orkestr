@@ -339,7 +339,8 @@ class NativePriorityTests(unittest.TestCase):
         self.assertEqual(self.child_nice(base), max(base, NATIVE_NICE))
 
     def test_a_lower_priority_is_never_raised(self):
-        self.assertEqual(self.child_nice(15), 15)
+        lower = max(os.getpriority(os.PRIO_PROCESS, 0), 15)  # a CI runner may already run niced
+        self.assertEqual(self.child_nice(lower), lower)
 
 
 class LedgerCommitFailureTests(unittest.TestCase):
