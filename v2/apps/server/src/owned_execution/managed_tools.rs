@@ -53,6 +53,8 @@ pub(super) struct ManagedTools {
     workers: workers::NativeWorkers,
     /// Spacing of `managed_pending` checks while no managed call waits.
     pending_pace: pace::PendingPace,
+    /// Grace for idle checks the shared Root queue did not answer in time.
+    pending_outage: pace::PendingOutage,
 }
 impl ConfiguredExecution {
     fn managed_enabled(&self) -> bool {
@@ -131,6 +133,7 @@ impl ConfiguredExecution {
             operation: None,
             run_closed: false,
             pending_pace: pace::PendingPace::new(Instant::now()),
+            pending_outage: pace::PendingOutage::default(),
             workers: workers::NativeWorkers::new(
                 self.tasks.clone(),
                 consumed.provider().run.clone(),
@@ -197,20 +200,35 @@ impl ManagedTools {
                 return Ok(());
             }
             let started = Instant::now();
-            let result = async {
-                let deadline = super::managed_observation::deadline(
+            // A passed work or lease bound still pauses the window at once.
+            let deadline = observed_rpc(
+                ManagedRpc::Pending,
+                started,
+                super::managed_observation::deadline(
                     self.context.work_deadline(),
                     self.parent.lease_deadline_ms(),
-                )?;
-                self.context
-                    .manager
-                    .pending_managed(&self.context.window, deadline)
-                    .await
-            }
-            .await;
-            let Some(request) = observed_rpc(ManagedRpc::Pending, started, result)
-                .map_err(|_| "managed Root source unavailable")?
-            else {
+                ),
+            )
+            .map_err(|_| "managed Root source unavailable")?;
+            let result = self
+                .context
+                .manager
+                .pending_managed(&self.context.window, deadline)
+                .await;
+            let found = match observed_rpc(ManagedRpc::Pending, started, result) {
+                Ok(found) => {
+                    self.pending_outage.answered();
+                    found
+                }
+                // Root's shared queue did not answer this read-only check in
+                // time; nothing changed there. Retry at the idle pace.
+                Err(error) if self.pending_outage.tolerates(error, Instant::now()) => {
+                    self.pending_pace.idle(Instant::now());
+                    return Ok(());
+                }
+                Err(_) => return Err("managed Root source unavailable"),
+            };
+            let Some(request) = found else {
                 self.pending_pace.idle(Instant::now());
                 return Ok(());
             };
