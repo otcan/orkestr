@@ -284,7 +284,9 @@ server for clients such as ChatGPT plugins:
   on; it is idempotent by `request_id` and carries no chat route. The default
   cap is 30 new sends per rolling hour per assistant, shared across
   target threads. Operators can set `ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR`
-  to an integer from 1 to 120; unset or invalid values use the default. A
+  to an integer from 1 to 120, or to `0` or `unlimited` to switch the hourly
+  budget off (no sends are counted; scope, grant and idempotency checks stay).
+  Unset or invalid values use the default. A
   rate-limited send is not queued. Its MCP error includes `limit_per_hour`
   and `retry_after_seconds`; after waiting, retry the same `request_id`.
   Replays of accepted requests do not consume another slot. The completed

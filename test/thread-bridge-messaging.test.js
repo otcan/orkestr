@@ -28,6 +28,10 @@ async function fixture(t, grantOverride = {}) {
   return env;
 }
 
+async function writeGrant(env, grantOverride = {}) {
+  await fs.writeFile(path.join(env.ORKESTR_HOME, "thread-bridge-grants.json"), JSON.stringify([{ ...grant, ...grantOverride }]));
+}
+
 test("messaging needs the message grant scope and the token scope", async (t) => {
   const env = await fixture(t, { message: undefined });
   await assert.rejects(sendBridgeMessage("thread-a", { text: "Do it", requestId: "r1" }, principal, env), /bridge_thread_not_found/);
@@ -143,12 +147,43 @@ test("invalid settings fall back to the protected default", async (t) => {
   const sender = { ...principal, agentId };
   const send = (requestId) => sendBridgeMessage("thread-a", { text: "Synthetic request", requestId }, sender, env, NO_DELIVERY);
   for (let index = 0; index < 30; index += 1) await send("invalid-" + index);
-  for (const value of ["0", "-1", "1.5", "1e2", "121", "99999999999", "off"]) {
+  for (const value of ["", "00", "-1", "1.5", "1e2", "121", "99999999999", "off", "none", "unlimitedx", "-0"]) {
     env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = value;
     await assert.rejects(send("protected"), { message: "bridge_message_rate_limited", limitPerHour: 30 }, value);
   }
   env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = "120";
   assert.equal((await send("operator-raised-cap")).state, "queued");
+});
+
+test("the off-switch removes the hourly budget only; permission checks and idempotent replay stay", async (t) => {
+  const agentId = "agent-unlimited";
+  const env = await fixture(t, { agentId });
+  const sender = { ...principal, agentId };
+  const send = (requestId, value) => {
+    if (value === undefined) delete env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR;
+    else env.ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR = value;
+    return sendBridgeMessage("thread-a", { text: "Synthetic request", requestId }, sender, env, NO_DELIVERY);
+  };
+  const first = await send("off-0", "0");
+  for (let index = 1; index < 125; index += 1) {
+    const value = ["0", "unlimited", " UNLIMITED ", " 0 "][index % 4];
+    assert.equal((await send(`off-${index}`, value)).state, "queued", `send ${index} with ${JSON.stringify(value)}`);
+  }
+  const replay = await send("off-0", "unlimited");
+  assert.equal(replay.messageId, first.messageId);
+  assert.equal(replay.duplicate, true);
+  const inputs = (await listThreadMessages("thread-a", env)).filter((message) => message.role === "user");
+  assert.equal(inputs.length, 125, "125 sends queued in one hour, the replay was not queued again");
+  const noScope = await callThreadBridgeTool("send_message", { thread_id: "thread-a", text: "Do it", request_id: "off-scope" },
+    { ...sender, scopes: ["threads:read", "threads:comment"] }, env);
+  assert.equal(noScope.isError, true);
+  assert.match(noScope.content[0].text, /insufficient_scope/);
+  await writeGrant(env, { agentId, message: undefined });
+  await assert.rejects(send("off-no-grant", "unlimited"), /bridge_thread_not_found/);
+  await writeGrant(env, { agentId });
+  // Unset again: the default of 30 applies to new sends.
+  for (let index = 0; index < 30; index += 1) await send(`default-${index}`, undefined);
+  await assert.rejects(send("default-30", undefined), { message: "bridge_message_rate_limited", limitPerHour: 30 });
 });
 
 // --- wait_for_reply: timing and precise input-to-reply correlation ---------
