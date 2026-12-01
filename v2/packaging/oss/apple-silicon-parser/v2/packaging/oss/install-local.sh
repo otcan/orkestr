@@ -84,9 +84,18 @@ elif [[ -z "$endpoint" ]]; then
     endpoint=$(cat "$output")
 fi
 case "$endpoint" in
-    unix://*|tcp://127.0.0.1:*|tcp://localhost:*) ;;
-    *) fail 'A local Docker context is required. No remote engine was contacted.' ;;
+    unix:///*) ;;
+    *)
+        # Match the entire authority: a loopback-looking userinfo prefix must
+        # never allow a remote host, path, query or non-numeric port through.
+        [[ "$endpoint" =~ ^tcp://(127[.]0[.]0[.]1|localhost):([1-9][0-9]{0,4})$ ]] \
+            && [[ "${BASH_REMATCH[2]}" -le 65535 ]] \
+            || fail 'A local Docker context is required. No remote engine was contacted.' ;;
 esac
+# Every later command must use the address we validated, even if the selected
+# context changes during the pull. DOCKER_CONTEXT takes precedence over HOST.
+export DOCKER_HOST="$endpoint"
+unset DOCKER_CONTEXT
 bounded "$probe_timeout" docker info --format '{{.OSType}}|{{.Architecture}}' \
     || fail 'Engine check failed or timed out. On Mac, open Docker Desktop; on Linux, check engine status and access.'
 case "$(cat "$output")" in

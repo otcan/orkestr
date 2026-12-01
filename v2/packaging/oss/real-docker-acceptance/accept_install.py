@@ -10,8 +10,8 @@ import subprocess
 import time
 import urllib.request
 
-SOURCE = 'b3f1cd3b62d3ea87099ee13cfde5361ff1672b92'
-INSTALLER_HASH = '0b49ee9c0acd80796e68487f00e9e714e5fd28df29834c013a6bf7ce9eee11dd'
+SOURCE = 'f1def0d3318065ca63c9675eefbe99fded343db0'
+INSTALLER_HASH = 'c7fdea5cdfe8be9bd143392f532b46851eb5db02b5bc8780227aea760d8d1788'
 IMAGE = 'ghcr.io/otcan/orkestr:v2.0.0-beta.6'
 APP_SOURCE = '114a49fbefc97449e74b3cf74be27c3deebfa135'
 VOLUMES = ['orkestr-credentials', 'orkestr-state']

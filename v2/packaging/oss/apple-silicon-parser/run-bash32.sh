@@ -45,5 +45,5 @@ expect_refusal --timeout 901
 expect_refusal --timeout 01
 expect_refusal --timeout
 expect_refusal --image other
-printf '{"state":"completed","scope":"native_bash32_parser_only","host":"Darwin arm64","bash":"%s","installer_commit":"b3f1cd3b62d3ea87099ee13cfde5361ff1672b92","syntax_passed":true,"help_cases_passed":2,"invalid_argument_cases_passed":5,"docker_invoked":false,"provider_calls":0,"real_docker_acceptance":false}\n' "$BASH_VERSION" > bash32-results.json
+printf '{"state":"completed","scope":"native_bash32_parser_only","host":"Darwin arm64","bash":"%s","installer_commit":"f1def0d3318065ca63c9675eefbe99fded343db0","syntax_passed":true,"help_cases_passed":2,"invalid_argument_cases_passed":5,"docker_invoked":false,"provider_calls":0,"real_docker_acceptance":false}\n' "$BASH_VERSION" > bash32-results.json
 printf 'Native Apple Silicon Bash 3.2 parser checks passed; no Docker acceptance run.\n'

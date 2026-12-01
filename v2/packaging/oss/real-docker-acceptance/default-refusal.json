@@ -2,6 +2,6 @@
   "state": "refused_or_failed",
   "passed": false,
   "reason": "approved_disposable_runner_required",
-  "installer_commit": "b3f1cd3b62d3ea87099ee13cfde5361ff1672b92",
+  "installer_commit": "f1def0d3318065ca63c9675eefbe99fded343db0",
   "no_automatic_retry": true
 }

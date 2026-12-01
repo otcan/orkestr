@@ -1,12 +1,14 @@
 {
-  "installer_commit": "b3f1cd3b62d3ea87099ee13cfde5361ff1672b92",
-  "real_docker_test": "NOT RUN",
-  "guard_tests_passed": 7,
-  "files": {
-    "CI_INPUT.md": "9b2d08a671762f8cbd7541b40bba20f46bc7e76c320d2c99accdc6106a93f212",
-    "accept_install.py": "ed7b2e28293b55c8209166394e1907626dbd5eb5cbaafe12f6b10e5083cb5acd",
-    "test_guards.py": "a296bb7f7e6fb4634af72bcf880c9e3eca86544cd072caedb8ef367c79f55166",
-    "install-local.sh": "0b49ee9c0acd80796e68487f00e9e714e5fd28df29834c013a6bf7ce9eee11dd",
-    "default-refusal.json": "a533c8a65203073af39ad490796c6a7b3c5f2311b3615d07c8441f4153783ab8"
-  }
+  "installer_commit": "f1def0d3318065ca63c9675eefbe99fded343db0",
+  "installer_sha256": "c7fdea5cdfe8be9bd143392f532b46851eb5db02b5bc8780227aea760d8d1788",
+  "application_image": "ghcr.io/otcan/orkestr:v2.0.0-beta.6",
+  "expected_application_source": "114a49fbefc97449e74b3cf74be27c3deebfa135",
+  "lane": "real Docker Linux",
+  "current_source_ci_state": "not_run",
+  "prior_source": "b3f1cd3b62d3ea87099ee13cfde5361ff1672b92",
+  "prior_source_evidence_only": [
+    "https://github.com/otcan/orkestr/actions/runs/46604445688",
+    "https://github.com/otcan/orkestr/actions/runs/46613602379"
+  ],
+  "reason_for_refresh": "PR674 strict local authority and pinned endpoint fixes require exact-source requalification"
 }
