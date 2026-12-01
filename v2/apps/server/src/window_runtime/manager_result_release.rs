@@ -180,8 +180,11 @@ impl ManagerClient {
                         Ok(sent)
                     })
                     .map_err(|_| {
+                        // Core failed after the frame was written: not a late or
+                        // refused connection, so never retried or settled as a
+                        // stall (`manager_stall::transient`); the window pauses.
                         if written.load(Ordering::SeqCst) {
-                            return ManagerError::Unavailable;
+                            return ManagerError::Protocol;
                         }
                         core_refused.store(true, Ordering::SeqCst);
                         ManagerError::Refused
