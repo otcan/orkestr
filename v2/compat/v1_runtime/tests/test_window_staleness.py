@@ -125,6 +125,18 @@ class WindowStalenessTests(unittest.TestCase):
         self.passes(4)
         self.assertEqual({b["request_key"] for b in self.posts}, {self.frozen["request_key"]})
 
+    def test_a_row_queued_before_the_flag_existed_is_never_rebuilt(self):
+        for phase in ("waiting_for_window_dispatch", "waiting_for_window"):
+            data = self.row()
+            data["phase"] = phase
+            data.pop("window_server_queued", None)
+            self.f.ledger.save(data)
+            self.moved_on()
+            for _ in range(3):
+                data = self.row()
+                self.assertFalse(window_staleness.note_uncertain(self.f.worker, data, ClientError("x", 503)))
+            self.assertEqual(self.row()["window_request"], self.frozen)
+
     def test_outdated_rule(self):
         active = {"window_id": "w", "state": "active", "generation": 4}
         self.assertFalse(window_staleness.outdated({"window_id": "w", "expected_generation": 4}, active))

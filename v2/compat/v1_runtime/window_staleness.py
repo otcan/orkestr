@@ -48,9 +48,11 @@ def note_uncertain(worker, data, error):
     """Count an uncertain answer to the frozen request; drop it once provably outdated."""
     if not _uncertain(error) or "window_request" not in data or data.get("window_refusal"):
         return False
-    if data.get("window_server_queued"):
-        # Core durably queued this exact request once: its queue entry may still dispatch it, and a
-        # new key could never replace that entry (UNIQUE event_id). Keep watching the frozen request.
+    if data.get("window_server_queued") or data.get("phase") != "admitted":
+        # Core durably queued this exact request once (202, or 409 provider_policy_handoff_blocked):
+        # its queue entry may still dispatch it, and a new key could never replace that entry
+        # (UNIQUE event_id). A row in any other phase (rows queued before this flag existed wait in
+        # waiting_for_window[_dispatch]) is likewise only ever replayed.
         return False
     data["window_uncertain"] = data.get("window_uncertain", 0) + 1
     if data["window_uncertain"] < UNCERTAIN_LIMIT:
@@ -70,8 +72,6 @@ def note_uncertain(worker, data, error):
     data["keys"]["window"] = str(uuid.uuid4())
     for key in ("window_request", "previous_window", "window_uncertain"):
         data.pop(key, None)
-    if data.get("phase") == "waiting_for_window_dispatch":
-        data["phase"] = "waiting_for_window"
     worker.ledger.save(data)
     print("orkestr-v2-wa-adapter window_request_rebuilt conversation=%s input=%s generation=%s" %
           (worker.client.conversation, data["remote_id"], request.get("expected_generation")),
