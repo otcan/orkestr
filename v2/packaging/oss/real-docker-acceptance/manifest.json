@@ -10,5 +10,7 @@
     "https://github.com/otcan/orkestr/actions/runs/46604445688",
     "https://github.com/otcan/orkestr/actions/runs/46613602379"
   ],
-  "reason_for_refresh": "PR674 strict local authority and pinned endpoint fixes require exact-source requalification"
+  "reason_for_refresh": "PR674 strict local authority and pinned endpoint fixes require exact-source requalification",
+  "acceptance_boundary_changes": "No redirects; exact named-volume destinations/type/writable/noextras; response closure",
+  "offline_guard_tests_expected": 11
 }
