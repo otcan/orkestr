@@ -295,7 +295,6 @@ class Channel:
         self.side_effects = False
         self.capacity = False
         self.withheld = False
-        self.withheld_items = set()
         self.activity = False
         self.native = None
         self.committed = False
@@ -416,7 +415,6 @@ class Channel:
             self.side_effects = False
             self.capacity = False
             self.withheld = False
-            self.withheld_items = set()
             self.activity = False
             message = frame["params"]["clientUserMessageId"]
             require(message not in self.messages and len(self.messages) < 256)
@@ -520,28 +518,6 @@ class Channel:
             "method": "model/observed", "params": {"threadId": self.native,
                 "requestId": self.last_turn_inner, "model": model}}}}
 
-    def observe_moderation(self, params):
-        """A `final_answer_moderation` marker of this turn that withholds its answer.
-
-        Codex sends this notification only to experimental-API clients, so on
-        today's sessions it is a second line: the item's own `moderation`
-        field decides. The race it would cover (a stall interrupt before the
-        withheld item completes) needs a silent turn, and Runtime claims a
-        stall interrupt only before any item or delta (turn/activity)."""
-        metadata = params.get("metadata") if isinstance(params, dict) else None
-        marker = metadata.get("final_answer_moderation") if isinstance(metadata, dict) else None
-        if (marker is None or not self.committed or self.terminal
-                or params.get("threadId") != self.native
-                or not identifier(params.get("turnId")) or params["turnId"] in self.retired_turns
-                or (self.turn is not None and params["turnId"] != self.turn)):
-            return
-        decision = ({"moderated": marker.get("moderated"), "display": marker.get("display")}
-                    if isinstance(marker, dict) else "malformed")
-        if withheld({"moderation": decision}):
-            self.withheld = True
-            if isinstance(marker, dict) and identifier(marker.get("item_id")):
-                self.withheld_items.add(marker["item_id"])
-
     def activity_marker(self, params):
         """One `turn/activity` per turn: the model produced its first item."""
         if (self.activity or not self.committed or self.terminal or self.cancelled
@@ -602,13 +578,6 @@ class Channel:
                 return None
             if frame["method"] == "thread/settings/updated":
                 return self.observed_model(frame["params"])
-            if frame["method"] == "turn/moderationMetadata":
-                # Never forwarded. Codex decides an answer's moderation here,
-                # before its item completes: a withheld decision marks the turn
-                # (an interrupt landing before item/completed still ends with
-                # the policy class) and that answer item.
-                self.observe_moderation(frame["params"])
-                return None
             item_event = frame["method"] in ("item/started", "item/completed")
             if item_event:
                 params = frame["params"]
@@ -658,7 +627,7 @@ class Channel:
                 turn_id = params["turnId"]
                 clean = {"threadId": self.native, "turnId": turn_id,
                          "item": agent_item(item)}
-                if withheld(item) or item.get("id") in self.withheld_items:
+                if withheld(item):
                     require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
                     require(self.turn is None or turn_id == self.turn, Failure.TURN_MISMATCH)
                     self.withheld = True
@@ -676,8 +645,7 @@ class Channel:
                             and turn.get("itemsView", "full") in ("full", "summary", "notLoaded"),
                             Failure.TURN_SCHEMA)
                     answers = [item for item in turn["items"] if item.get("type") == "agentMessage"]
-                    clean["turn"]["items"] = [agent_item(item) for item in answers
-                                              if not withheld(item) and item.get("id") not in self.withheld_items]
+                    clean["turn"]["items"] = [agent_item(item) for item in answers if not withheld(item)]
                     self.withheld = self.withheld or len(clean["turn"]["items"]) < len(answers)
                     clean["turn"]["itemsView"] = turn.get("itemsView", "full")
                     if any(item.get("type") not in BENIGN_ITEMS for item in turn["items"]):
