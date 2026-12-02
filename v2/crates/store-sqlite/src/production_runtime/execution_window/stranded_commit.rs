@@ -13,7 +13,7 @@ pub(super) async fn commit_turns(
     decision: Decision,
     actor: Actor,
     clock: i64,
-) -> Result<()> {
+) -> Result<Vec<super::released_resume::Released>> {
     let (Some(prior_run), Some(terminal_event)) = (&p.prior_run_id, &p.terminal_event_id) else {
         return Err(RuntimeStoreError::Fenced);
     };
@@ -171,20 +171,13 @@ pub(super) async fn commit_turns(
     // The revoked credential can never confirm a continuation setup this
     // incarnation reserved after its accepted turn; an unused one would fence
     // every successor opening for good.
-    super::released_resume::release_unconfirmed(
-        tx,
-        p.window_id,
-        &id,
-        &plan.context,
-        &plan.incarnation,
-        clock,
-    )
-    .await?;
+    let released =
+        super::released_resume::release_unconfirmed(tx, &plan.context, &plan.incarnation).await?;
     let closed = sqlx::query("UPDATE execution_windows SET state='closed',terminal_run_id=? WHERE id=? AND state='reconciliation_required'")
         .bind(prior_run.to_string()).bind(p.window_id.to_string())
         .execute(&mut *tx).await.map_err(db)?.rows_affected();
     if closed != 1 {
         return Err(RuntimeStoreError::Fenced);
     }
-    Ok(())
+    Ok(released)
 }

@@ -224,7 +224,7 @@ impl Store {
         }
         let clock = now(&mut tx).await?;
         let id = Uuid::new_v4();
-        match &plan.kind {
+        let released = match &plan.kind {
             Kind::Turns(turns) => {
                 commit_turns(
                     &mut tx,
@@ -240,11 +240,13 @@ impl Store {
                 .await?
             }
             Kind::Open(failure) => {
-                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?
+                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?;
+                Vec::new()
             }
-        }
+        };
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
         tx.commit().await.map_err(db)?;
+        released_resume::report(&released, p.window_id, id);
         Ok(receipt)
     }
 }

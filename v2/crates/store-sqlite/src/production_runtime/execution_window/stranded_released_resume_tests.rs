@@ -79,16 +79,21 @@ async fn server_close_releases_an_unused_continuation_setup_so_the_successor_ope
     assert_eq!(receipt.outcome, Outcome::Accepted);
     assert!(receipt.abandoned_run_ids.is_empty());
     assert_eq!(window_state(&fresh, w.status.window_id).await, "closed");
-    // Released, audited and tied to the reconciliation that closed the window.
+    // Removed with the close; the session stays ready at the reserved
+    // generation for the successor.
     assert_eq!(
         count(&fresh, "SELECT count(*) FROM production_resume_metadata").await,
         0
     );
-    let (prior, window, generation): (String, String, i64) = sqlx::query_as("SELECT a.prior_run_id,a.window_id,a.binding_generation FROM execution_window_released_resume_metadata a JOIN execution_window_reconciliations r ON r.id=a.reconciliation_id AND r.window_id=a.window_id")
-        .fetch_one(&fresh.pool).await.unwrap();
-    assert_eq!(prior, p.deep.run.run_id.to_string());
-    assert_eq!(window, w.status.window_id.to_string());
-    assert_eq!(generation, deep.generation as i64);
+    let ready: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM session_bindings WHERE id=? AND generation=? AND state='ready'",
+    )
+    .bind(deep.session_id.to_string())
+    .bind(deep.generation as i64)
+    .fetch_one(&fresh.pool)
+    .await
+    .unwrap();
+    assert_eq!(ready, 1);
     // The successor continues the same native session and reserves its own
     // setup once, exactly like a window closed with nothing reserved.
     let retired = recover(&fresh, w).await.unwrap();
@@ -161,14 +166,6 @@ async fn unconfirmed_setup_that_reached_a_native_request_keeps_fencing() {
         )
         .await,
         1
-    );
-    assert_eq!(
-        count(
-            &fresh,
-            "SELECT count(*) FROM execution_window_released_resume_metadata"
-        )
-        .await,
-        0
     );
     assert!(matches!(
         recover(&fresh, w).await,
