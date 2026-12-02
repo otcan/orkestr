@@ -139,3 +139,16 @@ async fn fast_override_is_read_at_consumption_and_never_replaces_deep_launch() {
         Some((Some("gpt-6.1-sol"), Some("high")))
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deep_dispatch_in_an_active_window_carries_its_work_deadline() {
+    // ORK-860: the runtime tells the turn when its window stops it.
+    let w = Window::open().await;
+    w.activate().await;
+    let dispatch = deep(&w, "deadline-deep").await;
+    assert_eq!(dispatch.work_deadline_ms(), Some(w.status.work_deadline_ms));
+    assert!(
+        !dispatch.text().contains("[Orkestr window:"),
+        "Core stores the input unchanged"
+    );
+}

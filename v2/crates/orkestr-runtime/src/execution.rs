@@ -18,6 +18,7 @@ mod renewal_refusal;
 mod reuse;
 mod session;
 mod steering;
+mod window_deadline;
 mod workspace_pump;
 mod workspace_result;
 pub use claude_pump::{ClaudePump, StoppingClaude};
@@ -107,13 +108,29 @@ pub(crate) fn turn_text(
     }
 }
 
-fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
-    let provider = capability.provider();
+/// The provider input of a consumed dispatch: `turn_text`, and for a Deep turn
+/// inside a window its work deadline as the last line (ORK-860).
+pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> String {
+    let binding = &capability.provider().binding;
     let text = turn_text(
-        provider.binding.role,
-        &provider.binding.conversation_id.to_string(),
+        binding.role,
+        &binding.conversation_id.to_string(),
         capability.text(),
     );
+    match (binding.role, capability.work_deadline_ms()) {
+        (orkestr_v2_contracts::runtime::Role::Deep, Some(deadline)) => window_deadline::with_line(
+            text,
+            deadline,
+            window_deadline::now_ms(),
+            house_rules::PROVIDER_INPUT_MAX,
+        ),
+        _ => text,
+    }
+}
+
+fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
+    let provider = capability.provider();
+    let text = dispatch_turn_text(capability);
     let mut frame = json!({"id":request_id,"method":"turn/start","params":{
         "threadId":provider.binding.native_session_id,
         "clientUserMessageId":capability.message_id().to_string(),
