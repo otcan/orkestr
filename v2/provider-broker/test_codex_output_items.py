@@ -110,6 +110,33 @@ class OutputItems(unittest.TestCase):
                 terminal = active().provider(summary)["params"]["frame"]["params"]["turn"]
                 self.assertEqual((terminal["status"], terminal["error"], terminal["items"]),
                                  ("failed", {"class": "policy"}, []))
+        # The decision can come first, as turn/moderationMetadata: it is never
+        # forwarded, the named item is withheld even without its own field, and
+        # a turn interrupted before the item completed still carries the class.
+        marker = {"method": "turn/moderationMetadata", "params": {"threadId": "synthetic-native",
+                  "turnId": "synthetic-turn", "metadata": {"final_answer_moderation": {
+                      "item_id": "answer", "moderated": True,
+                      "display": {"mode": "block", "version": 1, "reason": {"kind": "cyber"}}}}}}
+        channel = active()
+        self.assertIsNone(channel.provider(copy.deepcopy(marker)))
+        self.assertIsNone(channel.provider(item()))
+        interrupted = copy.deepcopy(completed)
+        interrupted["params"]["turn"]["status"] = "interrupted"
+        terminal = channel.provider(interrupted)["params"]["frame"]["params"]["turn"]
+        self.assertEqual((terminal["status"], terminal["error"]), ("interrupted", {"class": "policy"}))
+        # A shown decision, or another thread's marker, changes nothing.
+        for params in ({"final_answer_moderation": {"item_id": "answer", "moderated": False}},
+                       {"unrelated": True}):
+            channel = active()
+            frame = copy.deepcopy(marker)
+            frame["params"]["metadata"] = params
+            self.assertIsNone(channel.provider(frame))
+            self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
+        channel = active()
+        foreign = copy.deepcopy(marker)
+        foreign["params"]["threadId"] = "sub-agent"
+        channel.provider(foreign)
+        self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
         # An interrupted turn stays interrupted (Runtime keeps an owner stop a
         # stop) but carries the policy class, so it is never a capacity retry.
         channel = active()
