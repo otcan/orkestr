@@ -70,8 +70,9 @@ class OutputItems(unittest.TestCase):
 
     def test_an_answer_the_provider_hides_or_blocks_is_never_forwarded(self):
         shown = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
-                 "annotation": {"kind": "wellbeingHelpline", "subject": "not forwarded"}}}
-        for moderation in (None, {"moderated": False}, {"moderated": True, "display": None}, shown):
+                 "annotation": {"kind": "wellbeingHelpline", "subject": "answer"}}}
+        plain = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "skip"}}
+        for moderation in (None, {"moderated": False}, {"moderated": True, "display": None}, shown, plain):
             frame = item()
             frame["params"]["item"]["moderation"] = moderation
             clean = active().provider(frame)["params"]["frame"]["params"]["item"]
@@ -84,6 +85,10 @@ class OutputItems(unittest.TestCase):
                            {"moderated": True, "display": {"mode": "later"}},
                            {"moderated": True, "display": {"mode": "show", "trustedContacts": "check"}},
                            {"moderated": True, "display": {"mode": "show", "version": 2, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": True, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                                                          "annotation": {"kind": "other", "subject": "answer"}}},
                            {"moderated": True, "display": "block"}, "block"):
             for terminal in (False, True):
                 answer = item()["params"]["item"]

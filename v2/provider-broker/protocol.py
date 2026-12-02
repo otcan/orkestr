@@ -164,8 +164,15 @@ def withheld(item):
     if moderation is None:
         return False
     display = moderation.get("display") if isinstance(moderation, dict) else "malformed"
-    return display is not None and not (isinstance(display, dict) and display.get("mode") == "show"
-                                        and display.get("version") == 1)
+    if display is None:
+        return False
+    annotation = display.get("annotation") if isinstance(display, dict) else None
+    shown = (isinstance(display, dict) and display.get("mode") == "show"
+             and type(display.get("version")) is int and display["version"] == 1
+             and display.get("trustedContacts") in ("check", "skip")
+             and (annotation is None or (isinstance(annotation, dict) and annotation.get("kind") == "wellbeingHelpline"
+                                         and annotation.get("subject") in ("answer", "prompt"))))
+    return not shown
 
 
 def agent_item(item):

@@ -79,6 +79,7 @@ class MetadataProbeTests(unittest.TestCase):
         self.assertIn("timed out", str(error))
         process.kill.assert_called_once_with()
         self.assertEqual(process.communicate.call_count, 2)
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 5)  # cleanup is bounded too
         self.assertEqual(output, "")
 
     def test_an_unanswered_initialize_is_retried_in_a_fresh_child(self):
