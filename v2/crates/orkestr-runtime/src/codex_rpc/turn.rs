@@ -426,11 +426,12 @@ impl TurnStream {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
             // The provider's answer moderation withheld the answer: Core's
             // closed `policy` class, which the owner sees as a policy notice.
-            // An owner stop that ended the same turn stays a stop.
+            // Only Runtime's own stall interrupt turns into the policy
+            // failure; an owner stop that ended the same turn stays a stop.
             "failed" if policy => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
             }
-            "interrupted" if policy && !self.stop_adopted => {
+            "interrupted" if policy && self.watchdog.is_some() && !self.stop_adopted => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
             }
             // Capacity/overload is the provider's closed `provider` class.
