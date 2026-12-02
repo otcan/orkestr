@@ -152,12 +152,26 @@ def clip_with_note(text, limit=MAX_REPLY_BYTES):
     return clip_utf8(text, limit - len(CLIPPED_NOTE.encode()))[0] + CLIPPED_NOTE
 
 
+def withheld(item):
+    """Codex 0.173 attaches the provider's answer moderation to a final answer:
+    display mode "hide" or "block" means the text must not be shown. Such text is
+    never forwarded (the frame is refused and the turn fails closed); a malformed
+    or unknown instruction counts as withheld. No instruction, or "show", is a
+    normal answer."""
+    moderation = item.get("moderation")
+    if moderation is None:
+        return False
+    display = moderation.get("display") if isinstance(moderation, dict) else "malformed"
+    return display is not None and not (isinstance(display, dict) and display.get("mode") == "show")
+
+
 def agent_item(item):
     require(isinstance(item, dict) and item.get("type") == "agentMessage"
             and identifier(item.get("id")) and isinstance(item.get("text"), str)
             and item.get("phase") in (None, "commentary", "partial_answer", "final_answer")
             and item.get("delivery") in (None, "async"),
             Failure.TURN_SCHEMA)
+    require(not withheld(item), Failure.TURN_SCHEMA)
     # Runtime adds CLIPPED_NOTE to the bounded text; `clipped` is only ever true.
     text, clipped = clip_utf8(item["text"])
     clean = {"type": "agentMessage", "id": item["id"], "text": text,

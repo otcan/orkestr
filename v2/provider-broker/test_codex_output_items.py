@@ -68,6 +68,31 @@ class OutputItems(unittest.TestCase):
         with self.assertRaises(Refused):
             active().provider(frame)
 
+    def test_an_answer_the_provider_hides_or_blocks_is_never_forwarded(self):
+        shown = {"moderated": True, "display": {"mode": "show", "version": 1,
+                 "trustedContacts": {"unrelated": "not forwarded"}}}
+        for moderation in (None, {"moderated": False}, {"moderated": True, "display": None}, shown):
+            frame = item()
+            frame["params"]["item"]["moderation"] = moderation
+            clean = active().provider(frame)["params"]["frame"]["params"]["item"]
+            self.assertEqual(clean["text"], "Whole answer.")
+            self.assertNotIn("moderation", clean)
+        for moderation in ({"moderated": True, "display": {"mode": "block", "version": 1,
+                                                          "reason": {"kind": "cyber"}}},
+                           {"moderated": True, "display": {"mode": "hide", "version": 1,
+                                                          "replacement": {"kind": "wellbeingPromptHelpline"}}},
+                           {"moderated": True, "display": {"mode": "later"}},
+                           {"moderated": True, "display": "block"}, "block"):
+            for terminal in (False, True):
+                answer = item()["params"]["item"]
+                answer["moderation"] = moderation
+                frame = ({"method": "turn/completed", "params": {"threadId": "synthetic-native",
+                          "turn": {"id": "synthetic-turn", "status": "completed", "items": [answer]}}}
+                         if terminal else {"method": "item/completed", "params": {
+                             "threadId": "synthetic-native", "turnId": "synthetic-turn", "item": answer}})
+                with self.subTest(moderation=moderation, terminal=terminal), self.assertRaises(Refused):
+                    active().provider(frame)
+
     def test_terminal_summary_retains_only_bounded_agent_items(self):
         channel = active()
         frame = {"method": "turn/completed", "params": {"threadId": "synthetic-native",

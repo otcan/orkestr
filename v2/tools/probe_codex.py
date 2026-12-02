@@ -13,13 +13,13 @@ import subprocess
 import tempfile
 
 # Codex 0.173.0 can exit on stdin EOF before answering an initialize that is
-# still in flight (about 1 run in 10). Only that case is retried, each attempt
-# a fresh child with the same bounds.
+# still in flight (about 1 run in 10): exit 0 with no output at all. Only that
+# case is retried, each attempt a fresh child with the same bounds.
 ATTEMPTS = 3
 
 
 def exchange(binary, scratch, env, request):
-    """One bounded initialize exchange; returns the initialize reply or None."""
+    """One bounded initialize exchange; returns the parsed output lines."""
     process = subprocess.Popen([binary, "app-server", "--listen", "stdio://"],
                                cwd=scratch, env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -34,8 +34,7 @@ def exchange(binary, scratch, env, request):
         raise SystemExit("BLOCKED: metadata process failed")
     if len(output) > 65536:
         raise SystemExit("BLOCKED: oversized metadata response")
-    replies = [json.loads(line) for line in output.splitlines() if line.strip()]
-    return next((v for v in replies if v.get("id") == 1), None)
+    return [json.loads(line) for line in output.splitlines() if line.strip()]
 
 
 def main():
@@ -58,9 +57,10 @@ def main():
             "clientInfo": {"name": "orkestr_v2_probe", "title": "Orkestr v2 metadata probe", "version": "0.0.1"},
             "capabilities": {"experimentalApi": False}}}
         for _ in range(ATTEMPTS):
-            reply = exchange(binary, scratch, env, request)
-            if reply is not None:
+            replies = exchange(binary, scratch, env, request)
+            if replies:
                 break
+        reply = next((v for v in replies if isinstance(v, dict) and v.get("id") == 1), None)
         if not reply or not isinstance(reply.get("result"), dict):
             raise SystemExit("BLOCKED: no initialize result")
         print(json.dumps({"version": version, "initialize": "ok", "result_fields": sorted(reply["result"]),

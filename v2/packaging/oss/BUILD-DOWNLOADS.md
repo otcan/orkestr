@@ -39,10 +39,10 @@ official asset over its public release link,
 | Codex 0.173.0 aarch64 | `fetch_providers.py` | 820217549 | `openai/codex/releases/download/rust-v0.173.0/codex-aarch64-unknown-linux-musl.tar.gz` |
 | Codex code-mode host aarch64 | `fetch_providers.py` | 820217610 | `openai/codex/releases/download/rust-v0.173.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz` |
 
-On 2026-11-18 each public link was downloaded anonymously and its SHA-256
-matched the pinned digest; the release metadata of each tag maps the asset IDs
-above to the same file names and digests. The Codex rows were re-pinned to
-0.173.0 on 2026-12-02 and checked the same way.
+On 2026-11-18 each public link listed then was downloaded anonymously and its
+SHA-256 matched the pinned digest; the release metadata of each tag maps the
+asset IDs to the same file names and digests. The four Codex rows were
+re-pinned to 0.173.0 on 2026-12-02 and checked the same way.
 
 ## Per-asset notes
 

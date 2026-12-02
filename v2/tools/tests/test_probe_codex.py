@@ -17,14 +17,15 @@ SPEC.loader.exec_module(PROBE)
 
 
 class MetadataProbeTests(unittest.TestCase):
-    def run_probe(self, version="codex-cli 0.173.0", reply=None, timeout=False, early_eofs=0):
+    def run_probe(self, version="codex-cli 0.173.0", reply=None, timeout=False, early_eofs=0, first=None,
+                  returncode=0):
         process = MagicMock()
-        process.returncode = 0
+        process.returncode = returncode
         if timeout:
             process.communicate.side_effect = [subprocess.TimeoutExpired("fixture", 10), ("", None)]
         else:
-            # An early EOF exit: the child exits 0 without answering initialize.
-            process.communicate.side_effect = [("", None)] * early_eofs + [(
+            # An early EOF exit: the child exits 0 without any output.
+            process.communicate.side_effect = [("", None)] * early_eofs + ([(first, None)] if first else []) + [(
                 json.dumps(reply if reply is not None else {
                     "id": 1, "result": {"codexHome": "PRIVATE_PATH", "userAgent": "PRIVATE_HOST"}
                 }) + "\n", None
@@ -89,6 +90,17 @@ class MetadataProbeTests(unittest.TestCase):
             self.assertEqual([json.loads(f)["method"] for f in frames], ["initialize"])
             self.assertEqual(call.kwargs["timeout"], 10)
         self.assertEqual(json.loads(output)["initialize"], "ok")
+
+    def test_any_output_failure_exit_or_oversize_is_never_retried(self):
+        error, _, launch, _, output = self.run_probe(first=json.dumps({"id": 2, "error": {}}) + "\n")
+        self.assertIn("no initialize result", str(error))
+        self.assertEqual((launch.call_count, output), (1, ""))
+        error, _, launch, _, _ = self.run_probe(returncode=1)
+        self.assertIn("metadata process failed", str(error))
+        self.assertEqual(launch.call_count, 1)
+        error, _, launch, _, _ = self.run_probe(first=json.dumps({"id": 3, "pad": "x" * 70000}) + "\n")
+        self.assertIn("oversized", str(error))
+        self.assertEqual(launch.call_count, 1)
 
     def test_retries_are_bounded(self):
         error, _, launch, _, output = self.run_probe(early_eofs=3)
