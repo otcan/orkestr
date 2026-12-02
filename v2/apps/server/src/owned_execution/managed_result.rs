@@ -24,10 +24,58 @@
 //!   its turn, as after any other unknown managed outcome; the request itself
 //!   stays applied exactly once.
 //!
-//! An unknown release (deadline, unavailable peer, malformed answer, a Core
-//! commit that failed after the frame was written) still pauses the window:
-//! the manager may have authorized it.
+//! A release Root did not answer in time (deadline, unavailable peer) no longer
+//! pauses the window either (`settle_unanswered_release`): Core keeps no release
+//! state, so whatever Root did, the run can continue, and Root's own record
+//! shows whether it authorized the result. Any other unknown release (malformed
+//! answer, a Core commit that failed after the frame was written) still pauses
+//! the window.
 use crate::window_runtime::manager_client::{ManagerError, ResultRefused};
+use crate::window_runtime::manager_stall::{across_stall, STALL_GRACE};
+
+impl super::ManagedTools {
+    /// A result release that Root did not answer in time. Core keeps no release
+    /// state (its fence only re-checks the completed operation and writes the
+    /// frame), and the release is never replayed, so the run continues whatever
+    /// Root did: an authorized result reaches its caller, otherwise Root answers
+    /// the caller itself at the call's deadline. Root's own record (read-only,
+    /// asked again across a stall) only tells the operator which it was. This
+    /// used to pause the window and cancel the run (2026-12-01).
+    pub(super) async fn settle_unanswered_release(
+        &self,
+        error: ManagerError,
+        result: &orkestr_v2_store_sqlite::CompletedManagedOperation,
+    ) {
+        let Ok(until) = super::super::managed_observation::within(
+            self.context.work_deadline(),
+            self.parent.lease_deadline_ms(),
+            STALL_GRACE,
+        ) else {
+            eprintln!(
+                "owned execution managed result release unanswered ({error:?}); run continues"
+            );
+            return;
+        };
+        let (manager, window) = (&self.context.manager, &self.context.window);
+        let proof = across_stall(
+            until,
+            super::super::managed_observation::control_allowance(),
+            |deadline| manager.prove_result_release(window, result, deadline),
+        )
+        .await;
+        match proof {
+            Ok(true) => eprintln!(
+                "owned execution managed result release unanswered ({error:?}) but authorized; run continues"
+            ),
+            Ok(false) => eprintln!(
+                "owned execution managed result release unanswered ({error:?}), not authorized yet; Root answers its caller; run continues"
+            ),
+            Err(proof) => eprintln!(
+                "owned execution managed result release unanswered ({error:?}), proof unavailable ({proof:?}); run continues"
+            ),
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Released {
