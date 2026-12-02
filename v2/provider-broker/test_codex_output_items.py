@@ -132,11 +132,14 @@ class OutputItems(unittest.TestCase):
             frame["params"]["metadata"] = params
             self.assertIsNone(channel.provider(frame))
             self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
-        channel = active()
-        foreign = copy.deepcopy(marker)
-        foreign["params"]["threadId"] = "sub-agent"
-        channel.provider(foreign)
-        self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
+        for key, other in (("threadId", "sub-agent"), ("turnId", "earlier-turn")):
+            channel = active()
+            foreign = copy.deepcopy(marker)
+            foreign["params"][key] = other
+            channel.provider(foreign)
+            self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
+            self.assertEqual(channel.provider(copy.deepcopy(completed))["params"]["frame"]["params"]["turn"]["status"],
+                             "completed")
         # An interrupted turn stays interrupted (Runtime keeps an owner stop a
         # stop) but carries the policy class, so it is never a capacity retry.
         channel = active()

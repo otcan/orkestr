@@ -521,11 +521,19 @@ class Channel:
                 "requestId": self.last_turn_inner, "model": model}}}}
 
     def observe_moderation(self, params):
-        """A `final_answer_moderation` marker of this turn that withholds its answer."""
+        """A `final_answer_moderation` marker of this turn that withholds its answer.
+
+        Codex sends this notification only to experimental-API clients, so on
+        today's sessions it is a second line: the item's own `moderation`
+        field decides. The race it would cover (a stall interrupt before the
+        withheld item completes) needs a silent turn, and Runtime claims a
+        stall interrupt only before any item or delta (turn/activity)."""
         metadata = params.get("metadata") if isinstance(params, dict) else None
         marker = metadata.get("final_answer_moderation") if isinstance(metadata, dict) else None
         if (marker is None or not self.committed or self.terminal
-                or params.get("threadId") != self.native):
+                or params.get("threadId") != self.native
+                or not identifier(params.get("turnId")) or params["turnId"] in self.retired_turns
+                or (self.turn is not None and params["turnId"] != self.turn)):
             return
         decision = ({"moderated": marker.get("moderated"), "display": marker.get("display")}
                     if isinstance(marker, dict) else "malformed")
