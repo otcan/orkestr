@@ -146,7 +146,11 @@ async fn a_deep_dispatch_in_an_active_window_carries_its_work_deadline() {
     let w = Window::open().await;
     w.activate().await;
     let dispatch = deep(&w, "deadline-deep").await;
-    assert_eq!(dispatch.work_deadline_ms(), Some(w.status.work_deadline_ms));
+    let (deadline, dispatched) = dispatch
+        .work_deadline_ms()
+        .expect("a Deep turn in a window");
+    assert_eq!(deadline, w.status.work_deadline_ms);
+    assert!(dispatched > 0 && dispatched < deadline);
     assert!(
         !dispatch.text().contains("[Orkestr window:"),
         "Core stores the input unchanged"

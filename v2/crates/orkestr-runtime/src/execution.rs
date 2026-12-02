@@ -118,12 +118,9 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         capability.text(),
     );
     match (binding.role, capability.work_deadline_ms()) {
-        (orkestr_v2_contracts::runtime::Role::Deep, Some(deadline)) => window_deadline::with_line(
-            text,
-            deadline,
-            window_deadline::now_ms(),
-            house_rules::PROVIDER_INPUT_MAX,
-        ),
+        (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
+            window_deadline::with_line(text, deadline, dispatched, house_rules::PROVIDER_INPUT_MAX)
+        }
         _ => text,
     }
 }
