@@ -449,6 +449,9 @@ impl TurnStream {
                 Err(Blocker::Protocol)
             };
         }
+        if event == ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy) {
+            self.models.refused();
+        }
         if matches!(event, ProviderEvent::CompletedProposal { .. }) {
             if let Some(snapshot) = self.text.finish(turn)? {
                 self.models.answered();

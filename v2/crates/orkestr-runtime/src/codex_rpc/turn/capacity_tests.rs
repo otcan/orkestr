@@ -249,6 +249,9 @@ fn a_late_refused_stall_interrupt_is_harmless_when_a_terminal_follows() {
 #[test]
 fn a_moderation_withheld_answer_fails_with_the_policy_class_and_is_never_held() {
     let mut stream = active(4);
+    stream
+        .receive(&json!({"method":"model/rerouted","params":{"threadId":"thread-owned","turnId":"turn-owned","toModel":"gpt-6.1-sol"}}).to_string())
+        .unwrap();
     fail(
         &mut stream,
         json!({"id":"turn-owned","status":"failed","error":{"class":"policy"},"sideEffects":false}),
@@ -262,6 +265,11 @@ fn a_moderation_withheld_answer_fails_with_the_policy_class_and_is_never_held() 
             ProviderEvent::FailedWith(ExecutionFailureClass::Policy)
         ]
     );
+    // The notice names the model whose answer was withheld (after the reroute).
+    let refused: Vec<_> = std::iter::from_fn(|| stream.take_model_observation()).collect();
+    assert!(refused.iter().any(|o| o.source
+        == orkestr_v2_contracts::ExecutionModelSource::Refused
+        && o.model == "gpt-6.1-sol"));
     // Only a failed turn carries a class.
     let mut stream = active(4);
     assert!(fail(
