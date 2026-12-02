@@ -40,6 +40,24 @@ and no inherited credential variables. No thread, turn, auth or model request.
 Reference: [official app-server protocol](https://developers.openai.com/codex/app-server/).
 Installed behavior takes precedence over newer documentation.
 
+Codex 0.173.0 (2026-12-02, pinned upgrade): `probe_codex.py` behaviour is
+unchanged (initialize returns the same four field names). The app-server JSON
+schemas of 0.163.0 and 0.173.0 (`codex app-server generate-json-schema`) were
+compared: no method, notification, server request or definition was removed.
+Every shape the runtime and broker send or validate (initialize, thread
+start/resume, turn start/steer/interrupt and their responses, `Turn`, turn and
+agent-message notifications, rate-limit updates, dynamic tool calls) is
+byte-identical; the changes are optional fields (`ThreadItem` timing, an
+agent-message `moderation` field, `ItemCompleted.contentTokenCount`, account
+`userId`), new typed error kinds and UI-only methods. One authenticated
+exchange in the runtime's frame shapes (initialize, `model/list`, an ephemeral
+`thread/start`, one `turn/start` on `gpt-6.2-sol`) ended `turn/completed`
+with status `completed`. No feature named in `FAST_DISABLED_FEATURES` or
+`HOST_DISABLED_FEATURES` was removed. Unlike 0.163.0, 0.173.0 can drop the
+initialize reply when stdin closes while that request is in flight (1 of 10
+runs), so the probe now closes stdin only after the reply arrives; the broker
+keeps stdin open for the whole session.
+
 Claude Code 2.1.295: version/help only, with `CLAUDE_CONFIG_DIR` unset. Help
 advertises stream-json input/output, resume, session ID and fork support.
 No structured process, inference, account or auth check was attempted.

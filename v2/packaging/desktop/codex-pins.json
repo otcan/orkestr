@@ -2,33 +2,33 @@
   "schema": 1,
   "product": "openai/codex",
   "license": "Apache-2.0",
-  "version": "0.163.0",
-  "release": "https://github.com/openai/codex/releases/tag/rust-v0.163.0",
+  "version": "0.173.0",
+  "release": "https://github.com/openai/codex/releases/tag/rust-v0.173.0",
   "targets": {
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.163.0/codex-x86_64-unknown-linux-musl.tar.gz",
-      "sha256": "beb339e8ecd9ba057a6bb2dc81ad8ca474812edfbf0fc5056ca818797648dde4",
-      "size": 112589966
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619",
+      "size": 119950327
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.163.0/codex-aarch64-unknown-linux-musl.tar.gz",
-      "sha256": "a7261e65f4a96d8f4ca65a069c6cf2dc2c33defc341e48078acefda9461fffe4",
-      "size": 104950609
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc",
+      "size": 121883287
     },
     "aarch64-apple-darwin": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.163.0/codex-aarch64-apple-darwin.tar.gz",
-      "sha256": "61c4d9a92521bdb42b0c1d9f87c673f6da628a06de5945cbdd9a0010632f6d10",
-      "size": 99551880
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-aarch64-apple-darwin.tar.gz",
+      "sha256": "b86f5558ea21fbbbbd17bab6144484ef22988cc9cefb3e58e2d438b463ad949e",
+      "size": 115316842
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.163.0/codex-x86_64-apple-darwin.tar.gz",
-      "sha256": "562a1aea0e5686283a467687d268ae33705f02fd4d40f1bc4110a415c5c1c7b1",
-      "size": 108640069
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-apple-darwin.tar.gz",
+      "sha256": "3e12f3da9e9fadfabaf1985b27dc7fd6f320a015f5f807670d71cdc4d033f3db",
+      "size": 125124562
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.163.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
-      "sha256": "dbdd5ab5ecce1358e69fac8db1cb3538659c48e99498f3d2ea0e3e7ae878ef8c",
-      "size": 113807177
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "cab5be1737a9a030b0455953ba36a1fd779fed9869d726a32f2a9d3247d65540",
+      "size": 132913148
     }
   }
 }
