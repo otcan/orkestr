@@ -13,53 +13,68 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 LIMIT_SECONDS = 10
 MAX_OUTPUT = 65536
 
 
 def handshake(process, request):
-    """Send initialize, read up to its reply, then EOF. Codex 0.173 can drop the
-    reply to a request still in flight when stdin closes, so EOF comes after it.
-    Returns (reply or None, outcome); the child is always reaped."""
-    expired = threading.Event()
+    """Send initialize and close stdin only after its reply: Codex 0.173 can drop
+    the reply to a request still in flight at EOF. One deadline covers the reply
+    and the child's exit; a reader thread drains stdout throughout, so shutdown
+    output never blocks the child and a descendant holding the pipe never blocks
+    the probe. Returns (reply or None, outcome); the child is always reaped."""
+    deadline = time.monotonic() + LIMIT_SECONDS
+    found = {}
+    answered = threading.Event()  # the reply, EOF or a refused line
 
-    def expire():
-        expired.set()
-        process.kill()
+    def remaining():
+        return max(0.0, deadline - time.monotonic())
 
-    timer = threading.Timer(LIMIT_SECONDS, expire)
-    timer.start()
-    reply, size, outcome = None, 0, "ok"
+    def drain():
+        size = 0
+        try:
+            for line in process.stdout:
+                size += len(line)
+                if size > MAX_OUTPUT:
+                    found.setdefault("refused", "oversized")
+                    return
+                if "reply" not in found and line.strip():
+                    value = json.loads(line)
+                    if isinstance(value, dict) and value.get("id") == 1:
+                        found["reply"] = value
+                        answered.set()
+        except Exception:  # a non-JSON or pathological line, or a closed pipe
+            found.setdefault("refused", "invalid")
+        finally:
+            answered.set()
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    outcome = "timeout"
     try:
         process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
-        for line in process.stdout:  # ends at EOF, also when the timer kills the child
-            size += len(line)
-            if size > MAX_OUTPUT:
-                outcome = "oversized"
-                break
-            value = json.loads(line) if line.strip() else {}
-            if isinstance(value, dict) and value.get("id") == 1:
-                reply = value
-                break
-    except (OSError, ValueError):  # broken pipe or a non-JSON line
+        if answered.wait(remaining()):
+            outcome = found.get("refused", "ok")
+    except OSError:
         outcome = "invalid"
     finally:
-        timer.cancel()
-    if outcome == "ok" and expired.is_set():
-        outcome = "timeout"
-    if outcome != "ok":
-        process.kill()
-    with contextlib.suppress(OSError):
-        process.stdin.close()  # EOF bounds the protocol: the only request sent is initialize.
-    try:
-        process.wait(timeout=LIMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        outcome = "timeout"
-    return reply, outcome
+        if outcome != "ok":
+            process.kill()
+        with contextlib.suppress(OSError):
+            process.stdin.close()  # EOF bounds the protocol: the only request sent is initialize.
+        try:
+            process.wait(timeout=remaining())
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            outcome = "timeout"
+        reader.join(remaining())
+    if outcome == "ok":
+        outcome = found.get("refused", "ok")  # refused output during shutdown
+    return found.get("reply"), outcome
 
 
 def main():

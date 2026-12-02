@@ -52,8 +52,10 @@ agent-message `moderation` field, `ItemCompleted.contentTokenCount`, account
 `userId`), new typed error kinds and UI-only methods. One authenticated
 exchange in the runtime's frame shapes (initialize, `model/list`, an ephemeral
 `thread/start`, one `turn/start` on `gpt-6.2-sol`) ended `turn/completed`
-with status `completed`. No feature named in `FAST_DISABLED_FEATURES` or
-`HOST_DISABLED_FEATURES` was removed. Unlike 0.163.0, 0.173.0 can drop the
+with status `completed`. Every name in `FAST_DISABLED_FEATURES` and
+`HOST_DISABLED_FEATURES` is still accepted; `worktrees` is now a removed
+compatibility flag without effect (its worktree tools are TUI dynamic tools
+the broker never registers). Unlike 0.163.0, 0.173.0 can drop the
 initialize reply when stdin closes while that request is in flight (1 of 10
 runs), so the probe now closes stdin only after the reply arrives; the broker
 keeps stdin open for the whole session.
