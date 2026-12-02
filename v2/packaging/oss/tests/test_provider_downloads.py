@@ -3,6 +3,7 @@ import contextlib
 import http.server
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -96,6 +97,18 @@ class ProviderDownloadTests(unittest.TestCase):
             self.assertEqual(opened.call_count, 2)
             self.assertEqual(opened.call_args_list[1].args, (url,))
             sleep.assert_not_called()
+
+    def test_linux_codex_pins_equal_the_reviewed_pin_file(self):
+        # Root host tooling (the native-assets folder of a host release) reads
+        # codex-pins.json, never this module: both must name the same assets.
+        pins = json.loads((Path(providers.__file__).resolve().parents[1] / 'desktop/codex-pins.json').read_text())
+        for machine, target in (('x86_64', 'x86_64-unknown-linux-gnu'), ('aarch64', 'aarch64-unknown-linux-gnu')):
+            assets = {name: (url, algorithm, digest) for name, url, algorithm, digest in providers.ASSETS[machine]}
+            self.assertEqual(assets['codex'], (pins['targets'][target]['url'], 'sha256', pins['targets'][target]['sha256']))
+            host = pins['code_mode_host'][target]
+            self.assertEqual(assets['codex-code-mode-host'], (host['url'], 'sha256', host['sha256']))
+            for url, _, _ in (assets['codex'], assets['codex-code-mode-host']):
+                self.assertTrue(url.startswith(f"https://github.com/openai/codex/releases/download/rust-v{pins['version']}/"))
 
     def test_api_failure_falls_back_to_the_same_anonymous_public_link(self):
         public = 'https://github.com/openai/codex/releases/download/rust-v0.173.0/'

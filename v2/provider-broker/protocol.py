@@ -650,10 +650,14 @@ class Channel:
                     clean["turn"]["itemsView"] = turn.get("itemsView", "full")
                     if any(item.get("type") not in BENIGN_ITEMS for item in turn["items"]):
                         self.side_effects = True
-                if frame["method"] == "turn/completed" and self.withheld and turn["status"] in ("completed", "failed"):
+                if frame["method"] == "turn/completed" and self.withheld:
                     # A withheld answer: closed `policy` evidence instead of
-                    # the answer; never a capacity retry on another model.
-                    clean["turn"].update(status="failed", error={"class": "policy"},
+                    # the answer; never a capacity retry on another model. An
+                    # interrupted turn stays interrupted (Runtime keeps an owner
+                    # stop a stop) but carries the class, so a stall interrupt
+                    # that raced the withheld answer is never retried.
+                    status = "interrupted" if turn["status"] == "interrupted" else "failed"
+                    clean["turn"].update(status=status, error={"class": "policy"},
                                          sideEffects=self.side_effects)
                 elif frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
                     # Closed evidence only: Runtime may retry a capacity failure

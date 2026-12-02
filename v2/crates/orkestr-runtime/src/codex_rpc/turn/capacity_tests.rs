@@ -271,3 +271,30 @@ fn a_moderation_withheld_answer_fails_with_the_policy_class_and_is_never_held() 
     .is_ok());
     assert!(!drain(&mut stream).contains(&ProviderEvent::FailedWith(ExecutionFailureClass::Policy)));
 }
+
+#[test]
+fn a_stall_interrupt_that_raced_a_withheld_answer_is_a_policy_failure_never_a_retry() {
+    let mut stream = active(4);
+    drain(&mut stream);
+    assert!(stream.stalled_candidate());
+    stream.claim_stall_interrupt(9).unwrap();
+    stream
+        .receive(&json!({"id":9,"result":{}}).to_string())
+        .unwrap();
+    fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"interrupted","error":{"class":"policy"},"sideEffects":false}),
+    )
+    .unwrap();
+    assert_eq!(stream.capacity_held(), None);
+    assert_eq!(
+        drain(&mut stream),
+        vec![ProviderEvent::FailedWith(ExecutionFailureClass::Policy)]
+    );
+    let mut stream = active(4);
+    assert!(fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"interrupted","error":{"class":"capacity"}})
+    )
+    .is_err());
+}

@@ -406,19 +406,31 @@ impl TurnStream {
             }
             return Ok(());
         }
-        let class = if status == "failed" {
-            error_class(turn)?
-        } else {
-            TurnErrorClass::None
+        let class = match status {
+            "failed" => error_class(turn)?,
+            // Only the policy class rides on an interrupted turn.
+            "interrupted" => match error_class(turn)? {
+                TurnErrorClass::Capacity => return Err(Blocker::Protocol),
+                class => class,
+            },
+            _ => TurnErrorClass::None,
         };
+        let policy = class == TurnErrorClass::Policy;
         // Runtime's own stall interrupt ends a silent, overloaded turn.
         let capacity = class == TurnErrorClass::Capacity
-            || (status == "interrupted" && self.watchdog.is_some() && !self.stop_adopted);
+            || (status == "interrupted"
+                && !policy
+                && self.watchdog.is_some()
+                && !self.stop_adopted);
         let event = match status {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
             // The provider's answer moderation withheld the answer: Core's
             // closed `policy` class, which the owner sees as a policy notice.
-            "failed" if class == TurnErrorClass::Policy => {
+            // An owner stop that ended the same turn stays a stop.
+            "failed" if policy => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
+            "interrupted" if policy && !self.stop_adopted => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
             }
             // Capacity/overload is the provider's closed `provider` class.

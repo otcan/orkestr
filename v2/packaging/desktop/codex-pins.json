@@ -30,5 +30,17 @@
       "sha256": "cab5be1737a9a030b0455953ba36a1fd779fed9869d726a32f2a9d3247d65540",
       "size": 132913148
     }
+  },
+  "code_mode_host": {
+    "x86_64-unknown-linux-gnu": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "637c7ff464ad1fc2bc5f21cafb4ceef4a638f9d247f762b754d295bb10faa61d",
+      "size": 24479155
+    },
+    "aarch64-unknown-linux-gnu": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "7cfb7a5aa5d80639a0986cb1b4efc12c73468aaf5cf8dbf381c4c1badb60305b",
+      "size": 24664637
+    }
   }
 }

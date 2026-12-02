@@ -110,14 +110,16 @@ class OutputItems(unittest.TestCase):
                 terminal = active().provider(summary)["params"]["frame"]["params"]["turn"]
                 self.assertEqual((terminal["status"], terminal["error"], terminal["items"]),
                                  ("failed", {"class": "policy"}, []))
-        # A stop that interrupts the turn stays a stop.
+        # An interrupted turn stays interrupted (Runtime keeps an owner stop a
+        # stop) but carries the policy class, so it is never a capacity retry.
         channel = active()
         answer = item()
         answer["params"]["item"]["moderation"] = {"moderated": True}
         channel.provider(answer)
         interrupted = copy.deepcopy(completed)
         interrupted["params"]["turn"]["status"] = "interrupted"
-        self.assertEqual(channel.provider(interrupted)["params"]["frame"]["params"]["turn"]["status"], "interrupted")
+        terminal = channel.provider(interrupted)["params"]["frame"]["params"]["turn"]
+        self.assertEqual((terminal["status"], terminal["error"]), ("interrupted", {"class": "policy"}))
 
     def test_terminal_summary_retains_only_bounded_agent_items(self):
         channel = active()
