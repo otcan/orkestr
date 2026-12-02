@@ -119,10 +119,12 @@ impl ConfiguredExecution {
                 _ = shutdown.changed() => return Ok(None),
             }
         }
-        let ready = setup
-            .confirm()
-            .await
-            .map_err(|_| "execution readiness commit refused")?;
+        let ready = setup.confirm().await.map_err(|error| {
+            // Closed, value-free runtime codes (Blocker / containment Error).
+            // Core's own refusal line (`metadata_session_confirm`) names the check.
+            eprintln!("owned window readiness commit refused failure={error:?}");
+            "execution readiness commit refused"
+        })?;
         if let Some(context) = &self.window {
             self.wait_companion_setup(shutdown, heartbeat, true).await?;
             context
