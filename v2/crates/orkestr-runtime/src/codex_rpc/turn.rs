@@ -406,11 +406,21 @@ impl TurnStream {
             }
             return Ok(());
         }
+        let class = if status == "failed" {
+            error_class(turn)?
+        } else {
+            TurnErrorClass::None
+        };
         // Runtime's own stall interrupt ends a silent, overloaded turn.
-        let capacity = (status == "failed" && capacity_error(turn)?)
+        let capacity = class == TurnErrorClass::Capacity
             || (status == "interrupted" && self.watchdog.is_some() && !self.stop_adopted);
         let event = match status {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
+            // The provider's answer moderation withheld the answer: Core's
+            // closed `policy` class, which the owner sees as a policy notice.
+            "failed" if class == TurnErrorClass::Policy => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
             // Capacity/overload is the provider's closed `provider` class.
             "failed" | "interrupted" if capacity => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Provider)
@@ -450,15 +460,24 @@ impl TurnStream {
         self.queue(event)
     }
 }
-/// The broker's closed failure evidence: absent, or exactly `capacity`.
-fn capacity_error(turn: &Value) -> Result<bool, Blocker> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnErrorClass {
+    None,
+    Capacity,
+    Policy,
+}
+
+/// The broker's closed failure evidence: absent, `capacity`, or `policy` (an
+/// answer the provider's moderation withheld; the broker never forwards it).
+fn error_class(turn: &Value) -> Result<TurnErrorClass, Blocker> {
     match turn.get("error") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Object(error))
-            if error.len() == 1
-                && error.get("class").and_then(Value::as_str) == Some("capacity") =>
-        {
-            Ok(true)
+        None | Some(Value::Null) => Ok(TurnErrorClass::None),
+        Some(Value::Object(error)) if error.len() == 1 => {
+            match error.get("class").and_then(Value::as_str) {
+                Some("capacity") => Ok(TurnErrorClass::Capacity),
+                Some("policy") => Ok(TurnErrorClass::Policy),
+                _ => Err(Blocker::Protocol),
+            }
         }
         Some(_) => Err(Blocker::Protocol),
     }

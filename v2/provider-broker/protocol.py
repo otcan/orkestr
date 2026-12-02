@@ -154,13 +154,16 @@ def clip_with_note(text, limit=MAX_REPLY_BYTES):
 
 def withheld(item):
     """Codex 0.173 attaches the provider's answer moderation to a completed final
-    answer: display mode "hide" or "block" means the text must not be shown. Such
-    a completed item is refused (the turn fails closed); a malformed, unknown or
-    unversioned instruction counts as withheld, and so does moderated=true
-    without an instruction. No moderation, moderated=false without an
-    instruction, or a valid "show" of version 1, is a normal answer. Text streamed before completion (item/started,
-    deltas) carries no instruction yet; Runtime delivers a Codex answer only from
-    its completed item."""
+    answer: display mode "hide" or "block" means the text must not be shown. A
+    malformed, unknown or unversioned instruction counts as withheld, and so does
+    moderated=true without an instruction. No moderation, moderated=false without
+    an instruction, or a valid "show" of version 1, is a normal answer.
+
+    A withheld item is never forwarded (nor its copy in the turn summary), and
+    the turn ends `failed` with the closed class `policy`: the owner gets the
+    provider-policy notice and may resend. Text streamed before completion
+    (item/started, deltas) carries no instruction yet; Runtime delivers a Codex
+    answer only from its completed item."""
     moderation = item.get("moderation")
     if moderation is None:
         return False
@@ -186,7 +189,6 @@ def agent_item(item):
             and item.get("phase") in (None, "commentary", "partial_answer", "final_answer")
             and item.get("delivery") in (None, "async"),
             Failure.TURN_SCHEMA)
-    require(not withheld(item), Failure.TURN_SCHEMA)
     # Runtime adds CLIPPED_NOTE to the bounded text; `clipped` is only ever true.
     text, clipped = clip_utf8(item["text"])
     clean = {"type": "agentMessage", "id": item["id"], "text": text,
@@ -288,9 +290,11 @@ class Channel:
         self.last_turn_inner = 0
         self.requested_model = None
         self.model_observed = False
-        # Current turn: any possible side effect, and a closed capacity error.
+        # Current turn: any possible side effect, a closed capacity error, and
+        # an answer the provider's moderation withheld.
         self.side_effects = False
         self.capacity = False
+        self.withheld = False
         self.activity = False
         self.native = None
         self.committed = False
@@ -410,6 +414,7 @@ class Channel:
             self.model_observed = False
             self.side_effects = False
             self.capacity = False
+            self.withheld = False
             self.activity = False
             message = frame["params"]["clientUserMessageId"]
             require(message not in self.messages and len(self.messages) < 256)
@@ -622,6 +627,11 @@ class Channel:
                 turn_id = params["turnId"]
                 clean = {"threadId": self.native, "turnId": turn_id,
                          "item": agent_item(item)}
+                if withheld(item):
+                    require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
+                    require(self.turn is None or turn_id == self.turn, Failure.TURN_MISMATCH)
+                    self.withheld = True
+                    return None
             else:
                 turn = params.get("turn")
                 require(isinstance(turn, dict), Failure.TURN_SCHEMA)
@@ -634,12 +644,18 @@ class Channel:
                             and all(isinstance(item, dict) for item in turn["items"])
                             and turn.get("itemsView", "full") in ("full", "summary", "notLoaded"),
                             Failure.TURN_SCHEMA)
-                    clean["turn"]["items"] = [agent_item(item) for item in turn["items"]
-                                              if item.get("type") == "agentMessage"]
+                    answers = [item for item in turn["items"] if item.get("type") == "agentMessage"]
+                    clean["turn"]["items"] = [agent_item(item) for item in answers if not withheld(item)]
+                    self.withheld = self.withheld or len(clean["turn"]["items"]) < len(answers)
                     clean["turn"]["itemsView"] = turn.get("itemsView", "full")
                     if any(item.get("type") not in BENIGN_ITEMS for item in turn["items"]):
                         self.side_effects = True
-                if frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
+                if frame["method"] == "turn/completed" and self.withheld and turn["status"] in ("completed", "failed"):
+                    # A withheld answer: closed `policy` evidence instead of
+                    # the answer; never a capacity retry on another model.
+                    clean["turn"].update(status="failed", error={"class": "policy"},
+                                         sideEffects=self.side_effects)
+                elif frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
                     # Closed evidence only: Runtime may retry a capacity failure
                     # (or its own stall interrupt) once on a fallback model,
                     # never after a side effect.

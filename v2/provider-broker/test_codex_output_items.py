@@ -78,6 +78,8 @@ class OutputItems(unittest.TestCase):
             clean = active().provider(frame)["params"]["frame"]["params"]["item"]
             self.assertEqual(clean["text"], "Whole answer.")
             self.assertNotIn("moderation", clean)
+        completed = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
+                     "turn": {"id": "synthetic-turn", "status": "completed"}}}
         for moderation in ({"moderated": True, "display": {"mode": "block", "version": 1,
                                                           "reason": {"kind": "cyber"}}},
                            {"moderated": True, "display": {"mode": "hide", "version": 1,
@@ -92,15 +94,30 @@ class OutputItems(unittest.TestCase):
                            {"moderated": True, "display": "block"}, "block",
                            {"moderated": True, "display": None}, {"moderated": True},
                            {"moderated": "yes", "display": None}, {"display": None}):
-            for terminal in (False, True):
-                answer = item()["params"]["item"]
-                answer["moderation"] = moderation
-                frame = ({"method": "turn/completed", "params": {"threadId": "synthetic-native",
-                          "turn": {"id": "synthetic-turn", "status": "completed", "items": [answer]}}}
-                         if terminal else {"method": "item/completed", "params": {
-                             "threadId": "synthetic-native", "turnId": "synthetic-turn", "item": answer}})
-                with self.subTest(moderation=moderation, terminal=terminal), self.assertRaises(Refused):
-                    active().provider(frame)
+            with self.subTest(moderation=moderation):
+                # Streamed: the completed item is dropped, the turn fails with the policy class.
+                channel = active()
+                answer = item()
+                answer["params"]["item"]["moderation"] = moderation
+                self.assertIsNone(channel.provider(answer))
+                terminal = channel.provider(copy.deepcopy(completed))["params"]["frame"]["params"]["turn"]
+                self.assertEqual(terminal, {"id": "synthetic-turn", "status": "failed",
+                                            "error": {"class": "policy"}, "sideEffects": False})
+                self.assertNotIn("Whole answer.", json.dumps(terminal))
+                # Only in the turn summary: removed there, same policy terminal.
+                summary = copy.deepcopy(completed)
+                summary["params"]["turn"]["items"] = [answer["params"]["item"]]
+                terminal = active().provider(summary)["params"]["frame"]["params"]["turn"]
+                self.assertEqual((terminal["status"], terminal["error"], terminal["items"]),
+                                 ("failed", {"class": "policy"}, []))
+        # A stop that interrupts the turn stays a stop.
+        channel = active()
+        answer = item()
+        answer["params"]["item"]["moderation"] = {"moderated": True}
+        channel.provider(answer)
+        interrupted = copy.deepcopy(completed)
+        interrupted["params"]["turn"]["status"] = "interrupted"
+        self.assertEqual(channel.provider(interrupted)["params"]["frame"]["params"]["turn"]["status"], "interrupted")
 
     def test_terminal_summary_retains_only_bounded_agent_items(self):
         channel = active()

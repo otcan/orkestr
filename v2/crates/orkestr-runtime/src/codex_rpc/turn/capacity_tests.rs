@@ -90,6 +90,7 @@ fn other_failures_are_unchanged_and_unknown_error_shapes_refuse() {
         json!({"class":"quota"}),
         json!("capacity"),
         json!({"class":"capacity","text":"x"}),
+        json!({"class":"policy","text":"x"}),
     ] {
         let mut stream = active(4);
         assert!(fail(
@@ -243,4 +244,30 @@ fn a_late_refused_stall_interrupt_is_harmless_when_a_terminal_follows() {
         vec![ProviderEvent::CompletedProposal { synthetic: false }]
     );
     assert!(stream.completed_continuation().is_ok());
+}
+
+#[test]
+fn a_moderation_withheld_answer_fails_with_the_policy_class_and_is_never_held() {
+    let mut stream = active(4);
+    fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"failed","error":{"class":"policy"},"sideEffects":false}),
+    )
+    .unwrap();
+    assert_eq!(stream.capacity_held(), None);
+    assert_eq!(
+        drain(&mut stream),
+        vec![
+            ProviderEvent::Started,
+            ProviderEvent::FailedWith(ExecutionFailureClass::Policy)
+        ]
+    );
+    // Only a failed turn carries a class.
+    let mut stream = active(4);
+    assert!(fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"completed","error":{"class":"policy"}})
+    )
+    .is_ok());
+    assert!(!drain(&mut stream).contains(&ProviderEvent::FailedWith(ExecutionFailureClass::Policy)));
 }
