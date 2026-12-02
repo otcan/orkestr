@@ -1,14 +1,11 @@
-"""Offline safety checks: no provider is launched. main() runs against a mocked
-Popen; handshake() runs against small Python children over real pipes."""
+"""Offline safety checks: subprocesses are mocked; no provider is launched."""
 import contextlib
 import importlib.util
 import io
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -18,16 +15,20 @@ SPEC = importlib.util.spec_from_file_location(
 PROBE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROBE)
 
-REQUEST = {"id": 1, "method": "initialize", "params": {}}
-
 
 class MetadataProbeTests(unittest.TestCase):
-    def run_probe(self, version="codex-cli 0.173.0", reply=None):
+    def run_probe(self, version="codex-cli 0.173.0", reply=None, timeout=False, early_eofs=0):
         process = MagicMock()
         process.returncode = 0
-        process.stdout = iter([json.dumps(reply if reply is not None else {
-            "id": 1, "result": {"codexHome": "PRIVATE_PATH", "userAgent": "PRIVATE_HOST"}
-        }) + "\n"])
+        if timeout:
+            process.communicate.side_effect = [subprocess.TimeoutExpired("fixture", 10), ("", None)]
+        else:
+            # An early EOF exit: the child exits 0 without answering initialize.
+            process.communicate.side_effect = [("", None)] * early_eofs + [(
+                json.dumps(reply if reply is not None else {
+                    "id": 1, "result": {"codexHome": "PRIVATE_PATH", "userAgent": "PRIVATE_HOST"}
+                }) + "\n", None
+            )]
         output = io.StringIO()
         with tempfile.TemporaryDirectory(prefix="orkestr-offline-probe-test-") as parent:
             with patch.object(PROBE.shutil, "which", return_value="/fixture/codex"), \
@@ -58,12 +59,10 @@ class MetadataProbeTests(unittest.TestCase):
         self.assertEqual(env["HOME"], env["CODEX_HOME"])
         self.assertNotEqual(env["CODEX_HOME"], "/fixture/existing-profile")
         self.assertEqual(version_run.call_args.kwargs["env"], env)
-        process.stdin.write.assert_called_once()
-        frames = process.stdin.write.call_args.args[0].splitlines()
+        frames = process.communicate.call_args.args[0].splitlines()
         self.assertEqual(len(frames), 1)
         self.assertEqual(json.loads(frames[0])["method"], "initialize")
-        process.stdin.close.assert_called_once_with()
-        process.kill.assert_not_called()
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 10)
         self.assertNotIn("PRIVATE_PATH", output)
         self.assertNotIn("PRIVATE_HOST", output)
         self.assertEqual(json.loads(output)["inference"], "not_attempted")
@@ -74,73 +73,33 @@ class MetadataProbeTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(output, "")
 
+    def test_timeout_kills_and_reaps_only_launched_child(self):
+        error, process, _, _, output = self.run_probe(timeout=True)
+        self.assertIn("timed out", str(error))
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.communicate.call_count, 2)
+        self.assertEqual(output, "")
+
+    def test_an_unanswered_initialize_is_retried_in_a_fresh_child(self):
+        error, process, launch, _, output = self.run_probe(early_eofs=2)
+        self.assertIsNone(error)
+        self.assertEqual(launch.call_count, 3)
+        for call in process.communicate.call_args_list:
+            frames = call.args[0].splitlines()
+            self.assertEqual([json.loads(f)["method"] for f in frames], ["initialize"])
+            self.assertEqual(call.kwargs["timeout"], 10)
+        self.assertEqual(json.loads(output)["initialize"], "ok")
+
+    def test_retries_are_bounded(self):
+        error, _, launch, _, output = self.run_probe(early_eofs=3)
+        self.assertIn("no initialize result", str(error))
+        self.assertEqual(launch.call_count, 3)
+        self.assertEqual(output, "")
+
     def test_rpc_error_does_not_emit_raw_provider_metadata(self):
         error, _, _, _, output = self.run_probe(reply={"id": 1, "error": {"message": "PRIVATE_DATA"}})
         self.assertIn("no initialize result", str(error))
         self.assertEqual(output, "")
-
-
-# Each child reads the request line first. REPLY is a valid initialize reply.
-REPLY = 'sys.stdout.write(json.dumps({"id": 1, "result": {"userAgent": "x"}}) + "\\n"); sys.stdout.flush()'
-CHILDREN = {
-    # Exits 3 when stdin reaches EOF before its reply was written (no second
-    # line is ever sent, so readable stdin here means EOF).
-    "patient": "import select\n"
-               "if select.select([sys.stdin], [], [], 0.3)[0]: sys.exit(3)\n" + REPLY + "\nsys.stdin.read()",
-    "silent": "time.sleep(30)",
-    "chatty_shutdown": REPLY + "\nsys.stdin.read()\n"
-                       "[print(json.dumps({'method': 'x', 'n': i})) for i in range(600)]",
-    "oversized": "sys.stdout.write('{\"id\": 2, \"pad\": \"' + 'x' * 70000 + '\"}\\n'); sys.stdout.flush(); time.sleep(30)",
-    "invalid": "print('PRIVATE_DATA not json', flush=True); time.sleep(30)",
-    "nested": "print('[' * 50000, flush=True); time.sleep(30)",
-    "descendant": "import subprocess; subprocess.Popen(['sleep', '5'])\n" + REPLY + "\nsys.stdin.read()",
-    "slow_exit": REPLY + "\nsys.stdin.read(); time.sleep(30)",
-}
-
-
-class HandshakeTests(unittest.TestCase):
-    def handshake(self, child, limit=2):
-        prelude = "import json, sys, time\nsys.stdin.readline()\n"
-        process = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", prelude + CHILDREN[child]],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, text=True)
-        if child != "descendant":  # closing waits for a reader the grandchild still feeds
-            self.addCleanup(process.stdout.close)
-        started = time.monotonic()
-        with patch.object(PROBE, "LIMIT_SECONDS", limit):
-            reply, outcome = PROBE.handshake(process, REQUEST)
-        elapsed = time.monotonic() - started
-        self.assertIsNotNone(process.returncode, "child not reaped")
-        self.assertLess(elapsed, limit + 1)
-        return reply, outcome, process
-
-    def test_stdin_closes_only_after_the_reply(self):
-        reply, outcome, process = self.handshake("patient")
-        self.assertEqual((reply["id"], outcome, process.returncode), (1, "ok", 0))
-
-    def test_silent_child_times_out_and_is_reaped(self):
-        reply, outcome, _ = self.handshake("silent", limit=0.5)
-        self.assertEqual((reply, outcome), (None, "timeout"))
-
-    def test_shutdown_output_is_drained(self):
-        reply, outcome, process = self.handshake("chatty_shutdown")
-        self.assertEqual((reply["id"], outcome, process.returncode), (1, "ok", 0))
-
-    def test_oversized_output_is_refused(self):
-        self.assertEqual(self.handshake("oversized")[1], "oversized")
-
-    def test_invalid_and_pathological_lines_are_refused(self):
-        for child in ("invalid", "nested"):
-            with self.subTest(child=child):
-                self.assertEqual(self.handshake(child)[:2], (None, "invalid"))
-
-    def test_descendant_holding_stdout_does_not_block(self):
-        reply, outcome, process = self.handshake("descendant", limit=1)
-        self.assertEqual((reply["id"], outcome, process.returncode), (1, "ok", 0))
-
-    def test_one_deadline_covers_reply_and_exit(self):
-        reply, outcome, _ = self.handshake("slow_exit", limit=1)
-        self.assertEqual((reply["id"], outcome), (1, "timeout"))
 
 
 if __name__ == "__main__":

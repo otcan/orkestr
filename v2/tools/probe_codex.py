@@ -5,76 +5,37 @@ No thread/start, turn/start, model request, login, or provider profile access.
 Only public version and handshake field names are printed, never raw metadata.
 """
 import argparse
-import contextlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import threading
-import time
 
-LIMIT_SECONDS = 10
-MAX_OUTPUT = 65536
+# Codex 0.173.0 can exit on stdin EOF before answering an initialize that is
+# still in flight (about 1 run in 10). Only that case is retried, each attempt
+# a fresh child with the same bounds.
+ATTEMPTS = 3
 
 
-def handshake(process, request):
-    """Send initialize and close stdin only after its reply: Codex 0.173 can drop
-    the reply to a request still in flight at EOF. One deadline covers the reply
-    and the child's exit; a reader thread drains stdout throughout, so shutdown
-    output never blocks the child and a descendant holding the pipe never blocks
-    the probe. Returns (reply or None, outcome); the child is always reaped."""
-    deadline = time.monotonic() + LIMIT_SECONDS
-    found = {}
-    answered = threading.Event()  # the reply, EOF or a refused line
-
-    def remaining():
-        return max(0.0, deadline - time.monotonic())
-
-    def drain():
-        size = 0
-        try:
-            for line in process.stdout:
-                size += len(line)
-                if size > MAX_OUTPUT:
-                    found.setdefault("refused", "oversized")
-                    return
-                if "reply" not in found and line.strip():
-                    value = json.loads(line)
-                    if isinstance(value, dict) and value.get("id") == 1:
-                        found["reply"] = value
-                        answered.set()
-        except Exception:  # a non-JSON or pathological line, or a closed pipe
-            found.setdefault("refused", "invalid")
-        finally:
-            answered.set()
-
-    reader = threading.Thread(target=drain, daemon=True)
-    reader.start()
-    outcome = "timeout"
+def exchange(binary, scratch, env, request):
+    """One bounded initialize exchange; returns the initialize reply or None."""
+    process = subprocess.Popen([binary, "app-server", "--listen", "stdio://"],
+                               cwd=scratch, env=env, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
-        process.stdin.write(json.dumps(request) + "\n")
-        process.stdin.flush()
-        if answered.wait(remaining()):
-            outcome = found.get("refused", "ok")
-    except OSError:
-        outcome = "invalid"
-    finally:
-        if outcome != "ok":
-            process.kill()
-        with contextlib.suppress(OSError):
-            process.stdin.close()  # EOF bounds the protocol: the only request sent is initialize.
-        try:
-            process.wait(timeout=remaining())
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            outcome = "timeout"
-        reader.join(remaining())
-    if outcome == "ok":
-        outcome = found.get("refused", "ok")  # refused output during shutdown
-    return found.get("reply"), outcome
+        # EOF bounds the protocol: the only request sent is initialize.
+        output, _ = process.communicate(json.dumps(request) + "\n", timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise SystemExit("BLOCKED: metadata handshake timed out")
+    if process.returncode:
+        raise SystemExit("BLOCKED: metadata process failed")
+    if len(output) > 65536:
+        raise SystemExit("BLOCKED: oversized metadata response")
+    replies = [json.loads(line) for line in output.splitlines() if line.strip()]
+    return next((v for v in replies if v.get("id") == 1), None)
 
 
 def main():
@@ -96,18 +57,10 @@ def main():
         request = {"id": 1, "method": "initialize", "params": {
             "clientInfo": {"name": "orkestr_v2_probe", "title": "Orkestr v2 metadata probe", "version": "0.0.1"},
             "capabilities": {"experimentalApi": False}}}
-        process = subprocess.Popen([binary, "app-server", "--listen", "stdio://"],
-                                   cwd=scratch, env=env, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        reply, outcome = handshake(process, request)
-        if outcome == "timeout":
-            raise SystemExit("BLOCKED: metadata handshake timed out")
-        if outcome == "oversized":
-            raise SystemExit("BLOCKED: oversized metadata response")
-        if outcome == "invalid":
-            raise SystemExit("BLOCKED: invalid metadata response")
-        if process.returncode:
-            raise SystemExit("BLOCKED: metadata process failed")
+        for _ in range(ATTEMPTS):
+            reply = exchange(binary, scratch, env, request)
+            if reply is not None:
+                break
         if not reply or not isinstance(reply.get("result"), dict):
             raise SystemExit("BLOCKED: no initialize result")
         print(json.dumps({"version": version, "initialize": "ok", "result_fields": sorted(reply["result"]),

@@ -57,8 +57,9 @@ with status `completed`. Every name in `FAST_DISABLED_FEATURES` and
 compatibility flag without effect (its worktree tools are TUI dynamic tools
 the broker never registers). Unlike 0.163.0, 0.173.0 can drop the
 initialize reply when stdin closes while that request is in flight (1 of 10
-runs), so the probe now closes stdin only after the reply arrives; the broker
-keeps stdin open for the whole session.
+runs), so the probe retries only that case, up to three times, each in a
+fresh child with the same bounds; the broker keeps stdin open for the whole
+session.
 
 Claude Code 2.1.295: version/help only, with `CLAUDE_CONFIG_DIR` unset. Help
 advertises stream-json input/output, resume, session ID and fork support.
