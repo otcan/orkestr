@@ -185,11 +185,15 @@ def tick(ingress):
 def receipt(record):
     """`consumed`: whether Core's consumption was ever applied to this claim. Only a
     consumption writes `capability_sha256`, so false proves that nothing of it ran,
-    whatever the claim's state now (a caller that went away leaves it `unknown`)."""
+    whatever the claim's state now (a caller that went away leaves it `unknown`).
+    `result_authorized`: whether Core's result release was applied
+    (`authorize_result` is its only write), so Core can read after an unanswered
+    release whether the caller is served."""
     source=record['source']
     return {'operation_id':record['request_id'],'run_id':record.get('run_id'),
         'window_id':source['window_id'],'generation':source['window_generation'],
-        'state':record['state'],'result':record.get('result'),'consumed':'capability_sha256' in record}
+        'state':record['state'],'result':record.get('result'),'consumed':'capability_sha256' in record,
+        'result_authorized':bool(record.get('result_authorization'))}
 
 
 def dispatch(manager,request,window):

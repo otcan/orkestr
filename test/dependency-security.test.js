@@ -49,6 +49,18 @@ test("framework and upload dependencies stay above the reviewed security floors"
   assert.ok(versionAt("node_modules/tar") > "7.5.20");
 });
 
+test("tar and ws meet the 2026-12-01 advisory floors", () => {
+  // GHSA-25mm-r35j-6hgm: tar 8.0.0 (dev, via node-gyp and pacote; pinned by the override).
+  // GHSA-37g9-w4hg-h9qr: ws 8.23.0 (direct and via puppeteer-core).
+  for (const [packagePath, entry] of Object.entries(lock.packages)) {
+    if (packagePath.endsWith("node_modules/tar")) assert.ok(major(entry.version) >= 8, packagePath);
+    if (packagePath.endsWith("node_modules/ws")) {
+      const [wsMajor, wsMinor] = entry.version.split(".").map(Number);
+      assert.ok(wsMajor > 8 || (wsMajor === 8 && wsMinor >= 23), packagePath);
+    }
+  }
+});
+
 test("whatsapp-web.js resolves through the reviewed patched Puppeteer override", () => {
   assert.equal(versionAt("node_modules/whatsapp-web.js"), "1.34.7");
   assert.ok(major(versionAt("node_modules/puppeteer")) >= 25);
