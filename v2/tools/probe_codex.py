@@ -33,6 +33,7 @@ def exchange(binary, scratch, env, request):
             process.communicate(timeout=5)  # a descendant may still hold the pipe
         except subprocess.TimeoutExpired:
             pass
+        process.wait()  # the killed child is reaped either way
         raise SystemExit("BLOCKED: metadata handshake timed out")
     if process.returncode:
         raise SystemExit("BLOCKED: metadata process failed")

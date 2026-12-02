@@ -78,6 +78,7 @@ class MetadataProbeTests(unittest.TestCase):
         error, process, _, _, output = self.run_probe(timeout=True)
         self.assertIn("timed out", str(error))
         process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()  # reaped even if a descendant keeps the pipe
         self.assertEqual(process.communicate.call_count, 2)
         self.assertEqual(process.communicate.call_args.kwargs["timeout"], 5)  # cleanup is bounded too
         self.assertEqual(output, "")

@@ -72,7 +72,7 @@ class OutputItems(unittest.TestCase):
         shown = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
                  "annotation": {"kind": "wellbeingHelpline", "subject": "answer"}}}
         plain = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "skip"}}
-        for moderation in (None, {"moderated": False}, {"moderated": True, "display": None}, shown, plain):
+        for moderation in (None, {"moderated": False}, {"moderated": False, "display": None}, shown, plain):
             frame = item()
             frame["params"]["item"]["moderation"] = moderation
             clean = active().provider(frame)["params"]["frame"]["params"]["item"]
@@ -89,7 +89,9 @@ class OutputItems(unittest.TestCase):
                            {"moderated": True, "display": {"mode": "show", "version": 1}},
                            {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
                                                           "annotation": {"kind": "other", "subject": "answer"}}},
-                           {"moderated": True, "display": "block"}, "block"):
+                           {"moderated": True, "display": "block"}, "block",
+                           {"moderated": True, "display": None}, {"moderated": True},
+                           {"moderated": "yes", "display": None}, {"display": None}):
             for terminal in (False, True):
                 answer = item()["params"]["item"]
                 answer["moderation"] = moderation

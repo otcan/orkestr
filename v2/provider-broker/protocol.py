@@ -156,16 +156,21 @@ def withheld(item):
     """Codex 0.173 attaches the provider's answer moderation to a completed final
     answer: display mode "hide" or "block" means the text must not be shown. Such
     a completed item is refused (the turn fails closed); a malformed, unknown or
-    unversioned instruction counts as withheld. No instruction, or "show" of
-    version 1, is a normal answer. Text streamed before completion (item/started,
+    unversioned instruction counts as withheld, and so does moderated=true
+    without an instruction. No moderation, moderated=false without an
+    instruction, or a valid "show" of version 1, is a normal answer. Text streamed before completion (item/started,
     deltas) carries no instruction yet; Runtime delivers a Codex answer only from
     its completed item."""
     moderation = item.get("moderation")
     if moderation is None:
         return False
-    display = moderation.get("display") if isinstance(moderation, dict) else "malformed"
+    if not isinstance(moderation, dict) or type(moderation.get("moderated")) is not bool:
+        return True
+    display = moderation.get("display")
     if display is None:
-        return False
+        # Codex sends moderated=true with no display when it cannot decode the
+        # instruction (for example an unsupported version): withheld.
+        return moderation["moderated"]
     annotation = display.get("annotation") if isinstance(display, dict) else None
     shown = (isinstance(display, dict) and display.get("mode") == "show"
              and type(display.get("version")) is int and display["version"] == 1
