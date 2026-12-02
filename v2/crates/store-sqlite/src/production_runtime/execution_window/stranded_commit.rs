@@ -168,6 +168,18 @@ pub(super) async fn commit_turns(
     sqlx::query("UPDATE production_supervisors SET lease_deadline_ms=0 WHERE context_id=? AND incarnation_id=? AND generation=?")
         .bind(&plan.context).bind(&plan.incarnation).bind(plan.supervisor_generation)
         .execute(&mut *tx).await.map_err(db)?;
+    // The revoked credential can never confirm a continuation setup this
+    // incarnation reserved after its accepted turn; an unused one would fence
+    // every successor opening for good.
+    super::released_resume::release_unconfirmed(
+        tx,
+        p.window_id,
+        &id,
+        &plan.context,
+        &plan.incarnation,
+        clock,
+    )
+    .await?;
     let closed = sqlx::query("UPDATE execution_windows SET state='closed',terminal_run_id=? WHERE id=? AND state='reconciliation_required'")
         .bind(prior_run.to_string()).bind(p.window_id.to_string())
         .execute(&mut *tx).await.map_err(db)?.rows_affected();

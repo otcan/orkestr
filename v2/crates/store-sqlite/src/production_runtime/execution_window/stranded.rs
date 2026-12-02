@@ -110,6 +110,8 @@ mod commit;
 mod continuation;
 #[path = "stranded_lapse.rs"]
 mod lapse;
+#[path = "stranded_released_resume.rs"]
+mod released_resume;
 use commit::commit_turns;
 
 fn decision_name(decision: Decision) -> &'static str {
