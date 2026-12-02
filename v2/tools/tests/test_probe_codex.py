@@ -92,9 +92,10 @@ class MetadataProbeTests(unittest.TestCase):
         self.assertEqual(json.loads(output)["initialize"], "ok")
 
     def test_any_output_failure_exit_or_oversize_is_never_retried(self):
-        error, _, launch, _, output = self.run_probe(first=json.dumps({"id": 2, "error": {}}) + "\n")
-        self.assertIn("no initialize result", str(error))
-        self.assertEqual((launch.call_count, output), (1, ""))
+        for first in (json.dumps({"id": 2, "error": {}}) + "\n", "\n"):
+            error, _, launch, _, output = self.run_probe(first=first)
+            self.assertIn("no initialize result", str(error))
+            self.assertEqual((launch.call_count, output), (1, ""))
         error, _, launch, _, _ = self.run_probe(returncode=1)
         self.assertIn("metadata process failed", str(error))
         self.assertEqual(launch.call_count, 1)

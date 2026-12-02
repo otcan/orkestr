@@ -69,8 +69,8 @@ class OutputItems(unittest.TestCase):
             active().provider(frame)
 
     def test_an_answer_the_provider_hides_or_blocks_is_never_forwarded(self):
-        shown = {"moderated": True, "display": {"mode": "show", "version": 1,
-                 "trustedContacts": {"unrelated": "not forwarded"}}}
+        shown = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                 "annotation": {"kind": "wellbeingHelpline", "subject": "not forwarded"}}}
         for moderation in (None, {"moderated": False}, {"moderated": True, "display": None}, shown):
             frame = item()
             frame["params"]["item"]["moderation"] = moderation
@@ -82,6 +82,8 @@ class OutputItems(unittest.TestCase):
                            {"moderated": True, "display": {"mode": "hide", "version": 1,
                                                           "replacement": {"kind": "wellbeingPromptHelpline"}}},
                            {"moderated": True, "display": {"mode": "later"}},
+                           {"moderated": True, "display": {"mode": "show", "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 2, "trustedContacts": "check"}},
                            {"moderated": True, "display": "block"}, "block"):
             for terminal in (False, True):
                 answer = item()["params"]["item"]

@@ -153,16 +153,19 @@ def clip_with_note(text, limit=MAX_REPLY_BYTES):
 
 
 def withheld(item):
-    """Codex 0.173 attaches the provider's answer moderation to a final answer:
-    display mode "hide" or "block" means the text must not be shown. Such text is
-    never forwarded (the frame is refused and the turn fails closed); a malformed
-    or unknown instruction counts as withheld. No instruction, or "show", is a
-    normal answer."""
+    """Codex 0.173 attaches the provider's answer moderation to a completed final
+    answer: display mode "hide" or "block" means the text must not be shown. Such
+    a completed item is refused (the turn fails closed); a malformed, unknown or
+    unversioned instruction counts as withheld. No instruction, or "show" of
+    version 1, is a normal answer. Text streamed before completion (item/started,
+    deltas) carries no instruction yet; Runtime delivers a Codex answer only from
+    its completed item."""
     moderation = item.get("moderation")
     if moderation is None:
         return False
     display = moderation.get("display") if isinstance(moderation, dict) else "malformed"
-    return display is not None and not (isinstance(display, dict) and display.get("mode") == "show")
+    return display is not None and not (isinstance(display, dict) and display.get("mode") == "show"
+                                        and display.get("version") == 1)
 
 
 def agent_item(item):

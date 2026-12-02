@@ -45,14 +45,18 @@ unchanged (initialize returns the same four field names). The app-server JSON
 schemas of 0.163.0 and 0.173.0 (`codex app-server generate-json-schema`) were
 compared: no method, notification, server request or definition was removed.
 The request shapes the runtime and broker send (initialize, thread
-start/resume, turn start/steer/interrupt) and their responses, `Turn`,
-`TurnError`, the turn and agent-message delta notifications and dynamic tool
-calls are byte-identical. The other changes are additive: optional
-`ThreadItem` timing, `ItemCompleted.contentTokenCount`, account `userId`, two
-new `PlanType` values in rate-limit updates (not parsed), new typed error kinds,
-UI-only methods, and an agent-message `moderation` field. A final answer whose
-`moderation.display.mode` is `hide` or `block` must not be shown; the broker
-refuses that item (the turn fails closed) instead of forwarding its text.
+start/resume, turn start/steer/interrupt), their response and notification
+envelopes, `TurnError`, agent-message deltas and dynamic tool calls are
+unchanged. `ThreadItem`, which turn responses and item and turn notifications
+embed, gained additive fields: optional timing and, on agent messages, a
+`moderation` instruction. Other changes are additive as well:
+`ItemCompleted.contentTokenCount`, account `userId`, two new `PlanType` values
+in rate-limit updates (not parsed), new typed error kinds and UI-only methods.
+A completed final answer whose `moderation.display.mode` is `hide` or `block`
+(or whose instruction is malformed) must not be shown: the broker refuses that
+item and the turn fails closed. Codex sends `item/started` before any delta,
+and with that lifecycle Runtime delivers an answer only from its completed
+item, so no streamed text of such an answer becomes a message.
 One authenticated exchange in the runtime's frame shapes (initialize,
 `model/list`, an ephemeral `thread/start`, one `turn/start` on `gpt-6.2-sol`)
 ended `turn/completed` with status `completed`. Every name in `FAST_DISABLED_FEATURES` and

@@ -19,7 +19,8 @@ ATTEMPTS = 3
 
 
 def exchange(binary, scratch, env, request):
-    """One bounded initialize exchange; returns the parsed output lines."""
+    """One bounded initialize exchange; None for an exit 0 with no output at all,
+    else the parsed output lines."""
     process = subprocess.Popen([binary, "app-server", "--listen", "stdio://"],
                                cwd=scratch, env=env, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -34,6 +35,8 @@ def exchange(binary, scratch, env, request):
         raise SystemExit("BLOCKED: metadata process failed")
     if len(output) > 65536:
         raise SystemExit("BLOCKED: oversized metadata response")
+    if output == "":
+        return None
     return [json.loads(line) for line in output.splitlines() if line.strip()]
 
 
@@ -58,9 +61,9 @@ def main():
             "capabilities": {"experimentalApi": False}}}
         for _ in range(ATTEMPTS):
             replies = exchange(binary, scratch, env, request)
-            if replies:
+            if replies is not None:
                 break
-        reply = next((v for v in replies if isinstance(v, dict) and v.get("id") == 1), None)
+        reply = next((v for v in replies or [] if isinstance(v, dict) and v.get("id") == 1), None)
         if not reply or not isinstance(reply.get("result"), dict):
             raise SystemExit("BLOCKED: no initialize result")
         print(json.dumps({"version": version, "initialize": "ok", "result_fields": sorted(reply["result"]),
