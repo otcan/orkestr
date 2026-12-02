@@ -53,8 +53,11 @@ embed, gained additive fields: optional timing and, on agent messages, a
 `ItemCompleted.contentTokenCount`, account `userId`, two new `PlanType` values
 in rate-limit updates (not parsed), new typed error kinds and UI-only methods.
 A completed final answer whose `moderation.display.mode` is `hide` or `block`
-(or whose instruction is malformed) must not be shown: the broker refuses that
-item and the turn fails closed. Codex sends `item/started` before any delta,
+(or whose instruction is malformed or missing while `moderated` is true) must
+not be shown: the broker drops that item and ends the turn `failed` with the
+closed class `policy`. Runtime records `FailedWith(Policy)`, and the adapter
+sends its provider-policy notice in the chat's language, so the owner sees why
+there is no answer and can resend. Codex sends `item/started` before any delta,
 and with that lifecycle Runtime delivers an answer only from its completed
 item, so no streamed text of such an answer becomes a message.
 One authenticated exchange in the runtime's frame shapes (initialize,
