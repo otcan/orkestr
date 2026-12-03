@@ -485,6 +485,9 @@ mod timer_retry;
 #[path = "stranded_continuation_retry_tests.rs"]
 mod continuation_retry;
 
+#[path = "stranded_released_resume_tests.rs"]
+mod released_resume;
+
 #[path = "native_reset_tests.rs"]
 mod native_reset_tests;
 #[path = "provider_handoff_tests.rs"]
