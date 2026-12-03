@@ -49,7 +49,7 @@ pub(crate) fn line(deadline: Deadline, now_ms: i64) -> Option<String> {
     let bound = match deadline.ceiling_ms.filter(|ceiling| *ceiling > current) {
         Some(ceiling) => format!(
             "while this turn works, the window extends its deadline in steps up to {} ({} from \
-             now). Its current deadline is {} ({} from now) and holds only if an extension is \
+             now). Its current deadline is {} ({} from now) and applies only if an extension is \
              refused.",
             clock(ceiling),
             left(ceiling, now_ms),
@@ -141,9 +141,11 @@ mod tests {
         assert!(line.starts_with(
             "[Orkestr window: while this turn works, the window extends its deadline in steps up \
              to 14:00 UTC (about 30 minutes from now). Its current deadline is 13:30 UTC (less \
-             than a minute from now) and holds only if an extension is refused."
+             than a minute from now) and applies only if an extension is refused."
         ));
         assert!(line.ends_with(']') && !line.contains('\n'));
+        // Synthetic providers treat "hold" as a long-turn command.
+        assert!(!line.contains("hold"));
         // A ceiling not after the current deadline adds nothing.
         let same = Deadline {
             current_ms: DEADLINE,
