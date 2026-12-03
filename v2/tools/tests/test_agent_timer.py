@@ -151,7 +151,12 @@ class AgentTimerClient(unittest.TestCase):
                 (('--every', '10', '--timezone', 'UTC', '--from', '20:00', '--to', '08:00'), 'invalid_window'),
                 (('--every', '10', '--timezone', 'UTC', '--to', '24:00'), 'invalid_window'),
                 (('--daily', '08:00', '--timezone', 'UTC', '--from', '08:00'), 'from_and_to_need_every'),
-                (('--at', '2026-10-27T12:00:00Z', '--to', '09:00'), 'from_and_to_need_every')]:
+                (('--at', '2026-10-27T12:00:00Z', '--to', '09:00'), 'from_and_to_need_every'),
+                # An empty value is refused by its own option, never read as a default.
+                (('--every', '', '--timezone', 'UTC'), 'invalid_every'),
+                (('--every', '10', '--timezone', 'UTC', '--to', ''), 'invalid_window'),
+                (('--daily', '', '--timezone', 'UTC'), 'invalid_daily_time'),
+                (('--at', ''), 'invalid_time')]:
             code, _, err = self.run_cli('create', '--label', 'x', *argv, '--text', 't')
             self.assertEqual((code, json.loads(err)['code']), (TIMER.ERROR_EXIT, want), argv)
         self.assertEqual(len(FakeV2.calls), before, 'a refused schedule is never sent')

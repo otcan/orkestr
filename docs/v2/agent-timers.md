@@ -155,6 +155,12 @@ inclusive), local to `--timezone`, on `--weekdays` (default every day). It
 sends a calendar rule with the minutes `--from` falls on: `--every 10 --from
 08:05` fires at :05, :15, ... :55 of every hour in the window. A turn started
 by a timer cannot create one (`403 agent_timer_timer_turn`), like `--daily`.
+The runs follow the scheduler's calendar rules like any other calendar timer:
+`--every 60` fires on the hour and so gets the deterministic top-of-the-hour
+spread (up to 8 minutes, never past `--to`); on a daylight-saving change day a
+nonexistent local time runs shifted, which can put a run after `--to` or, in a
+zone with a 30-minute shift, closer than N to the next run once a year (the
+create check previews only the next 20 runs).
 
 When the conversation has no installed grant file the tool stops with
 `grant_file_missing` (a file that is present but unusable stays

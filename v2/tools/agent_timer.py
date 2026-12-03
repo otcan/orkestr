@@ -182,8 +182,8 @@ def every_schedule(every, timezone, weekdays=None, start=None, end=None):
         raise TimerError(0, 'invalid_every')
     if not timezone:
         raise TimerError(0, 'every_needs_timezone')
-    first = minute_of_day(start or '00:00', 'invalid_window')
-    last = minute_of_day(end or '23:59', 'invalid_window')
+    first = minute_of_day('00:00' if start is None else start, 'invalid_window')
+    last = minute_of_day('23:59' if end is None else end, 'invalid_window')
     if first > last:
         raise TimerError(0, 'invalid_window')
     return {'kind': 'calendar', 'timezone': timezone, 'weekdays': weekday_list(weekdays),
@@ -349,13 +349,15 @@ def main(argv=None):
             print(json.dumps({'ok': True, 'timers': client.list()}, indent=2, sort_keys=True))
             return 0
         if args.action in ('create', 'upsert'):
-            if (args.window_from or args.window_to) and not args.every:
+            # Branch on which option was given, not on its truthiness: an empty
+            # value is refused by its own parser, never read as another option.
+            if (args.window_from is not None or args.window_to is not None) and args.every is None:
                 raise TimerError(0, 'from_and_to_need_every')
-            if args.at:
+            if args.at is not None:
                 if args.timezone or args.weekdays:
                     raise TimerError(0, 'timezone_and_weekdays_need_daily')
                 schedule = {'kind': 'once', 'due_ms': instant_ms(args.at)}
-            elif args.every:
+            elif args.every is not None:
                 schedule = every_schedule(args.every, args.timezone, args.weekdays,
                                           args.window_from, args.window_to)
             else:
