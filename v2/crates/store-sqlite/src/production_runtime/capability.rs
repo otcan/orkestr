@@ -20,6 +20,8 @@ pub struct ConsumedProviderDispatch {
     /// at dispatch (both Unix ms); None outside a window and for other roles.
     /// Context only, never authority.
     pub(super) work_deadline_ms: Option<(i64, i64)>,
+    /// Set by the window's writer: see `set_extension_ceiling_ms`.
+    pub(super) extension_ceiling_ms: Option<i64>,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -50,15 +52,19 @@ impl ConsumedProviderDispatch {
     pub fn work_deadline_ms(&self) -> Option<(i64, i64)> {
         self.work_deadline_ms
     }
-    /// Tell this turn a later work deadline than the window's current one,
-    /// never an earlier one. The window's Deep writer extends that deadline
-    /// while the turn works, up to a lifetime ceiling only the server knows;
-    /// the current step alone can be seconds away for an input that joins an
-    /// idle window (2026-12-03). Set before the first rendering; context only,
-    /// and no effect outside a window.
-    pub fn raise_work_deadline_ms(&mut self, deadline_ms: i64) {
-        if let Some((current, _)) = self.work_deadline_ms.as_mut() {
-            *current = (*current).max(deadline_ms);
+    /// The latest work deadline the window's writer can extend to while this
+    /// turn works, when later than the current deadline (Unix ms).
+    pub fn extension_ceiling_ms(&self) -> Option<i64> {
+        self.extension_ceiling_ms
+    }
+    /// Record the ceiling the window's Deep writer extends the work deadline
+    /// to while this turn works (only the server knows it). The current
+    /// deadline alone can be seconds away for an input that joins an idle
+    /// window (2026-12-03). Set before the first rendering; context only, and
+    /// ignored outside a window or when not later than the current deadline.
+    pub fn set_extension_ceiling_ms(&mut self, ceiling_ms: i64) {
+        if let Some((deadline, _)) = self.work_deadline_ms {
+            self.extension_ceiling_ms = (ceiling_ms > deadline).then_some(ceiling_ms);
         }
     }
     /// Put one line of internal context before this turn's provider input

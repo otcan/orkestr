@@ -145,7 +145,7 @@ async fn a_deep_dispatch_in_an_active_window_carries_its_work_deadline() {
     // ORK-860: the runtime tells the turn when its window stops it.
     let w = Window::open().await;
     w.activate().await;
-    let dispatch = deep(&w, "deadline-deep").await;
+    let mut dispatch = deep(&w, "deadline-deep").await;
     let (deadline, dispatched) = dispatch
         .work_deadline_ms()
         .expect("a Deep turn in a window");
@@ -155,13 +155,11 @@ async fn a_deep_dispatch_in_an_active_window_carries_its_work_deadline() {
         !dispatch.text().contains("[Orkestr window:"),
         "Core stores the input unchanged"
     );
-    // The writer raises it to what its extension reaches, never lowers it.
-    let mut dispatch = dispatch;
-    dispatch.raise_work_deadline_ms(deadline - 60_000);
+    // The writer adds its extension ceiling; the current deadline stays.
+    assert_eq!(dispatch.extension_ceiling_ms(), None);
+    dispatch.set_extension_ceiling_ms(deadline);
+    assert_eq!(dispatch.extension_ceiling_ms(), None);
+    dispatch.set_extension_ceiling_ms(deadline + 3_600_000);
+    assert_eq!(dispatch.extension_ceiling_ms(), Some(deadline + 3_600_000));
     assert_eq!(dispatch.work_deadline_ms(), Some((deadline, dispatched)));
-    dispatch.raise_work_deadline_ms(deadline + 3_600_000);
-    assert_eq!(
-        dispatch.work_deadline_ms(),
-        Some((deadline + 3_600_000, dispatched))
-    );
 }
