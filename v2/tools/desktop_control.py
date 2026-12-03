@@ -319,12 +319,15 @@ def abandon_start(lease, acquired, journal, fingerprint, state_path, error):
 
 def argument_shape(operation, values):
     counts = {'start': 0, 'status': 0, 'screenshot': 0, 'release': 0, 'move': 2, 'click': 3, 'key': 1, 'type': 1}
-    require(operation in counts and len(values) == counts[operation], 'controller_action_arguments')
+    # A click may add a fourth value, its hold in milliseconds (default 100).
+    require(operation in counts and (len(values) == counts[operation] or
+            (operation == 'click' and len(values) == 4)), 'controller_action_arguments')
     if operation in ('move', 'click'):
         require(all(re.fullmatch(r'[0-9]{1,5}', x) for x in values), 'controller_coordinates_invalid')
         require(all(int(x) <= 65535 for x in values[:2]), 'controller_coordinates_invalid')
     if operation == 'click':
         require(1 <= int(values[2]) <= 5, 'controller_button_invalid')
+        require(len(values) == 3 or 20 <= int(values[3]) <= 500, 'controller_press_duration_invalid')
     if operation == 'key':
         require(values[0] in {'Return', 'Tab', 'Escape', 'BackSpace', 'Delete', 'Home', 'End',
                 'Left', 'Up', 'Right', 'Down', 'Page_Up', 'Page_Down', 'Shift_L',
