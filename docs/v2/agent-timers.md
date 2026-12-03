@@ -103,7 +103,7 @@ The design is the thread-ask grant's (#341, migration 78), with its own grant:
 | Recurring creates from a turn a timer started | none (one-shots allowed) | `403 agent_timer_timer_turn` |
 | One-shot lead time | at least 2 minutes ahead | `422 agent_timer_too_soon` |
 | Horizon | at most 400 days ahead | `422 agent_timer_too_far` |
-| Recurring interval | never more often than every 30 minutes | `422 agent_timer_too_frequent` |
+| Recurring interval (owner decision 2026-12-03; was 30 minutes) | never more often than every 10 minutes: two runs exactly 10 minutes apart are fine, 9:59 apart is refused | `422 agent_timer_too_frequent` |
 | Pause length | at most 60 days | `422 agent_timer_pause_invalid` |
 | Audited refusals per conversation per 10 minutes | 20, then refused without any write | `429 agent_timer_rate_limited` |
 
@@ -136,6 +136,7 @@ from `ORKESTR_V2_AGENT_TIMER_GRANT`, a private `--grant-file`, or
 agent_timer.py list
 agent_timer.py create --label "Biocytogen 12:15" --at 2026-10-27T12:00:00+01:00 --text "..."
 agent_timer.py create --label "CHECK 08:00" --daily 08:00 --timezone Europe/Berlin --text "..."
+agent_timer.py create --label "Inbox check" --every 10 --from 08:00 --to 20:00 --timezone Europe/Berlin --text "..."
 agent_timer.py cancel "Biocytogen 12:15"
 agent_timer.py pause "CHECK 08:00" --until 2026-11-03T08:00:00+01:00
 agent_timer.py resume "CHECK 08:00"
@@ -146,6 +147,14 @@ agent_timer.py instructions
 
 A timer is named by its ID or exact label. The default create key comes from
 the label, schedule and text, so a retried create is the same timer.
+
+`--every N` repeats every N minutes, N one of 10, 12, 15, 20, 30 or 60 (it
+divides the hour, so every gap is N, never under the 10-minute floor). The
+runs start at `--from` (default 00:00) and stop at `--to` (default 23:59,
+inclusive), local to `--timezone`, on `--weekdays` (default every day). It
+sends a calendar rule with the minutes `--from` falls on: `--every 10 --from
+08:05` fires at :05, :15, ... :55 of every hour in the window. A turn started
+by a timer cannot create one (`403 agent_timer_timer_turn`), like `--daily`.
 
 When the conversation has no installed grant file the tool stops with
 `grant_file_missing` (a file that is present but unusable stays

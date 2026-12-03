@@ -120,6 +120,44 @@ class AgentTimerClient(unittest.TestCase):
             'kind': 'calendar', 'timezone': 'Europe/Berlin', 'weekdays': [1, 2, 3, 4, 5],
             'start_minute': 480, 'end_minute': 480, 'every_hours': 1, 'minutes': [0]})
 
+    def test_every_n_minutes_maps_to_calendar_minutes(self):
+        code, _, err = self.run_cli('create', '--label', 'Inbox', '--every', '10', '--from', '08:05',
+                                    '--to', '20:00', '--timezone', 'Europe/Berlin', '--weekdays', '5,1',
+                                    '--text', 'Check the inbox.')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(FakeV2.calls[-1][2]['schedule'], {
+            'kind': 'calendar', 'timezone': 'Europe/Berlin', 'weekdays': [1, 5],
+            'start_minute': 485, 'end_minute': 1200, 'every_hours': 1,
+            'minutes': [5, 15, 25, 35, 45, 55]})
+        self.run_cli('upsert', '--label', 'Hourly', '--every', '60', '--timezone', 'UTC', '--text', 'x')
+        self.assertEqual(FakeV2.calls[-1][1], '/agent-timers/upsert')
+        self.assertEqual(FakeV2.calls[-1][2]['schedule'], {
+            'kind': 'calendar', 'timezone': 'UTC', 'weekdays': [], 'start_minute': 0,
+            'end_minute': 1439, 'every_hours': 1, 'minutes': [0]})
+        self.assertEqual(TIMER.every_schedule('15', 'UTC')['minutes'], [0, 15, 30, 45])
+        self.assertEqual(TIMER.every_schedule('20', 'UTC', start='09:50')['minutes'], [10, 30, 50])
+        # Every accepted N gives equal gaps of N minutes, never under the 10-minute floor.
+        for step in TIMER.EVERY_MINUTES:
+            minutes = TIMER.every_schedule(str(step), 'UTC')['minutes']
+            gaps = {(b - a) % 60 or 60 for a, b in zip(minutes, minutes[1:] + minutes[:1])}
+            self.assertEqual(gaps, {step})
+            self.assertGreaterEqual(step, 10)
+        before = len(FakeV2.calls)
+        for argv, want in [
+                (('--every', '9', '--timezone', 'UTC'), 'invalid_every'),
+                (('--every', '25', '--timezone', 'UTC'), 'invalid_every'),
+                (('--every', 'ten', '--timezone', 'UTC'), 'invalid_every'),
+                (('--every', '10'), 'every_needs_timezone'),
+                (('--every', '10', '--timezone', 'UTC', '--from', '20:00', '--to', '08:00'), 'invalid_window'),
+                (('--every', '10', '--timezone', 'UTC', '--to', '24:00'), 'invalid_window'),
+                (('--daily', '08:00', '--timezone', 'UTC', '--from', '08:00'), 'from_and_to_need_every'),
+                (('--at', '2026-10-27T12:00:00Z', '--to', '09:00'), 'from_and_to_need_every')]:
+            code, _, err = self.run_cli('create', '--label', 'x', *argv, '--text', 't')
+            self.assertEqual((code, json.loads(err)['code']), (TIMER.ERROR_EXIT, want), argv)
+        self.assertEqual(len(FakeV2.calls), before, 'a refused schedule is never sent')
+        self.assertIn('--every 10', TIMER.AGENT_INSTRUCTIONS)
+        self.assertIn('recurring\nruns at most every 10 minutes', TIMER.__doc__)
+
     def test_upsert_moves_one_watcher_by_label(self):
         code, out, err = self.run_cli('upsert', '--label', 'Watcher',
                                       '--at', '2026-10-27T15:00:00+01:00', '--text', 'Check X.')
