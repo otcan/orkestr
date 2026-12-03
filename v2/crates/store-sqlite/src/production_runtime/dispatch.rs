@@ -472,6 +472,7 @@ impl Store {
         let capability = ConsumedProviderDispatch {
             launch,
             work_deadline_ms,
+            extension_ceiling_ms: None,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),
