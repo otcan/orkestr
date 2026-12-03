@@ -229,6 +229,12 @@ impl ConfiguredExecution {
                 return Err("execution delivery is uncertain; automatic replay refused");
             };
             self.note_native_attach(&mut capability).await;
+            // This writer extends its window while the turn works, so a Deep
+            // turn is told the deadline it can reach, not the current step
+            // (seconds away for an input joining an idle window, 2026-12-03).
+            if let Some(window) = &self.window {
+                capability.raise_work_deadline_ms(window.reachable_work_deadline_ms());
+            }
             return Ok(Some(capability));
         }
     }

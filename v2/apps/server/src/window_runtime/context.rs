@@ -89,8 +89,7 @@ impl Context {
         if current - now >= EXTEND_BELOW_MS {
             return false;
         }
-        let ceiling = self.clock.opened_at_ms() + self.max_lifetime_ms
-            - orkestr_v2_store_sqlite::EXECUTION_WINDOW_CLEANUP_MS;
+        let ceiling = self.ceiling_ms();
         let target = (current + EXTEND_STEP_MS)
             .max(now + EXTEND_BELOW_MS)
             .min(ceiling);
@@ -126,6 +125,24 @@ impl Context {
             self.extension_closed.store(true, Ordering::Release);
         }
         extended
+    }
+    /// Latest work deadline extension may give this window: its lifetime
+    /// ceiling less the cleanup margin.
+    fn ceiling_ms(&self) -> i64 {
+        self.clock.opened_at_ms() + self.max_lifetime_ms
+            - orkestr_v2_store_sqlite::EXECUTION_WINDOW_CLEANUP_MS
+    }
+    /// The work deadline a Deep turn of this window's writer can rely on: the
+    /// writer keeps extending while the turn works (`extend_while_working`),
+    /// so that is the lifetime ceiling, or the current deadline once extension
+    /// has stopped (refused or at the ceiling).
+    pub(crate) fn reachable_work_deadline_ms(&self) -> i64 {
+        reachable_work_deadline(
+            self.clock.work_deadline_ms(),
+            self.ceiling_ms(),
+            self.extension_closed
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
     }
     /// The share of this window's egress budget (attempts and bytes, the
     /// tighter of the two) still unused, from the manager's own receipt.
@@ -304,5 +321,31 @@ impl Context {
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
+    }
+}
+
+fn reachable_work_deadline(current: i64, ceiling: i64, extension_closed: bool) -> i64 {
+    if extension_closed {
+        current
+    } else {
+        current.max(ceiling)
+    }
+}
+
+#[cfg(test)]
+mod reachable_tests {
+    use super::reachable_work_deadline;
+
+    #[test]
+    fn a_turn_joining_an_idle_window_is_told_the_ceiling_not_the_current_step() {
+        // 2026-12-03: an input joined at 11:30:01 a window whose current step
+        // ended 11:30:13 and whose ceiling was 12:00:13. The writer extended at
+        // once; the turn was told "11:30 (less than a minute)" and gave up.
+        let (step, ceiling) = (1_000_013_000, 1_000_013_000 + 1_800_000);
+        assert_eq!(reachable_work_deadline(step, ceiling, false), ceiling);
+        // Once extension stopped, only the current deadline holds.
+        assert_eq!(reachable_work_deadline(step, ceiling, true), step);
+        // Never earlier than the current deadline.
+        assert_eq!(reachable_work_deadline(ceiling, step, false), ceiling);
     }
 }

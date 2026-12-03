@@ -50,6 +50,17 @@ impl ConsumedProviderDispatch {
     pub fn work_deadline_ms(&self) -> Option<(i64, i64)> {
         self.work_deadline_ms
     }
+    /// Tell this turn a later work deadline than the window's current one,
+    /// never an earlier one. The window's Deep writer extends that deadline
+    /// while the turn works, up to a lifetime ceiling only the server knows;
+    /// the current step alone can be seconds away for an input that joins an
+    /// idle window (2026-12-03). Set before the first rendering; context only,
+    /// and no effect outside a window.
+    pub fn raise_work_deadline_ms(&mut self, deadline_ms: i64) {
+        if let Some((current, _)) = self.work_deadline_ms.as_mut() {
+            *current = (*current).max(deadline_ms);
+        }
+    }
     /// Put one line of internal context before this turn's provider input
     /// only; the owner's stored message is unchanged. `false`, with the input
     /// unchanged, for anything but one plain line, or when the turn would no

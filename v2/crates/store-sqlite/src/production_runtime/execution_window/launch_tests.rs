@@ -155,4 +155,13 @@ async fn a_deep_dispatch_in_an_active_window_carries_its_work_deadline() {
         !dispatch.text().contains("[Orkestr window:"),
         "Core stores the input unchanged"
     );
+    // The writer raises it to what its extension reaches, never lowers it.
+    let mut dispatch = dispatch;
+    dispatch.raise_work_deadline_ms(deadline - 60_000);
+    assert_eq!(dispatch.work_deadline_ms(), Some((deadline, dispatched)));
+    dispatch.raise_work_deadline_ms(deadline + 3_600_000);
+    assert_eq!(
+        dispatch.work_deadline_ms(),
+        Some((deadline + 3_600_000, dispatched))
+    );
 }
