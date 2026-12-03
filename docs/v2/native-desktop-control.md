@@ -83,10 +83,15 @@ choosing coordinates. Subsequent calls include `--session-id <session_id>`:
 | --- | --- |
 | `screenshot` | None |
 | `move` | x y |
-| `click` | x y button (1–5) |
+| `click` | x y button (1–5), optionally a hold in milliseconds (20–500, default 100) |
 | `key` | One supported X11 key name, such as `Tab`, `Down`, `Return`, `Escape` |
 | `type` | One bounded, visible, nonsecret text string |
 | `release` | None |
+
+A click sends button-down, waits for the hold, then sends button-up, and
+always sends the release, even if the wait is interrupted. RFB does not
+acknowledge input, so the hold is timed where the controller sends it; a
+framebuffer server that stalls can still deliver both frames together.
 
 Select saved sign-ins through Chrome's visible UI. Never pass passwords as
 typed text, reveal password fields, or read Chrome's credential/profile files.

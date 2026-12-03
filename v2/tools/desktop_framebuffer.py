@@ -1,8 +1,11 @@
 """Bounded native desktop input and PNG capture over a local, verified RFB socket."""
+import signal
 import socket
 import struct
 import time
 import zlib
+
+SEND_TIMEOUT_SECONDS = 1.0
 
 KEYS = {'Return': 0xff0d, 'Tab': 0xff09, 'Escape': 0xff1b,
         'BackSpace': 0xff08, 'Delete': 0xffff, 'Home': 0xff50, 'End': 0xff57,
@@ -39,6 +42,8 @@ class Desktop:
         require(type(port) is int and 1 <= port <= 65535, 'framebuffer_port_invalid')
         self.deadline = time.monotonic() + timeout
         self.socket = socket.create_connection(('127.0.0.1', port), timeout=timeout)
+        # Send each input frame at once, so a held button reaches the desktop as held.
+        self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def close(self):
         self.socket.close()
@@ -78,13 +83,30 @@ class Desktop:
         self.write(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
         self.write(bytes([2, 0, 0, 1, 0, 0, 0, 0]))
 
-    def pointer(self, x, y, button=0):
+    def pointer(self, x, y, button=0, hold_ms=100):
+        """Move, or press and hold `button` for `hold_ms` (20-500 ms) before releasing it."""
         require(type(x) is int and type(y) is int and 0 <= x < self.width and 0 <= y < self.height,
                 'desktop_coordinates_invalid')
         require(type(button) is int and 0 <= button <= 5, 'desktop_button_invalid')
-        self.write(struct.pack('>BBHH', 5, (1 << (button - 1)) if button else 0, x, y))
-        if button:
+        require(type(hold_ms) is int and 20 <= hold_ms <= 500, 'desktop_press_duration_invalid')
+        if not button:
             self.write(struct.pack('>BBHH', 5, 0, x, y))
+            return
+        # Leave time for the hold and both sends within the connection deadline before pressing at all.
+        require(self.deadline - time.monotonic() > hold_ms / 1000 + 2 * SEND_TIMEOUT_SECONDS, 'framebuffer_deadline')
+        # A SIGTERM waits until the button is up again: at most the hold plus two send timeouts.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            try:
+                self.socket.settimeout(SEND_TIMEOUT_SECONDS)
+                self.socket.sendall(struct.pack('>BBHH', 5, 1 << (button - 1), x, y))
+                time.sleep(hold_ms / 1000)
+            finally:
+                # Sent even if the hold overran the connection deadline.
+                self.socket.settimeout(SEND_TIMEOUT_SECONDS)
+                self.socket.sendall(struct.pack('>BBHH', 5, 0, x, y))
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
     def key(self, key):
         require(key in KEYS, 'desktop_key_invalid')
