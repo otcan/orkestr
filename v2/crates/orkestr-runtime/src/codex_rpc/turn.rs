@@ -406,11 +406,34 @@ impl TurnStream {
             }
             return Ok(());
         }
+        let class = match status {
+            "failed" => error_class(turn)?,
+            // Only the policy class rides on an interrupted turn.
+            "interrupted" => match error_class(turn)? {
+                TurnErrorClass::Capacity => return Err(Blocker::Protocol),
+                class => class,
+            },
+            _ => TurnErrorClass::None,
+        };
+        let policy = class == TurnErrorClass::Policy;
         // Runtime's own stall interrupt ends a silent, overloaded turn.
-        let capacity = (status == "failed" && capacity_error(turn)?)
-            || (status == "interrupted" && self.watchdog.is_some() && !self.stop_adopted);
+        let capacity = class == TurnErrorClass::Capacity
+            || (status == "interrupted"
+                && !policy
+                && self.watchdog.is_some()
+                && !self.stop_adopted);
         let event = match status {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
+            // The provider's answer moderation withheld the answer: Core's
+            // closed `policy` class, which the owner sees as a policy notice.
+            // Only Runtime's own stall interrupt turns into the policy
+            // failure; an owner stop that ended the same turn stays a stop.
+            "failed" if policy => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
+            "interrupted" if policy && self.watchdog.is_some() && !self.stop_adopted => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
             // Capacity/overload is the provider's closed `provider` class.
             "failed" | "interrupted" if capacity => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Provider)
@@ -425,6 +448,9 @@ impl TurnStream {
             } else {
                 Err(Blocker::Protocol)
             };
+        }
+        if event == ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy) {
+            self.models.refused();
         }
         if matches!(event, ProviderEvent::CompletedProposal { .. }) {
             if let Some(snapshot) = self.text.finish(turn)? {
@@ -450,15 +476,24 @@ impl TurnStream {
         self.queue(event)
     }
 }
-/// The broker's closed failure evidence: absent, or exactly `capacity`.
-fn capacity_error(turn: &Value) -> Result<bool, Blocker> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnErrorClass {
+    None,
+    Capacity,
+    Policy,
+}
+
+/// The broker's closed failure evidence: absent, `capacity`, or `policy` (an
+/// answer the provider's moderation withheld; the broker never forwards it).
+fn error_class(turn: &Value) -> Result<TurnErrorClass, Blocker> {
     match turn.get("error") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Object(error))
-            if error.len() == 1
-                && error.get("class").and_then(Value::as_str) == Some("capacity") =>
-        {
-            Ok(true)
+        None | Some(Value::Null) => Ok(TurnErrorClass::None),
+        Some(Value::Object(error)) if error.len() == 1 => {
+            match error.get("class").and_then(Value::as_str) {
+                Some("capacity") => Ok(TurnErrorClass::Capacity),
+                Some("policy") => Ok(TurnErrorClass::Policy),
+                _ => Err(Blocker::Protocol),
+            }
         }
         Some(_) => Err(Blocker::Protocol),
     }

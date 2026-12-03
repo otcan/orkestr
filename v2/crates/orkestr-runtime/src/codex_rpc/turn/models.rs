@@ -44,6 +44,17 @@ impl Models {
             model: self.current.clone().unwrap(),
         });
     }
+    /// The model whose answer the provider's moderation withheld (the
+    /// current one, after any native reroute or fallback): the policy notice
+    /// names it.
+    pub(super) fn refused(&mut self) {
+        if let Some(model) = &self.current {
+            self.pending.push_back(ExecutionModelObservation {
+                source: ExecutionModelSource::Refused,
+                model: model.clone(),
+            });
+        }
+    }
     pub(super) fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }

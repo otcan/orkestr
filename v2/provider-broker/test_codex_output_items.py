@@ -68,6 +68,66 @@ class OutputItems(unittest.TestCase):
         with self.assertRaises(Refused):
             active().provider(frame)
 
+    def test_an_answer_the_provider_hides_or_blocks_is_never_forwarded(self):
+        shown = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                 "annotation": {"kind": "wellbeingHelpline", "subject": "answer"}}}
+        plain = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "skip"}}
+        for moderation in (None, {"moderated": False}, {"moderated": False, "display": None}, shown, plain):
+            frame = item()
+            frame["params"]["item"]["moderation"] = moderation
+            clean = active().provider(frame)["params"]["frame"]["params"]["item"]
+            self.assertEqual(clean["text"], "Whole answer.")
+            self.assertNotIn("moderation", clean)
+        completed = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
+                     "turn": {"id": "synthetic-turn", "status": "completed"}}}
+        for moderation in ({"moderated": True, "display": {"mode": "block", "version": 1,
+                                                          "reason": {"kind": "cyber"}}},
+                           {"moderated": True, "display": {"mode": "hide", "version": 1,
+                                                          "replacement": {"kind": "wellbeingPromptHelpline"}}},
+                           {"moderated": True, "display": {"mode": "later"}},
+                           {"moderated": True, "display": {"mode": "show", "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 2, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": True, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                                                          "annotation": {"kind": "other", "subject": "answer"}}},
+                           {"moderated": True, "display": "block"}, "block",
+                           {"moderated": True, "display": None}, {"moderated": True},
+                           {"moderated": "yes", "display": None}, {"display": None}):
+            with self.subTest(moderation=moderation):
+                # Streamed: the completed item is dropped, the turn fails with the policy class.
+                channel = active()
+                answer = item()
+                answer["params"]["item"]["moderation"] = moderation
+                self.assertIsNone(channel.provider(answer))
+                terminal = channel.provider(copy.deepcopy(completed))["params"]["frame"]["params"]["turn"]
+                self.assertEqual(terminal, {"id": "synthetic-turn", "status": "failed",
+                                            "error": {"class": "policy"}, "sideEffects": False})
+                self.assertNotIn("Whole answer.", json.dumps(terminal))
+                # Only in the turn summary: removed there, same policy terminal.
+                summary = copy.deepcopy(completed)
+                summary["params"]["turn"]["items"] = [answer["params"]["item"]]
+                terminal = active().provider(summary)["params"]["frame"]["params"]["turn"]
+                self.assertEqual((terminal["status"], terminal["error"], terminal["items"]),
+                                 ("failed", {"class": "policy"}, []))
+        # Codex's turn/moderationMetadata (experimental-API clients only) is
+        # never forwarded and decides nothing: the item's own field decides.
+        channel = active()
+        self.assertIsNone(channel.provider({"method": "turn/moderationMetadata", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn", "metadata": {"final_answer_moderation": {
+                "item_id": "answer", "moderated": True, "display": {"mode": "block", "version": 1}}}}}))
+        self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
+        # An interrupted turn stays interrupted (Runtime keeps an owner stop a
+        # stop) but carries the policy class, so it is never a capacity retry.
+        channel = active()
+        answer = item()
+        answer["params"]["item"]["moderation"] = {"moderated": True}
+        channel.provider(answer)
+        interrupted = copy.deepcopy(completed)
+        interrupted["params"]["turn"]["status"] = "interrupted"
+        terminal = channel.provider(interrupted)["params"]["frame"]["params"]["turn"]
+        self.assertEqual((terminal["status"], terminal["error"]), ("interrupted", {"class": "policy"}))
+
     def test_terminal_summary_retains_only_bounded_agent_items(self):
         channel = active()
         frame = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
