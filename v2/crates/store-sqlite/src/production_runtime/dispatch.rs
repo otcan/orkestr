@@ -439,8 +439,39 @@ impl Store {
                     .await?
             }
         };
+        // The window's work deadline for a Deep turn (ORK-860): context for the
+        // turn's prompt only; the window enforces it, this read changes nothing.
+        // Historical unit fixtures dispatch on a database from before windows
+        // existed (see handoff_context::attach); production always reads.
+        #[cfg(test)]
+        let legacy =
+            super::execution_window::provider_handoff_migration_fixture::legacy_dispatch_fixture(
+                &mut tx,
+            )
+            .await?;
+        #[cfg(not(test))]
+        let legacy = false;
+        let work_deadline_ms = if !legacy
+            && claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
+        {
+            let deadline: Option<i64> = sqlx::query_scalar("SELECT work_deadline_ms FROM execution_windows WHERE owner_id=? AND conversation_id=? AND context_id=? AND incarnation_id=? AND state='active' ORDER BY generation DESC LIMIT 1")
+                    .bind(row.get::<String, _>("owner_id"))
+                    .bind(row.get::<String, _>("conversation_id"))
+                    .bind(row.get::<String, _>("context_id"))
+                    .bind(row.get::<String, _>("incarnation_id"))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            match deadline {
+                Some(deadline) => Some((deadline, super::now(&mut tx).await?)),
+                None => None,
+            }
+        } else {
+            None
+        };
         let capability = ConsumedProviderDispatch {
             launch,
+            work_deadline_ms,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),

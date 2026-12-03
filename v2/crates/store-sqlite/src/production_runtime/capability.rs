@@ -16,6 +16,10 @@ pub struct ConsumedProviderDispatch {
     pub(super) incarnation: String,
     /// Conversation settings for Deep/Worker turns; None for Fast turns.
     pub(super) launch: Option<orkestr_v2_contracts::TurnLaunch>,
+    /// Work deadline of the active window a Deep turn runs in, and Core's clock
+    /// at dispatch (both Unix ms); None outside a window and for other roles.
+    /// Context only, never authority.
+    pub(super) work_deadline_ms: Option<(i64, i64)>,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -39,6 +43,12 @@ impl ConsumedProviderDispatch {
     /// Owner settings applied from this turn (model, effort, provider).
     pub fn launch(&self) -> Option<&orkestr_v2_contracts::TurnLaunch> {
         self.launch.as_ref()
+    }
+    /// `(work deadline, dispatched at)` in Unix ms for a Deep turn in a window,
+    /// so the turn can be told when the window stops it (ORK-860). One fixed
+    /// pair per dispatch: every rendering of the turn input is identical.
+    pub fn work_deadline_ms(&self) -> Option<(i64, i64)> {
+        self.work_deadline_ms
     }
     /// Put one line of internal context before this turn's provider input
     /// only; the owner's stored message is unchanged. `false`, with the input

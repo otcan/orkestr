@@ -16,11 +16,7 @@ impl ClaudeInputCorrelation {
 
     pub(super) fn frame(&self, cap: &ConsumedProviderDispatch) -> Value {
         let binding = &cap.provider().binding;
-        let content = super::turn_text(
-            binding.role,
-            &binding.conversation_id.to_string(),
-            cap.text(),
-        );
+        let content = super::dispatch_turn_text(cap);
         let mut frame = json!({"type":"user",
             "session_id":binding.native_session_id,
             "parent_tool_use_id":null,
