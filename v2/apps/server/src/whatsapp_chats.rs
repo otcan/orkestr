@@ -138,6 +138,7 @@ impl AgentTimers {
     /// grant directory: the Deep house rules and a new chat's files section.
     pub(crate) fn house_rules(&self) -> orkestr_runtime::execution::house_rules::DeepHouseRules {
         orkestr_runtime::execution::house_rules::DeepHouseRules {
+            agent_timer_tool: self.tool.clone(),
             reply_attach_tool: self
                 .reply_attach_tool
                 .clone()
