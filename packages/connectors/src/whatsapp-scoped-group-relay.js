@@ -4,7 +4,7 @@ import {wrapperErrorCode} from './whatsapp-scoped-wrapper-errors.js';
 import {createParticipantRecoveryPolicy,readProtectedParticipantGrant} from './whatsapp-participant-recovery.js';
 import {readGroupInputs} from './scoped-group-inbox.js';
 import {createScopedInputAdmission, forwardInputRevisions} from './scoped-group-input-intake.js';
-import {buildReplyTo} from './scoped-group-reply-quote.js';
+import {buildReplyTo, ownReplyFor} from './scoped-group-reply-quote.js';
 import {createScopedAcknowledgements} from './scoped-group-acknowledgements.js';
 import {acknowledgementActivity} from './scoped-acknowledgement-activity.js';
 import {createKeyedSerial} from './scoped-relay-serial.js';
@@ -270,21 +270,6 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     }
   }
 
-  // The text Orkestr sent that a reply-quote points at, or null when the quoted
-  // message is not one of our recorded replies. The quote id is the serialized
-  // provider id when WhatsApp resolved it, else the bare stanza id.
-  function ownReplyFor(quotedId) {
-    const id = String(quotedId || '');
-    if (!id) return null;
-    const suffix = id.includes('_') ? null : `_${id}`;
-    const exact = db.prepare('SELECT text,sent_at FROM reply_sent_text WHERE provider_id=?').get(id)
-      || (suffix && db.prepare('SELECT text,sent_at FROM reply_sent_text WHERE substr(provider_id,-?)=?').get(suffix.length, suffix));
-    if (exact) return {text: exact.text, sentAt: exact.sent_at};
-    // Replies sent before the text journal existed: the receipt still proves it is ours.
-    const receipts = db.prepare('SELECT provider_ids FROM reply_receipts').all();
-    return receipts.some(row => JSON.parse(row.provider_ids || '[]').some(p => p === id || (suffix && String(p).endsWith(suffix)))) ? {text: ''} : null;
-  }
-
   const routeInput = (input, group, admissionOnly = false) => inputSerial(input.id, async () => {
     if (deliveryBlocked()) throw new Error('group_delivery_requires_review');
     return routeInputOnce(input, group, admissionOnly);
@@ -377,7 +362,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       if (!inputBody) inputBody = attachments.length
         ? `[${media?.attachedLabel || 'Image attached'}: ${mediaName}]`
         : '[WhatsApp attachment received]';
-      const own = input.quote_row ? ownReplyFor(input.quote_id) : null;
+      const own = input.quote_row ? ownReplyFor(db, input.quote_id) : null;
       const quoted = buildReplyTo(input, {own: own ? {text: own.text || input.quote_body || '', sentAt: own.sentAt || null} : null,
         ownChatId: config.ownChatId, timeZone: config.timeZone || env.ORKESTR_TIMEZONE || 'Europe/Berlin'});
       const current = metadata.scopedParticipant?.recoveryGrantSha256 ? await inputThread(input, group) : {metadata};
