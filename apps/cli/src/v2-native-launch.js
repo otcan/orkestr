@@ -93,9 +93,10 @@ export function buildNativeLaunch({ plan, native, conversationId, settings = {},
   if (!cwd) throw launchError("v2_native_launch_unavailable", "plan names no workspace");
   const envArgs = Object.entries({ ...environment, ...terminal }).map(([key, value]) => `${key}=${value}`);
   return {
-    // Enter V2's mount namespace, become the executor (no_new_privs), clean env.
+    // Resolve cwd after entering V2's mount namespace. --wd opens it in
+    // the caller's namespace, which can leave getcwd() with an unreachable path.
     command: "nsenter",
-    args: ["--target", String(namespacePid), "--mount", `--wd=${cwd}`, "--",
+    args: ["--target", String(namespacePid), "--mount", `--wdns=${cwd}`, "--",
       "setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--no-new-privs", "--",
       "env", "-i", ...envArgs, ...argv],
     describe: {
