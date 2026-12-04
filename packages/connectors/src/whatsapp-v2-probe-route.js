@@ -27,8 +27,42 @@ export function createV2ProbeRoute({partition, plan, inbox, adapter, send, proof
     WHERE i.chat_id=? AND i.body=? AND i.created_at>? AND i.created_at<=?
       AND a.id IS NULL AND m.id IS NULL ORDER BY i.created_at LIMIT 2`);
   const ambiguousSend = inbox.prepare("SELECT 1 FROM group_send WHERE chat_id=? AND state IN ('sending','uncertain') LIMIT 1");
+  const sendReceipt = inbox.prepare('SELECT hash,state,provider_id FROM group_send WHERE id=? AND chat_id=? AND parent_id=?');
   const owner = plan.ownerPrincipal;
   const idFor = input => 'wa-probe:' + notificationKey([chatId, input.id]);
+  const timerScope = notificationKey([threadId, chatId, plan.timerNamespace]);
+
+  function prepareTimerProof(parent, final, request) {
+    const runAt = Date.parse(parent.createdAt);
+    if (!Number.isFinite(runAt) || runAt < partition.active || runAt > now() || now() - runAt >= maxTimerProofAge)
+      fail('timer_timestamp_refused');
+    const proof = proofs.prepare({id: request.requestId, threadId, chatId, timerId: plan.timerNamespace,
+      parentId: request.parentId, answerId: final.id, text: request.text, createdAt: iso(runAt), runAt: iso(runAt),
+      expiresAt: iso(runAt + maxTimerProofAge)});
+    if (proof.chat_id !== chatId || proof.thread_id !== threadId
+        || proof.text !== request.text || proof.parent_id !== request.parentId || proof.answer_id !== final.id
+        || proof.timer_id !== plan.timerNamespace || !['sent', 'prepared'].includes(proof.state))
+      fail('timer_proof_conflict');
+  }
+
+  async function providerReceipt(parent, final, request, timer) {
+    const existing = sendReceipt.get(request.requestId, chatId, request.parentId);
+    if (existing) {
+      // The scoped worker hashes the destination, exact text and parent.
+      // A late mirror ack can reuse a known provider ID after the timer's
+      // send window expires. A new send still requires a fresh proof.
+      if (existing.hash !== notificationKey([chatId, request.text, request.parentId])) fail('sender_receipt_conflict');
+      if (existing.state !== 'sent') fail('delivery_unresolved');
+      return existing.provider_id;
+    }
+    if (timer) {
+      prepareTimerProof(parent, final, request);
+      request.notificationId = request.requestId;
+    }
+    const result = await send(request);
+    if (result?.ok !== true || !Array.isArray(result.ids) || result.ids.length !== 1) fail('unconfirmed_sender_receipt');
+    return result.ids[0];
+  }
 
   async function sendFinal(parent, final, parentId, timer) {
     const text = final.text;
@@ -37,24 +71,13 @@ export function createV2ProbeRoute({partition, plan, inbox, adapter, send, proof
     const silent = final.noReply === true;
     if (silent !== (text.trim() === 'NO_REPLY')) fail('silent_final_mismatch');
     const requestId = 'v2-probe:' + notificationKey([threadId, final.id]);
+    if (timer && !proofs.claimProbeTimer(timerScope, parentId)) fail('timer_occurrence_conflict');
     let ids = [];
     if (!silent) {
-      const request = {chatId, requestId, parentId, text};
-      if (timer) {
-        const runAt = Date.parse(parent.createdAt);
-        if (!Number.isFinite(runAt) || runAt < partition.active || runAt > now() || now() - runAt >= maxTimerProofAge) fail('timer_timestamp_refused');
-        const proof = proofs.prepare({id: requestId, threadId, chatId, timerId: plan.timerNamespace,
-          parentId, answerId: final.id, text, createdAt: iso(runAt), runAt: iso(runAt),
-          expiresAt: iso(runAt + maxTimerProofAge)});
-        if (proof.chat_id !== chatId || proof.thread_id !== threadId || proof.text !== text || proof.parent_id !== parentId
-            || proof.answer_id !== final.id || !['sent', 'prepared'].includes(proof.state)) fail('timer_proof_conflict');
-        request.notificationId = requestId;
-      }
-      const result = await send(request);
-      if (result?.ok !== true || !Array.isArray(result.ids) || result.ids.length !== 1
-          || typeof result.ids[0] !== 'string' || !result.ids[0] || result.ids[0].length > 256
-          || result.ids[0].startsWith('summary:')) fail('unconfirmed_sender_receipt');
-      ids = result.ids;
+      const providerId = await providerReceipt(parent, final, {chatId, requestId, parentId, text}, timer);
+      if (typeof providerId !== 'string' || !providerId || providerId.length > 256 || providerId.startsWith('summary:'))
+        fail('unconfirmed_sender_receipt');
+      ids = [providerId];
       if (timer) proofs.mark(requestId, 'sent');
     }
     const result = await adapter('POST', 'mirror-acks', {remoteMessageId: final.id, parentPublicMessageId: parent.publicMessageId,
@@ -97,7 +120,7 @@ export function createV2ProbeRoute({partition, plan, inbox, adapter, send, proof
             && parent.timerNamespace === plan.timerNamespace && parent.timerSourceId === plan.timerNamespace && !parent.postAuthor;
           const inbound = input && parent.id === admitted.id && parent.publicMessageId === idFor(input)
             && parent.source === 'whatsapp_inbound' && !parent.origin;
-          if (!timer && !inbound) fail('export_scope');
+          if ((!timer && !inbound) || work.some(job => job.timer === timer)) fail('export_scope');
           work.push({parent, final, parentId: timer ? parent.publicMessageId : input.id, timer});
         }
         // Scope-check the whole page before any provider send. The ledger may

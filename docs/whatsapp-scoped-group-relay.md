@@ -469,7 +469,10 @@ The paired worker continues to authorize inbound authors and sends, using its
 existing transport journal, timer proof store, and account fence. During the
 probe the legacy relay excludes only that binding. The V2 route accepts only
 the pinned text and the selected V2 timer's final, and acknowledges the
-adapter after the scoped worker supplies a provider message ID.
+adapter after the scoped worker supplies a provider message ID. A timer
+namespace is durably claimed by its first occurrence. If the provider receipt
+was committed before a lost adapter acknowledgement, the relay reconciles
+that exact receipt even after the timer's send authorization expires.
 
 Activate only after verifying the group contains exactly the two approved
 probe accounts, recording the current binding and account fence, draining

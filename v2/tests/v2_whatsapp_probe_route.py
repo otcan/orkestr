@@ -85,7 +85,8 @@ def exercise_inbound(source):
         with case.routed(source):
             assert case.step("observe") == {"untrusted": False, "accepted": True, "replay": False}
             lost = wait_for(case.lost_ack, "inbound reply receipt before lost mirror ack", seconds=18)
-            assert lost["sends"] == 1 and not lost["drained"]
+            assert lost["sends"] == 1 and not lost["drained"] and not lost["restored"]
+            assert lost["hold"] == "v2_probe_rollback_not_drained" and lost["senderCalls"] == 1
         # The same provider input, send receipt and adapter ledger survive restart.
         with case.routed(source) as (call, _):
             resumed = case.step()
@@ -93,6 +94,7 @@ def exercise_inbound(source):
             assert resumed["admitted"]["duplicate"] and not receipt["timer"]
             assert receipt["ids"] == ["fixture-provider-1"]
             assert resumed["sends"] == 1 and resumed["drained"] and resumed["fence"] == lost["fence"]
+            assert resumed["restored"] and resumed["senderCalls"] == 0
             assert not case.step()["receipts"]
             assert call("GET", "health")[1]["outstandingInputs"] == 0
             case.assert_one_turn_and_receipt()
@@ -130,12 +132,14 @@ def exercise_timer(source):
 
         with case.routed(source, seed):
             lost = wait_for(case.lost_ack, "timer reply receipt before lost mirror ack", seconds=20)
-            assert lost["sends"] == 1 and not lost["drained"]
+            assert lost["sends"] == 1 and not lost["drained"] and not lost["restored"]
+            assert lost["hold"] == "v2_probe_rollback_not_drained" and lost["senderCalls"] == 1
         with case.routed(source) as (call, _):
             resumed = case.step()
             receipt, = resumed["receipts"]
             assert receipt["timer"] and receipt["ids"] == ["fixture-provider-1"]
             assert resumed["sends"] == 1 and resumed["drained"] and resumed["fence"] == lost["fence"]
+            assert resumed["restored"] and resumed["senderCalls"] == 0
             assert not case.step()["receipts"]
             assert call("GET", "health")[1]["outstandingInputs"] == 0
             case.assert_one_turn_and_receipt()
@@ -148,7 +152,7 @@ def main(source):
                       "ordinary_core_fixtures": 2, "timer_window_dispatch": "fixture_marker_for_verified_core_run",
                       "native_turns": 2, "provider_fixture_receipts": 2,
                       "inbound_export": exercise_inbound(source), "timer_export": exercise_timer(source),
-                      "adapter_restart_deduplicated_inbound_and_timer": True, "rollback_waited_for_ack": True,
+                      "adapter_restart_deduplicated_inbound_and_timer": True, "rollback_waited_for_ack": True, "production_composition_exercised": True,
                       "shared_delivery_route_unchanged": True}))
 
 

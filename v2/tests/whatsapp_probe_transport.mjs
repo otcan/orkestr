@@ -4,7 +4,8 @@ import {createDeliveryRouteFence} from '../../packages/connectors/src/whatsapp-d
 import {createScopedGroupTransport} from '../../packages/connectors/src/whatsapp-scoped-group-transport.js';
 import {createTimerNotificationProofStore} from '../../packages/connectors/src/whatsapp-timer-notification-proof.js';
 import {createV2ProbePartition} from '../../packages/connectors/src/whatsapp-v2-probe-partition.js';
-import {connectV2ProbeAdapter, createV2ProbeRoute, v2ProbeDrained} from '../../packages/connectors/src/whatsapp-v2-probe-route.js';
+import {connectV2ProbeAdapter, v2ProbeDrained} from '../../packages/connectors/src/whatsapp-v2-probe-route.js';
+import {prepareScopedV2Probe} from '../../scripts/scoped-v2-whatsapp-probe.mjs';
 
 const [file, operation] = process.argv.slice(2);
 const {config, plan, sinkPath} = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -36,21 +37,48 @@ try {
     const replay = await transport.observe(client, event);
     console.log(JSON.stringify({untrusted, accepted, replay}));
   } else {
-    const call = connectV2ProbeAdapter({port: plan.adapterPort, bearer: plan.adapterBearer, remoteThreadId: plan.remoteThreadId});
-    const route = createV2ProbeRoute({partition, plan, inbox, proofs,
-      send: request => transport.sendText(client, request.chatId, request.text, 'main', request),
-      adapter: async (method, action, body) => {
-        if (operation === 'lose-ack' && action === 'mirror-acks') throw new Error('fixture-lost-ack');
-        return call(method, action, body);
-      }});
+    const options = {
+      readProtected: name => ({
+        registration: {...partition.group, primaryConfigPath: file},
+        bearer: {token: plan.adapterBearer},
+        [file]: config,
+      })[name],
+      connectAdapter: params => {
+        const call = connectV2ProbeAdapter(params);
+        return (method, action, body) => {
+          if (operation === 'lose-ack' && action === 'mirror-acks') throw new Error('fixture-lost-ack');
+          return call(method, action, body);
+        };
+      },
+    };
+    const planFile = {...plan, probeRegistrationPath: 'registration', adapterTokenPath: 'bearer'};
+    config.v2Probe = planFile;
+    let senderCalls = 0;
+    const input = {config, configPath: file, send: request => {
+      senderCalls++;
+      return transport.sendText(client, request.chatId, request.text, 'main', request);
+    }};
+    const active = await prepareScopedV2Probe(input, options);
+    if (!active.native || active.legacyAllowed(partition.group.threadId, new Date().toISOString()))
+      throw new Error('fixture_probe_activation_failed');
     let result;
-    try { result = await route.tick(); }
-    catch (error) {
-      if (error.message !== 'fixture-lost-ack') throw error;
-      result = {lostAck: true};
-    }
-    const drained = await v2ProbeDrained({adapter:call, inbox, chatId:partition.group.chatId});
-    console.log(JSON.stringify({...result, drained, sends: sink.prepare('SELECT count(*) n FROM sends').get().n, fence: fence.current()}));
+    try {
+      try { result = await active.native.tick(); }
+      catch (error) {
+        if (error.message !== 'fixture-lost-ack') throw error;
+        result = {lostAck: true};
+      }
+    } finally { active.native.close(); }
+    const resumeAfter = new Date(Date.now() - 1).toISOString();
+    config.v2Probe = {...planFile, resumeAfter};
+    const rollback = await prepareScopedV2Probe(input, options);
+    const later = new Date(Date.now() + 1000).toISOString();
+    const restored = rollback.legacyAllowed(partition.group.threadId, later)
+      && !rollback.legacyAllowed(partition.group.threadId, plan.activeSince);
+    const direct = connectV2ProbeAdapter({port: plan.adapterPort, bearer: plan.adapterBearer, remoteThreadId: plan.remoteThreadId});
+    const drained = await v2ProbeDrained({adapter:direct, inbox, chatId:partition.group.chatId});
+    console.log(JSON.stringify({...result, drained, restored, hold: rollback.hold, senderCalls,
+      sends: sink.prepare('SELECT count(*) n FROM sends').get().n, fence: fence.current()}));
   }
 } finally {
   sink.close();
