@@ -3,7 +3,8 @@ import { dualProviderQuotaLines } from "./whatsapp-quota-footer.js";
 import { threadQuotaProvider } from "../../core/src/provider-quota-snapshot.js";
 import { threadRequiresTenantIsolation } from "../../core/src/tenant-policy.js";
 import { codexAssistantSource, threadSuppressesWhatsAppDebugFooter } from "./whatsapp-mirror-policy.js";
-import { localLayerFooter, remoteLayerFooter } from "./whatsapp-remote-footer.js";
+import { localLayerFooter } from "./whatsapp-remote-footer.js";
+import { singleAgentFooter } from "./whatsapp-agent-footer.js";
 import { footerAudienceAllowed, noticeMessage } from "./whatsapp-footer-audience.js";
 
 const proposedPlanOpenTagPattern = /^\s*<\s*proposed[\s_-]*plan\s*>\s*/i;
@@ -106,7 +107,7 @@ function footerEnabled(env = process.env) {
 // A remote footer may start at its layer line ("⚡ Quick:", or "🧠 Deep:" /
 // "🧠 Coordinator:" when Quick is unobserved) or, with no observed layer, at
 // the quota lines; that form must end with the "help:/help" load line.
-const WHATSAPP_DEBUG_FOOTER_PATTERN = /\s*(?:\n(?:dbg:|⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n(?:codex|claude)\b[^\n]*){0,2}(?:\n(?:q|queue):[^\n]*)?|\n(?:(?:codex|claude)\b[^\n]*\n){0,2}(?:q|queue):[^\n]*help:\/help)\s*$/i;
+const WHATSAPP_DEBUG_FOOTER_PATTERN = /\s*(?:\n(?:dbg:|🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n(?:codex|claude)\b[^\n]*){0,2}(?:\n(?:q|queue):[^\n]*)?|\n(?:(?:codex|claude)\b[^\n]*\n){0,2}(?:q|queue):[^\n]*help:\/help)\s*$/i;
 
 // Repeated until none is left, so a text that already carries stacked
 // footers (a re-sent or quoted message) never keeps one under the new footer.
@@ -342,9 +343,8 @@ function queueLoadLine(message = {}, messages = [], deliveryType = "") {
 
 // The one footer spec, for every message type in every chat with the footer on:
 //
-//   model reply (Quick, Deep final, grouped/parallel Deep final, coordinator
-//   post, timer answer, health-probe answer, V1-native reply):
-//     ⚡ Quick: <provider model | —> · 🧠 Deep: <provider model | pending | —> · ▶ <writer>[ · update]
+//   remote model reply (including coordinator posts and timers):
+//     🤖 <provider model effort> · msg:*final|update*
 //     codex <5h/wk quota>      ("codex: no data" without a snapshot)
 //     claude <5h/wk quota>
 //     q:<n> · load:<n>% · api:<n>% · help:/help
@@ -356,10 +356,11 @@ function queueLoadLine(message = {}, messages = [], deliveryType = "") {
 // remove it. Commands are listed by /help.
 export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], deliveryType = "final", env = process.env } = {}) {
   if (noticeMessage(message, deliveryType)) return whatsappNoticeFooter({ message, thread, messages, deliveryType, env });
-  // A progress update (not a final) says so after the writer.
   const progress = String(deliveryType || "").trim() === "progress" || String(message?.remoteKind || "").toLowerCase() === "progress";
-  const layer = layerLine({ message, thread, messages, env }) + (progress ? " · update" : "");
-  return [layer, ...quotaLines(thread, env), queueLoadLine(message, messages, deliveryType)]
+  const identity = remoteRuntimeReply(message, env)
+    ? `${singleAgentFooter(message)} · msg:*${progress ? "update" : "final"}*`
+    : localRuntimeLine(message, thread, env) + (progress ? " · update" : "");
+  return [identity, ...quotaLines(thread, env), queueLoadLine(message, messages, deliveryType)]
     .join("\n");
 }
 
@@ -369,8 +370,7 @@ function quotaLines(thread = {}, env = process.env) {
   return dualProviderQuotaLines(thread, env);
 }
 
-function layerLine({ message = {}, thread = {}, messages = [], env = process.env } = {}) {
-  if (remoteRuntimeReply(message, env)) return remoteLayerFooter(message, messages);
+function localRuntimeLine(message, thread, env) {
   const isClaude = claudeCodeThread(thread);
   const provider = threadQuotaProvider(thread) || (isClaude ? "claude" : "codex");
   const model = modelDebugLabel(message, thread, env);

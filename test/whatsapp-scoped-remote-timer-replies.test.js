@@ -71,9 +71,9 @@ test('V2 Quick replies are marked with the Quick bolt, real timers keep the cloc
 
 test('V2 Quick, coordinator and timer replies keep the owner footer; system posts do not', async t => {
   for (const [parent, layer, footer] of [
-    [{text: 'Quick reply', timerId: 'fast'}, {remoteLayer: 'fast', remoteProvider: 'codex', remoteModel: 'example-luna'}, /\n\n⚡ Quick: codex example-luna · 🧠 Deep: pending · ▶ Quick\n/],
-    [{text: 'Coordinator', timerId: 'post', postAuthor: 'coordinator'}, {remoteLayer: 'coordinator', remoteProvider: 'claude-code', remoteModel: 'opus-example', remoteIdentitySource: 'post'}, /\n\n⚡ Quick: — · 🧠 Coordinator: claude-code opus-example · ▶ Coordinator\n/],
-    [{text: 'Daily inbox check', timerId: 'timer-1'}, {remoteLayer: 'deep', remoteProvider: 'codex'}, /\n\n⚡ Quick: — · 🧠 Deep: codex \? · ▶ Deep\n/],
+    [{text: 'Quick reply', timerId: 'fast'}, {remoteLayer: 'fast', remoteProvider: 'codex', remoteModel: 'example-luna'}, /\n\n🤖 codex example-luna · msg:\*final\*\n/],
+    [{text: 'Coordinator', timerId: 'post', postAuthor: 'coordinator'}, {remoteLayer: 'coordinator', remoteProvider: 'claude-code', remoteModel: 'opus-example', remoteIdentitySource: 'post'}, /\n\n🤖 claude-code opus-example · msg:\*final\*\n/],
+    [{text: 'Daily inbox check', timerId: 'timer-1'}, {remoteLayer: 'deep', remoteProvider: 'codex'}, /\n\n🤖 codex · msg:\*final\*\n/],
   ]) {
     const {notifier, state} = fixture(t, {footer: true});
     Object.assign(state.messages[0], parent);

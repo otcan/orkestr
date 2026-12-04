@@ -244,7 +244,7 @@ test("a mirrored reply keeps the remote provider and model for the debug footer"
   assert.equal(reply.remoteQuickProvider, "codex");
   assert.equal(reply.remoteQuickModel, "example-mini");
   assert.equal(reply.remoteQuickEffort, "low");
-  assert.match(footer, /^⚡ Quick: codex example-mini\/low · 🧠 Deep: codex example-model-1\/low · ▶ Deep\n/);
+  assert.match(footer, /^🤖 codex example-model-1 low · msg:\*final\*\n/);
 });
 
 test("a mirrored Fast export preserves the explicit first-response role", async t => {
@@ -254,7 +254,7 @@ test("a mirrored Fast export preserves the explicit first-response role", async 
   await deliver(f);
   const reply = (await listThreadMessages("example-thread", f.env)).find((row) => row.role === "assistant");
   assert.equal(reply.remoteLayer, "fast");
-  assert.match(whatsappDebugFooter({ message: reply }), /^⚡ Quick: codex example-mini · 🧠 Deep: pending · ▶ Quick\n/);
+  assert.match(whatsappDebugFooter({ message: reply }), /^🤖 codex example-mini · msg:\*final\*\n/);
 });
 
 // Counts full reads of one thread's message list (listThreadMessageRows).
