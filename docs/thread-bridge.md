@@ -281,8 +281,16 @@ server for clients such as ChatGPT plugins:
   scope `threads:message` plus grant field `message` (`"all"` or thread IDs).
   `send_message` queues input (`source: thread_bridge_message`, labelled with
   the assistant's id, actor `delegated-agent`) that the thread's agent acts
-  on; it is idempotent by `request_id`, limited to 30 per hour per assistant,
-  carries no chat route. The completed answer is also delivered through the
+  on; it is idempotent by `request_id` and carries no chat route. The default
+  cap is 30 new sends per rolling hour per assistant, shared across
+  target threads. Operators can set `ORKESTR_THREAD_BRIDGE_MESSAGES_PER_HOUR`
+  to an integer from 1 to 120, or to `0` or `unlimited` to switch the hourly
+  budget off (no sends are counted; scope, grant and idempotency checks stay).
+  Unset or invalid values use the default. A
+  rate-limited send is not queued. Its MCP error includes `limit_per_hour`
+  and `retry_after_seconds`; after waiting, retry the same `request_id`.
+  Replays of accepted requests do not consume another slot. The completed
+  answer is also delivered through the
   originating thread's existing eligible WhatsApp binding by default; set
   `deliver_to_whatsapp=false` to opt out. If the thread has no eligible binding,
   no WhatsApp destination is inferred. The input is never echoed back to the
