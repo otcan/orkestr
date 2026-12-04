@@ -8,7 +8,7 @@ use crate::{
     stop_execution::StopProgress,
 };
 use orkestr_runtime::containment::ChildDirectories;
-use orkestr_v2_application::runtime::{RuntimeStore, RuntimeStoreError};
+use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_contracts::ExecutionPhase;
 use std::time::Instant;
 
@@ -118,8 +118,7 @@ impl ConfiguredExecution {
                     Box::pin(managed.cancel()).await?;
                 }
                 run_control.disable();
-                self.store
-                    .request_cancel(&self.owner, &run, "isolated-runtime-shutdown")
+                self.request_cancel_for(&run, "isolated-runtime-shutdown")
                     .await
                     .map_err(|_| "Claude shutdown fence requires reconciliation")?;
                 // Drop the owned live session into cleanup without asserting a
@@ -200,8 +199,7 @@ impl ConfiguredExecution {
                         // Budget expiry uses the same issued control as
                         // owner Stop; no status-derived receipt is constructed.
                         let receipt = self
-                            .store
-                            .request_cancel(&self.owner, &run, key)
+                            .request_cancel_for(&run, key)
                             .await
                             .map_err(|_| "Claude shutdown fence requires reconciliation")?;
                         run_control.disable();
@@ -227,14 +225,23 @@ impl ConfiguredExecution {
                     if status.phase == ExecutionPhase::Running
                         && liveness.due(Instant::now())
                         && live.renewal_quiescent()
+                        && self
+                            .run_renewal_ready(liveness.lease_deadline_ms(), heartbeat)
+                            .await?
                     {
                         // Same scheduling lock as HTTP Stop and observation.
-                        if let Err(reason) = liveness.refresh_claude(&mut live).await {
-                            run_control.disable();
-                            return Err(reason);
-                        }
-                        if let Some(managed) = managed.as_mut() {
-                            Box::pin(managed.refresh_lease(liveness.authority())).await?;
+                        match liveness.refresh_claude(&mut live).await {
+                            Ok(true) => {
+                                if let Some(managed) = managed.as_mut() {
+                                    Box::pin(managed.refresh_lease(liveness.authority())).await?;
+                                }
+                            }
+                            // Core wrote nothing: the same child keeps its lease.
+                            Ok(false) => {}
+                            Err(reason) => {
+                                run_control.disable();
+                                return Err(reason);
+                            }
                         }
                     }
                     if let Some(managed) = managed.as_mut() {

@@ -47,3 +47,12 @@ fn a_missing_grant_is_reported_plainly_without_a_repair_request() {
     assert!(rules.contains("`grant_file_missing`"));
     assert!(rules.contains("Do not file a\nrepair or Root request"));
 }
+
+#[test]
+fn the_rules_name_the_recurring_floor_and_every() {
+    let rules = timer_rules("synthetic", &timers(None));
+    let minutes = orkestr_v2_contracts::AGENT_TIMER_MIN_INTERVAL_MS / 60_000;
+    assert!(rules.contains(&format!("recurring at most every {minutes}\nminutes")));
+    assert!(rules.contains("--every 10 --from 08:00 --to 20:00"));
+    assert!(rules.contains("never a recurring one (`--daily`, `--every`;"));
+}

@@ -21,6 +21,8 @@ pub use conversation_resources::codex_default::{
 pub use conversation_resources::{
     DesktopCaller, DesktopFence, PreparedAcquire, ResourceError, V1LeaseGrant,
 };
+mod change_feed;
+pub use change_feed::ChangeFeed;
 mod conversation_export;
 pub mod conversation_posts;
 pub use conversation_posts::{PostListing, PostReceipt};
@@ -82,11 +84,11 @@ pub use production_runtime::{
     OfflinePythonOutcome, OfflinePythonOutput, OfflinePythonParent, OfflinePythonReceipt,
     OfflinePythonResultConsumption, OfflinePythonResultPreparation, OfflinePythonResultReservation,
     OfflinePythonState, OperatorProviderPolicy, ProductionSupervisorStore, ReadySessionTransition,
-    RetiredExecutionWindowContext, RunLeaseTransition, RunRenewalAuthority,
-    StrandedExecutionWindow, StrandedExecutionWindowPlan, ThreadAskCursor, ThreadAskTick,
-    TimerSchedulerIssuer, WorkerAdmissionInput, WorkerDelegation, WorkerDelegationReceipt,
-    WorkerDelegationResult, WorkerDelegationState, WorkerTaskClaim, DEFAULT_DEEP_BURST_QUIET_MS,
-    EXECUTION_WINDOW_BASE_LIFETIME_MS, EXECUTION_WINDOW_CLEANUP_MS,
+    RenewalRefusalInfo, RenewalStage, RetiredExecutionWindowContext, RunLeaseTransition,
+    RunRenewalAuthority, StrandedExecutionWindow, StrandedExecutionWindowPlan, ThreadAskCursor,
+    ThreadAskTick, TimerSchedulerIssuer, WorkerAdmissionInput, WorkerDelegation,
+    WorkerDelegationReceipt, WorkerDelegationResult, WorkerDelegationState, WorkerTaskClaim,
+    DEFAULT_DEEP_BURST_QUIET_MS, EXECUTION_WINDOW_BASE_LIFETIME_MS, EXECUTION_WINDOW_CLEANUP_MS,
     EXECUTION_WINDOW_MAX_LIFETIME_MS, FAST_INPUT_BUDGET, FAST_NOTE_RESERVE,
     MAX_AUXILIARY_FAST_SLOTS, MAX_DEEP_BURST_QUIET_MS, MAX_PARALLEL_DEEP_SLOTS,
     PARALLEL_DEEP_DEFAULT_EFFORT, PARALLEL_DEFER,
@@ -130,9 +132,32 @@ pub struct Store {
     deep_burst_quiet_ms: i64,
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
+    /// Commit revision for the browser live channel (hooks on every pooled
+    /// connection; shared by every handle of the same pool).
+    changes: ChangeFeed,
 }
 fn db(_: impl std::fmt::Display) -> StoreError {
     StoreError::Unavailable
+}
+/// SQLite options under which migrations run: its temporary storage stays in
+/// memory. A rebuild migration (0102) drops a table inside the migration's
+/// transaction, and SQLite spills that statement's journal to a temporary
+/// file; on a host without a writable temporary directory (the read-only
+/// qualification namespace) that failed the whole startup with
+/// SQLITE_IOERR_GETTEMPPATH. Ordinary connections keep SQLite's default.
+pub(crate) fn migration_options(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options.pragma("temp_store", "memory")
+}
+/// Apply pending migrations on one dedicated connection, closed afterwards.
+async fn migrate_without_temp_files(options: SqliteConnectOptions) -> Result<()> {
+    use sqlx::Connection;
+    let mut connection = sqlx::SqliteConnection::connect_with(&migration_options(options))
+        .await
+        .map_err(db)?;
+    let migrated = sqlx::migrate!("./migrations").run(&mut connection).await;
+    let closed = connection.close().await;
+    migrated.map_err(db)?;
+    closed.map_err(db)
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
@@ -165,16 +190,19 @@ impl Store {
         } else {
             options
         };
+        let changes = ChangeFeed::default();
+        let hooks = changes.clone();
         let pool = SqlitePoolOptions::new()
             .max_connections(6)
-            .connect_with(options)
+            .after_connect(move |connection, _| {
+                let hooks = hooks.clone();
+                Box::pin(async move { hooks.install(connection).await })
+            })
+            .connect_with(options.clone())
             .await
             .map_err(db)?;
         if migrate {
-            sqlx::migrate!("./migrations")
-                .run(&pool)
-                .await
-                .map_err(db)?;
+            migrate_without_temp_files(options).await?;
         }
         Ok(Self {
             pool,
@@ -187,6 +215,7 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: 0,
             agent_timer_daily: Default::default(),
+            changes,
         })
     }
     /// Set the Deep burst quiet window (ms, clamped to
@@ -210,6 +239,10 @@ impl Store {
     }
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+    /// Commit notifications for the browser live channel.
+    pub fn changes(&self) -> &ChangeFeed {
+        &self.changes
     }
     /// Whether the single local owner exists (first-run setup is complete).
     pub async fn owner_configured(&self) -> Result<bool> {

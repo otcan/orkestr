@@ -9,6 +9,7 @@ import { trackerScenario } from './headless-tracker.mjs';
 import { virtualDesksAndAccountSettings } from './headless-virtual-desks-settings.mjs';
 import { credentialsPage } from './headless-credentials.mjs';
 import { sitesPage } from './headless-sites.mjs';
+import { appsPage } from './headless-apps.mjs';
 import { providerSignIn } from './headless-provider-sign-in.mjs';
 import { silentReplies } from './headless-silent-replies.mjs';
 import { answerLoading } from './headless-answer-loading.mjs';
@@ -597,7 +598,19 @@ export const scenarios = [
     await page.waitForSelector('#composer');
     await noHorizontalScroll();
   }],
+  ['single-agent-settings', async label => {
+    const requestStart = state.requests.length;
+    await openDrawer(label);
+    await choose('Assistant');
+    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'synthetic-model · medium');
+    await page.$eval('.heading-models', button => button.click());
+    await page.waitForSelector('.model-role[aria-label="Agent model"]');
+    assert.doesNotMatch(await text('.model-summary'), /Deep|Fast/);
+    assert.equal(await page.$('#fast-model'), null);
+    assert.equal(state.requests.slice(requestStart).some(request => request.includes('/fast/settings')), false);
+  }],
   ['chat-settings', async label => {
+    state.fastConversation = A;
     await openDrawer(label);
     await choose('Assistant');
     await page.waitForSelector('#composer');
@@ -728,6 +741,7 @@ export const scenarios = [
   }],
   ['credentials', label => credentialsPage({ page, state, clickText, waitText, screenshot, label, noHorizontalScroll })],
   ['sites', label => sitesPage({ page, state, label, openDrawer, choose, clickText, waitText, screenshot, noHorizontalScroll })],
+  ['apps', label => appsPage({ page, state, label, clickText, waitText, screenshot, noHorizontalScroll })],
   ['provider-handoff', label => providerHandoff({ page, state, label, openDrawer, choose, clickText, waitText, screenshot, noHorizontalScroll })],
   ['v1-manage', async label => {
     await openDrawer(label);
@@ -916,7 +930,9 @@ export const scenarios = [
     view = await panel();
     assert.equal(view.hash, `#conversation/${A}/files`);
     assert.deepEqual(view.current, ['Files']);
-    assert.deepEqual(view.sections, ['Chat folder', 'In this chat', 'More', 'Your folder', 'Private copies']);
+    // 2026-11-26: the owner's own folder first, then this chat's files; the
+    // server folder and the private copies wait under More.
+    assert.deepEqual(view.sections, ['Your folder', 'In this chat', 'More', 'Server folder', 'Private copies']);
     assert.equal(view.machinery, false, 'no held inputs, work slots, work window or internal names in Files');
     await page.waitForFunction(() => document.activeElement?.classList.contains('files-drawer-close'));
     // In this chat: the files the owner sent in this chat, newest first, each named and downloadable.
@@ -939,8 +955,14 @@ export const scenarios = [
     }
     await screenshot(label, 'chat-files-open');
     await noHorizontalScroll();
-    // Chat folder: the folder this chat's agent works in, read-only. Chat A
-    // works in the shared default folder, and the panel says so.
+    // Server folder, under More: the folder this chat's agent works in,
+    // read-only. Chat A works in the shared default folder: the panel says so
+    // and lists every chat's files there only when asked.
+    assert.equal(await page.$eval('.files-more', n => n.open), false, 'More starts collapsed');
+    await page.click('.files-more-toggle');
+    await page.waitForFunction(() => document.querySelector('.files-drawer .workspace-show-shared')?.offsetParent);
+    assert.equal(await page.$$eval('.files-drawer .workspace-entry', n => n.length), 0, 'the shared workspace is not listed unasked');
+    await page.click('.files-drawer .workspace-show-shared');
     await page.waitForFunction(() => document.querySelectorAll('.files-drawer .workspace-entry').length === 4, { timeout: 15000 });
     const folder = await page.evaluate(() => ({
       root: document.querySelector('.workspace-root')?.textContent, kind: document.querySelector('.workspace-root')?.dataset.rootKind,
@@ -964,10 +986,7 @@ export const scenarios = [
     await page.click('.workspace-entry:nth-child(2) button');
     await page.waitForFunction(() => { const img = document.querySelector('.workspace-preview-image'); return img?.complete && img.naturalWidth === 1; }, { timeout: 15000 });
     await noHorizontalScroll();
-    // More: your computer's folder and Private copies stay collapsed until asked for.
-    assert.equal(await page.$eval('.files-more', n => n.open), false);
-    await page.click('.files-more-toggle');
-    // Private copies stay collapsed until asked for.
+    // Private copies, also under More, stay collapsed until asked for.
     assert.equal(await page.$('.files-drawer [aria-label="Thread files"]'), null);
     await page.click('.files-private-toggle');
     await page.waitForSelector('.files-drawer [aria-label="Thread files"]');

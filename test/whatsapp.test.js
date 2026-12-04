@@ -24,7 +24,7 @@ import { appendThreadMessage, createThread, enqueueThreadInput, getThread, listT
 import { createUser, linkUserPrivateIdentity } from "../packages/core/src/users.js";
 import { renderOpenMetrics, resetObservabilityForTests } from "../packages/core/src/observability.js";
 import { deliverWhatsAppReplies, formatWhatsAppOutboundText, getWhatsAppChatMessages, getWhatsAppChatParticipants, getWhatsAppStatus, initialQueueDeliveryState, mapLocalWhatsAppStatusFromHealth, routeWhatsAppInbound, sendWhatsAppText, syncWhatsAppTypingIndicators } from "../packages/connectors/src/whatsapp.js";
-import { addLocalWhatsAppGroupParticipants, cleanupLocalWhatsAppChromeLocks, clearLocalWhatsAppChatTypingState, createLocalWhatsAppChat, demoteLocalWhatsAppGroupParticipants, forwardLocalWhatsAppInbound, getLocalWhatsAppBridgeStatus, handleInboundMessage, inboundRoutingFailureNoticeText, listLocalWhatsAppChats, listLocalWhatsAppChatParticipants, localWhatsAppAccountIdsForEnv, localWhatsAppConnectedPageReadyFallbackEligible, localWhatsAppInboundForwardTarget, localWhatsAppMessageRouteFields, localWhatsAppReadyFallbackEligible, localWhatsAppTypingClearRetryDelaysMs, localWhatsAppUnreadRecoveryBoundChats, localWhatsAppUnreadRecoveryIntervalMs, normalizeGroupParticipantIds, notifyLocalWhatsAppPairingRequired, promoteLocalWhatsAppGroupParticipants, recoverConfiguredLocalWhatsAppAccounts, recoverLocalWhatsAppChatMessages, recoverUnreadLocalWhatsAppMessages, recoverableLocalWhatsAppAccountIds, reduceLocalWhatsAppBridgeState, resetLocalWhatsAppBridgeForTest, restartRecoverableLocalWhatsAppAccount, sendLocalWhatsAppMessage, sendLocalWhatsAppRepairQrEmail, sendWhatsAppTextWithConfirmation, setLocalWhatsAppRuntimeForTest, setLocalWhatsAppRuntimeRecoveryHooksForTest, startLocalWhatsAppAccount, startLocalWhatsAppTyping, stopLocalWhatsAppTyping, syncLocalWhatsAppTypingTargets, webCacheRoot } from "../packages/connectors/src/whatsapp-local-bridge.js";
+import { addLocalWhatsAppGroupParticipants, cleanupLocalWhatsAppChromeLocks, clearLocalWhatsAppChatTypingState, createLocalWhatsAppChat, demoteLocalWhatsAppGroupParticipants, forwardLocalWhatsAppInbound, getLocalWhatsAppBridgeStatus, handleInboundMessage, inboundRoutingFailureNoticeText, listLocalWhatsAppChats, listLocalWhatsAppChatParticipants, localWhatsAppAccountIdsForEnv, localWhatsAppConnectedPageReadyFallbackEligible, localWhatsAppInboundForwardTarget, localWhatsAppMessageRouteFields, localWhatsAppReadyFallbackEligible, localWhatsAppTypingClearRetryDelaysMs, localWhatsAppUnreadRecoveryBoundChats, localWhatsAppUnreadRecoveryIntervalMs, normalizeGroupParticipantIds, isReservedEmailRecipient, notifyLocalWhatsAppPairingRequired, promoteLocalWhatsAppGroupParticipants, recoverConfiguredLocalWhatsAppAccounts, recoverLocalWhatsAppChatMessages, recoverUnreadLocalWhatsAppMessages, recoverableLocalWhatsAppAccountIds, reduceLocalWhatsAppBridgeState, resetLocalWhatsAppBridgeForTest, restartRecoverableLocalWhatsAppAccount, sendLocalWhatsAppMessage, sendLocalWhatsAppRepairQrEmail, sendWhatsAppTextWithConfirmation, setLocalWhatsAppRuntimeForTest, setLocalWhatsAppRuntimeRecoveryHooksForTest, startLocalWhatsAppAccount, startLocalWhatsAppTyping, stopLocalWhatsAppTyping, syncLocalWhatsAppTypingTargets, webCacheRoot } from "../packages/connectors/src/whatsapp-local-bridge.js";
 import { routedWhatsAppTypingTarget, runWithRoutedWhatsAppTyping } from "../packages/connectors/src/whatsapp-router-typing.js";
 import { upsertWhatsAppBinding } from "../packages/connectors/src/whatsapp-account-bindings.js";
 import { readyWhatsAppRuntimeAccountId } from "../packages/connectors/src/whatsapp-account-identity.js";
@@ -17002,4 +17002,36 @@ test("whatsapp delivery skips duplicate live Codex answers for the same chat", a
   assert.equal(calls.length, 1);
   assert.equal(stripDebugFooter(calls[0].body.text), "same answer");
   assertDebugFooter(calls[0].body.text, { messageType: "final" });
+});
+
+test("reserved-domain recipients never reach the real host-native gog sender", async () => {
+  for (const email of ["a@example.test", "a@x.example", "a@b.invalid", "a@host.localhost", "a@example.com", "a@mail.example.org", "a@example.net"]) {
+    assert.equal(isReservedEmailRecipient(email), true, email);
+  }
+  for (const email of ["a@gmail.com", "a@example.com.evil.io", "", "nope"]) {
+    assert.equal(isReservedEmailRecipient(email), false, email);
+  }
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-wa-pairing-reserved-"));
+  const env = {
+    ORKESTR_HOME: home,
+    ORKESTR_WHATSAPP_ACCOUNT_IDS: "responder",
+    ORKESTR_WHATSAPP_REPAIR_NOTIFY_EMAIL: "repair-owner@example.test",
+  };
+  const sent = [];
+  try {
+    // No host-native lister or sender is injected: the real gog path would be
+    // used if the guard let it through. It must not be, so the stubbed Gmail
+    // transport receives the message instead.
+    const result = await notifyLocalWhatsAppPairingRequired({ accountId: "responder", reason: "qr_required" }, env, {
+      nowMs: 1_780_000_000_000,
+      listConnectorScopePaths: async () => [{ userId: "" }],
+      connectorAuthStatus: async () => ({ connected: false }),
+      sendGmailMessage: async (args) => { sent.push(args); return { ok: true, message: { id: "gmail-sent-1" } }; },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, "repair-owner@example.test");
+  } finally {
+    await resetLocalWhatsAppBridgeForTest(env);
+  }
 });

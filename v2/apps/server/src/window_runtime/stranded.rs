@@ -18,7 +18,9 @@
 //! Automatic recovery (`Actor::Startup`) runs on the first owner-authenticated
 //! window request after start and only for windows past their hard deadline.
 //! Core needs the owner's browser credential for every mutation, so there is
-//! deliberately no credential-less boot-time path.
+//! deliberately no credential-less boot-time path. Before the deadline the
+//! same pass closes a window whose task in this process ended and reaped
+//! every child (`Actor::Server`), when that abandons nothing.
 //!
 //! A window whose open failed (for example a refused broker bind or Fast
 //! setup) never ran anything of its own. The owner's next message to that
@@ -26,7 +28,7 @@
 //! failed open as `failed` (`Actor::Owner`, the same decision the explicit
 //! endpoint records) instead of leaving the conversation blocked until the
 //! hard deadline. Any other plan is left untouched for the deadline path.
-use super::super::manager_client::{TerminalOutcome, Window};
+use super::super::manager_client::{ManagerReceipt, TerminalOutcome, Window};
 use super::Controller;
 use orkestr_v2_contracts::{
     ConversationId, ExecutionWindowReconciliation, ExecutionWindowReconciliationActor as Actor,
@@ -83,6 +85,7 @@ pub(in crate::window_runtime) fn open_failure_alert(
     let actor = match receipt.actor {
         Actor::Startup => "startup",
         Actor::Owner => "owner",
+        Actor::Server => "server",
     };
     Some(format!(
         "ALERT orkestr-v2-server window_open_failed conversation={} window={} generation={} cause={} actor={} released_inputs={} timer_retries={}",
@@ -194,6 +197,7 @@ impl Controller {
                 Decision::AbandonUnaccepted,
                 Actor::Owner,
                 Scope::FailedOpenOnly,
+                None,
             )
             .await
         {
@@ -216,6 +220,8 @@ impl Controller {
     /// lapsed runs settle and its custody check passes; then Core may close it
     /// at once, but only when that abandons nothing the owner could still
     /// accept. Anything else keeps waiting for the owner or the deadline.
+    /// Nobody asked for it: it is recorded as the server's decision
+    /// (`Actor::Server`, `actor=server`), never as the owner's.
     async fn reconcile_released(
         &self,
         browser: &str,
@@ -246,8 +252,9 @@ impl Controller {
             browser,
             window,
             Decision::AbandonUnaccepted,
-            Actor::Owner,
+            Actor::Server,
             Scope::NothingToAbandon,
+            None,
         )
         .await
     }
@@ -300,12 +307,15 @@ impl Controller {
         decision: Decision,
         actor: Actor,
     ) -> Result<ExecutionWindowReconciliation, &'static str> {
-        self.reconcile_planned(browser, window, decision, actor, Scope::Any)
+        self.reconcile_planned(browser, window, decision, actor, Scope::Any, None)
             .await
     }
 
     /// `scope` limits which planned decision may be carried out; a refused
-    /// scope stops before any manager or Core decision.
+    /// scope stops before any manager or Core decision. `refused` is the
+    /// manager's receipt from refusing this very window's admission: the
+    /// failed open then commits locally only if that receipt and Core's plan
+    /// prove it was never admitted, and never through the manager.
     async fn reconcile_planned(
         &self,
         browser: &str,
@@ -313,6 +323,7 @@ impl Controller {
         decision: Decision,
         actor: Actor,
         scope: Scope,
+        refused: Option<&ManagerReceipt>,
     ) -> Result<ExecutionWindowReconciliation, &'static str> {
         let conversation = &window.conversation_id;
         if window.state != ExecutionWindowState::Closed
@@ -394,9 +405,16 @@ impl Controller {
             (None, None) => None,
             _ => return Err("stranded window plan is inconsistent"),
         };
-        self.retire_unretired_predecessor(browser, window, &plan, now_ms())
-            .await;
-        if self.manager_never_admitted(window, &plan, now_ms()).await {
+        let local = match refused {
+            Some(receipt) if unadmitted::refused_commit_allowed(&plan, window, receipt) => true,
+            Some(_) => return Err("refused admission is not a never-admitted open"),
+            None => {
+                self.retire_unretired_predecessor(browser, window, &plan, now_ms())
+                    .await;
+                self.manager_never_admitted(window, &plan, now_ms()).await
+            }
+        };
+        if local {
             // Nothing of the manager's exists to retire: commit Core's failed
             // open locally. Inputs are released exactly as on the manager
             // path; nothing is replayed.

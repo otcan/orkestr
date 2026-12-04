@@ -46,9 +46,8 @@ class Configuration:
                 return host_command(self.profile.native, self.host_environment,
                                     self.host_environment_files, fast_host_options(),
                                     {"CODEX_HOME": str(home)}), ()
-            from .managed_advertisement import codex_options
             return host_command(self.profile.native, self.host_environment,
-                                self.host_environment_files,codex_options(self.package)), ()
+                                self.host_environment_files,host_options(self.package)), ()
         descriptor = policy.filter_fd(allow_inet=True)
         try:
             command = self.profile._command(descriptor, "codex-bounded")
@@ -184,7 +183,11 @@ def import_rollout(state_root, codex_home, native):
 # an unknown name makes the native refuse to start (fail closed).
 # Re-verify on every native upgrade (see README "Codex native upgrade"): the
 # test suite fails until this matches packaging/desktop/codex-pins.json.
-FAST_FEATURES_VERIFIED_FOR = "0.163.0"
+# 0.173.0 (2026-12-02): every name below is still listed. `worktrees` is now a
+# removed compatibility flag (accepted, no effect); its create/list worktree
+# tools are TUI dynamic tools that this broker never registers. No new stable
+# feature adds a model tool family; the new ones are under development (off).
+FAST_FEATURES_VERIFIED_FOR = "0.173.0"
 FAST_DISABLED_FEATURES = (
     "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
     "browser_use_full_cdp_access", "computer_use", "in_app_browser",
@@ -197,6 +200,23 @@ FAST_DISABLED_FEATURES = (
 # to the operator's global Codex default (a Deep-class model at high effort).
 FAST_DEFAULT_MODEL = "gpt-6-luna"
 FAST_DEFAULT_EFFORT = "low"
+
+
+# Deep and Worker natives on the host. A Codex thread goal starts turns of its
+# own (turn_trigger "goal"); the broker accepts only turns it started, so a
+# goal the agent sets wedges the thread: every later resume is refused before
+# its turn commits (2026-11-28/29). Disabled at launch, whatever the operator's
+# Codex config says; Fast disables goals with its own list below.
+HOST_DISABLED_FEATURES = ("goals",)
+
+
+def host_options(package):
+    """App-server options for a host Deep or Worker native."""
+    from .managed_advertisement import codex_options
+    options = list(codex_options(package))
+    for feature in HOST_DISABLED_FEATURES:
+        options += ["--disable", feature]
+    return tuple(options)
 
 
 def fast_host_options():

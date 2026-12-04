@@ -16,6 +16,12 @@ pub struct ConsumedProviderDispatch {
     pub(super) incarnation: String,
     /// Conversation settings for Deep/Worker turns; None for Fast turns.
     pub(super) launch: Option<orkestr_v2_contracts::TurnLaunch>,
+    /// Work deadline of the active window a Deep turn runs in, and Core's clock
+    /// at dispatch (both Unix ms); None outside a window and for other roles.
+    /// Context only, never authority.
+    pub(super) work_deadline_ms: Option<(i64, i64)>,
+    /// Set by the window's writer: see `set_extension_ceiling_ms`.
+    pub(super) extension_ceiling_ms: Option<i64>,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -40,7 +46,45 @@ impl ConsumedProviderDispatch {
     pub fn launch(&self) -> Option<&orkestr_v2_contracts::TurnLaunch> {
         self.launch.as_ref()
     }
+    /// `(work deadline, dispatched at)` in Unix ms for a Deep turn in a window,
+    /// so the turn can be told when the window stops it (ORK-860). One fixed
+    /// pair per dispatch: every rendering of the turn input is identical.
+    pub fn work_deadline_ms(&self) -> Option<(i64, i64)> {
+        self.work_deadline_ms
+    }
+    /// The latest work deadline the window's writer can extend to while this
+    /// turn works, when later than the current deadline (Unix ms).
+    pub fn extension_ceiling_ms(&self) -> Option<i64> {
+        self.extension_ceiling_ms
+    }
+    /// Record the ceiling the window's Deep writer extends the work deadline
+    /// to while this turn works (only the server knows it). The current
+    /// deadline alone can be seconds away for an input that joins an idle
+    /// window (2026-12-03). Set before the first rendering; context only, and
+    /// ignored outside a window or when not later than the current deadline.
+    pub fn set_extension_ceiling_ms(&mut self, ceiling_ms: i64) {
+        if let Some((deadline, _)) = self.work_deadline_ms {
+            self.extension_ceiling_ms = (ceiling_ms > deadline).then_some(ceiling_ms);
+        }
+    }
+    /// Put one line of internal context before this turn's provider input
+    /// only; the owner's stored message is unchanged. `false`, with the input
+    /// unchanged, for anything but one plain line, or when the turn would no
+    /// longer fit the providers' 32 KiB input bound.
+    pub fn prepend_internal_note(&mut self, note: &str) -> bool {
+        if note.is_empty()
+            || note.chars().any(char::is_control)
+            || note.len() + 2 + self.text.len() > PROVIDER_INPUT_MAX
+        {
+            return false;
+        }
+        self.text = format!("{note}\n\n{}", self.text);
+        true
+    }
 }
+
+/// Largest turn input both provider brokers accept (bytes).
+const PROVIDER_INPUT_MAX: usize = 32_768;
 pub enum ExecutionConsumption {
     Dispatch(Box<ConsumedProviderDispatch>),
     ReconciliationRequired,

@@ -114,6 +114,12 @@ TEMPLATES = {
         "tr": "\U0001f4ce Orkestr uygulamasında: %(files)s",
         "de": "\U0001f4ce In der Orkestr-App: %(files)s",
     },
+    "server_continue": {
+        "en": "Your message was interrupted by a server error before it finished. It is being retried now in a new turn.",
+        "tr": "Mesajın bir sunucu hatası nedeniyle bitmeden kesildi. Şimdi yeni bir turda yeniden deneniyor.",
+        "de": "Deine Nachricht wurde vor dem Abschluss durch einen Serverfehler unterbrochen. Sie wird jetzt in "
+              "einem neuen Durchgang erneut versucht.",
+    },
     "release_continue": {
         "en": "Orkestr was updated while this task was running. Continuing it in a new turn.",
         "tr": "Bu görev çalışırken Orkestr güncellendi. Yeni bir turda devam ediliyor.",
@@ -171,6 +177,24 @@ TEMPLATES = {
     },
     # The same heartbeat for a person's input still queued behind an earlier
     # running turn (activity.waiting): truthful about the wait, no reasons.
+    # The owner's terminal holds this chat's native session (`orkestr attach`,
+    # native_attach.py): one line per hold, for the first message that waits.
+    "native_attach_held": {
+        "en": "\u23f8\ufe0f %(owner)s is working in this chat's terminal right now. Your message waits and is "
+              "answered as soon as they are done.",
+        "tr": "\u23f8\ufe0f %(owner)s şu anda bu sohbetin terminalinde çalışıyor. Mesajınız bekliyor; işi biter "
+              "bitmez yanıtlanacak.",
+        "de": "\u23f8\ufe0f %(owner)s arbeitet gerade im Terminal dieses Chats. Deine Nachricht wartet und wird "
+              "beantwortet, sobald das erledigt ist.",
+    },
+    "native_attach_held_unnamed": {
+        "en": "\u23f8\ufe0f The owner is working in this chat's terminal right now. Your message waits and is "
+              "answered as soon as they are done.",
+        "tr": "\u23f8\ufe0f Sohbet sahibi şu anda bu sohbetin terminalinde çalışıyor. Mesajınız bekliyor; işi "
+              "biter bitmez yanıtlanacak.",
+        "de": "\u23f8\ufe0f Der Inhaber dieses Chats arbeitet gerade im Terminal. Deine Nachricht wartet und wird "
+              "beantwortet, sobald das erledigt ist.",
+    },
     "deep_heartbeat_waiting": {
         "en": "\U0001f9e0 Still on it\u2026 %(minutes)d min so far. An earlier task is finishing first, "
               "then the full answer follows.",

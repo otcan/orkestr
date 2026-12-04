@@ -106,10 +106,12 @@ impl Store {
                 Some((project, installation)),
             )
             .await?;
+        // After the commit: never `Fenced`, which callers may read as "nothing
+        // of the takeover committed" (see window_runtime's reattachment refusal).
         Ok((
             result.store,
             result.metadata,
-            result.workspace.ok_or(RuntimeStoreError::Fenced)?,
+            result.workspace.ok_or(RuntimeStoreError::Unavailable)?,
         ))
     }
 
@@ -134,6 +136,9 @@ impl Store {
                 &mut diagnostics,
             )
             .await;
+        if matches!(result, Err(RuntimeStoreError::Fenced)) {
+            diagnostics.note_fence();
+        }
         diagnostics.emit(&result);
         result
     }
@@ -188,9 +193,10 @@ impl Store {
         for _attempt in 0..2 {
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             let mut rolled_back = false;
+            diagnostics.start_attempt();
             let result = async {
                 diagnostics.enter(Phase::BeginWriter);
-                let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+                let mut tx = self.begin_writer().await?;
                 diagnostics.enter(Phase::AuthenticateOwner);
                 let token_hash = crate::digest(credential);
                 let owner: String = sqlx::query_scalar(
@@ -286,6 +292,7 @@ impl Store {
                     production_checkpoint: None,
                     deep_burst_quiet_ms: self.deep_burst_quiet_ms,
                     agent_timer_daily: self.agent_timer_daily,
+                    changes: self.changes.clone(),
                     pool: self.pool.clone(),
                     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                     workspace_handles: self.workspace_handles.clone(),
@@ -309,6 +316,7 @@ impl Store {
                     .after_verified_takeover(&store) {
                     Ok(checked) => checked,
                     Err(error) => {
+                        diagnostics.note_fence();
                         // Fresh Root IPC is forbidden until the original writer has
                         // actually released every tentative takeover/readiness change.
                         tx.rollback().await.map_err(db)?;
@@ -359,6 +367,7 @@ impl Store {
                 let prepared = match prepared {
                     Ok(prepared) => prepared,
                     Err(error) => {
+                        diagnostics.note_fence();
                         tx.rollback().await.map_err(db)?;
                         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                         { rolled_back = true; }

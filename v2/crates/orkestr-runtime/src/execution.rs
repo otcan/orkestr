@@ -14,14 +14,17 @@ mod offline_pump;
 mod offline_result;
 mod provider_write;
 mod pump;
+mod renewal_refusal;
 mod reuse;
 mod session;
 mod steering;
+mod window_deadline;
 mod workspace_pump;
 mod workspace_result;
 pub use claude_pump::{ClaudePump, StoppingClaude};
 pub use claude_session::{PreparingClaude, ReadyClaude};
 pub use pump::{CodexPump, StopFailure, StoppingCodex};
+pub use renewal_refusal::{QuarantineOwned, RenewalRefusal};
 pub use session::{PreparingCodex, ReadyCodex, SetupFailure};
 pub use steering::{SteeringProgress, SteeringReadiness};
 #[cfg(test)]
@@ -105,13 +108,34 @@ pub(crate) fn turn_text(
     }
 }
 
-fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
-    let provider = capability.provider();
+/// The provider input of a consumed dispatch: `turn_text`, and for a Deep turn
+/// inside a window its work deadline as the last line (ORK-860).
+pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> String {
+    let binding = &capability.provider().binding;
     let text = turn_text(
-        provider.binding.role,
-        &provider.binding.conversation_id.to_string(),
+        binding.role,
+        &binding.conversation_id.to_string(),
         capability.text(),
     );
+    match (binding.role, capability.work_deadline_ms()) {
+        (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
+            window_deadline::with_line(
+                text,
+                window_deadline::Deadline {
+                    current_ms: deadline,
+                    ceiling_ms: capability.extension_ceiling_ms(),
+                },
+                dispatched,
+                house_rules::PROVIDER_INPUT_MAX,
+            )
+        }
+        _ => text,
+    }
+}
+
+fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
+    let provider = capability.provider();
+    let text = dispatch_turn_text(capability);
     let mut frame = json!({"id":request_id,"method":"turn/start","params":{
         "threadId":provider.binding.native_session_id,
         "clientUserMessageId":capability.message_id().to_string(),

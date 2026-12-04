@@ -13,7 +13,7 @@ MAX_RUNTIME_WINDOWS = 12
 from .role_profiles import ROLE_FILES, bind as bind_roles
 
 MODULES_SERVICE = ("__init__.py", "contract.py", "ledger.py", "budget.py", "custody.py",
-                   "channel.py", "package.py", "ownership.py", "egress.py", "manager.py", "manager_shutdown.py", "manager_uncertain.py", "resource_contract.py", "resource_namespace.py", "resource_receipt.py", "resource_probe.py", "resource_mount.py", "resource_projects.py", "resource_timers.py",
+                   "channel.py", "package.py", "ownership.py", "egress.py", "manager.py", "manager_shutdown.py", "manager_launch_release.py", "manager_uncertain.py", "resource_contract.py", "resource_namespace.py", "resource_receipt.py", "resource_probe.py", "resource_mount.py", "resource_projects.py", "resource_timers.py",
                    "server_child.py", "manager_service_peer.py", "broker.py", "profile.py", "entry.py", "role_profiles.py",
                    "claude_broker.py", "identity.py", "launch.py", "launch_child.py", "proxy.py", "attachment_exports.py",
                    "password_recovery.py", "managed_resume.py", "managed_host.py", "native_io.py", "desk_operations.py", "desk_anchor.py", "provider_login.py", "provider_login_files.py", "provider_login_anchor.py",
@@ -271,7 +271,7 @@ class Package:
         require(set(beta) - {"roles", "legacy_companions", "workspace_exec", "additional_workspace_exec", "max_active_windows",
                              "window_max_minutes", "conversation_window_max_minutes",
                              "host_full_access", "managed_host", "claude", "conversation_workspaces", "provider_routing", "codex_default_model", "identity_split", "deploy_maintenance_marker",
-                             "release_interruption_dir"} == {"schema_version", "owner_id", "conversation_id", "manager_socket",
+                             "release_interruption_dir", "native_attach_dir"} == {"schema_version", "owner_id", "conversation_id", "manager_socket",
                 "launcher", "launcher_sha256", "workspace", "namespace", "supervisor_key"}
                 and type(beta["schema_version"]) is int and beta["schema_version"] == 1,
                 "beta_format")
@@ -286,6 +286,12 @@ class Package:
             directory = Path(live_map_path(beta["release_interruption_dir"]))
             require(str(directory) == beta["release_interruption_dir"]
                     and self.home not in (directory, *directory.parents), "release_interruption_path")
+            protected(directory, True)
+        if "native_attach_dir" in beta:
+            # Core binds this Root directory of native-attach holds at startup.
+            directory = Path(live_map_path(beta["native_attach_dir"]))
+            require(str(directory) == beta["native_attach_dir"]
+                    and self.home not in (directory, *directory.parents), "native_attach_path")
             protected(directory, True)
         if self.identity_split:
             require("host_full_access" not in beta,

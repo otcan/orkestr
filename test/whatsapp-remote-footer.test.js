@@ -66,6 +66,13 @@ test("timer answer delivered as timer_reply carries the same model-reply footer"
 test("coordinator post: its declared post identity, never the native Deep", () => {
   assertSpec(footerLines(coordinator, [fast, deep, coordinator]), "🤖 claude opus-5.5 · msg:*final*");
   assertSpec(footerLines({ ...coordinator, remoteOriginalInputId: undefined }), "🤖 claude opus-5.5 · msg:*final*");
+  const attributed = {
+    ...coordinator,
+    remoteProvider: "codex",
+    remoteModel: "gpt-example",
+    ...remoteLayerMetadata({ identitySource: "post", observedReasoningEffort: "high" }, { postAuthor: "coordinator" }),
+  };
+  assertSpec(footerLines(attributed, [fast, deep]), "🤖 codex gpt-example high · msg:*final*");
   const old = { ...coordinator, remoteIdentitySource: undefined, remoteProvider: "codex", remoteModel: "unreported" };
   assert.equal(remoteLayerFooter(old, [fast, deep]), "⚡ Quick: codex gpt-example-mini/low · 🧠 Coordinator: — · ▶ Coordinator");
   assert.deepEqual(remoteLayerMetadata({ provider: "codex", model: "unreported" }, { postAuthor: "coordinator" }), { remoteLayer: "coordinator", remoteProvider: null, remoteModel: null });

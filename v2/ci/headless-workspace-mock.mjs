@@ -1,6 +1,7 @@
 // Synthetic same-origin API for rendering the configured beta workspace in CI.
 // Fake IDs and text only; no provider, credential or real server is involved.
 import { createServer } from 'node:http';
+import { liveChannelMock } from './headless-live-channel-mock.mjs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { trackerApi } from './headless-tracker-mock.mjs';
@@ -10,6 +11,7 @@ import { liveAnswerApi } from './headless-live-answer.mjs';
 import { agentAttachmentApi, markedPayload } from './headless-agent-attachments.mjs';
 import { credentialsApi } from './headless-credentials-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
+import { appLinksApi } from './headless-apps-mock.mjs';
 import { workspaceFilesApi } from './headless-workspace-files-mock.mjs';
 
 export const A = '00000000-0000-4000-8000-00000000000a';
@@ -66,6 +68,7 @@ export function createState() {
     settings: { schema_version: 1, conversation_id: A, revision: 2, provider: 'codex', model: 'synthetic-model', reasoning_effort: 'medium',
       honor_no_reply: true, reply_prefix: 'synthetic:', reply_footer: null, provider_generation: 0, updated_at_ms: 1 },
     // Its Fast model choice (unset: the Codex Fast defaults apply).
+    fastConversation: null,
     fastSettings: { schema_version: 1, conversation_id: A, revision: 0, model: null, reasoning_effort: null, parallel_replies: false, updated_at_ms: null }, fastSettingsPuts: [],
     desktopActions: [], deskReserved: false, deskRuntime: { 'idle-desk': 'inactive', 'held-desk': 'active', 'unbound-desk': 'unknown' }, deskOwnerActions: [], deskStopConflict: false, deskStartFailure: false,
     deskSharing: { schema_version: 1, share_all_desks: false, revision: 0, updated_at_ms: null }, sharingPuts: [], settingsPuts: [], bindingPuts: [], signInPosts: [], signIn: { codex: { signed_in: false, method: null, login: null } }, desktopBindings: {}, timerCalls: [], timerPause: null, chatTimerPause: null,
@@ -280,6 +283,7 @@ async function api(state, req, res, url) {
   if (await trackerApi(state, req, res, url, { json, body })) return;
   if (await credentialsApi(state, req, res, url, { json, body })) return;
   if (await sitesApi(state, req, res, url, { json })) return;
+  if (await appLinksApi(state, req, res, url, { json })) return;
   if (path === '/api/v2/desktops' && req.method === 'GET') return json(res,200,{
     schema_version:1, observed_at_ms:Date.now(), resources:[
       {slug:'synthetic-desk',label:'Synthetic desk',state:'running',lease_state:state.deskReserved?'reserved':'unreserved',holder:state.deskReserved?'Assistant':null,expires_at:null},
@@ -464,7 +468,7 @@ async function api(state, req, res, url) {
     const role = (configured, steer, max) => ({ configured, available: false, stop: configured,
       steer: configured && steer, accept: configured, max_parallel: configured ? max : 0 });
     return json(res, 200, { schema_version: 1, conversation_id: id,
-      deep: role(true, true, 1), fast: role(false, false, 1), worker: role(true, false, 4) });
+      deep: role(true, true, 1), fast: role(state.fastConversation === id, false, 1), worker: role(true, false, 4) });
   }
   if (rest === '' && req.method === 'GET') {
     const after = Number(q.get('after') ?? 0), rows = state.messages[id].filter(x => x.sequence > after);
@@ -658,8 +662,10 @@ async function providerSignIn(req, res, path, state) {
 export async function startMock(bundle, state = createState()) {
   const encrypted = await encryptedUploadMock(state);
   const localFiles = localFilesMock(state);
+  const live = liveChannelMock(state);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
+    if (live(req, res, url)) return;
     if (await encrypted(req,res,url.pathname)) return;
     if (await localFiles(req,res,url.pathname)) return;
     if (url.pathname.startsWith('/api/')) return api(state, req, res, url);

@@ -21,10 +21,12 @@ use uuid::Uuid;
 mod accepted_results_http;
 mod agent_attachments_http;
 mod agent_timers_http;
+mod app_links_http;
 mod archived_history_http;
 pub mod attachment_keys_http;
 mod attachment_transfer;
 mod auth;
+mod auth_limits;
 mod automatic_reply_control;
 mod beta_config;
 mod beta_discovery_http;
@@ -47,6 +49,7 @@ mod desktop_http;
 mod desktop_inventory_http;
 mod desktop_open_http;
 mod desktop_owner_actions_http;
+mod desktop_reservation_http;
 mod desktop_sharing_http;
 mod encrypted_upload_http;
 pub mod encrypted_upload_ingest;
@@ -60,6 +63,7 @@ pub mod google_registry_metadata;
 mod held_inputs;
 pub mod host_metrics;
 mod intelligence_http;
+mod live;
 pub mod live_map;
 mod local_files_http;
 mod local_files_waiting_http;
@@ -70,6 +74,8 @@ mod message_receipt_observer;
 mod message_receipt_test_support;
 mod message_revisions_http;
 mod message_times_http;
+mod native_attach;
+mod native_attach_http;
 pub mod observability;
 pub mod offline_python;
 pub mod owned_children;
@@ -138,7 +144,8 @@ pub struct AppState {
     bootstrap_token: Arc<String>,
     origin: Arc<String>,
     authority: Arc<String>,
-    auth_window: Arc<Mutex<(Instant, u32)>>,
+    /// Authentication attempt limits per client (owner sign-in, service sessions).
+    auth_limits: Arc<auth_limits::AuthLimits>,
     resources: resource_health::ResourceSampler,
     provider_quota: Option<Arc<provider_quota_http::Source>>,
     provider_sign_in: Option<Arc<dyn provider_sign_in_http::Port>>,
@@ -163,6 +170,8 @@ pub struct AppState {
     deploy_drain: Arc<deploy_drain::DeployDrain>,
     /// Root-recorded release interruptions (ORK-792); unconfigured by default.
     release_interruptions: Option<Arc<release_interruption::ReleaseInterruptions>>,
+    /// Root-recorded native-attach holds (`orkestr attach`); unconfigured by default.
+    native_attach: Option<Arc<native_attach::NativeAttachHolds>>,
     password_rotation_ready: bool,
     provider_policy: Option<beta_config::provider_routing::ProviderRouting>,
     /// Stored-login reader (trusted startup file); unconfigured by default.
@@ -171,11 +180,21 @@ pub struct AppState {
     credentials: credentials_http::Backend,
     /// Where the host's sites catalog is read (ORK-834); none until startup names it.
     sites: sites_http::SitesCatalog,
+    /// Where the host's list of the owner's tools and apps is read; none
+    /// until startup names it.
+    app_links: app_links_http::AppLinks,
     /// Reads a conversation's working folder for the Files panel; none: the
     /// panel says this host cannot show it.
     workspace_reader: Option<Arc<dyn workspace_files_http::reader::Reader>>,
+    /// Browser live channels (WebSocket and event-stream push).
+    live: Arc<live::Hub>,
 }
 impl AppState {
+    /// Asks every open browser live channel to close (server shutdown), so
+    /// browsers reconnect to the next process instead of waiting it out.
+    pub fn close_live_channels(&self) {
+        self.live.close_all();
+    }
     /// Trusted operator assertion after all unattended consumers use service credentials.
     pub fn with_password_rotation_ready(mut self) -> Self {
         self.password_rotation_ready = true;
@@ -250,6 +269,16 @@ impl AppState {
             .as_deref()
             .map(|dir| release_interruption::ReleaseInterruptions::bind(dir, home).map(Arc::new))
             .transpose()?;
+        // Every window controller, dispatcher and Deep factory reads the same
+        // Root-recorded holds through the configuration it is built from.
+        self.native_attach = config
+            .native_attach_dir
+            .as_deref()
+            .map(|dir| native_attach::NativeAttachHolds::bind(dir, home).map(Arc::new))
+            .transpose()?;
+        let mut config = config.clone();
+        config.native_attach = self.native_attach.clone();
+        let config = &config;
         self.provider_policy = config.provider_routing.clone();
         let initial = window_runtime::initial::InitialAuthority::new(config)?;
         let handles = window_runtime::handles::Handles::new(
@@ -407,7 +436,7 @@ impl AppState {
             bootstrap_token: Arc::new(bootstrap_token),
             origin: Arc::new(origin),
             authority: Arc::new(authority),
-            auth_window: Arc::new(Mutex::new((Instant::now(), 0))),
+            auth_limits: Arc::default(),
             resources: resource_health::ResourceSampler::new(),
             provider_quota: None,
             provider_sign_in: None,
@@ -425,12 +454,15 @@ impl AppState {
             vault_reader: Arc::default(),
             credentials: Default::default(),
             sites: Default::default(),
+            app_links: Default::default(),
             workspace_reader: None,
             v1_timers: Default::default(),
             claude_turns: false,
             restricted: None,
             deploy_drain: Arc::default(),
             release_interruptions: None,
+            native_attach: None,
+            live: Arc::default(),
         })
     }
 }
@@ -577,6 +609,7 @@ async fn guard(
     } else {
         Duration::from_secs(10)
     };
+    let keeps_cache = own_cache_control(request.uri().path());
     let mut response = match tokio::time::timeout(deadline, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
@@ -588,13 +621,31 @@ async fn guard(
             .into_response()
         }
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    if !(keeps_cache && response.headers().contains_key(header::CACHE_CONTROL)) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    }
     response
         .headers_mut()
         .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     response
+}
+/// Routes whose own `Cache-Control` stands: thread icons (cached privately
+/// for an hour, so a re-mounted avatar is not fetched again) and the live
+/// event stream (`no-transform` for buffering proxies). Every other API
+/// response is `no-store`.
+fn own_cache_control(path: &str) -> bool {
+    path.starts_with("/api/v2/thread-icons/") || path == "/api/v2/live/events"
+}
+
+#[test]
+fn only_icons_and_the_live_stream_keep_their_cache_header() {
+    assert!(own_cache_control("/api/v2/thread-icons/0123456789abcdef"));
+    assert!(own_cache_control("/api/v2/live/events"));
+    assert!(!own_cache_control("/api/v2/live"));
+    assert!(!own_cache_control("/api/v2/attachments/x"));
+    assert!(!own_cache_control("/api/v2/sidebar"));
 }
 fn encrypted_attachment_slow_path(method: &axum::http::Method, path: &str) -> bool {
     if *method != axum::http::Method::POST {
@@ -674,7 +725,7 @@ pub fn router_with_google_catalog(
     catalog: google_registry_metadata::RegistryCatalog,
 ) -> Router {
     Router::new()
-        .route("/api/v2/health",get(|| async { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1"],"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
+        .route("/api/v2/health",get(|State(state): State<AppState>| async move { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":native_attach_http::features(&state,&["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","app_links_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1","live_channel_v1"]),"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
         .route("/api/v2/setup",get(auth::setup_status).post(auth::setup))
         .route("/api/v2/session",post(auth::session))
         .route("/api/v2/machine/session",post(auth::session))
@@ -732,6 +783,7 @@ pub fn router_with_google_catalog(
         .merge(fast_role_settings_http::router())
         .merge(provider_sign_in_http::router())
         .merge(conversation_status_http::router())
+        .merge(native_attach_http::router())
         .merge(host_metrics::router())
         .merge(observability::owner_http::router())
         .merge(desktop_http::router())
@@ -739,6 +791,7 @@ pub fn router_with_google_catalog(
         .merge(desktop_owner_actions_http::router())
         .merge(desktop_open_http::router())
         .merge(desktop_sharing_http::router())
+        .merge(desktop_reservation_http::router())
         .merge(sidebar_http::router())
         .merge(message_attachments::router())
         .merge(encrypted_upload_http::router())
@@ -764,7 +817,9 @@ pub fn router_with_google_catalog(
         .merge(vault_http::router())
         .merge(credentials_http::router())
         .merge(sites_http::router())
+        .merge(app_links_http::router())
         .merge(workspace_files_http::router())
+        .merge(live::router())
         // Labels each matched request with its route template for logs and metrics.
         .route_layer(middleware::from_fn(observability::record_route))
         .fallback(|| async { Error(StatusCode::NOT_FOUND,"not_found","Endpoint not found") })

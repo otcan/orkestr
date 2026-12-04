@@ -9,7 +9,7 @@ import signal
 import sys
 import time
 import threading
-from codex_bounded.trust import belongs, exists, process
+from codex_bounded.trust import belongs, exists, process, read_small
 from .contract import MAX_BIND_MS, Refused, require
 from .role_profiles import ROLE_NAMES
 
@@ -241,8 +241,7 @@ class Children:
         pids = set()
         for task in tasks:
             try:
-                with (task / 'children').open('rb') as stream:
-                    raw = stream.read()
+                raw = read_small(str(task / 'children'))
             except (FileNotFoundError, ProcessLookupError):
                 continue
             for token in raw.split():
@@ -448,8 +447,7 @@ class Adopted:
         except FileNotFoundError:return []
         pids=set()
         for task in tasks:
-            try:
-                with (task/'children').open('rb') as stream:raw=stream.read()
+            try:raw=read_small(str(task/'children'))
             except (FileNotFoundError,ProcessLookupError):continue
             for token in raw.split():
                 require(token.isdigit(),'adopted_child_metadata');pids.add(int(token))

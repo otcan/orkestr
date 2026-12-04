@@ -11,7 +11,7 @@ use orkestr_v2_ui::{
 use serde_json::{json, Value};
 
 /// Settings of the open native conversation: the Deep and Fast models,
-/// thread settings (provider, Deep model and effort, NO_REPLY, prefix/footer,
+/// thread settings (provider, model and effort, NO_REPLY, prefix/footer,
 /// review before accepting) and its V1 desktop binding with the current
 /// leases. Changes are explicit saves guarded by revision.
 #[component]
@@ -116,7 +116,7 @@ fn ThreadSettings(
                     }
                 }
                 div {
-                    label { r#for: "settings-effort", "Deep effort" }
+                    label { r#for: "settings-effort", "Reasoning effort" }
                     select { id: "settings-effort", onchange: move |e| if let Some(f) = form.write().as_mut() { f.effort = e.value(); },
                         option { value: "", selected: current.effort.is_empty(), "default" }
                         for effort in efforts.iter() {
@@ -125,7 +125,7 @@ fn ThreadSettings(
                     }
                 }
             }
-            label { r#for: "settings-model", "Deep model" }
+            label { r#for: "settings-model", "Model" }
             input { id: "settings-model", value: "{current.model}", list: "settings-models", placeholder: "Installation default",
                 oninput: move |e| if let Some(f) = form.write().as_mut() { f.model = e.value(); } }
             datalist { id: "settings-models",

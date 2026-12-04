@@ -53,7 +53,7 @@ test('provider handoff and receipt keep scoped cookie paths and mutation CSRF', 
 
 test('chat model reads and the Fast model change keep fixed conversation paths and CSRF', async () => {
     const root='/api/v2/conversations/00000000-0000-4000-8000-000000000001';
-    for(const [method,path] of [['GET',root+'/settings'],['GET',root+'/fast/settings'],['PUT',root+'/fast/settings'],['GET',root+'/execution']]) {
+    for(const [method,path] of [['GET',root+'/settings'],['GET',root+'/fast/settings'],['PUT',root+'/fast/settings'],['GET',root+'/execution'],['GET',root+'/intelligence']]) {
         await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf',body:method==='PUT'?{expected_revision:0,model:'synthetic-model',reasoning_effort:'low'}:null})},async(actual,options)=>{
             assert.equal(actual,path);assert.equal(options.credentials,'same-origin');
             assert.equal(options.headers['x-orkestr-csrf'],method==='PUT'?'synthetic-csrf':undefined);
@@ -62,6 +62,7 @@ test('chat model reads and the Fast model change keep fixed conversation paths a
     }
     for(const path of [root+'/fast/settings/..',root+'/fast/%2e%2e',root+'/fast/stop',root+'/execution?run_id=synthetic',root+'/fast/execution','/api/v2/conversations/not-a-uuid/fast/settings'])
         await assert.rejects(execute({recv:async()=>({...base,method:'GET',path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
+    await assert.rejects(execute({recv:async()=>({...base,method:'PUT',path:root+'/intelligence'})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
 test('provider sign-in uses fixed paths with CSRF on every action', async () => {
@@ -347,6 +348,18 @@ test('owner desk actions use only the fixed verbs with cookie and CSRF',async()=
         await assert.rejects(execute({recv:async()=>({...base,method,path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
+test('the owner frees a desk or ends viewing it with fixed DELETEs and nothing else',async()=>{
+    for(const path of ['/api/v2/desktops/desk-a/reservation','/api/v2/desktops/desk-a/viewing']) {
+        await execute({recv:async()=>({...base,method:'DELETE',path,csrf:'synthetic-csrf',body:null})},async(actual,options)=>{
+            assert.equal(actual,path);assert.equal(options.method,'DELETE');assert.equal(options.credentials,'same-origin');
+            assert.equal(options.headers['x-orkestr-csrf'],'synthetic-csrf');assert.equal(options.body,undefined);
+            return Response.json({desk:'desk-a',ended:1});
+        });
+    }
+    for(const [method,path] of [['POST','/api/v2/desktops/desk-a/reservation'],['GET','/api/v2/desktops/desk-a/reservation'],['POST','/api/v2/desktops/desk-a/viewing'],['DELETE','/api/v2/desktops/../reservation'],['DELETE','/api/v2/desktops/desk-a/reservation?all=true'],['DELETE','/api/v2/desktops/desk-a/viewing/extra'],['DELETE','/api/v2/desktops/UPPER/reservation'],['DELETE','/api/v2/conversations/00000000-0000-4000-8000-000000000001/desktops/desk-a/reservation']])
+        await assert.rejects(execute({recv:async()=>({...base,method,path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
+});
+
 test('build identity read is restricted to the exact same-origin health GET', async () => {
     await execute({recv:async()=>({...base,method:'GET',path:'/api/v2/health',body:null})}, async(path, options)=>{
         assert.equal(path,'/api/v2/health');
@@ -412,5 +425,18 @@ test('the sites list is one fixed same-origin read (ORK-834)', async () => {
     });
     for (const [method,path] of [['POST','/api/v2/sites'],['DELETE','/api/v2/sites'],['GET','/api/v2/sites/notes'],['GET','/api/v2/sites?all=1'],
         ['GET','/api/v2/sites/../vault'],['GET','https://notes.sites.example.com/']])
+        await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
+});
+
+test('the owner\'s tools and apps list is one fixed same-origin read', async () => {
+    await execute({recv:async()=>({...base,method:'GET',path:'/api/v2/app-links',body:null,csrf:'synthetic-csrf'})},async(actual,options)=>{
+        assert.equal(actual,'/api/v2/app-links');
+        assert.equal(options.method,'GET');
+        assert.equal(options.credentials,'same-origin');
+        assert.equal(options.headers['x-orkestr-csrf'],undefined);
+        return Response.json({configured:true,links:[]});
+    });
+    for (const [method,path] of [['POST','/api/v2/app-links'],['PUT','/api/v2/app-links'],['DELETE','/api/v2/app-links'],['GET','/api/v2/app-links/vault'],
+        ['GET','/api/v2/app-links?all=1'],['GET','/api/v2/app-links/../vault'],['GET','https://vault.example.com/ui/']])
         await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });

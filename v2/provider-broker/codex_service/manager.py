@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import sqlite3
@@ -18,6 +19,7 @@ from .contract import BIND_REPLY_SECONDS, DRAIN_SECONDS, Refused, require
 from .custody import OwnedSocket, StateLock
 from .egress import Endpoint, Window
 from .ledger import Ledger
+from .manager_launch_release import forget_window, prune as prune_launch_releases, released as launch_released
 from .package import Package
 
 # Idle pace of the control loop. A waiting control request is accepted at once;
@@ -25,6 +27,8 @@ from .package import Package
 # deadlines) runs at most once per TICK_S instead of on every 50 ms accept
 # timeout, which kept the manager at a quarter of a core while idle.
 TICK_S = 0.25
+# Control requests served back to back before custody housekeeping may run again.
+CONTROL_BATCH = 16
 # A busy ledger (sqlite "database is locked" past its 0.5 s timeout) only delays
 # custody housekeeping: the next pass re-reads the ledger and repeats. It is
 # tolerated this long before the manager stops as before.
@@ -53,6 +57,7 @@ class Manager:
         self.guard = threading.RLock()
         self.failed = self.closed = False
         self.launcher = None
+        self.released_launch_windows = set()  # See manager_launch_release.
         self.desk = None
         self.provider_login = None
         self.workspace_projects = None
@@ -286,7 +291,11 @@ class Manager:
         if operation == "uncertain":
             self.ledger.uncertain(request["window_id"], request["generation"], request["reason"])
             if window is not None:
-                self._terminate(window)
+                # Same short wait as a refused bind: the killed broker is the
+                # waiting server's child and is reaped only after this reply, so
+                # a longer wait only stalls every other window's control request
+                # (the caller gives up after 2 s). Reconcile re-checks the reap.
+                self._terminate(window, wait=0.25)
             return {"ok": True, "receipt": self.ledger.status(request["conversation_id"])}
         if operation == "reconcile":
             require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -323,9 +332,7 @@ class Manager:
             require(not getattr(self,'custody_fault',False),'manager_custody_fault')
             receipt = self.ledger.reconcile(request)
             if window is not None:
-                with self.guard:
-                    self.windows.pop(window.window, None)
-                window.children.close()
+                forget_window(self, window)
             return {"ok": True, "receipt": receipt}
         require(operation == "retire", "operation")
         require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -340,9 +347,7 @@ class Manager:
         require(not getattr(self,'custody_fault',False),'manager_custody_fault')
         receipt = self.ledger.retire(request)
         if window is not None:
-            with self.guard:
-                self.windows.pop(window.window, None)
-            window.children.close()
+            forget_window(self, window)
         return {"ok": True, "receipt": receipt}
 
     @staticmethod
@@ -403,14 +408,12 @@ class Manager:
             tick(self.managed);self.managed.tick()
         self._capture_orphans()
         if getattr(self, "launcher", None) is not None:
-            def released(window_id, generation, broker):
-                window=self.windows.get(window_id)
-                return bool(window and window.generation==generation and window.children.released_broker(broker))
-            for window_id,generation in self.launcher.poll(released):
+            for window_id,generation in self.launcher.poll(lambda *handle: launch_released(self, *handle)):
                 window=self.windows.get(window_id)
                 if window and window.generation==generation:
                     self._uncertain(window_id,generation,"runtime_refused")
                     self._terminate(window,wait=.25)
+            prune_launch_releases(self)
         require(self.child is not None, "server_not_started")
         if self.child.poll() is not None and not self.closed:
             self.failed = True  # Even exit0 is unexpected outside close().
@@ -477,10 +480,27 @@ class Manager:
     def once(self):
         if self.due():
             self.guarded_tick()
-        try:
-            connection, _ = self.control.socket.accept()
-        except socket.timeout:
-            return
+        # Serve every request already queued before housekeeping can run again:
+        # a pass that is slower than TICK_S (a busy host, many windows) used to
+        # answer one request per tick, so a short stall left every window's
+        # control call past its deadline. The first accept keeps the idle pace.
+        for served in range(CONTROL_BATCH):
+            if served and not self._control_queued():
+                return
+            try:
+                connection, _ = self.control.socket.accept()
+            except socket.timeout:
+                return
+            self._serve(connection)
+
+    def _control_queued(self):
+        """Whether another control connection already waits, without blocking."""
+        listener = self.control.socket
+        if not hasattr(listener, "fileno"):
+            return False
+        return bool(select.select([listener], [], [], 0)[0])
+
+    def _serve(self, connection):
         with connection:
             # A foreign same-UID process receives no parser or status oracle.
             if not self.peer.accepts(connection):
@@ -508,7 +528,7 @@ class Manager:
                 # Static refusal codes only (never request values): the operator
                 # needs the reason a retirement or custody check refused.
                 operation = request.get("operation") if isinstance(request, dict) else None
-                if operation in ("retire", "reconcile", "extend", "uncertain", "bind_child"):
+                if operation in ("admit", "retire", "reconcile", "extend", "uncertain", "bind_child"):
                     # Once per window, operation and code per period: a
                     # retried refusal (uncertain cleanup) logged every attempt.
                     from .manager_uncertain import refusal_notice
@@ -520,6 +540,13 @@ class Manager:
                 conversation = request.get("conversation_id") if isinstance(request, dict) else None
                 answer = {"ok": False, "code": "control_refused",
                           "receipt": self.ledger.status(conversation)}
+                # The fixed refusal code lets the server tell an admission this
+                # receipt proves never happened from an uncertain one, and log
+                # why. A closed token only, never request text.
+                code = str(error)
+                if 0 < len(code) <= 64 and code.isascii() and all(
+                        c.islower() or c.isdigit() or c == "_" for c in code):
+                    answer["reason"] = code
             except (OSError, ValueError):
                 answer = {"ok": False, "code": "control_unavailable"}
             finally:

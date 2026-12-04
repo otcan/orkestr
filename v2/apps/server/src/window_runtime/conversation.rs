@@ -6,7 +6,7 @@ use super::{
     context::Context,
     handles::Handles,
     initial::{InitialAuthority, WindowAuthority},
-    manager_client::{Admission, ManagerClient, Window},
+    manager_client::{Admission, AdmitOutcome, ManagerClient, RefusedAdmission, Window},
 };
 use crate::{
     beta_config::BetaConfig,
@@ -35,6 +35,36 @@ pub(super) struct ConversationController {
     operation: Mutex<()>,
     /// Last immediate reconciliation attempt of a released window (spacing).
     released_attempt: std::sync::Mutex<Option<Instant>>,
+    /// The manager's proven refusal of this controller's opening, kept until
+    /// the controller closes it as a failed open.
+    refused: std::sync::Mutex<Option<RefusedAdmission>>,
+}
+/// The manager refused the opening for good (a code about the request itself)
+/// and its receipt proves it never admitted the window. Everything else about
+/// an admission failure stays uncertain.
+pub(super) const ADMISSION_REFUSED: &str = "manager admission refused";
+/// Core refused the terminal reattachment as `Fenced` after its last allowed
+/// attempt. Every such refusal rolls its writer transaction back: no takeover,
+/// readiness or workspace row of this opening committed, its credential was
+/// never bound, and no task or child was started. Nothing local can use the
+/// window, so it is released for the audited failed-open reconciliation at
+/// once instead of blocking the conversation until the hard deadline
+/// (2026-12-01: 15 min per occurrence). Core's plan still decides, fail-closed.
+pub(super) const REATTACHMENT_FENCED: &str = "window reattachment fenced";
+
+/// The caller's message for a reattachment refusal; `Fenced` is distinct.
+fn fenced_or(
+    other: &'static str,
+) -> impl Fn(orkestr_v2_application::runtime::RuntimeStoreError) -> &'static str {
+    move |error| match error {
+        orkestr_v2_application::runtime::RuntimeStoreError::Fenced => REATTACHMENT_FENCED,
+        _ => other,
+    }
+}
+
+/// A failed opening this process provably holds nothing of.
+fn opening_released(error: &str) -> bool {
+    error == ADMISSION_REFUSED || error == REATTACHMENT_FENCED
 }
 /// Spacing of immediate reconciliation attempts for one released window.
 const RELEASED_RETRY: Duration = Duration::from_secs(10);
@@ -86,7 +116,12 @@ impl ConversationController {
             state: Mutex::new(State::Idle),
             operation: Mutex::new(()),
             released_attempt: std::sync::Mutex::new(None),
+            refused: std::sync::Mutex::new(None),
         }
+    }
+    /// The proven refusal of this controller's opening, at most once.
+    pub(super) fn take_refused_admission(&self) -> Option<RefusedAdmission> {
+        self.refused.lock().ok()?.take()
     }
     pub(crate) async fn process(
         &self,
@@ -320,7 +355,13 @@ impl ConversationController {
                 Ok(())
             }
             Err(error) => {
-                *state = State::Uncertain;
+                // A proven refusal: this process holds nothing of the window
+                // (no task was started); see `opening_released`.
+                *state = if opening_released(error) {
+                    State::Released
+                } else {
+                    State::Uncertain
+                };
                 self.handles.poison();
                 Err(error)
             }
@@ -375,14 +416,36 @@ impl ConversationController {
                     && receipt.state == super::manager_client::WindowState::Retired => {}
             _ => return Err("manager prior window is not retired"),
         }
-        let ack = self
+        let ack = match self
             .manager
-            .admit(
+            .admit_or_refused(
                 &self.request(input, admission),
                 Instant::now() + Duration::from_secs(5),
             )
             .await
-            .map_err(|_| "manager admission uncertain")?;
+        {
+            Ok(AdmitOutcome::Admitted(ack)) => *ack,
+            Ok(AdmitOutcome::Refused(refusal)) => {
+                let refused = RefusedAdmission {
+                    window: Window {
+                        window_id: admission.status.window_id,
+                        generation: admission.status.generation,
+                    },
+                    refusal,
+                };
+                // A receipt naming this (or a later, or a live) window may
+                // follow a committed admission, and a refusal such as
+                // `window_capacity` may clear by itself: both stay uncertain.
+                if !refused.is_definite() {
+                    return Err("manager admission uncertain");
+                }
+                if let Ok(mut slot) = self.refused.lock() {
+                    *slot = Some(refused);
+                }
+                return Err(ADMISSION_REFUSED);
+            }
+            Err(_) => return Err("manager admission uncertain"),
+        };
         if !ack.fresh_window {
             return Err("fresh private issuance requires fresh manager admission");
         }
@@ -507,7 +570,7 @@ impl ConversationController {
                                     installation,
                                 )
                                 .await
-                                .map_err(|_| "window workspace reattachment refused")?;
+                                .map_err(fenced_or("window workspace reattachment refused"))?;
                             (bound, metadata, Some(Arc::new(workspace)))
                         }
                         None => {
@@ -519,7 +582,7 @@ impl ConversationController {
                                     cap.prior_run_id(),
                                 )
                                 .await
-                                .map_err(|_| "window predecessor reattachment refused")?;
+                                .map_err(fenced_or("window predecessor reattachment refused"))?;
                             (bound, metadata, None)
                         }
                     };
@@ -575,6 +638,37 @@ fn join_ack(result: Result<(), super::manager_client::ManagerError>) -> JoinAck 
         Ok(()) => JoinAck::Joined,
         Err(ManagerError::Refused | ManagerError::InvalidRequest) => JoinAck::Withdraw,
         Err(_) => JoinAck::KeepJoined,
+    }
+}
+
+#[cfg(test)]
+mod reattachment_refusal_tests {
+    use super::*;
+    use orkestr_v2_application::runtime::RuntimeStoreError;
+
+    #[test]
+    fn only_a_fenced_reattachment_releases_the_opening_at_once() {
+        assert_eq!(
+            fenced_or("window workspace reattachment refused")(RuntimeStoreError::Fenced),
+            REATTACHMENT_FENCED
+        );
+        assert!(opening_released(REATTACHMENT_FENCED));
+        assert!(opening_released(ADMISSION_REFUSED));
+        // Anything uncertain (storage, a commit with an unknown result, a
+        // conflict) keeps the window for the deadline path, unchanged.
+        for error in [
+            RuntimeStoreError::Unavailable,
+            RuntimeStoreError::Conflict,
+            RuntimeStoreError::Busy,
+            RuntimeStoreError::Unauthorized,
+            RuntimeStoreError::NotFound,
+        ] {
+            let message = fenced_or("window predecessor reattachment refused")(error);
+            assert_eq!(message, "window predecessor reattachment refused");
+            assert!(!opening_released(message));
+        }
+        assert!(!opening_released("retired window credential refused"));
+        assert!(!opening_released("manager admission uncertain"));
     }
 }
 

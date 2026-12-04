@@ -1,9 +1,10 @@
-use crate::transport::request;
+use crate::transport::{request, Failure};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ConversationProvider, ConversationSettings, FastRoleSettings, CODEX_EFFORTS,
 };
 use orkestr_v2_ui::{
+    intelligence::IntelligenceCapabilities,
     model_settings::{
         heading_label, heading_title, observed_model, FastForm, RoleModel, FAST_SUGGESTIONS,
     },
@@ -21,16 +22,31 @@ async fn last_model(path: String) -> Option<String> {
         .and_then(|status| observed_model(&status))
 }
 
+async fn fast_configured(base: &str, conversation: &str) -> Result<bool, Failure> {
+    let capabilities = request::<IntelligenceCapabilities>(
+        "GET",
+        &format!("{base}/intelligence"),
+        Value::Null,
+        "",
+        "",
+    )
+    .await?;
+    Ok(capabilities.valid(conversation) && capabilities.fast.configured)
+}
+
+async fn fast_settings(base: &str) -> Result<FastRoleSettings, Failure> {
+    request("GET", &format!("{base}/fast/settings"), Value::Null, "", "").await
+}
+
 #[derive(Clone, PartialEq)]
 struct Models {
     deep: ConversationSettings,
-    /// `None` when the server has no Fast settings for this chat.
+    fast_configured: bool,
     fast: Option<FastRoleSettings>,
     last_deep: Option<String>,
 }
 
-/// The chat heading's model line: Deep and Fast at a glance; it opens chat
-/// settings. Read once per mount; a failed read shows nothing.
+/// The current model in the chat heading. It opens chat settings.
 #[component]
 pub fn HeadingModels(
     conversation: String,
@@ -40,6 +56,7 @@ pub fn HeadingModels(
     let owner = session_scope.read().generation();
     let mut label = use_signal(|| None::<(String, String)>);
     use_resource(move || {
+        let conversation = conversation.clone();
         let base = format!("/api/v2/conversations/{conversation}");
         async move {
             let Ok(deep) = request::<ConversationSettings>(
@@ -53,17 +70,13 @@ pub fn HeadingModels(
             else {
                 return;
             };
-            let fast = request::<FastRoleSettings>(
-                "GET",
-                &format!("{base}/fast/settings"),
-                Value::Null,
-                "",
-                "",
-            )
-            .await
-            .ok();
-            // An unset Deep model is the installation's choice: name the one
-            // the latest reply actually used.
+            let fast_role = if fast_configured(&base, &conversation).await.unwrap_or(false) {
+                let fast = fast_settings(&base).await.ok();
+                Some(RoleModel::fast(&deep, fast.as_ref(), None))
+            } else {
+                None
+            };
+            // An unset model uses the installation default. Show the observed model.
             let last = match deep.model {
                 Some(_) => None,
                 None => last_model(format!("{base}/execution")).await,
@@ -72,8 +85,6 @@ pub fn HeadingModels(
                 return;
             }
             let deep_role = RoleModel::deep(&deep, last);
-            let fast_role = (fast.is_some() || deep.provider == ConversationProvider::Claude)
-                .then(|| RoleModel::fast(&deep, fast.as_ref(), None));
             label.set(Some((
                 heading_label(&deep_role, fast_role.as_ref()),
                 heading_title(&deep_role, fast_role.as_ref()),
@@ -91,9 +102,7 @@ pub fn HeadingModels(
     }
 }
 
-/// Chat settings: provider, model and effort of Deep and Fast, the model the
-/// last Deep reply used, and the Fast model change (Deep is changed in the
-/// thread settings below). `refresh` is bumped when those are saved.
+/// Chat settings show the configured models and the model used by the last reply.
 #[component]
 pub fn ModelSummary(
     conversation: String,
@@ -113,6 +122,7 @@ pub fn ModelSummary(
     use_resource(move || {
         let _ = (reload(), refresh());
         let base = read_base.clone();
+        let conversation = conversation.clone();
         async move {
             let deep = request::<ConversationSettings>(
                 "GET",
@@ -136,19 +146,32 @@ pub fn ModelSummary(
                     return;
                 }
             };
-            let fast = request::<FastRoleSettings>(
-                "GET",
-                &format!("{base}/fast/settings"),
-                Value::Null,
-                "",
-                "",
-            )
-            .await;
-            if fast.as_ref().is_err_and(|error| error.status == 401) {
+            let capabilities = fast_configured(&base, &conversation).await;
+            if !session_scope.read().is_current(owner) {
+                return;
+            }
+            if capabilities
+                .as_ref()
+                .is_err_and(|error| error.status == 401)
+            {
                 onexpired.call(());
                 return;
             }
-            let fast = fast.ok();
+            let fast_configured = capabilities.unwrap_or(false);
+            let fast = if fast_configured {
+                match fast_settings(&base).await {
+                    Ok(value) => Some(value),
+                    Err(error) if error.status == 401 => {
+                        if session_scope.read().is_current(owner) {
+                            onexpired.call(());
+                        }
+                        return;
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
             let last_deep = last_model(format!("{base}/execution")).await;
             if !session_scope.read().is_current(owner) {
                 return;
@@ -156,6 +179,7 @@ pub fn ModelSummary(
             form.set(fast.as_ref().map(FastForm::from_settings));
             models.set(Some(Models {
                 deep,
+                fast_configured,
                 fast,
                 last_deep,
             }));
@@ -164,23 +188,31 @@ pub fn ModelSummary(
     let Some(current) = models() else {
         return rsx! { p { class: "settings-loading", if status().is_empty() { "Loading models…" } else { "{status}" } } };
     };
-    let deep = RoleModel::deep(&current.deep, current.last_deep.clone());
-    let fast = RoleModel::fast(&current.deep, current.fast.as_ref(), None);
+    let mut primary = RoleModel::deep(&current.deep, current.last_deep);
+    if !current.fast_configured {
+        primary.role = "Agent";
+    }
+    let fast = current
+        .fast_configured
+        .then(|| RoleModel::fast(&current.deep, current.fast.as_ref(), None));
+    let roles = std::iter::once(primary).chain(fast);
+    let notes = roles.clone().filter_map(|role| role.drift());
     let codex = current.deep.provider == ConversationProvider::Codex;
-    let notes: Vec<String> = [deep.drift(), fast.drift()].into_iter().flatten().collect();
     let put_path = format!("{base}/fast/settings");
     rsx! {
         section { class: "settings-form model-summary", "aria-label": "Models",
             h3 { "Models" }
-            p { class: "field-help", "Deep writes the full replies and does the work; Fast sends the quick first answer. A change applies from that role's next turn." }
-            for entry in [deep, fast] {
+            if current.fast_configured {
+                p { class: "field-help", "Deep writes full replies and does the work. Fast sends a quick first answer." }
+            }
+            for entry in roles {
                 div { key: "{entry.role}", class: "model-role", role: "group", "aria-label": "{entry.role} model",
                     h4 { "{entry.role}" }
                     dl { class: "model-facts",
                         div { dt { "Provider" } dd { "{entry.provider.as_str()}" } }
                         div { dt { "Model" } dd { "{entry.model_text()}" } }
                         div { dt { "Effort" } dd { "{entry.effort_text()}" } }
-                        if entry.role == "Deep" { div { dt { "Last reply" } dd { "{entry.last_text()}" } } }
+                        if entry.role != "Fast" { div { dt { "Last reply" } dd { "{entry.last_text()}" } } }
                     }
                 }
             }
@@ -189,11 +221,11 @@ pub fn ModelSummary(
             }
             button { r#type: "button", class: "model-change-deep",
                 onclick: move |_| { let _ = document::eval("document.getElementById('settings-model')?.focus();return null;"); },
-                "Change Deep model"
+                if current.fast_configured { "Change Deep model" } else { "Change model" }
             }
-            if !codex {
+            if current.fast_configured && !codex {
                 p { class: "field-help", "Claude Fast always answers with sonnet at low effort." }
-            } else if let Some(fast_form) = form() {
+            } else if let Some(fast_form) = form().filter(|_| current.fast_configured) {
                 form { class: "fast-model-form", "aria-label": "Change the Fast model", onsubmit: move |event| {
                     event.prevent_default();
                     if busy() { return; }
@@ -234,8 +266,8 @@ pub fn ModelSummary(
                     }
                     button { r#type: "submit", disabled: busy(), if busy() { "Saving…" } else { "Save Fast model" } }
                 }
-            } else {
-                p { class: "field-help", "This server does not offer a Fast model choice." }
+            } else if current.fast_configured {
+                p { class: "field-help", "Fast model settings are unavailable." }
             }
             if !status().is_empty() { p { role: "status", class: "settings-status", "{status}" } }
         }

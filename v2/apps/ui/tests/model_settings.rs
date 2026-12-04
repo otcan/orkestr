@@ -119,7 +119,11 @@ fn the_heading_names_both_roles_in_short_and_in_words() {
         heading_label(&deep_role, Some(&fast_role)),
         "Deep gpt-6.1-sol · high | Fast gpt-6-luna"
     );
-    assert_eq!(heading_label(&deep_role, None), "Deep gpt-6.1-sol · high");
+    assert_eq!(heading_label(&deep_role, None), "gpt-6.1-sol · high");
+    assert_eq!(
+        heading_title(&deep_role, None),
+        "Agent: codex, model gpt-6.1-sol, effort high. Open chat settings to change."
+    );
     assert_eq!(
         heading_title(&deep_role, Some(&fast_role)),
         "Deep: codex, model gpt-6.1-sol, effort high. Fast: codex, model gpt-6-luna (default), effort low (default). Open chat settings to change."

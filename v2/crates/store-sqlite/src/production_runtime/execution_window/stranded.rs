@@ -110,6 +110,8 @@ mod commit;
 mod continuation;
 #[path = "stranded_lapse.rs"]
 mod lapse;
+#[path = "stranded_released_resume.rs"]
+mod released_resume;
 use commit::commit_turns;
 
 fn decision_name(decision: Decision) -> &'static str {
@@ -122,6 +124,7 @@ fn actor_name(actor: Actor) -> &'static str {
     match actor {
         Actor::Startup => "startup",
         Actor::Owner => "owner",
+        Actor::Server => "server",
     }
 }
 
@@ -181,7 +184,7 @@ impl Store {
             return Err(RuntimeStoreError::Unauthorized);
         }
         let conversation = &expected.conversation_id;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_writer().await?;
         let owner = browser_owner(self, &mut tx, credential).await?;
         crate::runtime::scope(&mut tx, &owner, conversation).await?;
         let plan = match plan_in(
@@ -221,7 +224,7 @@ impl Store {
         }
         let clock = now(&mut tx).await?;
         let id = Uuid::new_v4();
-        match &plan.kind {
+        let released = match &plan.kind {
             Kind::Turns(turns) => {
                 commit_turns(
                     &mut tx,
@@ -237,11 +240,13 @@ impl Store {
                 .await?
             }
             Kind::Open(failure) => {
-                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?
+                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?;
+                Vec::new()
             }
-        }
+        };
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
         tx.commit().await.map_err(db)?;
+        released_resume::report(&released, p.window_id, id);
         Ok(receipt)
     }
 }
@@ -344,6 +349,12 @@ fn startup_allowed(plan: &Plan, actor: Actor) -> Result<()> {
         Kind::Open(_) => false,
     };
     if actor == Actor::Startup && acceptable && !plan.abandon_grace_passed {
+        return Err(RuntimeStoreError::Fenced);
+    }
+    // The server's immediate recovery of a window whose process is provably
+    // gone may close it before the deadline, but never abandons a run: that
+    // stays the owner's decision or the deadline's.
+    if actor == Actor::Server && !plan.public.abandoned_run_ids.is_empty() {
         return Err(RuntimeStoreError::Fenced);
     }
     Ok(())

@@ -6,7 +6,12 @@ import uuid
 from enum import IntEnum
 
 PROTOCOL = "orkestr-v2-provider-broker-v1"
+# One frame from the parent (Runtime), and from a contained provider.
 MAX_FRAME = 65536
+# One frame this broker writes. Its output carries a whole reply of up to
+# MAX_REPLY_BYTES, which ASCII-only JSON grows up to six times (\u00XX), plus
+# the envelope (Runtime: broker::MAX_OUTPUT_FRAME_BYTES).
+MAX_OUTPUT_FRAME = 256 * 1024
 
 
 class Failure(IntEnum):
@@ -116,15 +121,80 @@ def identifier(value):
     return isinstance(value, str) and 0 < len(value) <= 512
 
 
+# Core stores at most this many bytes of one progress payload
+# (MAX_PROVIDER_PROGRESS_BYTES). A longer reply is cut, never refused: a refusal
+# ended the whole run and the owner received nothing.
+MAX_REPLY_BYTES = 32 * 1024
+# One streamed agent message delta (Runtime: MAX_DELTA_BYTES). Natives stream a
+# few tokens per delta; a whole message may reach MAX_REPLY_BYTES.
+MAX_DELTA_BYTES = 8192
+# Ends a cut reply. Runtime appends the same text to a cut Codex reply
+# (crates/orkestr-runtime/src/codex_rpc/turn/clip.rs); this broker appends it to
+# a cut Claude reply, whose text Runtime forwards unchanged.
+CLIPPED_NOTE = ("\n\n(Reply cut at the 32 KB message limit; the rest was not delivered. "
+                "Ask for it as a file.)")
+
+
+def clip_utf8(text, limit=MAX_REPLY_BYTES):
+    """(longest prefix of `text` within `limit` UTF-8 bytes that ends on a
+    character boundary, whether it was cut). Runtime cuts streamed deltas at
+    the same byte, so both agree on a cut Codex message."""
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text, False
+    return raw[:limit].decode("utf-8", "ignore"), True
+
+
+def clip_with_note(text, limit=MAX_REPLY_BYTES):
+    """`text` within `limit` bytes; a cut one ends with CLIPPED_NOTE."""
+    if len(text.encode()) <= limit:
+        return text
+    return clip_utf8(text, limit - len(CLIPPED_NOTE.encode()))[0] + CLIPPED_NOTE
+
+
+def withheld(item):
+    """Codex 0.173 attaches the provider's answer moderation to a completed final
+    answer: display mode "hide" or "block" means the text must not be shown. A
+    malformed, unknown or unversioned instruction counts as withheld, and so does
+    moderated=true without an instruction. No moderation, moderated=false without
+    an instruction, or a valid "show" of version 1, is a normal answer.
+
+    A withheld item is never forwarded (nor its copy in the turn summary), and
+    the turn ends `failed` with the closed class `policy`: the owner gets the
+    provider-policy notice and may resend. Text streamed before completion
+    (item/started, deltas) carries no instruction yet; Runtime delivers a Codex
+    answer only from its completed item."""
+    moderation = item.get("moderation")
+    if moderation is None:
+        return False
+    if not isinstance(moderation, dict) or type(moderation.get("moderated")) is not bool:
+        return True
+    display = moderation.get("display")
+    if display is None:
+        # Codex sends moderated=true with no display when it cannot decode the
+        # instruction (for example an unsupported version): withheld.
+        return moderation["moderated"]
+    annotation = display.get("annotation") if isinstance(display, dict) else None
+    shown = (isinstance(display, dict) and display.get("mode") == "show"
+             and type(display.get("version")) is int and display["version"] == 1
+             and display.get("trustedContacts") in ("check", "skip")
+             and (annotation is None or (isinstance(annotation, dict) and annotation.get("kind") == "wellbeingHelpline"
+                                         and annotation.get("subject") in ("answer", "prompt"))))
+    return not shown
+
+
 def agent_item(item):
     require(isinstance(item, dict) and item.get("type") == "agentMessage"
             and identifier(item.get("id")) and isinstance(item.get("text"), str)
-            and len(item["text"].encode()) <= 8192
             and item.get("phase") in (None, "commentary", "partial_answer", "final_answer")
             and item.get("delivery") in (None, "async"),
             Failure.TURN_SCHEMA)
-    clean = {"type": "agentMessage", "id": item["id"], "text": item["text"],
+    # Runtime adds CLIPPED_NOTE to the bounded text; `clipped` is only ever true.
+    text, clipped = clip_utf8(item["text"])
+    clean = {"type": "agentMessage", "id": item["id"], "text": text,
              "phase": item.get("phase")}
+    if clipped:
+        clean["clipped"] = True
     # `request_user_input_async`: an interim question, not the turn's final.
     if item.get("delivery") == "async":
         clean["delivery"] = "async"
@@ -156,7 +226,7 @@ def decode(raw, limit=MAX_FRAME):
 
 def encode(value):
     raw = json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
-    require(len(raw) <= MAX_FRAME + 1, Failure.FRAME_BOUND)
+    require(len(raw) <= MAX_OUTPUT_FRAME + 1, Failure.FRAME_BOUND)
     return raw
 
 
@@ -219,10 +289,15 @@ class Channel:
         self.retired_turns = set()
         self.last_turn_inner = 0
         self.requested_model = None
+        self.requested_effort = None
+        self.reported_model = None
+        self.reported_effort = None
         self.model_observed = False
-        # Current turn: any possible side effect, and a closed capacity error.
+        # Current turn: any possible side effect, a closed capacity error, and
+        # an answer the provider's moderation withheld.
         self.side_effects = False
         self.capacity = False
+        self.withheld = False
         self.activity = False
         self.native = None
         self.committed = False
@@ -339,9 +414,11 @@ class Channel:
             require(frame["id"] > self.last_turn_inner)
             self.last_turn_inner = frame["id"]
             self.requested_model = frame["params"].get("model")
+            self.requested_effort = frame["params"].get("effort")
             self.model_observed = False
             self.side_effects = False
             self.capacity = False
+            self.withheld = False
             self.activity = False
             message = frame["params"]["clientUserMessageId"]
             require(message not in self.messages and len(self.messages) < 256)
@@ -430,20 +507,26 @@ class Channel:
         require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
 
     def observed_model(self, params):
-        # Settings lack a turnId. Bind only a native-confirmed explicit override
-        # to this channel's current committed request; never forward settings.
+        # Settings lack a turnId. Bind matching native evidence to the current
+        # committed request on this owned channel; never forward the settings.
         if not self.committed or self.terminal or self.cancelled or self.model_observed \
                 or not isinstance(params, dict) or params.get("threadId") != self.native:
             return None
         settings = params.get("threadSettings")
         model = settings.get("model") if isinstance(settings, dict) else None
-        if not reported_model(model) or model != self.requested_model \
+        expected = self.requested_model or self.reported_model
+        if not reported_model(model) or model != expected \
                 or settings.get("modelProvider") != "openai":
             return None
+        effort = settings.get("effort")
+        self.reported_model = model
+        self.reported_effort = effort if effort in CODEX_EFFORTS else None
         self.model_observed = True
+        observation = {"threadId": self.native, "requestId": self.last_turn_inner, "model": model}
+        if self.reported_effort is not None and self.requested_effort in (None, self.reported_effort):
+            observation["reasoningEffort"] = self.reported_effort
         return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": {
-            "method": "model/observed", "params": {"threadId": self.native,
-                "requestId": self.last_turn_inner, "model": model}}}}
+            "method": "model/observed", "params": observation}}}
 
     def activity_marker(self, params):
         """One `turn/activity` per turn: the model produced its first item."""
@@ -538,7 +621,7 @@ class Channel:
                 require(params["threadId"] == self.native)
             if frame["method"] == "item/agentMessage/delta":
                 require(identifier(params.get("turnId")) and isinstance(params.get("delta"), str)
-                        and len(params["delta"].encode()) <= 8192, Failure.TURN_SCHEMA)
+                        and len(params["delta"].encode()) <= MAX_DELTA_BYTES, Failure.TURN_SCHEMA)
                 turn_id = params["turnId"]
                 clean = {k: params[k] for k in ("threadId", "turnId", "delta")}
                 if "itemId" in params:
@@ -554,6 +637,11 @@ class Channel:
                 turn_id = params["turnId"]
                 clean = {"threadId": self.native, "turnId": turn_id,
                          "item": agent_item(item)}
+                if withheld(item):
+                    require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
+                    require(self.turn is None or turn_id == self.turn, Failure.TURN_MISMATCH)
+                    self.withheld = True
+                    return None
             else:
                 turn = params.get("turn")
                 require(isinstance(turn, dict), Failure.TURN_SCHEMA)
@@ -566,12 +654,22 @@ class Channel:
                             and all(isinstance(item, dict) for item in turn["items"])
                             and turn.get("itemsView", "full") in ("full", "summary", "notLoaded"),
                             Failure.TURN_SCHEMA)
-                    clean["turn"]["items"] = [agent_item(item) for item in turn["items"]
-                                              if item.get("type") == "agentMessage"]
+                    answers = [item for item in turn["items"] if item.get("type") == "agentMessage"]
+                    clean["turn"]["items"] = [agent_item(item) for item in answers if not withheld(item)]
+                    self.withheld = self.withheld or len(clean["turn"]["items"]) < len(answers)
                     clean["turn"]["itemsView"] = turn.get("itemsView", "full")
                     if any(item.get("type") not in BENIGN_ITEMS for item in turn["items"]):
                         self.side_effects = True
-                if frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
+                if frame["method"] == "turn/completed" and self.withheld:
+                    # A withheld answer: closed `policy` evidence instead of
+                    # the answer; never a capacity retry on another model. An
+                    # interrupted turn stays interrupted (Runtime keeps an owner
+                    # stop a stop) but carries the class, so a stall interrupt
+                    # that raced the withheld answer is never retried.
+                    status = "interrupted" if turn["status"] == "interrupted" else "failed"
+                    clean["turn"].update(status=status, error={"class": "policy"},
+                                         sideEffects=self.side_effects)
+                elif frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
                     # Closed evidence only: Runtime may retry a capacity failure
                     # (or its own stall interrupt) once on a fallback model,
                     # never after a side effect.
@@ -644,7 +742,10 @@ class Channel:
                      "sandbox": {"type": "readOnly", "networkAccess": False}
                      if self.sandbox[1] == "readOnly" else {"type": "dangerFullAccess"}}}
             if reported_model(result.get("model")):
+                self.reported_model = result["model"]
                 frame["result"]["model"] = result["model"]
+                effort = result.get("reasoningEffort")
+                self.reported_effort = effort if effort in CODEX_EFFORTS else None
         elif kind == "turn/start":
             require(isinstance(result.get("turn"), dict))
             require(identifier(result["turn"].get("id")))
@@ -652,6 +753,11 @@ class Channel:
             require(self.turn is None or self.turn == result["turn"]["id"])
             self.turn = result["turn"]["id"]
             frame = {"id": inner, "result": {"turn": {"id": self.turn, "status": "inProgress"}}}
+            if (self.reported_model is not None and self.reported_effort is not None
+                    and self.requested_model in (None, self.reported_model)
+                    and self.requested_effort in (None, self.reported_effort)):
+                frame["result"]["model"] = self.reported_model
+                frame["result"]["reasoningEffort"] = self.reported_effort
         elif kind == "turn/steer":
             require(not self.terminal and not self.cancelled)
             exact(result, ("turnId",))

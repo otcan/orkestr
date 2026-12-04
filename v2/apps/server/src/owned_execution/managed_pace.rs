@@ -12,6 +12,10 @@
 //! therefore waits at most 1 s longer than before. After a call is found, the
 //! next check runs as soon as that call is handled, so a burst of calls is not
 //! slowed. Ten idle seconds cost at most 13 checks instead of about a thousand.
+//!
+//! An idle check that Root does not answer in time is retried at the same
+//! pace for up to `PENDING_OUTAGE_GRACE` before the window pauses.
+use crate::window_runtime::manager_client::ManagerError;
 use std::time::{Duration, Instant};
 
 /// First idle spacing, also used again after every found request.
@@ -48,6 +52,46 @@ impl PendingPace {
     pub(super) fn found(&mut self, now: Instant) {
         self.due = now;
         self.idle = PENDING_MIN;
+    }
+}
+
+/// How long idle checks may stay unanswered before the window pauses.
+///
+/// A `managed_pending` check only reads Root's queue: an unanswered one
+/// changes nothing, and a call that arrived meanwhile is still found by the
+/// next check. Root answers every window's control requests one at a time, so
+/// one slow request (a burst of window binds, a child cleanup) delays every
+/// window's check at once. When an unanswered check paused its window, a
+/// single Root stall of a few seconds cancelled every active Deep run
+/// together, and each paused window's cleanup kept Root busy for the next.
+/// Half the 60 s run lease, like the timer heartbeat's grace.
+pub(super) const PENDING_OUTAGE_GRACE: Duration = Duration::from_secs(30);
+
+/// Consecutive idle checks that Root did not answer in time.
+#[derive(Debug, Default)]
+pub(super) struct PendingOutage {
+    since: Option<Instant>,
+}
+
+impl PendingOutage {
+    /// Whether this failed idle check is retried instead of pausing the window.
+    ///
+    /// Only a late or refused connection (`Deadline`, `Unavailable`) is
+    /// transient, and only within the grace counted from the first failure of
+    /// the current run of failures. Peer, protocol, refusal and request errors
+    /// stay fatal at once. The caller keeps the work and lease bounds fatal:
+    /// it never reaches this check once either has passed.
+    pub(super) fn tolerates(&mut self, error: ManagerError, now: Instant) -> bool {
+        if !matches!(error, ManagerError::Deadline | ManagerError::Unavailable) {
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        now.saturating_duration_since(since) < PENDING_OUTAGE_GRACE
+    }
+
+    /// Root answered a check: the next failure starts a new grace.
+    pub(super) fn answered(&mut self) {
+        self.since = None;
     }
 }
 
@@ -125,5 +169,65 @@ mod tests {
         pace.idle(found);
         assert!(!pace.due(found + PENDING_MIN - LOOP_STEP));
         assert!(pace.due(found + PENDING_MIN));
+    }
+
+    #[test]
+    fn a_root_stall_of_several_seconds_pauses_no_idle_window() {
+        // Root stopped answering for about 6 s while every Deep window kept
+        // checking about once a second; each check ran into its 5 s deadline.
+        let start = Instant::now();
+        let mut outage = PendingOutage::default();
+        for second in 5..=11 {
+            let now = start + Duration::from_secs(second);
+            assert!(outage.tolerates(ManagerError::Deadline, now));
+        }
+        outage.answered();
+        // A later, separate stall gets the full grace again.
+        let later = start + Duration::from_secs(120);
+        assert!(outage.tolerates(ManagerError::Unavailable, later));
+        assert!(outage.tolerates(ManagerError::Deadline, later + Duration::from_secs(29)));
+    }
+
+    #[test]
+    fn an_unanswered_root_still_pauses_the_window_after_the_grace() {
+        let start = Instant::now();
+        let mut outage = PendingOutage::default();
+        assert!(outage.tolerates(ManagerError::Deadline, start));
+        assert!(outage.tolerates(
+            ManagerError::Deadline,
+            start + PENDING_OUTAGE_GRACE - Duration::from_millis(1)
+        ));
+        assert!(!outage.tolerates(ManagerError::Deadline, start + PENDING_OUTAGE_GRACE));
+        assert!(!outage.tolerates(
+            ManagerError::Unavailable,
+            start + PENDING_OUTAGE_GRACE + Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn only_late_or_refused_connections_are_transient() {
+        let now = Instant::now();
+        for error in [
+            ManagerError::InvalidRequest,
+            ManagerError::Peer,
+            ManagerError::Protocol,
+            ManagerError::Refused,
+        ] {
+            let mut outage = PendingOutage::default();
+            assert!(!outage.tolerates(error, now), "{error:?}");
+        }
+        for error in [ManagerError::Deadline, ManagerError::Unavailable] {
+            let mut outage = PendingOutage::default();
+            assert!(outage.tolerates(error, now), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_fatal_error_during_an_outage_does_not_reset_its_grace() {
+        let start = Instant::now();
+        let mut outage = PendingOutage::default();
+        assert!(outage.tolerates(ManagerError::Deadline, start));
+        assert!(!outage.tolerates(ManagerError::Protocol, start + Duration::from_secs(10)));
+        assert!(!outage.tolerates(ManagerError::Deadline, start + PENDING_OUTAGE_GRACE));
     }
 }

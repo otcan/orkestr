@@ -14,6 +14,8 @@ pub(crate) mod handles;
 pub(crate) mod initial;
 mod integers;
 pub(crate) mod manager_client;
+pub(crate) mod manager_stall;
+mod native_attach_gate;
 pub(crate) use controller::{
     Controller, HandoffError, ReconcileError, WindowOutcome, POLICY_HANDOFF_BLOCKED,
 };

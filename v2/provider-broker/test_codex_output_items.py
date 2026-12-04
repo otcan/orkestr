@@ -1,8 +1,30 @@
 """Item evidence survives the owned broker; it never supplies dispatch authority."""
 import copy
+import json
+import pathlib
 import unittest
-from protocol import Refused
+from protocol import CLIPPED_NOTE, MAX_OUTPUT_FRAME, MAX_REPLY_BYTES, Refused, clip_utf8, encode
 from test_protocol import opened, ready, request, turn
+
+RUNTIME_CLIP = (pathlib.Path(__file__).resolve().parent.parent
+                / "crates/orkestr-runtime/src/codex_rpc/turn/clip.rs")
+
+
+def turkish_reply(size=MAX_REPLY_BYTES + 19):
+    """Synthetic Turkish prose of exactly `size` UTF-8 bytes. Its letters take
+    two bytes, so far fewer characters than bytes reach the 32 KiB bound; byte
+    32,768 falls inside a two-byte letter."""
+    sentence = "Çalışma planı güncellendi; bütçe, iş paketleri ve ölçütler şöyle sıralandı. "
+    text = "."
+    while len((text + sentence).encode()) <= size:
+        text += sentence
+    for letter in sentence:
+        if len((text + letter).encode()) > size:
+            break
+        text += letter
+    text += "." * (size - len(text.encode()))
+    assert len(text.encode()) == size and len(text) < size
+    return text
 
 
 def active():
@@ -46,6 +68,66 @@ class OutputItems(unittest.TestCase):
         with self.assertRaises(Refused):
             active().provider(frame)
 
+    def test_an_answer_the_provider_hides_or_blocks_is_never_forwarded(self):
+        shown = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                 "annotation": {"kind": "wellbeingHelpline", "subject": "answer"}}}
+        plain = {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "skip"}}
+        for moderation in (None, {"moderated": False}, {"moderated": False, "display": None}, shown, plain):
+            frame = item()
+            frame["params"]["item"]["moderation"] = moderation
+            clean = active().provider(frame)["params"]["frame"]["params"]["item"]
+            self.assertEqual(clean["text"], "Whole answer.")
+            self.assertNotIn("moderation", clean)
+        completed = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
+                     "turn": {"id": "synthetic-turn", "status": "completed"}}}
+        for moderation in ({"moderated": True, "display": {"mode": "block", "version": 1,
+                                                          "reason": {"kind": "cyber"}}},
+                           {"moderated": True, "display": {"mode": "hide", "version": 1,
+                                                          "replacement": {"kind": "wellbeingPromptHelpline"}}},
+                           {"moderated": True, "display": {"mode": "later"}},
+                           {"moderated": True, "display": {"mode": "show", "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 2, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": True, "trustedContacts": "check"}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1}},
+                           {"moderated": True, "display": {"mode": "show", "version": 1, "trustedContacts": "check",
+                                                          "annotation": {"kind": "other", "subject": "answer"}}},
+                           {"moderated": True, "display": "block"}, "block",
+                           {"moderated": True, "display": None}, {"moderated": True},
+                           {"moderated": "yes", "display": None}, {"display": None}):
+            with self.subTest(moderation=moderation):
+                # Streamed: the completed item is dropped, the turn fails with the policy class.
+                channel = active()
+                answer = item()
+                answer["params"]["item"]["moderation"] = moderation
+                self.assertIsNone(channel.provider(answer))
+                terminal = channel.provider(copy.deepcopy(completed))["params"]["frame"]["params"]["turn"]
+                self.assertEqual(terminal, {"id": "synthetic-turn", "status": "failed",
+                                            "error": {"class": "policy"}, "sideEffects": False})
+                self.assertNotIn("Whole answer.", json.dumps(terminal))
+                # Only in the turn summary: removed there, same policy terminal.
+                summary = copy.deepcopy(completed)
+                summary["params"]["turn"]["items"] = [answer["params"]["item"]]
+                terminal = active().provider(summary)["params"]["frame"]["params"]["turn"]
+                self.assertEqual((terminal["status"], terminal["error"], terminal["items"]),
+                                 ("failed", {"class": "policy"}, []))
+        # Codex's turn/moderationMetadata (experimental-API clients only) is
+        # never forwarded and decides nothing: the item's own field decides.
+        channel = active()
+        self.assertIsNone(channel.provider({"method": "turn/moderationMetadata", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn", "metadata": {"final_answer_moderation": {
+                "item_id": "answer", "moderated": True, "display": {"mode": "block", "version": 1}}}}}))
+        self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"], "Whole answer.")
+        # An interrupted turn stays interrupted (Runtime keeps an owner stop a
+        # stop) but carries the policy class, so it is never a capacity retry.
+        channel = active()
+        answer = item()
+        answer["params"]["item"]["moderation"] = {"moderated": True}
+        channel.provider(answer)
+        interrupted = copy.deepcopy(completed)
+        interrupted["params"]["turn"]["status"] = "interrupted"
+        terminal = channel.provider(interrupted)["params"]["frame"]["params"]["turn"]
+        self.assertEqual((terminal["status"], terminal["error"]), ("interrupted", {"class": "policy"}))
+
     def test_terminal_summary_retains_only_bounded_agent_items(self):
         channel = active()
         frame = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
@@ -74,7 +156,7 @@ class OutputItems(unittest.TestCase):
 
     def test_invalid_item_fields_and_summary_bounds_refuse(self):
         for key, value in (("id", ""), ("id", "x" * 513), ("text", 1),
-                           ("text", "🦀" * 2049), ("phase", "analysis"), ("phase", False)):
+                           ("phase", "analysis"), ("phase", False)):
             frame = item()
             frame["params"]["item"][key] = value
             with self.subTest(key=key), self.assertRaises(Refused):
@@ -84,6 +166,53 @@ class OutputItems(unittest.TestCase):
                 "turn": {"id": "synthetic-turn", "status": "completed", "items": items, "itemsView": view}}}
             with self.assertRaises(Refused):
                 active().provider(frame)
+
+    def test_reply_over_the_bound_is_cut_on_a_character_boundary_and_marked(self):
+        full = turkish_reply()
+        kept = full.encode()[:MAX_REPLY_BYTES].decode("utf-8", "ignore")
+        frame = item()
+        frame["params"]["item"]["text"] = full
+        channel = active()
+        output = channel.provider(frame)
+        clean = output["params"]["frame"]["params"]["item"]
+        self.assertEqual(clean, {"type": "agentMessage", "id": "answer", "text": kept,
+                                 "phase": "final_answer", "clipped": True})
+        # Byte 32,768 is inside a letter: the cut keeps the whole letters before it.
+        self.assertEqual(len(clean["text"].encode()), MAX_REPLY_BYTES - 1)
+        self.assertTrue(full.startswith(clean["text"]))
+        self.assertFalse(channel.terminal)
+        # The escaped broker frame still fits the transport bound.
+        self.assertLessEqual(len(encode(output)), MAX_OUTPUT_FRAME + 1)
+        terminal = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
+            "turn": {"id": "synthetic-turn", "status": "completed", "itemsView": "full",
+                     "items": [frame["params"]["item"]]}}}
+        items = channel.provider(terminal)["params"]["frame"]["params"]["turn"]["items"]
+        self.assertEqual(items, [clean])
+
+    def test_a_cut_reply_of_control_characters_still_fits_one_output_frame(self):
+        # Worst case for ASCII-only JSON: every byte becomes a six-byte \u00XX.
+        frame = item()
+        frame["params"]["item"]["text"] = "\x01" * (MAX_REPLY_BYTES + 100)
+        output = active().provider(frame)
+        clean = output["params"]["frame"]["params"]["item"]
+        self.assertEqual(len(clean["text"].encode()), MAX_REPLY_BYTES)
+        self.assertTrue(clean["clipped"])
+        raw = encode(output)
+        self.assertGreater(len(raw), 6 * MAX_REPLY_BYTES)
+        self.assertLessEqual(len(raw), MAX_OUTPUT_FRAME + 1)
+
+    def test_clip_utf8_keeps_text_within_the_bound_unchanged(self):
+        for text in ("", "Whole answer.", "ş" * (MAX_REPLY_BYTES // 2), "x" * MAX_REPLY_BYTES):
+            self.assertEqual(clip_utf8(text), (text, False))
+        sample = "aş🦀ı"  # 1 + 2 + 4 + 2 bytes
+        for size, expected in ((1, "a"), (2, "a"), (3, "aş"), (6, "aş"), (7, "aş🦀"), (8, "aş🦀")):
+            self.assertEqual(clip_utf8(sample, size), (expected, True))
+        self.assertEqual(clip_utf8(sample, 9), (sample, False))
+
+    def test_runtime_appends_the_same_note(self):
+        if not RUNTIME_CLIP.exists():
+            self.skipTest("Runtime source is not part of this tree")
+        self.assertIn(json.dumps(CLIPPED_NOTE), RUNTIME_CLIP.read_text())
 
     def test_non_agent_items_never_become_tool_authority(self):
         channel = active()

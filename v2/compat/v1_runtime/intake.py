@@ -2,7 +2,8 @@
 import time
 import sys
 
-from . import continuation_guard
+from . import continuation_guard, queued_replay, window_staleness
+from .rust_client import ClientError
 from .execution_mode import freeze
 from .participants import compose
 
@@ -134,14 +135,30 @@ def window(worker, data):
             data["previous_window"] = current
             data["window_request"] = worker.client.window_request(data["intake"], data["keys"]["message"], data["keys"]["window"], current)
             worker.ledger.save(data)
-        status, reply = worker.client.request("POST", "/window", body=data["window_request"], allowed=(200, 201, 202, 409))
+        if data.get("phase") == "waiting_for_window_dispatch" and not queued_replay.due(worker, data):
+            return False
+        try:
+            status, reply = worker.client.request("POST", "/window", body=data["window_request"],
+                                                  allowed=(200, 201, 202, 409))
+        except ClientError as error:
+            # Replayed as frozen; only a provably outdated request is rebuilt (window_staleness.py).
+            window_staleness.note_uncertain(worker, data, error)
+            raise
+        window_staleness.settled(data)
+        if status == 202 and isinstance(reply, dict) and reply.get("state") == "queued" \
+                and not data.get("window_server_queued"):
+            data["window_server_queued"] = True  # never rebuilt from now on (window_staleness.py)
+            worker.ledger.save(data)
         if status == 202:
             # Durably queued in Core (capacity, or a follow-up that would get
             # under ten minutes of work time): Core's dispatcher opens the
             # window later, possibly as a successor. Replays of the same
-            # frozen request report the queue row until it is dispatched.
+            # frozen request report the queue row until it is dispatched,
+            # paced once the wait gets long (queued_replay.py).
             if not worker.window_queued(data, reply):
+                queued_replay.waited(worker, data)
                 return False
+            queued_replay.forget(worker, data)
         elif status == 409:
             # A definite refusal is not authority to change the frozen request.
             # Busy windows may clear; stale tuples require operator review.
@@ -169,10 +186,13 @@ def window(worker, data):
             # (ORK-837) already queued this input in Core: the same frozen
             # request is retried and reports that queue row.
             if code in ("window_busy", "provider_policy_handoff_blocked"):
+                if code == "provider_policy_handoff_blocked":
+                    data["window_server_queued"] = True  # Core queued it: never rebuilt (window_staleness.py)
                 data["phase"] = "waiting_for_window"
                 worker.ledger.save(data)
                 return False
             raise Refused("window_refused")
         if status != 202:
+            queued_replay.forget(worker, data)
             worker.window_admitted(data, reply)
     return True

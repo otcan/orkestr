@@ -29,7 +29,7 @@ impl Store {
         if window.is_nil() || generation == 0 || generation >= 9_007_199_254_740_992 {
             return Err(RuntimeStoreError::InvalidInput);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_writer().await?;
         let owner = browser_owner(self, &mut tx, credential).await?;
         crate::runtime::scope(&mut tx, &owner, conversation).await?;
         let w = sqlx::query("SELECT * FROM execution_windows WHERE id=? AND owner_id=? AND conversation_id=? AND generation=?")
@@ -61,8 +61,8 @@ impl Store {
         }
         let clock = now(&mut tx).await?;
         // Automatically only once the window could never legitimately produce
-        // more work. The owner side (an explicit decision, or Runtime after
-        // its task ended and every original child was reaped and the manager
+        // more work. The owner (an explicit decision) or the server (Runtime
+        // after its task ended, every original child was reaped and the manager
         // closed the window's egress) may settle earlier: each run's own lease
         // must still have passed, so no live child can still answer.
         if actor == Actor::Startup && w.get::<i64, _>("expires_at_ms") > clock {

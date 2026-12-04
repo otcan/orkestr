@@ -21,6 +21,7 @@ from . import recovery
 from . import thread_ask_relay
 from . import input_revisions
 from . import deep_group
+from . import deep_updates
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
 from . import switch_command
@@ -33,6 +34,7 @@ from .first_response import capture as capture_first_response, repeats_fast
 from .questions import QUESTION_PREFIX, QUESTION_LABEL, QUESTION_SCAN_LIMIT, export_question, repeats_question
 from .outbound_text import complete_progress, progress_hold_s
 from .activity import observe as observe_activity, waiting as waiting_heartbeat
+from . import native_attach
 from .input_activity import record as record_transport_activity
 from .intake import admit as admit_input, window as admit_window
 from .acceptance_retry import reconcile as reconcile_acceptance
@@ -135,6 +137,14 @@ RELEASE_NOTICE = TEMPLATES["release_continue"]["en"]
 RELEASE_PREFIX = ("[The previous turn for this message was stopped by an Orkestr update before it "
                   "finished. Continue the same task from where it stopped; do not repeat steps "
                   "that already succeeded.]\n\n")
+# The server paused this input's own window while its Deep ran (a managed control
+# call it could not settle, a crash): Core reconciles that window
+# (`reconciliation_required`). The owner's message is not dropped: it continues
+# once like a deadline stop, and the owner is told honestly (PA 2026-11-22).
+SERVER_NOTICE = TEMPLATES["server_continue"]["en"]
+SERVER_PREFIX = ("[The previous turn for this message was interrupted by a server error before it "
+                 "finished. Continue the same task from where it stopped; check what already "
+                 "happened and do not repeat steps that already succeeded.]\n\n")
 
 
 class Refused(RuntimeError):
@@ -144,7 +154,7 @@ class Refused(RuntimeError):
 # Failures that may clear by themselves; the same frozen request is retried.
 # A revoked owner session refuses every binding until the service restarts, so
 # it is not a property of the input.
-TRANSIENT_CODES = ("transport_failed", "transport_outcome_unknown", "session_revoked")
+TRANSIENT_CODES = ("transport_failed", "transport_outcome_unknown", "session_revoked", "window_reconciling")
 
 
 # A ledger that cannot be opened is retried after 1, 2, 4, ... up to 30 s; the
@@ -232,6 +242,9 @@ class Worker:
         self.progress_updates = progress_updates
         # Core-template "still working" line for a long Deep turn (activity.py).
         self.deep_heartbeat = True
+        self.owner_label = None  # The binding's owner_label (registry), for notices.
+        # Throttled "Update:" progress of a long Deep run (deep_updates.py).
+        self.deep_updates = False
         self.fast_reply_policy = "legacy"
         # Steer owner messages into the running head turn (auto_steer.MODES).
         self.auto_steer = "off"
@@ -252,6 +265,8 @@ class Worker:
         # Optional per-binding chat rules file (see instructions.py); not pinned.
         self.instructions_path = None
         self.instructions_error = None
+        self.instructions_warning = None
+        self._oversize_alerted = set()
         # Events read once serve every input, Fast watch and web watch of
         # this binding; each still keeps its own cursor (see journal.py).
         self.journal = shared_journal.Journal()
@@ -309,6 +324,8 @@ class Worker:
             return
         if payload_id in data.get("question_payloads", []):
             return  # Its own durable post is the only transport path.
+        if deep_updates.sent(data, status.get("run_id"), payload_id):
+            return  # Already in the chat as this run's "Update:" line.
         now = time.time()
         if now - data.get("progress_at", data.get("admitted_at", now)) < PROGRESS_INTERVAL_S:
             return
@@ -378,7 +395,17 @@ class Worker:
             self.ledger.save(data)
 
     def call(self, method, route, body=None, allowed=(200,)):
-        return self.client.request(method, route, body=body, allowed=allowed)[1]
+        try:
+            return self.client.request(method, route, body=body, allowed=allowed)[1]
+        except ClientError as error:
+            # Reading the window status reconciles the previous window; while
+            # that conflicts (a window pausing or awaiting reconciliation),
+            # Core answers 409. That is the window's state, never a property
+            # of this input: retry the same frozen request instead of refusing
+            # it (an owner message was refused this way on 2026-11-20).
+            if method == "GET" and route == "/window" and getattr(error, "status", None) == 409:
+                raise ClientError("window_reconciling", 409) from None
+            raise
 
     def timer_inputs(self, after, limit=TIMER_PAGE):
         value = self.call("GET", "/timer-inputs?after_sequence=%d&limit=%d" % (after, limit))
@@ -471,6 +498,28 @@ class Worker:
             self.client.request("POST", "/timer-digests/%s/delivered" % row["id"], body={}, allowed=(200,))
         return bool(rows)
 
+    def note_instructions_size(self, size):
+        """Health warning for an oversize rules file, with one operator alert per file per day.
+        The binding keeps running and the rules line is still sent."""
+        self.instructions_warning = warning = instructions.warning(size)
+        if warning:
+            key = (self.instructions_path, time.strftime("%Y-%m-%d", time.gmtime()))
+            if key not in self._oversize_alerted:
+                self._oversize_alerted = {key}
+                print("ALERT orkestr-v2-wa-adapter instructions_oversize conversation=%s bytes=%d soft_limit=%d path=%s"
+                      % (getattr(self.client, "conversation", "?"), size, instructions.SOFT_BYTES,
+                         self.instructions_path), file=sys.stderr, flush=True)
+
+    def check_instructions(self):
+        """Re-check the rules file after a binding reload (size warning only; never raises)."""
+        if not self.instructions_path:
+            self.instructions_warning = None
+            return
+        try:
+            self.note_instructions_size(instructions.stat_size(self.instructions_path))
+        except ValueError:
+            self.instructions_warning = None
+
     def with_rules(self, data, text):
         """Prefix the binding's chat rules line, frozen with the input on first
         send so a retry resends exactly the same text. A missing or unreadable
@@ -479,12 +528,15 @@ class Worker:
             rules = ""
             if self.instructions_path:
                 try:
-                    rules = instructions.line(self.instructions_path)
+                    rules, size = instructions.line_and_size(self.instructions_path)
                     self.instructions_error = None
+                    self.note_instructions_size(size)
                 except ValueError as error:
                     self.instructions_error = str(error)
+                    self.instructions_warning = None
             else:
                 self.instructions_error = None
+                self.instructions_warning = None
             data["intake_rules"] = rules
             self.ledger.save(data)
         return data["intake_rules"] + "\n\n" + text if data["intake_rules"] else text
@@ -875,6 +927,7 @@ class Worker:
         ids -= parallel_watch.ignored(data)
         if len(ids) > 128:
             raise Refused("too_many_runs")
+        deep_updates.note_runs(data, events, ids)
         data["matched_runs"] = sorted(ids)
         data["cursor"] = max([data["cursor"]] + [event["sequence"] for event in events])
         self.ledger.save(data)
@@ -918,6 +971,7 @@ class Worker:
         if not deep_only:
             capture_first_response(self, data, statuses, ids)
         self.capture_progress(data, statuses["deep"], ids)
+        deep_updates.capture(self, data, statuses["deep"], ids)
         observe_activity(self, data, statuses)
         accepted = data.setdefault("accepted", {})
         if self.continue_after_deadline(data, statuses, ids):
@@ -1341,11 +1395,17 @@ class Worker:
             return False
         if "deep_stop_seen_ms" not in data:
             data["deep_stop_seen_ms"] = int(time.time() * 1000)
+            # The window's state when the stop was first seen: a server pause
+            # leaves it in reconciliation until Core closes it.
+            data["stop_window_state"] = self.own_window_state_now(data)
             self.ledger.save(data)
         released = release_interruption.recorded(self.release_interruption_dir,
                                                  getattr(self.client, "conversation", None), deep.get("run_id"))
+        server = False
         if not released and not self.deadline_stopped(data):
-            return False
+            if not self.server_interrupted(data):
+                return False
+            server = True
         try:
             guard = continuation_guard.freeze(self.call, deep)
         except ValueError as error:
@@ -1368,10 +1428,33 @@ class Worker:
         continued = {"previous_message_id": previous, "at": time.time()}
         if released:
             continued["cause"] = "release"
-        data.update(intake_text=(RELEASE_PREFIX if released else CONTINUE_PREFIX) + text, phase="queued",
+        elif server:
+            continued["cause"] = "server_error"
+        prefix, notice = ((RELEASE_PREFIX, RELEASE_NOTICE) if released else (SERVER_PREFIX, SERVER_NOTICE) if server
+                          else (CONTINUE_PREFIX, CONTINUE_NOTICE))
+        data.update(intake_text=prefix + text, phase="queued",
                     queued_at=time.time(), continued=continued, continuation_guard=guard)
-        self.ledger.continue_notice(data, RELEASE_NOTICE if released else CONTINUE_NOTICE, run_identity(deep))
+        self.ledger.continue_notice(data, notice, run_identity(deep))
         return True
+
+    def own_window_state_now(self, data):
+        """The current state of this input's own window, or None when another
+        window (or none) is current."""
+        window = data.get("window") or {}
+        own = (window.get("status") or {}).get("window_id") or window.get("window_id")
+        current = self.call("GET", "/window", allowed=(200, 204))
+        if own is None or not isinstance(current, dict) or current.get("window_id") != own:
+            return None
+        state = current.get("state")
+        return state if isinstance(state, str) else None
+
+    def server_interrupted(self, data):
+        """Whether the server paused this input's own window while its Deep ran:
+        the window was (or is) in `reconciliation_required`. An owner stop, a
+        deadline or a closed window alone never is (the Deep may have finished its
+        work; see deadline_stopped)."""
+        return (data.get("stop_window_state") == "reconciliation_required" or
+                self.own_window_state_now(data) == "reconciliation_required")
 
     def provider_identity(self, run_id=None, status=None, fast=False):
         """Exact-run evidence for footers; unknown models remain unreported."""
@@ -1475,7 +1558,7 @@ class Worker:
 
     def expire_stale(self):
         try:
-            self.ledger.expire_stale(self.max_input_age_s)
+            self.ledger.expire_stale(self.max_input_age_s, held=lambda: native_attach.held(self))
         except Exception:
             # Retried every pass; never blocks the binding.
             pass
@@ -1504,6 +1587,11 @@ class Worker:
         try:
             # A person's input queued behind a running turn keeps its heartbeat.
             waiting_heartbeat(self)
+        except Exception:
+            pass  # Retried next check; never blocks the binding.
+        try:
+            # The owner's terminal holds the session: one notice per hold.
+            native_attach.drive(self)
         except Exception:
             pass  # Retried next check; never blocks the binding.
         if single or not fast_pending:

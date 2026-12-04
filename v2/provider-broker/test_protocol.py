@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from protocol import Channel, PROTOCOL, Refused, decode, encode
+from protocol import Channel, MAX_FRAME, MAX_OUTPUT_FRAME, PROTOCOL, Refused, decode, encode
 
 IDENTITY = {"provider": "codex", "role": "deep", "owner_id": "synthetic-owner",
             "session_id": "synthetic-session", "namespace": "subscription:local",
@@ -19,7 +19,7 @@ def request(channel, frame, method="BrokerMetadata", outer=2):
         "params": {"owned_handle": channel.handle, "frame": frame}})
 
 
-def ready(channel, native="synthetic-native"):
+def ready(channel, native="synthetic-native", **reported):
     request(channel, {"id": 1, "method": "initialize", "params": {
         "clientInfo": {"name": "synthetic", "title": "Synthetic", "version": "1"},
         "capabilities": {"experimentalApi": False}}})
@@ -35,7 +35,7 @@ def ready(channel, native="synthetic-native"):
         "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": False, "modelProvider": "openai"}}, outer=5)
     channel.provider({"id": 3, "result": {"thread": {"id": native, "cwd": channel.workspace,
         "ephemeral": False, "modelProvider": "openai"}, "modelProvider": "openai", "cwd": channel.workspace, "approvalPolicy": "never",
-        "sandbox": {"type": "readOnly", "networkAccess": False}}})
+        "sandbox": {"type": "readOnly", "networkAccess": False}, **reported}})
 
 
 def turn(native="synthetic-native"):
@@ -144,8 +144,11 @@ class ProtocolTests(unittest.TestCase):
         for raw in [b'{"id":1,"id":2}', b'NaN', b' ' * 65537]:
             with self.assertRaises(Refused):
                 decode(raw)
+        self.assertEqual(MAX_FRAME, 65536)  # Input keeps its bound.
+        # Output carries a whole reply: larger, but still bounded.
+        self.assertLessEqual(len(encode({"text": "x" * 65536})), MAX_OUTPUT_FRAME + 1)
         with self.assertRaises(Refused):
-            encode({"text": "x" * 65536})
+            encode({"text": "x" * MAX_OUTPUT_FRAME})
         channel, _ = opened()
         with self.assertRaises(Refused):
             channel.provider({"id": 1, "method": "exec", "params": {}})

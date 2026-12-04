@@ -174,7 +174,7 @@ impl ConfiguredExecution {
                 // Inputs received during an active turn remain ordered in Core;
                 // neither queued text nor browser JSON can mint a new capability.
                 let Some(capability) = self
-                    .next_with_liveness(shutdown, heartbeat, || {
+                    .next_after_turn(shutdown, heartbeat, || {
                         pump.check_broker_liveness().map_err(|error| {
                             eprintln!(
                                 "owned execution accepted broker liveness refused: {error:?}"
@@ -301,8 +301,7 @@ impl ConfiguredExecution {
                 steering.retire();
                 // Fence durably before local child cleanup; no success is inferred.
                 let receipt = self
-                    .store
-                    .request_cancel(&self.owner, &run, key)
+                    .request_cancel_for(&run, key)
                     .await
                     .map_err(|_| "execution shutdown requires reconciliation")?;
                 run_control.disable();
@@ -362,27 +361,34 @@ impl ConfiguredExecution {
             if phase == ExecutionPhase::Running
                 && liveness.due(Instant::now())
                 && pump.renewal_quiescent()
+                && self
+                    .run_renewal_ready(liveness.lease_deadline_ms(), heartbeat)
+                    .await?
             {
                 // Same scheduling lock as HTTP Stop and provider observation.
                 // Core rechecks auth/state inside the sealed transition. The
                 // transfer preserves this exact child, turn and event cursor.
                 // Keep selection available while HTTP waits on this lock;
                 // explicitly disable it before releasing a failed transfer.
-                let (next_authority, next_pump) = match steering
+                match steering
                     .renew(self.store.clone(), pump, &mut liveness)
                     .await
                 {
-                    Ok(refreshed) => refreshed,
+                    Ok(liveness::Renewal::Renewed((next_authority, next_pump))) => {
+                        let _ = authority.revoke();
+                        authority = next_authority;
+                        pump = next_pump;
+                        if let Some(managed) = managed.as_mut() {
+                            Box::pin(managed.refresh_lease(liveness.authority())).await?;
+                        }
+                    }
+                    // Core wrote nothing: the same child keeps its lease and
+                    // authority; liveness retries within that lease.
+                    Ok(liveness::Renewal::Kept(kept)) => pump = kept,
                     Err(reason) => {
                         run_control.disable();
                         return Err(reason);
                     }
-                };
-                let _ = authority.revoke();
-                authority = next_authority;
-                pump = next_pump;
-                if let Some(managed) = managed.as_mut() {
-                    Box::pin(managed.refresh_lease(liveness.authority())).await?;
                 }
             }
             // A persistence retry may retain an observation during this step.

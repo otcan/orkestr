@@ -48,7 +48,7 @@ class FakeLogin:
 
 
 class LoginParsingTests(unittest.TestCase):
-    CODEX = ('Welcome to Codex [v\x1b[90m0.163.0\x1b[0m]\n1. Open this link in your browser and sign in\n'
+    CODEX = ('Welcome to Codex [v\x1b[90m0.173.0\x1b[0m]\n1. Open this link in your browser and sign in\n'
              '   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n2. Enter this one-time code '
              '\x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mABCD-EFGH1\x1b[0m\n')
 

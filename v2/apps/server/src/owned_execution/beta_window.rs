@@ -156,9 +156,11 @@ impl ConfiguredExecution {
             window: Some(context),
             companion: None,
             window_activated: std::sync::atomic::AtomicBool::new(false),
+            supervisor_lease: Default::default(),
             fast_factory: None,
             deep_slots: None,
             parallel_factory: None,
+            native_attach: config.native_attach.clone(),
         };
         if claude.is_none() {
             factory.attach_window_roles(home, config)?;

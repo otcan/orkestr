@@ -13,7 +13,7 @@ pub(super) async fn commit_turns(
     decision: Decision,
     actor: Actor,
     clock: i64,
-) -> Result<()> {
+) -> Result<Vec<super::released_resume::Released>> {
     let (Some(prior_run), Some(terminal_event)) = (&p.prior_run_id, &p.terminal_event_id) else {
         return Err(RuntimeStoreError::Fenced);
     };
@@ -80,12 +80,12 @@ pub(super) async fn commit_turns(
         sqlx::query("INSERT INTO production_run_abandonments(run_id,reconciliation_id,completion_event_id,binding_generation,abandoned_at_ms) VALUES(?,?,?,?,?)")
             .bind(&a.run).bind(id.to_string()).bind(&a.completion).bind(a.binding_generation + 1).bind(clock)
             .execute(&mut *tx).await.map_err(db)?;
-        let cause = if !a.acceptable {
-            "proposal_execution_missing"
-        } else if actor == Actor::Startup {
-            "acceptance_grace_expired"
-        } else {
-            "owner_decision"
+        let cause = match (a.acceptable, actor) {
+            (false, _) => "proposal_execution_missing",
+            (true, Actor::Startup) => "acceptance_grace_expired",
+            (true, Actor::Owner) => "owner_decision",
+            // Refused in planning (`startup_allowed`): the server never abandons.
+            (true, Actor::Server) => return Err(RuntimeStoreError::Fenced),
         };
         sqlx::query("INSERT INTO production_abandonment_causes(run_id,cause) VALUES(?,?)")
             .bind(&a.run)
@@ -168,11 +168,16 @@ pub(super) async fn commit_turns(
     sqlx::query("UPDATE production_supervisors SET lease_deadline_ms=0 WHERE context_id=? AND incarnation_id=? AND generation=?")
         .bind(&plan.context).bind(&plan.incarnation).bind(plan.supervisor_generation)
         .execute(&mut *tx).await.map_err(db)?;
+    // The revoked credential can never confirm a continuation setup this
+    // incarnation reserved after its accepted turn; an unused one would fence
+    // every successor opening for good.
+    let released =
+        super::released_resume::release_unconfirmed(tx, &plan.context, &plan.incarnation).await?;
     let closed = sqlx::query("UPDATE execution_windows SET state='closed',terminal_run_id=? WHERE id=? AND state='reconciliation_required'")
         .bind(prior_run.to_string()).bind(p.window_id.to_string())
         .execute(&mut *tx).await.map_err(db)?.rows_affected();
     if closed != 1 {
         return Err(RuntimeStoreError::Fenced);
     }
-    Ok(())
+    Ok(released)
 }

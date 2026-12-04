@@ -216,6 +216,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // Optional: the host's sites catalog (ORK-834), read per request; a
     // missing file lists no sites.
     state = state.with_sites_catalog(&home);
+    // Optional: the host's list of the owner's tools and apps (the Apps
+    // page), read per request; a missing file lists none.
+    state = state.with_app_links(&home);
     // Optional: the Files panel's folder view reads through the workspace
     // reader socket; without one the panel says this host cannot show it.
     state = state.with_workspace_reader_from_env();
@@ -295,11 +298,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut timers = timer_supervisor.map(|supervisor| timer_state.start_timers(supervisor));
     let (shutdown, mut requested) = tokio::sync::watch::channel(false);
     let mut serving = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = requested.changed().await;
-            })
-            .await
+        // Peer addresses key the authentication limits per source.
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = requested.changed().await;
+        })
+        .await
     });
     let completed = tokio::select! {
         result = &mut serving => Some(result),
@@ -309,6 +316,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // An open SSE connection must not delay the owned execution fence/cleanup.
     // Stop accepting HTTP and stop the supervisor before waiting for HTTP drain.
     let _ = shutdown.send(true);
+    // Open browser live channels say goodbye now; browsers reconnect to the
+    // next process instead of holding this one's drain.
+    beta_state.close_live_channels();
     // Kills a running `du` so the stop never waits for a disk scan.
     host_metrics.shutdown().await;
     if let Some(restricted) = restricted {
