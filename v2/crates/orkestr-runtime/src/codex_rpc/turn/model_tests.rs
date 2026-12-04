@@ -49,6 +49,31 @@ fn unreported_or_unconfirmed_override_is_not_inferred_as_an_answer() {
     answer(&mut stream, "first");
     assert!(stream.take_model_observation().is_none());
 }
+#[test]
+fn terminal_native_context_attaches_effort_to_the_answer_already_observed() {
+    let mut stream = active(Some("native-model"));
+    assert_eq!(
+        stream.take_model_observation().unwrap().source,
+        ExecutionModelSource::Resolved
+    );
+    answer(&mut stream, "first");
+    assert_eq!(
+        stream.take_model_observation().unwrap().reasoning_effort,
+        None
+    );
+    stream
+        .receive(
+            &json!({"method":"turn/completed","params":{"threadId":"thread-owned",
+        "turn":{"id":"turn-owned","status":"completed"},"answerModelEvidence":{
+            "model":"native-model","reasoningEffort":"high"}}})
+            .to_string(),
+        )
+        .unwrap();
+    let actual = stream.take_model_observation().unwrap();
+    assert_eq!(actual.source, ExecutionModelSource::Answer);
+    assert_eq!(actual.model, "native-model");
+    assert_eq!(actual.reasoning_effort.as_deref(), Some("high"));
+}
 fn observed() -> Value {
     json!({"method":"model/observed","params":{"threadId":"thread-owned",
         "requestId":1,"model":"native-confirmed-model","reasoningEffort":"high"}})
