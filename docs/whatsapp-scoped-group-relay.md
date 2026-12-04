@@ -454,3 +454,42 @@ receipts preserve at most one acknowledgement across retries and restarts.
 Native Fast/final replies remain deliverable after it. Inputs older than five
 minutes never get a late acknowledgement. The transport journal's directory
 watch schedules deadlines independently of an unrelated background API scan.
+
+## Single-group V2 retirement probe
+
+The optional `v2Probe` relay configuration is for an existing, dedicated
+owner-only health-probe group. It has no default target. Its `chatId` and
+`threadId` must match both the static binding and the protected
+`probeRegistrationPath`, whose `primaryConfigPath` must identify this relay.
+The remaining fields pin one account, the adapter's owner principal, a
+loopback adapter port, one remote thread, its existing protected
+`adapterTokenPath`, one fresh health-probe `inputText` with an eight-digit
+hex nonce, one native calendar `timerNamespace`, and the `activeSince` cutoff.
+The paired worker continues to authorize inbound authors and sends, using its
+existing transport journal, timer proof store, and account fence. During the
+probe the legacy relay excludes only that binding. The V2 route accepts only
+the pinned text and the selected V2 timer's final, and acknowledges the
+adapter after the scoped worker supplies a provider message ID.
+
+Activate only after verifying the group contains exactly the two approved
+probe accounts, recording the current binding and account fence, draining
+this chat, pausing its ordinary send probe, and disabling its V1 remote mirror
+through the binding's existing `remoteMirrorEnabled` setting. Even with the
+legacy relay filtered, a V1 mirror left enabled could import and acknowledge
+the V2 timer itself. Ensure the configured transport worker is using the
+same proof store and that the V2 adapter has established its timer cursor.
+Send only the fixed probe text, then fire one fresh probe timer. Compare the
+transport input, Core run and timer receipts, adapter exports and mirror
+acks, and the sender's two provider receipts. Retry the same identities.
+Keep the existing account fence row and all other bindings in place.
+
+To roll back, stop probe generation, settle the native timer and adapter,
+confirm no provider send is uncertain, and drain the single relay before
+changing its protected configuration. Retain the probe fields and add a
+`resumeAfter` cutoff at the drained handoff. The legacy relay accepts only
+new probe-group work after that cutoff. Keep this cutoff across restarts so
+the retained test inputs and timer events cannot re-enter through V1. Startup
+holds this binding if the adapter or scoped sender still has unresolved work.
+Restore the saved V1 remote mirror setting and ordinary probe schedule after
+confirming the legacy selection and verifying a fresh scoped receipt. The
+account fence is unchanged during both activation and rollback.

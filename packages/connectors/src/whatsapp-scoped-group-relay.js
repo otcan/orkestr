@@ -45,7 +45,7 @@ const errorCode = scopedRelayErrorCode;
 export {buildReplyTo} from './scoped-group-reply-quote.js';
 
 export function createScopedGroupRelay({config, api, send, log = () => {}, inboxDb, relayDb, formatter, env = process.env, readMediaFile = fs.readFile, now = Date.now,
-    readRecoveryGrant = readProtectedParticipantGrant,
+    readRecoveryGrant = readProtectedParticipantGrant, legacyAllowed,
     openRegistry = path => createDynamicGroupRegistry(path, {now, staticGroups: config.groups})}) {
   // Operator holds are exclusions, not delivery/completion receipts. Validate
   // before opening either journal and snapshot the policy for this process.
@@ -54,6 +54,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     throw new Error('group_held_inputs_invalid');
   const heldInputIds = new Set(heldIds);
   const participants = createGroupParticipantPolicy(config,now,createParticipantRecoveryPolicy(config,{now,readGrant:readRecoveryGrant}));
+  const eligible = legacyAllowed || (() => true);
   const fencedThreads = scopedRouteMembership(config);
   if (config.appendDebugFooter === true && !['shouldAppendWhatsAppDebugFooter', 'stripWhatsAppDebugFooter', 'whatsappDebugFooter'].every(k => typeof formatter?.[k] === 'function'))
     throw new Error('group_footer_formatter_required');
@@ -85,7 +86,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   const acknowledgements = createScopedAcknowledgements({config, inbox, db, groups, now, key, serial: outboundSerial,
     blocked: deliveryBlocked, send, log,
     inspect: async (input, group) => {
-      if (heldInputIds.has(input.id)) return false;
+      if (heldInputIds.has(input.id) || !eligible(group.threadId, input.created_at)) return false;
       const route = db.prepare('SELECT * FROM routed WHERE id=?').get(input.id);
       if (route?.completed) return false;
       if (routeFence && fencedGroup(group)) {
@@ -289,6 +290,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     return routeInputOnce(input, group, admissionOnly);
   });
   async function routeInputOnce(input, group, admissionOnly) {
+    if (!eligible(group.threadId, input.created_at)) return;
     if (routeFence && fencedGroup(group)) {
       const active = routeFence.current();
       if (active?.route !== config.routeControl.routeId || !Number.isFinite(Date.parse(input.created_at)) || Date.parse(input.created_at) < Date.parse(active.since)) return;
@@ -409,7 +411,8 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   const lastLatePoll = new Map();
   async function deliverLateReplies(inputs, immediate = false) {
     const byChat = new Map();
-    for (const input of inputs) if (!heldInputIds.has(input.id) && groups.has(input.chat_id)) {
+    for (const input of inputs) if (!heldInputIds.has(input.id) && groups.has(input.chat_id)
+        && eligible(groups.get(input.chat_id).threadId, input.created_at)) {
       if (!byChat.has(input.chat_id)) byChat.set(input.chat_id, []);
       byChat.get(input.chat_id).push(input);
     }
@@ -446,18 +449,22 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     }
   }
 
-  const admitNewInputs = createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked: deliveryBlocked, errors, errorCode, log});
+  const eligibleInput = input => {
+    const group = groups.get(input.chat_id);
+    return group && !heldInputIds.has(input.id) && eligible(group.threadId, input.created_at);
+  };
+  const admitNewInputs = createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked: deliveryBlocked, errors, errorCode, log, eligible});
   return {
     admitNewInputs,
     scheduleAcknowledgements() {
-      const inputs = readGroupInputs(inbox).filter(input => !heldInputIds.has(input.id) && groups.has(input.chat_id));
+      const inputs = readGroupInputs(inbox).filter(eligibleInput);
       acknowledgements.schedule(inputs);
     },
     close() { acknowledgements.close(); routeFence?.close(); for (const registry of registries.values()) registry.close?.(); if (!relayDb) db.close(); if (!inboxDb) inbox.close(); },
     async deliverThreads(threadIds) {
       if (deliveryBlocked()) return {ok: false, error: 'group_delivery_requires_review'};
       const wanted = new Set(threadIds);
-      const inputs = readGroupInputs(inbox).filter(input => !heldInputIds.has(input.id) && wanted.has(groups.get(input.chat_id)?.threadId));
+      const inputs = readGroupInputs(inbox).filter(input => eligibleInput(input) && wanted.has(groups.get(input.chat_id).threadId));
       for (const input of inputs) {
         const group = groups.get(input.chat_id);
         try { await routeInput(input, group); errors.delete(input.id); }
@@ -472,7 +479,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       if (inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get())
         return {ok: false, error: 'group_delivery_requires_review'};
       const inputs = readGroupInputs(inbox);
-      acknowledgements.schedule(inputs.filter(input => !heldInputIds.has(input.id) && groups.has(input.chat_id)));
+      acknowledgements.schedule(inputs.filter(eligibleInput));
       let held = 0, excluded = 0;
       for (const input of inputs) {
         if (heldInputIds.has(input.id)) { held++; continue; }
@@ -487,7 +494,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       }
       if (!inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get())
         await deliverLateReplies(inputs);
-      await forwardInputRevisions({inbox, db, api, log, errorCode});
+      await forwardInputRevisions({inbox, db, api, log, errorCode, legacyAllowed});
       return {ok: errors.size === 0, groups: groups.size, received: inputs.length,
         configuredHolds: heldInputIds.size, held, excluded,
         routed: db.prepare('SELECT count(*) n FROM routed').get().n,

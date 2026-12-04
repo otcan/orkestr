@@ -28,7 +28,7 @@ TIMER_INPUT = TIMER + "\n\n[Trigger: new inbound email event]"
 
 
 @contextmanager
-def adapter(case, expected_source):
+def adapter(case, expected_source, binding_overrides=None, seed_ledger=None):
     status, owner, _ = case.request("/api/v2/browser/session")
     assert status == 200
     credentials = case.root / "isolated-owner.json"
@@ -40,10 +40,15 @@ def adapter(case, expected_source):
         directory = case.root / name
         directory.mkdir(mode=0o700, exist_ok=True)
         config[name + "_dir"] = str(directory)
-    binding = binding_doc(1, conversation_id=case.conversation)
+    binding = binding_doc(1, conversation_id=case.conversation, **(binding_overrides or {}))
     route = binding["remote_thread_id"]
     private_write(Path(config["bindings_dir"]) / (route + ".json"), binding)
-    registry = Registry(config, lambda conversation: RustClient(conversation_id=conversation, session=session))
+    registry = Registry(config, lambda conversation: RustClient(conversation_id=conversation, session=session),
+                        workers=seed_ledger is None)
+    if seed_ledger is not None:
+        assert registry.reload()["enabled"] == 1
+        seed_ledger(registry.get(route).ledger)
+        registry.workers = True
     status = registry.reload()
     assert status["enabled"] == 1, registry.file_errors
     server = Server(config, registry)
@@ -61,6 +66,8 @@ def adapter(case, expected_source):
             connection.close()
 
     try:
+        call.port = server.server_port
+        call.bearer = config["token"]
         yield call, binding
     finally:
         server.shutdown()

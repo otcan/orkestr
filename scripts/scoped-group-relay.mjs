@@ -7,6 +7,7 @@ import {requestJson} from '../apps/cli/src/api-client.js';
 import {createScopedTimerNotifications} from '../packages/connectors/src/whatsapp-scoped-timer-notifications.js';
 import {createScopedGroupRelay} from '../packages/connectors/src/whatsapp-scoped-group-relay.js';
 import {createInputJournalWake} from '../packages/connectors/src/scoped-group-input-intake.js';
+import {prepareScopedV2Probe} from './scoped-v2-whatsapp-probe.mjs';
 import {sendWithQuoteFallback} from '../packages/connectors/src/whatsapp-scoped-wrapper-errors.js';
 
 // A text keeps the wrapper's argv contract. A reply document, or a text too
@@ -26,12 +27,20 @@ const execute = payload => serializeTransport('transport', () => new Promise((re
   child.stdin.on('error', () => {});
   child.stdin.end(viaArgv ? '' : JSON.stringify(payload));
 }));
-const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const configPath = process.argv[2];
+const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const formatter = config.appendDebugFooter === true
   ? await import(config.formattingModulePath || '../packages/connectors/src/whatsapp-formatting.js') : null;
 const log = event => console.log(JSON.stringify(event));
+const probe = await prepareScopedV2Probe({config, configPath, send: async request => {
+  const {chatId, notificationId, ...body} = request;
+  const {stdout} = await execute({kind: notificationId ? 'notify' : 'reply', to: chatId, ...body});
+  return JSON.parse(stdout);
+}});
+if (probe.hold) log({event: 'v2_probe_held', code: probe.hold});
 const relay = createScopedGroupRelay({
   config,
+  legacyAllowed: probe.legacyAllowed,
   formatter,
   api: (url, options = {}) => requestJson(url, {timeoutMs: 15000, ...options}),
   // A grouped Deep final may quote its burst's last input (group-send on stdin).
@@ -42,7 +51,7 @@ const relay = createScopedGroupRelay({
   },
   log,
 });
-const notifications = createScopedTimerNotifications({config,formatter,minIntervalMs:10000,
+const notifications = createScopedTimerNotifications({config,formatter,legacyAllowed:probe.legacyAllowed,minIntervalMs:10000,
   api:(url,options={})=>requestJson(url,{timeoutMs:15000,...options}),
   // A quoted send that fails retries once unquoted (same requestId), never lost.
   send:({chatId,requestId,parentId,text,document,quotedMessageId})=>sendWithQuoteFallback(async quoted=>{
@@ -81,6 +90,15 @@ while (!stopped) {
     try {status.timerNotifications=await notifications.tick();}
     catch(e){status.timerNotifications={ok:false,error:/^[a-z_]+$/.test(e.message)?e.message:'notification_operation_failed'};}
   }
+  if (probe.native) {
+    try {
+      const result = await probe.native.tick();
+      status.v2Probe = {ready: result.ready};
+      if (result.receipts.length) log({event:'v2_probe_delivered', receipts:result.receipts});
+    } catch (error) {
+      status.v2Probe = {ready:false, error:/^v2_probe_[a-z0-9_]+$/.test(error.message) ? error.message : 'v2_probe_operation_failed'};
+    }
+  }
   if (config.statusPath) {
     fs.writeFileSync(`${config.statusPath}.tmp`, JSON.stringify({...status, checkedAt: new Date().toISOString()}), {mode: 0o600});
     fs.renameSync(`${config.statusPath}.tmp`, config.statusPath);
@@ -90,5 +108,6 @@ while (!stopped) {
 journalWatch?.close();
 await intakeWake.close();
 await remoteWatch.close();
+probe.native?.close();
 relay.close();
 notifications.close();

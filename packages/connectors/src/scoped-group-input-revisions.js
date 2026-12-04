@@ -7,7 +7,7 @@ const definite = status => status >= 400 && status < 500 && ![401, 403, 408, 425
 
 // Runs from the relay tick after routing, so a change never overtakes its
 // input. Never throws: a failure is logged and the change is retried later.
-export async function forwardInputRevisions({inbox, db, api, log = () => {}, errorCode = error => String(error?.message || 'unknown')}) {
+export async function forwardInputRevisions({inbox, db, api, log = () => {}, legacyAllowed, errorCode = error => String(error?.message || 'unknown')}) {
   try {
     db.exec('CREATE TABLE IF NOT EXISTS input_revisions_forwarded(id TEXT PRIMARY KEY,outcome TEXT NOT NULL)');
     // An older worker has no such table yet, and a read-only inbox cannot create it.
@@ -19,6 +19,10 @@ export async function forwardInputRevisions({inbox, db, api, log = () => {}, err
       const route = db.prepare('SELECT thread_id,message_id FROM routed WHERE id=?').get(row.input_id);
       // Not routed yet: the next tick finds it once the input has been admitted.
       if (!route) continue;
+      if (legacyAllowed) {
+        const input = inbox.prepare('SELECT created_at FROM group_input WHERE id=?').get(row.input_id);
+        if (!legacyAllowed(route.thread_id, input?.created_at)) continue;
+      }
       const revisionId = `wa:${crypto.createHash('sha256').update(row.id).digest('hex').slice(0, 48)}`;
       try {
         await api(`/api/threads/${encodeURIComponent(route.thread_id)}/messages/${encodeURIComponent(route.message_id)}/scoped-relay-revision`,
