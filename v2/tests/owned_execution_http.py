@@ -75,10 +75,12 @@ class Case:
             raw = reply.read()
             return reply.status, json.loads(raw) if raw else None, reply.headers
 
-    def start(self, configured=False, refused=False, config_set=False):
+    def start(self, configured=False, refused=False, config_set=False, timer_config=None):
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "ORKESTR_V2_HOME": str(self.home),
                        "ORKESTR_V2_BIND": f"127.0.0.1:{self.port}", "ORKESTR_V2_ORIGIN": self.origin,
                        "ORKESTR_V2_BOOTSTRAP_TOKEN": self.bootstrap}
+        if timer_config is not None:
+            environment["ORKESTR_V2_TIMER_CONFIG"] = str(timer_config)
         if configured:
             if config_set:
                 environment["ORKESTR_V2_EXECUTION_SET"] = str(self.root / "execution-set.json")
