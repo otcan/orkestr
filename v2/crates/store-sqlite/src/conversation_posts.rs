@@ -5,8 +5,9 @@
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
 use crate::Store;
 use orkestr_v2_contracts::{
-    valid_post_key, valid_post_label, valid_post_text, valid_post_token, ConversationId,
-    ConversationPost, ConversationPostAuthor, ConversationPostRequest, CONVERSATION_POST_PAGE_MAX,
+    valid_post_key, valid_post_label, valid_post_reasoning_effort, valid_post_text,
+    valid_post_token, ConversationId, ConversationPost, ConversationPostAuthor,
+    ConversationPostRequest, CONVERSATION_POST_PAGE_MAX,
 };
 use sqlx::{sqlite::SqliteRow, Row};
 use uuid::Uuid;
@@ -31,7 +32,7 @@ pub struct PostReceipt {
     pub created: bool,
 }
 
-const COLUMNS: &str = "id,conversation_id,request_key,author,label,provider,model,text,after_sequence,created_ms,delivered_ms";
+const COLUMNS: &str = "id,conversation_id,request_key,author,label,provider,model,reasoning_effort,text,after_sequence,created_ms,delivered_ms";
 
 fn post(row: &SqliteRow) -> Result<ConversationPost> {
     let uuid = |name: &str| {
@@ -49,6 +50,7 @@ fn post(row: &SqliteRow) -> Result<ConversationPost> {
         label: row.try_get("label").map_err(unavailable)?,
         provider: row.try_get("provider").map_err(unavailable)?,
         model: row.try_get("model").map_err(unavailable)?,
+        reasoning_effort: row.try_get("reasoning_effort").map_err(unavailable)?,
         text: row.try_get("text").map_err(unavailable)?,
         after_sequence: row.try_get("after_sequence").map_err(unavailable)?,
         created_ms: row.try_get("created_ms").map_err(unavailable)?,
@@ -70,7 +72,12 @@ pub fn normalized(request: &ConversationPostRequest) -> Result<ConversationPostR
         && valid_post_label(&label)
         && valid_post_text(&request.text)
         && request.provider.as_deref().is_none_or(valid_post_token)
-        && request.model.as_deref().is_none_or(valid_post_token);
+        && request.model.as_deref().is_none_or(valid_post_token)
+        && valid_post_reasoning_effort(
+            request.provider.as_deref(),
+            request.model.as_deref(),
+            request.reasoning_effort.as_deref(),
+        );
     if !valid {
         return Err(ResourceError::Invalid);
     }
@@ -86,6 +93,7 @@ fn same(existing: &ConversationPost, request: &ConversationPostRequest) -> bool 
         && existing.text == request.text
         && existing.provider == request.provider
         && existing.model == request.model
+        && existing.reasoning_effort == request.reasoning_effort
 }
 
 impl Store {
@@ -151,13 +159,14 @@ impl Store {
             label: request.label.clone().unwrap_or_default(),
             provider: request.provider.clone(),
             model: request.model.clone(),
+            reasoning_effort: request.reasoning_effort.clone(),
             text: request.text.clone(),
             after_sequence,
             created_ms: now_ms().max(1),
             delivered_ms: None,
         };
         sqlx::query(&format!(
-            "INSERT INTO conversation_posts(owner_id,{COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)"
+            "INSERT INTO conversation_posts(owner_id,{COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)"
         ))
         .bind(owner.to_string())
         .bind(value.id.to_string())
@@ -167,6 +176,7 @@ impl Store {
         .bind(&value.label)
         .bind(&value.provider)
         .bind(&value.model)
+        .bind(&value.reasoning_effort)
         .bind(&value.text)
         .bind(value.after_sequence)
         .bind(value.created_ms)
