@@ -107,6 +107,23 @@ test('each admission pass is bounded and an unknown response retains the exact s
   assert.equal(f.state.posts.length, 11);
 });
 
+test('an in-flight send leaves other chats free to admit text and still serializes replies', async t => {
+  const f = fixture(t);
+  f.add('other-chat-text', 2);
+  f.inboxDb.prepare('INSERT INTO group_send VALUES(?)').run('sending');
+  assert.equal((await f.relay.admitNewInputs()).admitted, 1);
+  assert.match(f.state.posts[0].body.text, /other-chat-text/);
+  assert.equal(f.state.reads, 0);
+  assert.deepEqual(f.state.sent, []);
+  assert.equal((await f.relay.deliverThreads(['example-thread-2'])).ok, false);
+  assert.equal(f.inboxDb.prepare('SELECT state FROM group_send').get().state, 'sending');
+
+  f.add('next-chat-text');
+  f.inboxDb.prepare("UPDATE group_send SET state='uncertain'").run();
+  assert.equal((await f.relay.admitNewInputs()).admitted, 0);
+  assert.equal(f.state.posts.length, 1);
+});
+
 test('holds, live binding checks and uncertain-send barrier still gate the admission lane', async t => {
   const f = fixture(t, {heldInputIds: ['held']});
   f.add('held'); f.add('allowed', 2);
