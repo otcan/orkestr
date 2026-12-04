@@ -24,7 +24,10 @@ impl ModelEvidence {
             ExecutionModelSource::Answer => &mut self.latest.actual_model,
             ExecutionModelSource::Refused => &mut self.latest.refused_model,
         };
-        if last.as_ref() == Some(&value.model) {
+        if last.as_ref() == Some(&value.model)
+            && (value.source != ExecutionModelSource::Answer
+                || self.latest.actual_reasoning_effort == value.reasoning_effort)
+        {
             return Ok(());
         }
         if self.issued >= 64 {
@@ -32,12 +35,31 @@ impl ModelEvidence {
         }
         self.issued += 1;
         *last = Some(value.model.clone());
+        if value.source == ExecutionModelSource::Answer {
+            self.latest.actual_reasoning_effort = value.reasoning_effort.clone();
+        }
         self.pending.push_back((self.issued, value));
         Ok(())
     }
 
     pub(super) fn pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    pub(super) fn clear_answer_effort(&mut self) -> Result<(), crate::ports::Blocker> {
+        let Some(model) = self
+            .latest
+            .actual_model
+            .as_ref()
+            .filter(|_| self.latest.actual_reasoning_effort.is_some())
+        else {
+            return Ok(());
+        };
+        self.observe(ExecutionModelObservation {
+            source: ExecutionModelSource::Answer,
+            model: model.clone(),
+            reasoning_effort: None,
+        })
     }
 
     pub(super) async fn flush(

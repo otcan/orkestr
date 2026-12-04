@@ -123,6 +123,7 @@ impl ClaudeRpc {
         if last.as_deref() != Some(model) {
             *last = Some(model.to_owned());
             self.model_observation = Some(orkestr_v2_contracts::ExecutionModelObservation {
+                reasoning_effort: None,
                 source,
                 model: model.to_owned(),
             });

@@ -27,7 +27,7 @@ class PostTests(Base):
         self.assertEqual(again["model"], "synthetic-model")
     def test_post_is_adopted_exported_verbatim_and_acknowledged(self):
         self.peer.reply_settings = dict(prefix="[Orkestr]", footer="dbg", honor_no_reply=True)
-        self.peer.posts = [post()]
+        self.peer.posts = [post(reasoning_effort="high")]
         self.worker.run_once(_Stop())
         self.assertEqual(self.peer.posts_acked, [POST_ID])
         user, reply = self.ledger.messages()
@@ -44,6 +44,7 @@ class PostTests(Base):
         self.assertEqual((reply["role"], reply["phase"], reply["state"]), ("assistant", "final_answer", "completed"))
         self.assertEqual(reply["parentMessageId"], user["id"])
         self.assertEqual((reply["provider"], reply["model"]), ("claude", "synthetic-model"))
+        self.assertEqual(reply["observedReasoningEffort"], "high")
         self.assertNotIn(("POST", "/settings/render"), self.peer.reads)
         self.assertIsNone(self.ledger.next_input(), "nothing is queued for Rust")
         done = self.ledger.acknowledge(reply["id"], {"outcome": "delivered", "outboxJobId": "job",

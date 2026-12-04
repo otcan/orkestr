@@ -160,7 +160,7 @@ impl Store {
         };
         let models = if let Some(run) = &run_id {
             let rows = sqlx::query(
-                "SELECT source,model FROM production_run_models WHERE run_id=? ORDER BY sequence",
+                "SELECT source,model,reasoning_effort FROM production_run_models WHERE run_id=? ORDER BY sequence",
             )
             .bind(run.to_string())
             .fetch_all(&mut *tx)
@@ -181,7 +181,10 @@ impl Store {
             for row in rows {
                 match row.get::<&str, _>("source") {
                     "resolved" => models.resolved_model = Some(row.get("model")),
-                    "answer" => models.actual_model = Some(row.get("model")),
+                    "answer" => {
+                        models.actual_model = Some(row.get("model"));
+                        models.actual_reasoning_effort = row.get("reasoning_effort");
+                    }
                     "refused" => models.refused_model = Some(row.get("model")),
                     _ => return Err(RuntimeStoreError::Unavailable),
                 }

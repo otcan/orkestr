@@ -25,11 +25,17 @@ pub enum ExecutionModelSource {
 pub struct ExecutionModelObservation {
     pub source: ExecutionModelSource,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 impl ExecutionModelObservation {
     pub fn is_valid(&self) -> bool {
         valid_observed_model(&self.model)
+            && self.reasoning_effort.as_deref().is_none_or(|effort| {
+                self.source == ExecutionModelSource::Answer
+                    && crate::CODEX_EFFORTS.contains(&effort)
+            })
     }
     pub fn source_name(&self) -> &'static str {
         match self.source {
@@ -52,6 +58,8 @@ pub struct ExecutionModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_model: Option<String>,
 }
 
@@ -68,6 +76,12 @@ impl ExecutionModels {
             ]
             .into_iter()
             .all(|v| v.as_deref().is_none_or(valid_observed_model))
+            && self
+                .actual_reasoning_effort
+                .as_deref()
+                .is_none_or(|effort| {
+                    self.actual_model.is_some() && crate::CODEX_EFFORTS.contains(&effort)
+                })
     }
 }
 
@@ -87,6 +101,7 @@ mod tests {
             provider: None,
             resolved_model: None,
             actual_model: Some("answer-model".into()),
+            actual_reasoning_effort: None,
             refused_model: None,
         }
         .is_valid());
