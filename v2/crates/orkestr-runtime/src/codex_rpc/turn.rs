@@ -461,6 +461,9 @@ impl TurnStream {
             self.models.refused();
         }
         if matches!(event, ProviderEvent::CompletedProposal { .. }) {
+            if let Some(evidence) = params.get("answerModelEvidence") {
+                self.observe_model(evidence);
+            }
             if let Some(snapshot) = self.text.finish(turn)? {
                 self.models.answered();
                 self.queue(ProviderEvent::Progress(snapshot))?;

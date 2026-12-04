@@ -1,9 +1,13 @@
 """Closed Codex-only owned-session protocol. Wire identity is NOT Core authority."""
 import json
 import math
+import os
+import re
 import secrets
+import stat
 import uuid
 from enum import IntEnum
+from pathlib import Path
 
 PROTOCOL = "orkestr-v2-provider-broker-v1"
 # One frame from the parent (Runtime), and from a contained provider.
@@ -48,6 +52,87 @@ class Refused(Exception):
 
 
 CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+ROLLOUT_READ_LIMIT = 1024 * 1024
+
+
+def owned_rollout(sessions, native, value):
+    if sessions is None or not isinstance(value, str):
+        return None
+    path = Path(value)
+    if not path.is_relative_to(sessions):
+        return None
+    relative = path.relative_to(sessions)
+    if not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[0-9T:-]+-"
+                        + re.escape(native) + r"\.jsonl", relative.as_posix()):
+        return None
+    return path
+
+
+def open_rollout(path):
+    """Follow neither directory aliases nor a symlink supplied in metadata."""
+    root = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in path.parts[1:-1]:
+            next_root = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+            os.close(root)
+            root = next_root
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+    finally:
+        os.close(root)
+    stream = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+        stream.close()
+        raise ValueError("untrusted native rollout")
+    return stream, (info.st_dev, info.st_ino), info.st_size
+
+
+def rollout_position(path):
+    if path is None:
+        return None
+    try:
+        stream, identity, size = open_rollout(path)
+        stream.close()
+        return identity, size
+    except FileNotFoundError:
+        return None, 0  # A fresh native rollout may be created by the first turn.
+    except (OSError, ValueError):
+        return None
+
+
+def rollout_effort(path, position, turn):
+    if position is None:
+        return None
+    expected, offset = position
+    try:
+        stream, identity, size = open_rollout(path)
+        with stream:
+            if expected not in (None, identity) or size <= offset:
+                return None
+            stream.seek(offset)
+            data = stream.read(ROLLOUT_READ_LIMIT)
+        # A partial final line is not evidence. Read the beginning of this
+        # turn's append, where native records its context before tool output.
+        evidence = None
+        for raw in data.rpartition(b"\n")[0].split(b"\n"):
+            if b'"turn_context"' not in raw or len(raw) > MAX_FRAME:
+                continue
+            record = json.loads(raw)
+            if not isinstance(record, dict) or record.get("type") != "turn_context":
+                continue
+            fields = record.get("payload")
+            if not isinstance(fields, dict) or fields.get("turn_id") != turn:
+                continue
+            model, effort = fields.get("model"), fields.get("effort")
+            if not reported_model(model) or effort not in CODEX_EFFORTS:
+                return None
+            observed = {"model": model, "reasoningEffort": effort}
+            if evidence is not None and evidence != observed:
+                return None
+            evidence = observed
+        return evidence
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def launch_model(value):
@@ -238,7 +323,7 @@ FAST_SANDBOX = ("read-only", "readOnly")
 class Channel:
     def __init__(self, workspace, *, expected_native=None, offline_python=False, workspace_exec=False,
                  workspace_trusted=False, host_full_access=False, conversation_workspaces=(),
-                 fast_only=False, quota_observer=None,desk_login=False):
+                 fast_only=False, quota_observer=None,desk_login=False, rollout_sessions=None):
         # Operator instance opt-in only: Codex danger-full-access on the host.
         require(type(host_full_access) is bool)
         # Optional passive quota cache (codex_quota.QuotaSink.observe). Never
@@ -293,6 +378,10 @@ class Channel:
         self.reported_model = None
         self.reported_effort = None
         self.model_observed = False
+        self.rollout_sessions = rollout_sessions
+        self.rollout_path = None
+        self.rollout_position = None
+        self.model_rerouted = False
         # Current turn: any possible side effect, a closed capacity error, and
         # an answer the provider's moderation withheld.
         self.side_effects = False
@@ -420,6 +509,8 @@ class Channel:
             self.capacity = False
             self.withheld = False
             self.activity = False
+            self.rollout_position = rollout_position(self.rollout_path)
+            self.model_rerouted = False
             message = frame["params"]["clientUserMessageId"]
             require(message not in self.messages and len(self.messages) < 256)
             self.messages.add(message)
@@ -631,6 +722,7 @@ class Channel:
                 require(identifier(params.get("turnId")) and reported_model(params.get("toModel")), Failure.TURN_SCHEMA)
                 turn_id = params["turnId"]
                 clean = {k: params[k] for k in ("threadId", "turnId", "toModel")}
+                self.model_rerouted = True
             elif item_event:
                 item = params["item"]
                 require(identifier(params.get("turnId")), Failure.TURN_SCHEMA)
@@ -686,6 +778,10 @@ class Channel:
                 if self.cancelled_tool:
                     require(self.cancelled and clean["turn"]["status"] == "interrupted")
                 require(clean["turn"]["status"] in ("completed", "failed", "interrupted"))
+                if clean["turn"]["status"] == "completed" and not self.model_rerouted:
+                    evidence = rollout_effort(self.rollout_path, self.rollout_position, turn_id)
+                    if evidence is not None:
+                        clean["answerModelEvidence"] = evidence
                 self.terminal = True
             frame = {"method": frame["method"], "params": clean}
             return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": frame}}
@@ -736,6 +832,7 @@ class Channel:
             require(sandbox.get("type") == self.sandbox[1] and (
                 self.sandbox[1] == "dangerFullAccess" or sandbox.get("networkAccess", False) is False))
             self.native = thread["id"]
+            self.rollout_path = owned_rollout(self.rollout_sessions, self.native, thread.get("path"))
             self.stage = "ready"
             frame = {"id": inner, "result": {"thread": {k: thread[k] for k in ("id", "cwd", "ephemeral", "modelProvider")},
                      "cwd": self.workspace, "approvalPolicy": "never", "modelProvider": "openai",
