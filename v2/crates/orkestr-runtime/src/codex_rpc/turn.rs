@@ -266,6 +266,14 @@ impl TurnStream {
         self.events.push_back(event);
         Ok(())
     }
+    fn observe_model(&mut self, value: &Value) {
+        if let Some(model) = value.get("model").and_then(Value::as_str) {
+            self.models.confirm(Some(model));
+            if let Some(effort) = value.get("reasoningEffort").and_then(Value::as_str) {
+                self.models.confirm_effort(model, effort);
+            }
+        }
+    }
     fn decode(&mut self, line: &str) -> Result<(), Blocker> {
         if line.len() > crate::broker::MAX_OUTPUT_FRAME_BYTES {
             return Err(Blocker::Protocol);
@@ -322,6 +330,7 @@ impl TurnStream {
                 return Err(Blocker::Protocol);
             }
             self.acknowledged = true;
+            self.observe_model(&value["result"]);
             return Ok(());
         }
         let method = text(&value, "method")?;
@@ -335,8 +344,7 @@ impl TurnStream {
                     && params.get("threadId").and_then(Value::as_str) == Some(self.thread.as_str())
                     && params.get("requestId").and_then(Value::as_u64) == Some(self.request)
                 {
-                    self.models
-                        .confirm(params.get("model").and_then(Value::as_str));
+                    self.observe_model(params);
                 }
             }
             return Ok(());
@@ -457,6 +465,9 @@ impl TurnStream {
                 self.models.answered();
                 self.queue(ProviderEvent::Progress(snapshot))?;
             }
+            // Some providers acknowledge after the last text delta. Finalize
+            // the prior answer's evidence before making completion visible.
+            self.models.finish_answer();
         }
         if capacity && !self.stop_adopted {
             // Withheld: Runtime retries once on the fallback model or delivers

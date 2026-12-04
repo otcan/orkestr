@@ -289,6 +289,9 @@ class Channel:
         self.retired_turns = set()
         self.last_turn_inner = 0
         self.requested_model = None
+        self.requested_effort = None
+        self.reported_model = None
+        self.reported_effort = None
         self.model_observed = False
         # Current turn: any possible side effect, a closed capacity error, and
         # an answer the provider's moderation withheld.
@@ -411,6 +414,7 @@ class Channel:
             require(frame["id"] > self.last_turn_inner)
             self.last_turn_inner = frame["id"]
             self.requested_model = frame["params"].get("model")
+            self.requested_effort = frame["params"].get("effort")
             self.model_observed = False
             self.side_effects = False
             self.capacity = False
@@ -503,20 +507,26 @@ class Channel:
         require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
 
     def observed_model(self, params):
-        # Settings lack a turnId. Bind only a native-confirmed explicit override
-        # to this channel's current committed request; never forward settings.
+        # Settings lack a turnId. Bind matching native evidence to the current
+        # committed request on this owned channel; never forward the settings.
         if not self.committed or self.terminal or self.cancelled or self.model_observed \
                 or not isinstance(params, dict) or params.get("threadId") != self.native:
             return None
         settings = params.get("threadSettings")
         model = settings.get("model") if isinstance(settings, dict) else None
-        if not reported_model(model) or model != self.requested_model \
+        expected = self.requested_model or self.reported_model
+        if not reported_model(model) or model != expected \
                 or settings.get("modelProvider") != "openai":
             return None
+        effort = settings.get("effort")
+        self.reported_model = model
+        self.reported_effort = effort if effort in CODEX_EFFORTS else None
         self.model_observed = True
+        observation = {"threadId": self.native, "requestId": self.last_turn_inner, "model": model}
+        if self.reported_effort is not None and self.requested_effort in (None, self.reported_effort):
+            observation["reasoningEffort"] = self.reported_effort
         return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": {
-            "method": "model/observed", "params": {"threadId": self.native,
-                "requestId": self.last_turn_inner, "model": model}}}}
+            "method": "model/observed", "params": observation}}}
 
     def activity_marker(self, params):
         """One `turn/activity` per turn: the model produced its first item."""
@@ -732,7 +742,10 @@ class Channel:
                      "sandbox": {"type": "readOnly", "networkAccess": False}
                      if self.sandbox[1] == "readOnly" else {"type": "dangerFullAccess"}}}
             if reported_model(result.get("model")):
+                self.reported_model = result["model"]
                 frame["result"]["model"] = result["model"]
+                effort = result.get("reasoningEffort")
+                self.reported_effort = effort if effort in CODEX_EFFORTS else None
         elif kind == "turn/start":
             require(isinstance(result.get("turn"), dict))
             require(identifier(result["turn"].get("id")))
@@ -740,6 +753,11 @@ class Channel:
             require(self.turn is None or self.turn == result["turn"]["id"])
             self.turn = result["turn"]["id"]
             frame = {"id": inner, "result": {"turn": {"id": self.turn, "status": "inProgress"}}}
+            if (self.reported_model is not None and self.reported_effort is not None
+                    and self.requested_model in (None, self.reported_model)
+                    and self.requested_effort in (None, self.reported_effort)):
+                frame["result"]["model"] = self.reported_model
+                frame["result"]["reasoningEffort"] = self.reported_effort
         elif kind == "turn/steer":
             require(not self.terminal and not self.cancelled)
             exact(result, ("turnId",))

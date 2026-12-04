@@ -24,7 +24,10 @@ impl ModelEvidence {
             ExecutionModelSource::Answer => &mut self.latest.actual_model,
             ExecutionModelSource::Refused => &mut self.latest.refused_model,
         };
-        if last.as_ref() == Some(&value.model) {
+        if last.as_ref() == Some(&value.model)
+            && (value.source != ExecutionModelSource::Answer
+                || self.latest.actual_reasoning_effort == value.reasoning_effort)
+        {
             return Ok(());
         }
         if self.issued >= 64 {
@@ -32,6 +35,9 @@ impl ModelEvidence {
         }
         self.issued += 1;
         *last = Some(value.model.clone());
+        if value.source == ExecutionModelSource::Answer {
+            self.latest.actual_reasoning_effort = value.reasoning_effort.clone();
+        }
         self.pending.push_back((self.issued, value));
         Ok(())
     }

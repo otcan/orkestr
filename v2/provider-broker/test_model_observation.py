@@ -32,12 +32,25 @@ class ModelObservationTests(unittest.TestCase):
             result = channel.provider(settings())
             self.assertEqual(result, {"method": "BrokerOutput", "params": {
                 "owned_handle": channel.handle, "frame": {"method": "model/observed", "params": {
-                    "threadId": "synthetic-native", "requestId": 4, "model": "synthetic-luna"}}}})
+                    "threadId": "synthetic-native", "requestId": 4, "model": "synthetic-luna",
+                    "reasoningEffort": "low"}}}})
             if not acknowledged:
                 self.assertIsNone(channel.turn)
                 self.assertIsNotNone(channel.pending)
             self.assertFalse(channel.terminal)
             self.assertIsNone(channel.provider(settings()), "bounded to one confirmation")
+
+    def test_ack_uses_matching_native_defaults_and_never_uses_an_unconfirmed_override(self):
+        for requested, effort in ((None, "high"), ("high", "high"), ("xhigh", None)):
+            channel, _ = opened()
+            ready(channel, model="synthetic-native-default", reasoningEffort="high")
+            frame = turn()
+            if requested is not None:
+                frame["params"]["effort"] = requested
+            request(channel, frame, "CommitExecution", 6)
+            reply = channel.provider({"id": 4, "result": {"turn": {
+                "id": "synthetic-turn", "status": "inProgress"}}})
+            self.assertEqual(reply["result"]["frame"]["result"].get("reasoningEffort"), effort)
 
     def test_uncommitted_default_foreign_invalid_late_and_cancelled_are_ignored(self):
         channel, _ = opened()
