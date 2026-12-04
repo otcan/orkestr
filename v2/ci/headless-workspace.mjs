@@ -598,7 +598,19 @@ export const scenarios = [
     await page.waitForSelector('#composer');
     await noHorizontalScroll();
   }],
+  ['single-agent-settings', async label => {
+    const requestStart = state.requests.length;
+    await openDrawer(label);
+    await choose('Assistant');
+    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'synthetic-model · medium');
+    await page.$eval('.heading-models', button => button.click());
+    await page.waitForSelector('.model-role[aria-label="Agent model"]');
+    assert.doesNotMatch(await text('.model-summary'), /Deep|Fast/);
+    assert.equal(await page.$('#fast-model'), null);
+    assert.equal(state.requests.slice(requestStart).some(request => request.includes('/fast/settings')), false);
+  }],
   ['chat-settings', async label => {
+    state.fastConversation = A;
     await openDrawer(label);
     await choose('Assistant');
     await page.waitForSelector('#composer');

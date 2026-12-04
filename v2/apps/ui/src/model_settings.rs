@@ -167,25 +167,24 @@ impl RoleModel {
 pub fn heading_label(deep: &RoleModel, fast: Option<&RoleModel>) -> String {
     match fast {
         Some(fast) => format!("Deep {} | Fast {}", deep.short(), fast.short()),
-        None => format!("Deep {}", deep.short()),
+        None => deep.short(),
     }
 }
 
 /// Heading tooltip: provider, model and effort of each role in words.
 pub fn heading_title(deep: &RoleModel, fast: Option<&RoleModel>) -> String {
-    let describe = |role: &RoleModel| {
+    let describe = |label: &str, role: &RoleModel| {
         format!(
-            "{}: {}, model {}, effort {}.",
-            role.role,
+            "{label}: {}, model {}, effort {}.",
             role.provider.as_str(),
             role.model_text(),
             role.effort_text()
         )
     };
-    let mut text = describe(deep);
+    let mut text = describe(if fast.is_some() { deep.role } else { "Agent" }, deep);
     if let Some(fast) = fast {
         text.push(' ');
-        text.push_str(&describe(fast));
+        text.push_str(&describe(fast.role, fast));
     }
     text.push_str(" Open chat settings to change.");
     text
