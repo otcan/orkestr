@@ -79,12 +79,14 @@ def open_rollout(path):
         fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
     finally:
         os.close(root)
-    stream = os.fdopen(fd, "rb")
-    info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
-        stream.close()
-        raise ValueError("untrusted native rollout")
-    return stream, (info.st_dev, info.st_ino), info.st_size
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError("untrusted native rollout")
+        return os.fdopen(fd, "rb"), (info.st_dev, info.st_ino), info.st_size
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def rollout_position(path):

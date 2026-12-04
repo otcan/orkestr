@@ -1,9 +1,11 @@
 """Native settings are evidence for one committed override, never authority."""
 import copy
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from protocol import rollout_position
 from test_protocol import opened, ready, request, turn
 
 
@@ -75,6 +77,14 @@ class ModelObservationTests(unittest.TestCase):
             result = channel.provider({"method": "turn/completed", "params": {
                 "threadId": "synthetic-native", "turn": {"id": "synthetic-turn", "status": "completed"}}})
             self.assertNotIn("answerModelEvidence", result["params"]["frame"]["params"])
+
+    def test_rollout_directory_is_refused_without_leaking_its_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "rollout.jsonl"
+            directory.mkdir(mode=0o700)
+            descriptors = len(os.listdir("/proc/self/fd"))
+            self.assertIsNone(rollout_position(directory))
+            self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
 
     def test_native_confirmation_before_or_after_ack_is_request_scoped_and_stripped(self):
         for acknowledged in (False, True):

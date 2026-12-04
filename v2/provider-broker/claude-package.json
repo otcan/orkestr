@@ -5,7 +5,7 @@
     "claude_server.py": "e66ed5ce8f13d9b4e589783c2bc3144973c6c2c8db634a8bb3a7d63130cf37f0",
     "claude_connector.py": "3bee3e79ac58d30b980c54ce3ee584f3a76a84f35ab1a5941f69677cf81392cc",
     "claude_protocol.py": "c0a70d946523692028b2a1a63b4bec8a0b7a82daee24543b0a877c79bc9c6b8f",
-    "protocol.py": "43bd6af484188118f0e0b13bb5f6844030b6be19a850d7098151e64db027e15b",
+    "protocol.py": "9d89fb77f5a35742fbb4e89374838893d6408e2523855c6313fabc12bbaa84d7",
     "transport.py": "dd6fad5ae56c07b8c8d1d679adb44a515b029fed09f6432de9647106e119e7fa",
     "claude_resume.py": "ecc014ec6578791adc2086b3d83dc161c61fbdffa043c957b0cc919c9a2d2850",
     "claude_bootstrap.py": "5fda8c272078640696b7ec2069829454f348fc13db586b7ca6916d75df236244",
