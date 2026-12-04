@@ -82,6 +82,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   const errors = new Map();
   const inputSerial = createKeyedSerial(), outboundSerial = createKeyedSerial();
   const deliveryBlocked = () => Boolean(inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get());
+  const deliveryUncertain = () => Boolean(inbox.prepare("SELECT 1 FROM group_send WHERE state = 'uncertain' LIMIT 1").get());
   const acknowledgements = createScopedAcknowledgements({config, inbox, db, groups, now, key, serial: outboundSerial,
     blocked: deliveryBlocked, send, log,
     inspect: async (input, group) => {
@@ -285,7 +286,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   }
 
   const routeInput = (input, group, admissionOnly = false) => inputSerial(input.id, async () => {
-    if (deliveryBlocked()) throw new Error('group_delivery_requires_review');
+    if (admissionOnly ? deliveryUncertain() : deliveryBlocked()) throw new Error('group_delivery_requires_review');
     return routeInputOnce(input, group, admissionOnly);
   });
   async function routeInputOnce(input, group, admissionOnly) {
@@ -446,7 +447,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     }
   }
 
-  const admitNewInputs = createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked: deliveryBlocked, errors, errorCode, log});
+  const admitNewInputs = createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked: deliveryUncertain, errors, errorCode, log});
   return {
     admitNewInputs,
     scheduleAcknowledgements() {
