@@ -27,3 +27,18 @@ export function buildReplyTo(input, {own = null, ownChatId = '', timeZone = 'Eur
   const line = `[Replying to ${who}${time ? ` from ${time}` : ''}: "${clip(body, REPLY_SNIPPET_MAX)}"]`;
   return {replyTo, line};
 }
+
+// The text Orkestr sent that a reply-quote points at, or null when the quoted
+// message is not one of our recorded replies. The quote id is the serialized
+// provider id when WhatsApp resolved it, else the bare stanza id.
+export function ownReplyFor(db, quotedId) {
+  const id = String(quotedId || '');
+  if (!id) return null;
+  const suffix = id.includes('_') ? null : `_${id}`;
+  const exact = db.prepare('SELECT text,sent_at FROM reply_sent_text WHERE provider_id=?').get(id)
+    || (suffix && db.prepare('SELECT text,sent_at FROM reply_sent_text WHERE substr(provider_id,-?)=?').get(suffix.length, suffix));
+  if (exact) return {text: exact.text, sentAt: exact.sent_at};
+  // Replies sent before the text journal existed: the receipt still proves it is ours.
+  const receipts = db.prepare('SELECT provider_ids FROM reply_receipts').all();
+  return receipts.some(row => JSON.parse(row.provider_ids || '[]').some(p => p === id || (suffix && String(p).endsWith(suffix)))) ? {text: ''} : null;
+}

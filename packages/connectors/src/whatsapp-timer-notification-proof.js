@@ -72,6 +72,13 @@ export function createTimerNotificationProofStore({path, db: supplied, readOnly 
     finished(id) { return db.prepare('SELECT state FROM timer_notification_done WHERE id=?').get(id)?.state || null; },
     remember(event) { db.prepare('INSERT OR IGNORE INTO timer_notification_runs VALUES(?,?)').run(event.messageId,JSON.stringify(event)); },
     get(id) { return db.prepare('SELECT * FROM timer_notification_proofs WHERE id=?').get(id); },
+    claimProbeTimer(scope, parentId) {
+      // Only the opt-in probe creates this table. One occurrence owns the
+      // selected timer namespace across relay restarts and receipt retries.
+      db.exec('CREATE TABLE IF NOT EXISTS v2_probe_timer_claim(scope TEXT PRIMARY KEY,parent_id TEXT NOT NULL)');
+      db.prepare('INSERT OR IGNORE INTO v2_probe_timer_claim VALUES(?,?)').run(scope, parentId);
+      return db.prepare('SELECT parent_id FROM v2_probe_timer_claim WHERE scope=?').get(scope).parent_id === parentId;
+    },
     prepare(proof) {
       db.prepare("INSERT OR IGNORE INTO timer_notification_proofs VALUES(?,?,?,?,?,?,?,?,?,?,'prepared')").run(proof.id,proof.threadId,proof.chatId,proof.timerId,proof.parentId,proof.answerId,proof.text,proof.createdAt,proof.runAt,proof.expiresAt);
       return this.get(proof.id);

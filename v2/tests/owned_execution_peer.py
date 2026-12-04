@@ -47,7 +47,11 @@ for line in sys.stdin:
         record("ready")
     elif method == "turn/start":
         turn += 1
-        text = "synthetic ordinary HTTP input" + (f" {turn}" if turn > 1 else "")
+        expected = Path("expected-inputs.json")
+        if expected.exists():
+            text = json.loads(expected.read_text())[turn - 1]
+        else:
+            text = "synthetic ordinary HTTP input" + (f" {turn}" if turn > 1 else "")
         assert frame["params"]["input"][0]["text"] == text
         record("turn")
         reply = {"id": frame["id"], "result": {"turn": {"id": f"synthetic-turn-{turn}", "status": "inProgress"}}}

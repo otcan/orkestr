@@ -56,7 +56,7 @@ function dynamicGroupView(config,now) {
   catch {return {view:null,close(){}};}
   return {view:createDynamicGroupView(db,{now}),close(){try{db.close();}catch{}}};
 }
-export function createScopedTimerNotifications({config,api,send,formatter,env=process.env,now=Date.now,proofStore:suppliedProof,routeFence:suppliedFence,minIntervalMs=0,routedInput:suppliedRouted,groups:suppliedGroups}) {
+export function createScopedTimerNotifications({config,api,send,formatter,env=process.env,now=Date.now,proofStore:suppliedProof,routeFence:suppliedFence,minIntervalMs=0,routedInput:suppliedRouted,groups:suppliedGroups,legacyAllowed=()=>true}) {
   const staticScope=notificationScope(config);
   if(!staticScope)return {tick:async()=>({enabled:false}),close(){}};
   const dynamicGroups=suppliedGroups ? {view:suppliedGroups,close(){}} : dynamicGroupView(config,now);
@@ -175,7 +175,11 @@ export function createScopedTimerNotifications({config,api,send,formatter,env=pr
       const route=fence.assertActive(config.routeControl.routeId);
       if(fence.blocked())throw new Error('timer_notification_delivery_unresolved');
       const since=Math.max(Date.parse(scope.since),Date.parse(route.since));
-      if(legacySingle)await thread([...scope.threads.keys()][0]);
+      if(legacySingle) {
+        const [id]=scope.threads.keys();
+        if(!legacyAllowed(id,new Date(now()).toISOString()))return lastStatus={enabled:true,active:false,sent:0};
+        await thread(id);
+      }
       const {timers}=await api('/api/timers');
       const eligible=timers.filter(x=>x.ownerUserId===config.ownerUserId && scope.threads.has(x.target) && x.targetType==='thread');
       // Read scheduler receipts, never infer a timer run from model text.
@@ -189,15 +193,16 @@ export function createScopedTimerNotifications({config,api,send,formatter,env=pr
         if(legacySingle)throw new Error('timer_notification_event_gap');
         gap={from:new Date(scanned).toISOString(),to:new Date(Math.min(...events.map(e=>Date.parse(e.ts)||0))).toISOString()};
       }
-      for(const e of events||[])if(e.type==='timer_due' && e.ownerUserId===config.ownerUserId && scope.threads.has(e.target) && e.targetType==='thread'
+      const legacyEvents=(events||[]).filter(e=>legacyAllowed(e.target||e.threadId,e.ts));
+      for(const e of legacyEvents)if(e.type==='timer_due' && e.ownerUserId===config.ownerUserId && scope.threads.has(e.target) && e.targetType==='thread'
         && e.messageId && Date.parse(e.ts)>=since && Date.parse(e.ts)<=now() && eligible.some(x=>x.id===e.timerId && x.target===e.target))proofs.remember(e);
-      for(const e of events||[])if(remoteTimerEventEligible(e,config,scope,since,now()))proofs.remember(e);
-      for(const e of events||[])if(e.type==='thread_signal_appended' && noticeSources.has(e.source) && e.signalMode==='notify_passively' && e.ownerUserId===config.ownerUserId && scope.threads.has(e.threadId) && Date.parse(e.ts)>=since && Date.parse(e.ts)<=now()) {
+      for(const e of legacyEvents)if(remoteTimerEventEligible(e,config,scope,since,now()))proofs.remember(e);
+      for(const e of legacyEvents)if(e.type==='thread_signal_appended' && noticeSources.has(e.source) && e.signalMode==='notify_passively' && e.ownerUserId===config.ownerUserId && scope.threads.has(e.threadId) && Date.parse(e.ts)>=since && Date.parse(e.ts)<=now()) {
         const timer=eligible.find(x=>(e.source==='timer_delegation_fence' ? x.lastDelegationNoticeMessageId : x.lastAuthNoticeMessageId)===e.messageId && x.target===e.threadId);
         if(timer)proofs.remember({...e,target:e.threadId,timerId:timer.id});
       }
       proofs.scanned(new Date(now()).toISOString());
-      const pending=proofs.pendingRuns().filter(e=>Date.parse(e.ts)>=since);
+      const pending=proofs.pendingRuns().filter(e=>Date.parse(e.ts)>=since && legacyAllowed(e.target||e.threadId,e.ts));
       if(!pending.length)return lastStatus={enabled:true,threads:scope.threads.size,runs:0,sent:0,...(gap?{eventGap:gap}:{})};
       const byThread=new Map();
       for(const e of pending){const id=e.target||e.threadId;if(!scope.threads.has(id))continue;if(!byThread.has(id))byThread.set(id,[]);byThread.get(id).push(e);}

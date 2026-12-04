@@ -3,13 +3,14 @@ export {forwardInputRevisions} from './scoped-group-input-revisions.js';
 
 // Route only new text inputs through the existing authenticated path. Reply
 // scans and sends retain their separate serial journal and delivery barriers.
-export function createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked, errors, errorCode, log}) {
+export function createScopedInputAdmission({inbox, db, groups, heldInputIds, routeInput, blocked, errors, errorCode, log, eligible = () => true}) {
   return async ({stopping = () => false} = {}) => {
     if (blocked() || stopping()) return {admitted: 0, more: false};
     const chats = new Map(), heldChats = new Set();
     let selected = 0, more = false;
     for (const input of readGroupInputs(inbox)) {
-      if (heldInputIds.has(input.id) || !groups.has(input.chat_id) || db.prepare('SELECT 1 FROM routed WHERE id=?').get(input.id)) continue;
+      const group = groups.get(input.chat_id);
+      if (heldInputIds.has(input.id) || !group || !eligible(group.threadId, input.created_at) || db.prepare('SELECT 1 FROM routed WHERE id=?').get(input.id)) continue;
       if (heldChats.has(input.chat_id)) continue;
       // Media keeps its normal preparation/retry path and order in this chat.
       if (input.media_path) { heldChats.add(input.chat_id); continue; }
