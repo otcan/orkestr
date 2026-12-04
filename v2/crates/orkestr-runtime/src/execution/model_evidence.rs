@@ -46,6 +46,22 @@ impl ModelEvidence {
         !self.pending.is_empty()
     }
 
+    pub(super) fn clear_answer_effort(&mut self) -> Result<(), crate::ports::Blocker> {
+        let Some(model) = self
+            .latest
+            .actual_model
+            .as_ref()
+            .filter(|_| self.latest.actual_reasoning_effort.is_some())
+        else {
+            return Ok(());
+        };
+        self.observe(ExecutionModelObservation {
+            source: ExecutionModelSource::Answer,
+            model: model.clone(),
+            reasoning_effort: None,
+        })
+    }
+
     pub(super) async fn flush(
         &mut self,
         store: &Store,
