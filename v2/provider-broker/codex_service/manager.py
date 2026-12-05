@@ -43,6 +43,10 @@ def report(event, error):
     sys.stderr.flush()
 
 
+class UnexpectedServerExit(Refused):
+    """The original Core child exited before ordered shutdown."""
+
+
 class Manager:
     tick_busy_since = None  # Monotonic start of consecutive busy-ledger passes.
     tick_busy_passes = 0
@@ -397,9 +401,30 @@ class Manager:
         if self.adopted.records:
             require(self.adopted.drain(known),'adopted_children_not_reaped')
 
+    def _server_lost(self):
+        self.failed = True  # Even exit 0 is unexpected outside close().
+        self._uncertain_all("server_lost")
+        raise UnexpectedServerExit("unexpected_server_exit") from None
+
     def tick(self):
-        if not self.closed and getattr(self, "qualification", None) is not None:
-            self.qualification.observe(self.identity)
+        require(self.child is not None, "server_not_started")
+        if not self.closed:
+            if self.child.poll() is not None:
+                self._server_lost()
+            if getattr(self, "qualification", None) is not None:
+                from .qualification import CoreUnavailable
+                try:
+                    self.qualification.observe(self.identity)
+                except CoreUnavailable:
+                    # procfs can fail while Core is still alive. Confirm exit
+                    # before preventing retirement during ordered shutdown.
+                    try:
+                        self.child.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self._server_lost()
+                    raise
         if getattr(self,'workspace_commands',None):self.workspace_commands.tick(self._desk_window_active)
         if getattr(self,'desk',None):self.desk.tick(self._desk_window_active)
         if getattr(self,'provider_login',None):self.provider_login.tick()
@@ -414,11 +439,8 @@ class Manager:
                     self._uncertain(window_id,generation,"runtime_refused")
                     self._terminate(window,wait=.25)
             prune_launch_releases(self)
-        require(self.child is not None, "server_not_started")
-        if self.child.poll() is not None and not self.closed:
-            self.failed = True  # Even exit0 is unexpected outside close().
-            self._uncertain_all("server_lost")
-            raise Refused("unexpected_server_exit")
+        if not self.closed and self.child.poll() is not None:
+            self._server_lost()
         for window in list(self.windows.values()):
             try:
                 window.children.observe()
@@ -575,6 +597,10 @@ def main(root, expected):
         manager.start()
         while not stopped.is_set():
             manager.once()
+    except UnexpectedServerExit as error:
+        print(f"manager stopping after: server process gone ({error})",
+              file=sys.stderr, flush=True)
+        failed = True
     except Exception as error:
         # The cause of an unplanned stop: without it every crash read only as
         # the server's "timer controller failed during shutdown".

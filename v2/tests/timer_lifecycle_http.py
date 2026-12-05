@@ -62,7 +62,8 @@ class TimerCase(ordinary.Case):
         self.process = None
         if retirement_refused:
             assert process.returncode == 1, self.logs.decode()
-            assert b"timer supervisor retirement failed: Unauthorized" in self.logs
+            # The queued diagnostic may still be pending when the process exits.
+            assert b'Error: "timer supervisor retirement failed"' in self.logs, self.logs.decode()
         else:
             assert process.returncode == 0, self.logs.decode()
 

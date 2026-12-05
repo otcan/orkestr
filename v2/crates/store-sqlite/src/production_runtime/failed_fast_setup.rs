@@ -3,6 +3,42 @@
 //! Keep the run and its existing terminal/lapse evidence; never re-execute it.
 use super::*;
 
+/// A former Fast turn can finish while its owner input remains queued for Deep.
+/// Failed openings with a reserved lapse still use the setup proof below.
+pub(super) async fn terminal_fast_input(
+    tx: &mut SqliteConnection,
+    message: &orkestr_v2_contracts::MessageId,
+    event: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM production_runs WHERE event_id=?1 OR message_id=?2)
+         AND NOT EXISTS(
+             SELECT 1 FROM production_runs r
+             WHERE (r.event_id=?1 OR r.message_id=?2) AND (
+                 r.role!='fast' OR r.state NOT IN ('succeeded','failed','cancelled')
+                 OR NOT EXISTS(SELECT 1 FROM session_bindings b
+                     WHERE b.id=r.session_id AND b.owner_id=r.owner_id
+                       AND b.conversation_id=r.conversation_id AND b.role='fast')
+                 OR (r.dispatch_state='reserved' AND EXISTS(
+                     SELECT 1 FROM production_run_lapses l
+                     JOIN execution_window_open_failure_inputs i ON i.window_id=l.window_id
+                     JOIN execution_window_open_failures f ON f.id=i.failure_id
+                     WHERE l.run_id=r.id AND f.cause='setup_incomplete'
+                       AND (i.event_id=?1 OR i.message_id=?2)))))
+         AND NOT EXISTS(SELECT 1 FROM fixture_runs WHERE event_id=?1 OR message_id=?2)
+         AND NOT EXISTS(SELECT 1 FROM execution_window_inputs i
+             JOIN execution_windows w ON w.id=i.window_id
+             WHERE (i.event_id=?1 OR i.message_id=?2) AND w.state!='closed')
+         AND NOT EXISTS(SELECT 1 FROM execution_window_queue
+             WHERE (event_id=?1 OR message_id=?2) AND state NOT IN ('dispatched','withdrawn'))",
+    )
+    .bind(event)
+    .bind(message.to_string())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)
+}
+
 pub(super) async fn only_lapsed_reservation(
     tx: &mut SqliteConnection,
     context: &str,

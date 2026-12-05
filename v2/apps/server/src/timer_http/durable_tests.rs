@@ -7,6 +7,9 @@ use orkestr_v2_store_sqlite::history_import::timers::{
     authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
 };
 
+#[path = "durable/pass_deferral_tests.rs"]
+mod pass_deferral_tests;
+
 const MACHINE: &str = "abababababababababababababababababababababababababababababababab";
 const BROWSER: &str = "browser:synthetic-timer-creator";
 async fn fixture() -> (
@@ -378,26 +381,28 @@ async fn deploy_drain_defers_a_due_fire_until_resume() {
 // ORK: a locked store must not read as a revoked credential.
 #[test]
 fn only_authority_loss_stops_the_supervisor() {
-    // Transient infrastructure: the lease is still valid, so the controller holds.
-    for transient in [RuntimeStoreError::Busy, RuntimeStoreError::Unavailable] {
-        assert!(
-            !supervisor_authority_lost(&transient),
-            "{transient:?} is a locked or unavailable store, not lost authority"
-        );
-    }
-    // Authority actually gone, or a context that no longer matches: still fatal.
-    for fatal in [
-        RuntimeStoreError::Unauthorized,
-        RuntimeStoreError::Fenced,
-        RuntimeStoreError::Expired,
-        RuntimeStoreError::StaleLease,
-        RuntimeStoreError::Conflict,
-        RuntimeStoreError::NotFound,
-        RuntimeStoreError::InvalidInput,
+    use RuntimeStoreError::*;
+    for error in [
+        InvalidInput,
+        NotFound,
+        Unauthorized,
+        Busy,
+        StaleLease,
+        Fenced,
+        Conflict,
+        Expired,
+        Unavailable,
     ] {
-        assert!(
-            supervisor_authority_lost(&fatal),
-            "{fatal:?} must still stop the controller"
+        let expected = match error {
+            InvalidInput | NotFound | Unauthorized | StaleLease | Fenced | Conflict | Expired => {
+                true
+            }
+            Busy | Unavailable => false,
+        };
+        assert_eq!(
+            supervisor_authority_lost(&error),
+            expected,
+            "wrong supervisor authority classification for {error:?}"
         );
     }
     // Spending at most half the 60 s lease keeps a margin against the Store's own deadline.

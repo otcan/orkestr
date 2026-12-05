@@ -1,4 +1,5 @@
 //! One bounded controller per ordinary server; no detached timer tasks.
+use crate::observability::try_log_line;
 use crate::timer_bootstrap::TimerSupervisorBootstrap;
 use crate::timer_http::durable::DurableTimerController;
 use orkestr_v2_store_sqlite::{history_import::HistoryError, Store};
@@ -69,7 +70,7 @@ impl TimerTask {
                 drop(guard);
                 let retirement = match supervisor {
                     Some(bound) => bound.retire_timer_supervisor().await.map_err(|error| {
-                        eprintln!("timer supervisor retirement failed: {error:?}");
+                        try_log_line(format!("timer supervisor retirement failed: {error:?}"));
                         "timer supervisor retirement failed"
                     }),
                     None => Ok(()),
@@ -118,15 +119,15 @@ async fn reacquire(
             _ = async { let _ = shutdown.wait_for(|requested| *requested).await; } => return None,
             _ = tokio::time::sleep(delay) => {}
         }
-        eprintln!("timer supervisor lease acquisition retry");
+        try_log_line("timer supervisor lease acquisition retry".to_owned());
         let attempt = bootstrap.acquire_until(async {
             let _ = shutdown.wait_for(|requested| *requested).await;
         });
         if let Ok(Some(supervisor)) = attempt.await {
-            eprintln!(
+            try_log_line(format!(
                 "timer supervisor lease re-acquired after {}s",
                 lost.elapsed().as_secs()
-            );
+            ));
             return Some(supervisor);
         }
         delay = (delay * 2).min(Duration::from_secs(30));

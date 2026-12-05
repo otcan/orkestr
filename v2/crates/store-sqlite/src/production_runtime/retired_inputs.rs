@@ -52,8 +52,8 @@ impl Store {
             conversation,
             message,
             &input,
-            &request.request_key,
-            &request.reason,
+            request,
+            true,
         )
         .await?
         .ok_or(RuntimeStoreError::Conflict)?;
@@ -89,18 +89,12 @@ pub(crate) async fn retire_if_unstarted(
     if input.get::<String, _>("state") == "retired" {
         return Ok(InputRetirement::AlreadyRetired);
     }
+    let request = OwnerInputRetirementRequest {
+        request_key: request_key.to_owned(),
+        reason: reason.to_owned(),
+    };
     Ok(
-        match retire_row(
-            tx,
-            owner,
-            conversation,
-            message,
-            &input,
-            request_key,
-            reason,
-        )
-        .await?
-        {
+        match retire_row(tx, owner, conversation, message, &input, &request, false).await? {
             Some(_) => InputRetirement::Retired,
             None => InputRetirement::NotRetirable,
         },
@@ -119,34 +113,38 @@ pub(super) async fn inbox_row(
         .fetch_optional(&mut *tx).await.map_err(db)
 }
 
-/// The receipt when this exact row was retired; `None` when it has started.
+/// The receipt when this exact row was retired, or `None` when ineligible.
 async fn retire_row(
     tx: &mut sqlx::SqliteConnection,
     owner: &OwnerId,
     conversation: &ConversationId,
     message: &MessageId,
     input: &sqlx::sqlite::SqliteRow,
-    request_key: &str,
-    reason: &str,
+    request: &OwnerInputRetirementRequest,
+    allow_terminal_fast: bool,
 ) -> Result<Option<OwnerInputRetirementReceipt>> {
-    let event: String = input.get("event_id");
-    // Serialize against claim/admission. Executed or unsettled work refuses.
-    // A lone never-dispatched Fast may already have immutable failed-open
-    // and lapse evidence; retain that evidence while retiring its input.
-    // If retirement wins, state + shared negative authority fence the run.
-    let effects: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM production_runs WHERE event_id=?1 OR message_id=?2)+(SELECT count(*) FROM fixture_runs WHERE event_id=?1 OR message_id=?2)+(SELECT count(*) FROM execution_window_inputs i JOIN execution_windows w ON w.id=i.window_id WHERE i.event_id=?1 AND w.state!='closed')+(SELECT count(*) FROM execution_window_queue WHERE event_id=?1 AND state NOT IN ('dispatched','withdrawn'))")
-        .bind(&event).bind(message.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-    let no_execution = effects == 0
-        || (effects == 1
-            && super::failed_fast_setup::retirable_input(tx, owner, conversation, message, &event)
-                .await?);
     if input.get::<String, _>("state") != "queued"
-        || !no_execution
         || input.get::<Option<String>, _>("admitted_run_id").is_some()
         || input
             .get::<Option<String>, _>("admitted_fixture_run_id")
             .is_some()
     {
+        return Ok(None);
+    }
+    // The writer transaction serializes this decision against claim/admission.
+    let event: String = input.get("event_id");
+    let effects: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM production_runs WHERE event_id=?1 OR message_id=?2)+(SELECT count(*) FROM fixture_runs WHERE event_id=?1 OR message_id=?2)+(SELECT count(*) FROM execution_window_inputs i JOIN execution_windows w ON w.id=i.window_id WHERE i.event_id=?1 AND w.state!='closed')+(SELECT count(*) FROM execution_window_queue WHERE event_id=?1 AND state NOT IN ('dispatched','withdrawn'))")
+        .bind(&event).bind(message.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+    let eligible = effects == 0
+        || (allow_terminal_fast
+            && input
+                .get::<Option<String>, _>("claimant_session_id")
+                .is_none()
+            && super::failed_fast_setup::terminal_fast_input(tx, message, &event).await?)
+        || (effects == 1
+            && super::failed_fast_setup::retirable_input(tx, owner, conversation, message, &event)
+                .await?);
+    if !eligible {
         return Ok(None);
     }
     let clock: i64 =
@@ -160,7 +158,7 @@ async fn retire_row(
         message_id: message.clone(),
         event_id: orkestr_v2_contracts::EventId(event.parse().map_err(db)?),
         scope_sequence: input.get("sequence"),
-        reason: reason.to_owned(),
+        reason: request.reason.clone(),
         state: orkestr_v2_contracts::OwnerInputRetirementState::Retired,
         retired_at_ms: clock,
         duplicate: false,
@@ -168,7 +166,7 @@ async fn retire_row(
     sqlx::query("INSERT INTO owner_input_retirements(id,owner_id,conversation_id,message_id,event_id,scope_sequence,request_key,reason,retired_at_ms,receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(receipt.retirement_id.to_string()).bind(owner.to_string()).bind(conversation.to_string())
         .bind(message.to_string()).bind(&event).bind(receipt.scope_sequence)
-        .bind(request_key).bind(reason).bind(clock)
+        .bind(&request.request_key).bind(&request.reason).bind(clock)
         .bind(serde_json::to_string(&receipt).map_err(db)?)
         .execute(&mut *tx).await.map_err(db)?;
     let changed=sqlx::query("UPDATE reasoning_inbox SET state='retired',claimant_session_id=NULL,claim_deadline_ms=NULL WHERE event_id=? AND state='queued'")
