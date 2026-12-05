@@ -26,7 +26,7 @@ fn check(args: &[&str], cases: usize) {
 }
 
 #[test]
-fn trusted_run_and_idle_budgets_stop_and_hold_existing_queue() {
+fn trusted_run_and_idle_budgets_stop_and_preserve_unjoined_queue_eligibility() {
     check(&[], 2);
 }
 
