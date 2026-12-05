@@ -8,7 +8,7 @@ from v2.compat.v1_runtime.worker import Worker
 from test_ledger_server import Harness, binding_doc
 from test_worker import Peer
 
-HEADER = "↩ Reply to your connected assistant (ChatGPT app), relayed, not typed by Can"
+HEADER = "↩ Reply to a connected assistant, relayed, not typed by the owner"
 
 
 class LocalReplyMirrorTests(Harness):
@@ -209,6 +209,9 @@ class LocalReplyMirrorTests(Harness):
         self.assertEqual(original["attachments"], files)
 
     def test_bridge_source_with_owner_or_external_role_keeps_the_generic_header(self):
+        for n in (1, 2):
+            self.write(binding_doc(n, connected_assistant_label="Example Client"))
+        self.registry.reload()
         for n, role in enumerate(("owner", "external"), start=1):
             with self.subTest(role=role):
                 self.assertEqual(self.post(n, body=self.local(n=n, role=role, label="Bridge"))[0], 202)
@@ -216,30 +219,67 @@ class LocalReplyMirrorTests(Harness):
                 [parent], [_] = self.copies(n)
                 self.assertEqual(parent["text"], "\u21a9 Reply to Bridge (request via Orkestr)")
 
-    def test_header_follows_the_request_language(self):
-        for n, (request, header) in enumerate((
+    def test_default_and_configured_headers_follow_the_request_language(self):
+        self.write(binding_doc(2, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        for i, (request, header) in enumerate((
+            ("Please send the frozen protocol and the audit outputs for review",
+             "↩ Reply to a connected assistant{}, relayed, not typed by the owner"),
             ("Bitte schicke mir das eingefrorene Protokoll und die Ergebnisse der Prüfung",
-             "↩ Antwort an deinen verbundenen Assistenten (ChatGPT-App), weitergeleitet, nicht von Can getippt"),
+             "↩ Antwort an einen verbundenen Assistenten{}, weitergeleitet, nicht vom Inhaber getippt"),
             ("Lütfen protokolü ve denetim sonuçlarını bana gönderir misin?",
-             "↩ Bağlı asistanına (ChatGPT uygulaması) yanıt; aktarılan istek, Can yazmadı"),
-        ), start=1):
-            with self.subTest(n=n):
-                self.assertEqual(self.post(n, body=self.local(n=n, text=request))[0], 202)
-                self.answer(n=n, text="   ")
-                [parent], [copy] = self.copies(n)
-                self.assertEqual(parent["text"], header)
-                self.assertEqual(copy["text"], header + "\n> " + request + "\n\nNoted.")
+             "↩ Bağlı asistana{} yanıt. İstek aktarıldı, sohbet sahibi yazmadı."),
+        )):
+            for n, suffix in ((1, ""), (2, " (Example Client)")):
+                with self.subTest(request=i, configured=bool(suffix)):
+                    body = self.local(n=n, public_id=f"bridge-{i}", text=request)
+                    self.assertEqual(self.post(n, body=body)[0], 202)
+                    _, reply = self.answer(n=n, text="   ")
+                    parents, copies = self.copies(n)
+                    copy = next(row for row in copies if row["sourceInputId"] == reply["parentMessageId"])
+                    parent = next(row for row in parents if row["id"] == copy["parentMessageId"])
+                    expected = header.format(suffix)
+                    self.assertEqual(parent["text"], expected)
+                    self.assertEqual(copy["text"], expected + "\n> " + request + "\n\nNoted.")
+
+    def test_label_is_pinned_at_intake_and_removal_applies_to_new_inputs(self):
+        self.write(binding_doc(1, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
+        self.write(binding_doc(1))
+        self.registry.reload()
+        self.answer()
+        self.assertEqual(self.post(1, body=self.local(public_id="bridge-2"))[0], 202)
+        self.answer()
+        parents, _ = self.copies()
+        self.assertCountEqual([row["text"] for row in parents], [
+            HEADER.replace("assistant,", "assistant (Example Client),"), HEADER,
+        ])
 
     def test_a_shared_chat_never_sees_server_paths_in_the_copy(self):
-        self.binding(1).ledger.scrub_paths = True  # Not verified owner-only (registry.scrubs_paths).
+        self.write(binding_doc(1, connected_assistant_label="/home/example/client.txt"))
+        self.registry.reload()
         self.post(1, body=self.local(text="Where is /home/example/plan.txt kept?"))
         self.answer(text="It is in /home/example/plan.txt on the host.")
-        [_], [copy] = self.copies()
+        [parent], [copy] = self.copies()
+        self.assertNotIn("/home/example", parent["text"])
         self.assertNotIn("/home/example", copy["text"])
+        self.assertTrue(copy["text"].startswith(parent["text"] + "\n"))
         self.assertIn("plan.txt", copy["text"])
 
 
 class ConfigTests(unittest.TestCase):
+    def test_connected_assistant_label_validation(self):
+        self.assertIsNone(config_module.binding(binding_doc(1), "owner")["connected_assistant_label"])
+        for label in (None, "Örnek Client", "x" * 40):
+            with self.subTest(label=label):
+                value = config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
+                self.assertEqual(value["connected_assistant_label"], label)
+        for label in (False, 42, [], {}, "", "x" * 41, " leading", "trailing ", "line\nbreak", "line\u2028break",
+                      "a\x00b", "a\u202eb", "a)b", "a(b"):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "config_connected_assistant_label"):
+                config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
+
     def test_local_reply_mirror_is_an_optional_boolean_defaulting_on(self):
         value = binding_doc(1)
         self.assertIs(config_module.binding(value, "owner")["local_reply_mirror"], True)

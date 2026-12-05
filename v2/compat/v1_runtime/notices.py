@@ -111,9 +111,9 @@ TEMPLATES = {
         "de": "↩ Antwort an %(label)s (Anfrage über Orkestr)",
     },
     "connected_assistant_reply_header": {
-        "en": "↩ Reply to your connected assistant (ChatGPT app), relayed, not typed by Can",
-        "tr": "↩ Bağlı asistanına (ChatGPT uygulaması) yanıt; aktarılan istek, Can yazmadı",
-        "de": "↩ Antwort an deinen verbundenen Assistenten (ChatGPT-App), weitergeleitet, nicht von Can getippt",
+        "en": "↩ Reply to a connected assistant%(label)s, relayed, not typed by the owner",
+        "tr": "↩ Bağlı asistana%(label)s yanıt. İstek aktarıldı, sohbet sahibi yazmadı.",
+        "de": "↩ Antwort an einen verbundenen Assistenten%(label)s, weitergeleitet, nicht vom Inhaber getippt",
     },
     "local_reply_files": {
         "en": "\U0001f4ce In the Orkestr app: %(files)s",

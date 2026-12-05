@@ -1,11 +1,11 @@
 """A returned thread-ask answer's follow-up turn is exported to the group once."""
 from pathlib import Path
 
-from v2.compat.v1_runtime.ledger import Ledger, OPERATOR_NOTE_MARKER
+from v2.compat.v1_runtime.ledger import Ledger
 from v2.compat.v1_runtime.worker import Worker
 from v2.compat.v1_runtime import thread_ask_relay
 from v2.compat.v1_runtime.tests.test_timer_relay import SCOPE, Base, _Stop
-from v2.compat.v1_runtime.tests.test_web_mirror import WebPeer
+from v2.compat.v1_runtime.tests.test_web_mirror import OPERATOR_NOTE_MARKER, WebPeer
 
 REPLY = "b2000000-0000-4000-8000-000000000001"
 EVENT = "b2000000-0000-4000-8000-0000000000e1"

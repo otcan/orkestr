@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from .layer_identity import IDENTITY_FIELDS, attach_scope, post_identity
+import re
 import sqlite3
 import sys
 import time
@@ -43,7 +44,8 @@ POST_SOURCE_ID = "post"
 # timer input for the message itself, one for its answer, one per progress note.
 WEB_NAMESPACE = uuid.UUID("7c2e9b14-6d3a-4f8e-a1b5-9e0d4c7f2a68")
 WEB_SOURCE_ID = "web"
-OPERATOR_NOTE_MARKER = "[Operator note (not typed by Can)"
+# Recognize the note format independently of the attribution in its text.
+OPERATOR_NOTE_PATTERN = re.compile(r"\[Operator note \(not typed by [^)\r\n]+\)")
 TASK_UPDATE_SOURCE_ID = "task-update"
 # A progress note's parent names its own source, so V1's footer marks it an
 # update rather than a final answer (the note itself is exported as a final:
@@ -344,7 +346,8 @@ class Ledger:
             if quoted:  # Not part of the digest: it is transport context, not identity.
                 data["reply_to"] = quoted
             if author:
-                data["author"] = {k: author[k] for k in ("role", "id", "label", "labelled", "phone", "source", "group_mirror")
+                data["author"] = {k: author[k] for k in ("role", "id", "label", "labelled", "phone", "source",
+                                                        "group_mirror", "connected_assistant_label")
                                   if author.get(k) is not None}
             if command:
                 data.update(phase="completed", command=dict(command, state="queued"))
@@ -514,7 +517,7 @@ class Ledger:
         excerpt = excerpt if len(excerpt) <= WEB_EXCERPT_CHARS else excerpt[:WEB_EXCERPT_CHARS].rstrip() + "\u2026"
         watch = {"message_id": message_id, "sequence": message["sequence"], "excerpt": excerpt,
                  "since": time.time(), "cursor": message["sequence"] - 1, "runs": [], "progress": [],
-                 "operator_note": OPERATOR_NOTE_MARKER in message["text"][:400]}
+                 "operator_note": bool(OPERATOR_NOTE_PATTERN.search(message["text"][:400]))}
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             created = self._pseudo_timer(db, remote_id, WEB_LABEL, int(time.time() * 1000),
