@@ -1,10 +1,10 @@
 """Operator-installed native desktop controller, invoked through authenticated host tools.
 
 An operator descriptor binds one conversation, its existing desktop grant, one
-local framebuffer service, and private output paths. No browser profiles,
-password stores, shell commands or provider credentials are read. A descriptor
-may also name the host's desk-ensure program, which `start` runs under its own
-fresh lease when the desk was stopped (for example by an idle-stop policy).
+local framebuffer service, and private output paths. Credential input reads a
+granted OpenBao field inside the controller. A descriptor may also name the
+host's desk-ensure program, which `start` runs under its own fresh lease when
+the desk was stopped (for example by an idle-stop policy).
 """
 import argparse
 import datetime
@@ -36,6 +36,8 @@ FRAMEBUFFER_SETTLE_SECONDS = 10.0
 # A framebuffer that a desk start is still bringing up reports one of these.
 FRAMEBUFFER_SETTLING = {'controller_framebuffer_inactive', 'controller_framebuffer_pid',
                         'controller_listener_not_owned'}
+ACTION_COUNTS = {'inspect-binding': 0, 'start': 0, 'status': 0, 'screenshot': 0, 'release': 0,
+                 'move': 2, 'click': 3, 'key': 1, 'type': 1, 'type-credential': 1}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -67,6 +69,14 @@ def read(path):
     path = protected(path)
     require(path.stat().st_size <= 65536, 'controller_file_bound')
     return path.read_bytes()
+
+
+def load_protected_module(name):
+    path = protected(Path(__file__).with_name(name + '.py'))
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def write(path, value):
@@ -128,7 +138,7 @@ class Lease:
                 'controller_grant_invalid')
         self.grant = values[0][0]
 
-    def call(self, operation=None, body=None):
+    def call(self, operation=None, body=None, *, timeout=50):
         c = self.config
         url = c['v2_url'] + '/api/v2/conversations/' + c['conversation_id'] + '/desktops'
         if operation:
@@ -137,13 +147,20 @@ class Lease:
         request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                          headers=headers, method='POST' if body is not None else 'GET')
         try:
-            with HTTP.open(request, timeout=50) as response:
+            with HTTP.open(request, timeout=timeout) as response:
                 raw = response.read(1024**2 + 1)
                 require(len(raw) <= 1024**2, 'controller_lease_response_bound')
                 return json.loads(raw)
         except urllib.error.HTTPError as error:
             error.close()
             raise ValueError('controller_lease_refused_' + str(error.code)) from None
+
+    def require_no_owner_viewer(self):
+        view = self.call('reservation', timeout=5)
+        require(isinstance(view, dict) and view.get('desk') == self.config['desktop_slug'] and
+                'owner_viewer' in view, 'controller_viewer_state_unavailable')
+        require(view['owner_viewer'] is None, 'controller_viewer_active')
+        require(view.get('verdict') == 'allowed', 'controller_reservation_refused')
 
     def inspect_binding(self):
         document = self.call()
@@ -340,10 +357,9 @@ def abandon_start(lease, acquired, journal, fingerprint, state_path, error):
 
 
 def argument_shape(operation, values):
-    counts = {'inspect-binding': 0, 'start': 0, 'status': 0, 'screenshot': 0, 'release': 0, 'move': 2, 'click': 3, 'key': 1, 'type': 1}
-    # A click may add a fourth value, its hold in milliseconds (default 100).
-    require(operation in counts and (len(values) == counts[operation] or
-            (operation == 'click' and len(values) == 4)), 'controller_action_arguments')
+    # A click can add its hold. A credential action can add its selected field.
+    require(operation in ACTION_COUNTS and (len(values) == ACTION_COUNTS[operation] or
+            (operation, len(values)) in (('click', 4), ('type-credential', 2))), 'controller_action_arguments')
     if operation in ('move', 'click'):
         require(all(re.fullmatch(r'[0-9]{1,5}', x) for x in values), 'controller_coordinates_invalid')
         require(all(int(x) <= 65535 for x in values[:2]), 'controller_coordinates_invalid')
@@ -363,6 +379,12 @@ def execute(config, operation, values, session_id, request_id):
     uuid.UUID(request_id)
     if operation not in ('start', 'status', 'inspect-binding'):
         uuid.UUID(session_id)
+    if operation == 'type-credential':
+        credential = load_protected_module('desktop_credential')
+        slug, field = values[0], values[1] if len(values) == 2 else 'password'
+        credential.validate_arguments(slug, field)
+        proven_operation = credential.proven_operation(os.environ, config['conversation_id'])
+        values = [slug, field]
     if operation == 'inspect-binding':
         return {'ok': True, 'operation': operation, **Lease(config).inspect_binding()}
     directory = Path(config['state_directory'])
@@ -415,11 +437,17 @@ def execute(config, operation, values, session_id, request_id):
             (operation == 'release' or state['target'] == target),
             'controller_session_or_target_changed')
     lease.call('heartbeat', {'fencing_token': state['fencing_token'], 'extend_ttl_ms': 300000})
+    if operation == 'type-credential':
+        lease.require_no_owner_viewer()
+        value = credential.read_field(HTTP, protected, slug, field, config['conversation_id'], proven_operation)
+        return perform(config, operation, values, session_id, state, state_path, target, lease, journal,
+                       fingerprint, credential_value=value)
     write(journal, {'state': 'intent', 'fingerprint': fingerprint})
     return perform(config, operation, values, session_id, state, state_path, target, lease, journal, fingerprint)
 
 
-def perform(config, operation, values, session_id, state, state_path, target, lease, journal, fingerprint):
+def perform(config, operation, values, session_id, state, state_path, target, lease, journal, fingerprint,
+            *, credential_value=None):
     """Run one journaled action on a held session and record its result."""
     result = {'ok': True, 'session_id': session_id, 'desktop_slug': config['desktop_slug'], 'operation': operation}
     if operation == 'release':
@@ -427,12 +455,13 @@ def perform(config, operation, values, session_id, state, state_path, target, le
         state['state'] = 'released'
         replace(state_path, state)
     else:
-        module_path = Path(__file__).with_name('desktop_framebuffer.py')
-        protected(module_path)
-        spec = importlib.util.spec_from_file_location('desktop_framebuffer', module_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        desktop = module.Desktop(config['framebuffer_port'])
+        module = load_protected_module('desktop_framebuffer')
+        raw = None
+        if operation == 'type-credential':
+            keys = module.credential_keys(credential_value)
+            desktop = module.Desktop(config['framebuffer_port'], timeout=8 + len(keys) * module.CREDENTIAL_KEY_SECONDS)
+        else:
+            desktop = module.Desktop(config['framebuffer_port'])
         try:
             desktop.initialize()
             require(framebuffer_identity(config) == target, 'controller_target_changed')
@@ -442,19 +471,27 @@ def perform(config, operation, values, session_id, state, state_path, target, le
                 desktop.key(values[0])
             elif operation == 'type':
                 desktop.text(values[0])
-            raw = desktop.screenshot()
+            elif operation == 'type-credential':
+                desktop.require_no_other_clients()
+                write(journal, {'state': 'intent', 'fingerprint': fingerprint, 'session_id': session_id})
+                desktop.type_credential(keys)
+                result.update(credential_slug=values[0], field=values[1], length=len(keys),
+                              sha256_prefix=hashlib.sha256(credential_value.encode()).hexdigest()[:2])
+            if operation != 'type-credential':
+                raw = desktop.screenshot()
             require(framebuffer_identity(config) == target, 'controller_target_changed_after_action')
         finally:
             desktop.close()
-        image = Path(config['output_directory']) / (uuid.uuid4().hex + '.png')
-        fd = os.open(image, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-            os.fchown(stream.fileno(), config['output_uid'], config['output_gid'])
-        result.update(screenshot_path=str(image), screenshot_sha256=hashlib.sha256(raw).hexdigest(),
-                      width=desktop.width, height=desktop.height)
+        if raw is not None:
+            image = Path(config['output_directory']) / (uuid.uuid4().hex + '.png')
+            fd = os.open(image, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.fchown(stream.fileno(), config['output_uid'], config['output_gid'])
+            result.update(screenshot_path=str(image), screenshot_sha256=hashlib.sha256(raw).hexdigest(),
+                          width=desktop.width, height=desktop.height)
     replace(journal, {'state': 'complete', 'fingerprint': fingerprint, 'result': result})
     return result
 
@@ -464,9 +501,15 @@ def main():
     parser.add_argument('--configuration', required=True)
     parser.add_argument('--request-id', required=True)
     parser.add_argument('--session-id', default='')
-    parser.add_argument('operation', choices=['inspect-binding', 'start', 'status', 'screenshot', 'release', 'move', 'click', 'key', 'type'])
+    parser.add_argument('--field', choices=['password', 'username'], help='field to use with type-credential')
+    parser.add_argument('operation', choices=ACTION_COUNTS)
     parser.add_argument('values', nargs='*')
     args = parser.parse_args()
+    if args.field is not None:
+        require(args.operation == 'type-credential' and len(args.values) == 1, 'controller_credential_arguments')
+        args.values.append(args.field)
+    else:
+        require(args.operation != 'type-credential' or len(args.values) == 1, 'controller_credential_arguments')
     require(os.geteuid() == 0 and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode,
             'controller_protected_invocation_required')
     protected(Path(__file__).resolve())

@@ -6,6 +6,9 @@ import time
 import zlib
 
 SEND_TIMEOUT_SECONDS = 1.0
+CREDENTIAL_HOLD_SECONDS = 0.020
+CREDENTIAL_GAP_SECONDS = 0.015
+CREDENTIAL_KEY_SECONDS = CREDENTIAL_HOLD_SECONDS + CREDENTIAL_GAP_SECONDS
 
 KEYS = {'Return': 0xff0d, 'Tab': 0xff09, 'Escape': 0xff1b,
         'BackSpace': 0xff08, 'Delete': 0xffff, 'Home': 0xff50, 'End': 0xff57,
@@ -17,6 +20,23 @@ KEYS = {'Return': 0xff0d, 'Tab': 0xff09, 'Escape': 0xff1b,
 def require(value, reason):
     if not value:
         raise ValueError(reason)
+
+
+def text_keysym(character):
+    value = ord(character)
+    return value | 0x01000000 if value > 255 else value
+
+
+def credential_keys(value):
+    # Validate the whole value before sending any of it. Control characters
+    # have no place here, even if a separate `key` action can send them.
+    require(isinstance(value, str) and 0 < len(value) <= 1024 and all(c.isprintable() for c in value),
+            'desktop_credential_value_unmappable')
+    return [text_keysym(character) for character in value]
+
+
+def key_frame(value, down):
+    return struct.pack('>BBHI', 4, down, 0, value)
 
 
 def png(pixels, width, height):
@@ -83,6 +103,21 @@ class Desktop:
         self.write(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]))
         self.write(bytes([2, 0, 0, 1, 0, 0, 0, 0]))
 
+    def require_no_other_clients(self):
+        # A noVNC viewer connects to this RFB listener through websockify.
+        # Exclude our own connection by matching its source port.
+        local = f'0100007F:{self.socket.getpeername()[1]:04X}'
+        ours = f'0100007F:{self.socket.getsockname()[1]:04X}'
+        peers = set()
+        with open('/proc/self/net/tcp', encoding='ascii') as connections:
+            next(connections)
+            for line in connections:
+                row = line.split()
+                if row[1] == local and row[3] == '01':  # Established server side
+                    peers.add(row[2])
+        require(ours in peers, 'controller_viewer_state_unavailable')
+        require(peers == {ours}, 'controller_viewer_active')
+
     def pointer(self, x, y, button=0, hold_ms=100):
         """Move, or press and hold `button` for `hold_ms` (20-500 ms) before releasing it."""
         require(type(x) is int and type(y) is int and 0 <= x < self.width and 0 <= y < self.height,
@@ -111,18 +146,35 @@ class Desktop:
     def key(self, key):
         require(key in KEYS, 'desktop_key_invalid')
         value = KEYS[key]
-        self.write(struct.pack('>BBHI', 4, 1, 0, value))
-        self.write(struct.pack('>BBHI', 4, 0, 0, value))
+        self.write(key_frame(value, True))
+        self.write(key_frame(value, False))
 
     def text(self, text):
         require(type(text) is str and 0 < len(text) <= 1024 and all(c.isprintable() for c in text),
                 'desktop_text_invalid')
         for character in text:
-            value = ord(character)
-            if value > 255:
-                value |= 0x01000000
-            self.write(struct.pack('>BBHI', 4, 1, 0, value))
-            self.write(struct.pack('>BBHI', 4, 0, 0, value))
+            value = text_keysym(character)
+            self.write(key_frame(value, True))
+            self.write(key_frame(value, False))
+
+    def type_credential(self, keys):
+        for value in keys:
+            require(self.deadline - time.monotonic() > CREDENTIAL_KEY_SECONDS + 2 * SEND_TIMEOUT_SECONDS,
+                    'framebuffer_deadline')
+            # One key can be down at a time. Wait to deliver cancellation
+            # until its release has been attempted with an independent timeout.
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+            try:
+                try:
+                    self.socket.settimeout(SEND_TIMEOUT_SECONDS)
+                    self.socket.sendall(key_frame(value, True))
+                    time.sleep(CREDENTIAL_HOLD_SECONDS)
+                finally:
+                    self.socket.settimeout(SEND_TIMEOUT_SECONDS)
+                    self.socket.sendall(key_frame(value, False))
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            time.sleep(CREDENTIAL_GAP_SECONDS)
 
     def screenshot(self):
         self.write(struct.pack('>BBHHHH', 3, 0, 0, 0, self.width, self.height))

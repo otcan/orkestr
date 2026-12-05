@@ -6,8 +6,8 @@ desktop input. `v2/tools/desktop_control.py` supplies that input through the
 existing authenticated host-command integration; it also writes private PNGs
 which the conversation's agent can open with its image viewer.
 
-Install the reviewed controller and `desktop_framebuffer.py` together in a
-Root-owned directory. Invoke Python with `-I -S -B` and
+Install the reviewed controller, `desktop_framebuffer.py` and
+`desktop_credential.py` together in a Root-owned directory. Invoke Python with `-I -S -B` and
 `PYTHONDONTWRITEBYTECODE=1`. A protected operator configuration selects exactly
 one conversation and one existing managed desktop. Configuration contains file
 references, not credentials:
@@ -86,6 +86,7 @@ choosing coordinates. Subsequent calls include `--session-id <session_id>`:
 | `click` | x y button (1–5), optionally a hold in milliseconds (20–500, default 100) |
 | `key` | One supported X11 key name, such as `Tab`, `Down`, `Return`, `Escape` |
 | `type` | One bounded, visible, nonsecret text string |
+| `type-credential` | Credential slug, optionally followed by `--field password\|username` (default `password`) |
 | `release` | None |
 
 A click sends button-down, waits for the hold, then sends button-up, and
@@ -97,6 +98,22 @@ Select saved sign-ins through Chrome's visible UI. Never pass passwords as
 typed text, reveal password fields, or read Chrome's credential/profile files.
 Desktop control does not add authorization for external submissions, messages
 or uploads. Keep the original task's approvals and limits.
+
+For a native password prompt, focus the intended field under the held native
+session, then send `type-credential <slug>` through `host.exec`. The broker-proven
+conversation must match the controller descriptor and appear explicitly in
+the OpenBao record's `allowed` metadata. The host needs its existing root-only
+OpenBao reader configuration at `/etc/orkestr/desk-login/openbao.json`.
+The controller sends printable characters as paced RFB key events and rejects
+an unsupported value before sending any of it. It refuses credential input
+during an owner viewing window or while another RFB client is connected at
+the pre-input check. Keep viewers closed for the whole action. Framebuffer
+connections can join independently after that check.
+
+Credential input skips the automatic screenshot. The result and request
+journal include only the slug, field, length and two-hex-character SHA-256
+prefix as credential details. Submit a password prompt with a separate
+`key Return` when appropriate.
 
 Every new action checks the current conversation binding, V1 acquire/operate
 permissions, and V2 lease. The framebuffer must belong to the configured
