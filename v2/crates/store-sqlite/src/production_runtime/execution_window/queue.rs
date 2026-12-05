@@ -145,17 +145,38 @@ impl Store {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = browser_owner(self, &mut tx, credential).await?;
         crate::runtime::scope(&mut tx, &owner, conversation).await?;
-        let Some(row) = by_key(&mut tx, &owner, conversation, &input.request_key).await? else {
-            tx.commit().await.map_err(db)?;
-            return Ok(None);
+        let result = if let Some(row) =
+            by_key(&mut tx, &owner, conversation, &input.request_key).await?
+        {
+            let digest = crate::digest(&serde_json::to_string(input).map_err(db)?);
+            if queue_request_digest(&row) != digest {
+                return Err(RuntimeStoreError::Conflict);
+            }
+            Some(queued(&mut tx, &row).await?)
+        } else {
+            // A legacy tab can share a persisted outbox item with a newer tab
+            // that already queued it. Return receipt evidence for the exact
+            // source without creating a second intent or binding its key.
+            let row = sqlx::query("SELECT q.* FROM execution_window_queue q
+                WHERE q.owner_id=? AND q.conversation_id=? AND q.event_id=? AND q.message_id=?
+                  AND q.input_request_key=? AND q.semantic_digest GLOB ? AND q.state IN ('queued','dispatched')
+                  AND NOT EXISTS(SELECT 1 FROM execution_window_inputs i
+                    WHERE i.owner_id=q.owner_id AND i.conversation_id=q.conversation_id
+                      AND i.request_key=? AND i.event_id!=q.event_id)")
+                .bind(owner.to_string()).bind(conversation.to_string())
+                .bind(input.input_event_id.to_string()).bind(input.input_message_id.to_string())
+                .bind(&input.input_request_key).bind(OWNER_POST_PATTERN).bind(&input.request_key)
+                .fetch_optional(&mut *tx).await.map_err(db)?;
+            if let Some(row) = row {
+                let mut receipt = queued(&mut tx, &row).await?;
+                receipt.request_key.clone_from(&input.request_key);
+                Some(receipt)
+            } else {
+                None
+            }
         };
-        let digest = crate::digest(&serde_json::to_string(input).map_err(db)?);
-        if queue_request_digest(&row) != digest {
-            return Err(RuntimeStoreError::Conflict);
-        }
-        let result = queued(&mut tx, &row).await?;
         tx.commit().await.map_err(db)?;
-        Ok(Some(result))
+        Ok(result)
     }
 
     /// Queued rows in durable FIFO order, optionally for one conversation.
@@ -412,7 +433,8 @@ pub(crate) async fn enqueue_trusted_intent(
         return Err(RuntimeStoreError::InvalidInput);
     }
     let digest = crate::digest(&serde_json::to_string(&input).map_err(db)?);
-    let digest = if input.request_key == format!("owner-post:{}", input.input_event_id) {
+    let automatic = input.request_key == format!("owner-post:{}", input.input_event_id);
+    let digest = if automatic {
         format!("{OWNER_POST_DIGEST}{digest}")
     } else {
         digest
@@ -434,6 +456,26 @@ pub(crate) async fn enqueue_trusted_intent(
     .map_err(db)?;
     if total >= i64::from(MAX_QUEUED_WINDOW_REQUESTS) {
         return Err(RuntimeStoreError::Busy);
+    }
+    if automatic {
+        // Leave capacity for explicit requests and trusted schedulers. Count
+        // an opening that could retry against its original conversation slot.
+        const RESERVED_QUEUE_SLOTS: i64 = 32;
+        const MAX_PENDING_OWNER_POSTS: i64 = 16;
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM execution_window_queue q
+             WHERE q.owner_id=? AND q.conversation_id=? AND q.semantic_digest GLOB ?
+               AND (q.state='queued' OR (q.state='dispatched'
+                 AND EXISTS(SELECT 1 FROM execution_windows w WHERE w.id=q.window_id AND w.state!='closed')
+                 AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=q.event_id AND r.role='deep')))",
+        )
+        .bind(owner.to_string()).bind(conversation.to_string()).bind(OWNER_POST_PATTERN)
+        .fetch_one(&mut *tx).await.map_err(db)?;
+        if pending >= MAX_PENDING_OWNER_POSTS
+            || total >= i64::from(MAX_QUEUED_WINDOW_REQUESTS) - RESERVED_QUEUE_SLOTS
+        {
+            return Err(RuntimeStoreError::Busy);
+        }
     }
     let clock = now(tx).await?;
     sqlx::query("INSERT INTO execution_window_queue(owner_id,conversation_id,request_key,semantic_digest,message_id,event_id,input_request_key,state,queued_at_ms) VALUES(?,?,?,?,?,?,?,'queued',?)")

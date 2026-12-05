@@ -491,7 +491,8 @@ impl IntoResponse for Error {
                 // The id the observing layer returns in `x-request-id`.
                 request_id: observability::request_id()
                     .unwrap_or_else(|| Uuid::new_v4().to_string()),
-                retryable: self.0 == StatusCode::SERVICE_UNAVAILABLE,
+                retryable: self.0 == StatusCode::SERVICE_UNAVAILABLE
+                    || self.1 == "window_queue_full",
             }),
         )
             .into_response()
@@ -527,6 +528,11 @@ impl From<StoreError> for Error {
                 StatusCode::CONFLICT,
                 "already_setup",
                 "Administrator already exists",
+            ),
+            StoreError::WindowQueueFull => Self(
+                StatusCode::TOO_MANY_REQUESTS,
+                "window_queue_full",
+                "Execution queue is full. Message not saved.",
             ),
             StoreError::Unavailable => Self(
                 StatusCode::SERVICE_UNAVAILABLE,

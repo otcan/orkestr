@@ -68,6 +68,7 @@ pub(super) async fn ensure_intent(
     )
     .await
     .map_err(|error| match error {
+        RuntimeStoreError::Busy => StoreError::WindowQueueFull,
         RuntimeStoreError::InvalidInput => StoreError::Invalid,
         RuntimeStoreError::Conflict | RuntimeStoreError::Fenced => StoreError::Conflict,
         _ => StoreError::Unavailable,

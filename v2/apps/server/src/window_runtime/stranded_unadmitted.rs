@@ -377,9 +377,9 @@ impl Controller {
         }
     }
 
-    /// A replacement controller can settle a fresh post's failed opening
-    /// before the normal deadline only if the broker proves it was absent.
-    pub(super) async fn unadmitted_owner_opening(
+    /// Before the deadline, only attempt to settle a fresh post's failed
+    /// opening when the broker has no admission or no live, spent budget.
+    pub(super) async fn recoverable_owner_opening(
         &self,
         browser: &str,
         window: &ExecutionWindowStatus,
@@ -408,7 +408,13 @@ impl Controller {
             )
             .await
             .ok()?;
-        never_admitted(&receipt, window).then_some(receipt)
+        let unused = matches!(&receipt, ManagerReceipt::Window(r)
+            if r.window_id == window.window_id && r.generation == window.generation
+                && r.attempts == 0 && r.reserved_bytes == 0
+                && r.run_id.is_none() && r.terminal_event_id.is_none()
+                && (matches!(r.state, WindowState::Reconciliation | WindowState::Expired)
+                    || (r.state == WindowState::Retired && r.outcome == Some(TerminalOutcome::Failed))));
+        (never_admitted(&receipt, window) || unused).then_some(receipt)
     }
 
     /// Ask the manager whether it ever admitted this window (see

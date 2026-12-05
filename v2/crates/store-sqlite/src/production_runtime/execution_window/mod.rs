@@ -28,6 +28,7 @@ mod lifecycle;
 mod live_map;
 pub use live_map::LiveMapConversationSnapshot;
 mod owner_post_release;
+pub use owner_post_release::BrokerOpenDisposition;
 mod queue;
 mod queue_snapshot;
 pub use conversation_status::{ConversationStatusSnapshot, WindowQueueSnapshot};

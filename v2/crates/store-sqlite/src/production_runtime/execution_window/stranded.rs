@@ -181,20 +181,23 @@ impl Store {
         actor: Actor,
     ) -> Result<ExecutionWindowReconciliation> {
         self.reconcile_window_after_broker_authenticated(
-            credential, expected, decision, actor, false,
+            credential,
+            expected,
+            decision,
+            actor,
+            BrokerOpenDisposition::Unknown,
         )
         .await
     }
 
-    /// The controller supplies whether the broker proved this failed opening
-    /// was never admitted.
+    /// The controller supplies broker evidence for an audited failed opening.
     pub async fn reconcile_window_after_broker_authenticated(
         &self,
         credential: &str,
         expected: &StrandedExecutionWindowPlan,
         decision: Decision,
         actor: Actor,
-        never_admitted: bool,
+        broker: BrokerOpenDisposition,
     ) -> Result<ExecutionWindowReconciliation> {
         if self.authority.is_some() {
             return Err(RuntimeStoreError::Unauthorized);
@@ -264,7 +267,11 @@ impl Store {
             &mut tx,
             conversation,
             p.window_id,
-            never_admitted && p.open_failure_cause.is_some() && p.prior_run_id.is_none(),
+            matches!(plan.kind, Kind::Open(_))
+                && p.outcome == Outcome::Failed
+                && p.prior_run_id.is_none()
+                && p.terminal_event_id.is_none()
+                && broker.allows_retry(&owner, p),
         )
         .await?;
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;

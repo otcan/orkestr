@@ -440,3 +440,18 @@ test('the owner\'s tools and apps list is one fixed same-origin read', async () 
         ['GET','/api/v2/app-links?all=1'],['GET','/api/v2/app-links/../vault'],['GET','https://vault.example.com/ui/']])
         await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
+
+test('the native browser composer opts into automatic window intake', async () => {
+    const conversation='/api/v2/conversations/00000000-0000-4000-8000-000000000001';
+    for (const [method,path,intent] of [
+        ['POST',conversation+'/messages','automatic'],
+        ['GET',conversation+'/messages',undefined],
+        ['POST','/api/v2/v1-threads/synthetic/messages',undefined],
+    ]) {
+        await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf'})},async(actual,options)=>{
+            assert.equal(actual,path);
+            assert.equal(options.headers['x-orkestr-window-intent'],intent);
+            return Response.json({ok:true});
+        });
+    }
+});

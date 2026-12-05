@@ -150,8 +150,8 @@ pub async fn message(
     let retry_of = request.retry_of.clone();
     let (input, reply_to) = request.into_parts();
     let conversation = conversation(id)?;
-    // The compatibility adapter owns its Fast/Deep routing and window
-    // request. Browser owner posts use Core's durable queue by default.
+    // Only browser bundles that understand the queue receipt opt in. Older
+    // bundles and adapters send a separate window request after intake.
     let queue_owner_post = s.window_controller.is_some()
         && matches!(
             author,
@@ -162,7 +162,7 @@ pub async fn message(
         && retry_of.is_none()
         && headers
             .get("x-orkestr-window-intent")
-            .is_none_or(|value| value != "explicit");
+            .is_some_and(|value| value == "automatic");
     // ORK-792: a continuation of a run a Root-recorded release cut.
     let released = match (&continuation_source_run_id, &s.release_interruptions) {
         (Some(run), Some(records)) => {

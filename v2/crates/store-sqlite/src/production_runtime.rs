@@ -9,10 +9,11 @@ pub(crate) use execution_window::{enqueue_trusted_intent, OWNER_POST_PATTERN};
 #[cfg(test)]
 mod historical_guard_fixture;
 pub use execution_window::{
-    ClosedExecutionWindowRetirement, ExecutionWindowBootstrap, ExecutionWindowCredential,
-    ExecutionWindowRetirement, OperatorProviderPolicy, RetiredExecutionWindowContext,
-    StrandedExecutionWindow, StrandedExecutionWindowPlan, EXECUTION_WINDOW_BASE_LIFETIME_MS,
-    EXECUTION_WINDOW_CLEANUP_MS, EXECUTION_WINDOW_MAX_LIFETIME_MS,
+    BrokerOpenDisposition, ClosedExecutionWindowRetirement, ExecutionWindowBootstrap,
+    ExecutionWindowCredential, ExecutionWindowRetirement, OperatorProviderPolicy,
+    RetiredExecutionWindowContext, StrandedExecutionWindow, StrandedExecutionWindowPlan,
+    EXECUTION_WINDOW_BASE_LIFETIME_MS, EXECUTION_WINDOW_CLEANUP_MS,
+    EXECUTION_WINDOW_MAX_LIFETIME_MS,
 };
 mod acceptance;
 mod auto_acceptance;

@@ -6,7 +6,19 @@ async fn post(
     conversation: &ConversationId,
     key: &str,
 ) -> (u16, serde_json::Value) {
-    let headers = post_headers();
+    browser_post(state, conversation, key, true).await
+}
+
+async fn browser_post(
+    state: &crate::AppState,
+    conversation: &ConversationId,
+    key: &str,
+    automatic: bool,
+) -> (u16, serde_json::Value) {
+    let mut headers = post_headers();
+    if automatic {
+        headers.insert("x-orkestr-window-intent", "automatic".parse().unwrap());
+    }
     let body: MessageRequest = serde_json::from_value(serde_json::json!({
         "client_message_id": key, "text": "Synthetic operator note", "author": "owner"
     }))
@@ -116,8 +128,27 @@ async fn an_automatic_post_cannot_join_or_be_admitted_under_another_key() {
     join.request_key = "another-key".into();
     join.window_id = None;
     join.predecessor_window_id = Some(old.window_id);
-    assert_eq!(call(&state, &c, join).await.status(), 409);
+    assert!(matches!(
+        f.store
+            .admit_execution_window_authenticated(BROWSER, &c, &join)
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+    let reply = call(&state, &c, join.clone()).await;
+    assert_eq!(reply.status(), 202);
+    let bytes = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();
+    let observed: orkestr_v2_contracts::ExecutionWindowQueued =
+        serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(observed.request_key, join.request_key);
+    assert_eq!(observed.input_event_id, join.input_event_id);
     assert_eq!(f.windows(&c).await, 1);
+    let queue = f
+        .store
+        .execution_window_queue_authenticated(BROWSER, Some(&c))
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_ne!(queue[0].request_key, join.request_key);
 }
 
 #[tokio::test]
@@ -255,7 +286,7 @@ async fn proven_unused_owner_opening_retries_once_after_audited_release() {
         ExecutionWindowReconciliationActor as Actor,
         ExecutionWindowReconciliationDecision as Decision,
     };
-    use orkestr_v2_store_sqlite::StrandedExecutionWindow;
+    use orkestr_v2_store_sqlite::{BrokerOpenDisposition, StrandedExecutionWindow};
 
     let f = fixture().await;
     let c = f.conversation("owner-post-unused-open").await;
@@ -315,8 +346,20 @@ async fn proven_unused_owner_opening_retries_once_after_audited_release() {
         else {
             panic!("expected a failed-open plan");
         };
+        let broker = if attempt == 0 {
+            BrokerOpenDisposition::RetiredFailedOpen {
+                owner_id: f.owner.clone(),
+                conversation_id: c.clone(),
+                window_id: open.window_id,
+                generation: open.generation,
+                attempts: 0,
+                reserved_bytes: 0,
+            }
+        } else {
+            BrokerOpenDisposition::NeverAdmitted
+        };
         f.store
-            .reconcile_window_after_broker_authenticated(BROWSER, &plan, decision, actor, true)
+            .reconcile_window_after_broker_authenticated(BROWSER, &plan, decision, actor, broker)
             .await
             .unwrap();
         assert!(!f
@@ -368,3 +411,6 @@ async fn restricting_a_conversation_fences_its_pending_automatic_post() {
         .unwrap()
         .is_empty());
 }
+
+#[path = "owner_post_browser_tests.rs"]
+mod browser;

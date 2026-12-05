@@ -1,6 +1,49 @@
 //! Settlement of the single opening attempt created by browser intake.
 use super::*;
 
+/// Evidence obtained by the authenticated controller from its scoped broker.
+pub enum BrokerOpenDisposition {
+    Unknown,
+    NeverAdmitted,
+    /// The exact retired receipt reported a failed open with no run or terminal event.
+    RetiredFailedOpen {
+        owner_id: OwnerId,
+        conversation_id: ConversationId,
+        window_id: Uuid,
+        generation: u64,
+        attempts: u32,
+        reserved_bytes: u64,
+    },
+}
+
+impl BrokerOpenDisposition {
+    pub(super) fn allows_retry(
+        &self,
+        owner: &OwnerId,
+        plan: &super::StrandedExecutionWindowPlan,
+    ) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::NeverAdmitted => true,
+            Self::RetiredFailedOpen {
+                owner_id,
+                conversation_id,
+                window_id,
+                generation,
+                attempts,
+                reserved_bytes,
+            } => {
+                owner_id == owner
+                    && conversation_id == &plan.conversation_id
+                    && window_id == &plan.window_id
+                    && *generation == plan.generation
+                    && *attempts == 0
+                    && *reserved_bytes == 0
+            }
+        }
+    }
+}
+
 pub(super) async fn source_blocked(
     tx: &mut SqliteConnection,
     conversation: &ConversationId,
@@ -19,13 +62,14 @@ pub(super) async fn source_blocked(
 }
 
 /// A released automatic opener keeps its inbox receipt. It can retry once
-/// if the broker proves it was never admitted. Other releases settle the
+/// if the broker proves no admission or a runless retirement without any
+/// reserved budget. Other releases settle the
 /// intent so a later exact request cannot run an ambiguous attempt.
 pub(super) async fn settle(
     tx: &mut SqliteConnection,
     conversation: &ConversationId,
     window: Uuid,
-    never_admitted: bool,
+    retry_allowed: bool,
 ) -> Result<()> {
     let Some(row) = sqlx::query(
         "SELECT q.*,i.state AS inbox_state,i.claimant_session_id
@@ -45,7 +89,7 @@ pub(super) async fn settle(
     };
     let event = row.get::<&str, _>("event_id");
     let key = row.get::<&str, _>("request_key");
-    let retry = never_admitted
+    let retry = retry_allowed
         && key == format!("owner-post:{event}")
         && row.get::<&str, _>("inbox_state") == "queued"
         && row

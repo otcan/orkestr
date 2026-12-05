@@ -63,7 +63,7 @@ class MaintenanceRehearsal(Rehearsal):
         path=f'/api/v2/conversations/{self.conversation}'
         post={'client_message_id':'synthetic-maintenance-input',
               'text':'synthetic ordinary HTTP input 1','author':'owner'}
-        status,receipt=self.request(path+'/messages','POST',post,window_intent=None)
+        status,receipt=self.request(path+'/messages','POST',post,window_intent='automatic')
         assert status==202 and receipt.get('window_queued') is True,(status,receipt)
         import uuid
         namespace=str(uuid.uuid4())
@@ -92,7 +92,7 @@ class MaintenanceRehearsal(Rehearsal):
         self.start_rehearsal()
         assert self.process.pid!=first_pid
         assert not (self.package.data/'deploy-drain.request').exists()
-        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
+        assert self.request(path+'/messages','POST',post,window_intent='automatic')==(200,receipt)
         held()
         marker.unlink()  # Root publication point; Core cannot unlink this file.
         def accepted():
@@ -100,7 +100,7 @@ class MaintenanceRehearsal(Rehearsal):
             rows=self.read("SELECT id FROM production_runs WHERE message_id=? AND role='deep' AND state='succeeded'",(receipt['message_id'],))
             return rows[0] if rows else None
         run=wait(accepted,'held HTTP input dispatches without a window request',seconds=35)
-        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
+        assert self.request(path+'/messages','POST',post,window_intent='automatic')==(200,receipt)
         wait(lambda:self.read('SELECT count(*) FROM dormant_timer_inputs')==[(1,)],
              'due timer fires exactly once after Root publication',seconds=15)
         timer_run=wait(lambda:self.read("SELECT r.id FROM production_runs r JOIN dormant_timer_inputs i ON i.message_id=r.message_id WHERE r.role='deep' AND r.state='succeeded'"),
@@ -123,7 +123,7 @@ class MaintenanceRehearsal(Rehearsal):
             'client_message_id':'synthetic-maintenance-successor',
             'text':'synthetic ordinary HTTP input 4',
         }
-        next_status,next_receipt=self.request(path+'/messages','POST',next_post,window_intent=None)
+        next_status,next_receipt=self.request(path+'/messages','POST',next_post,window_intent='automatic')
         assert next_status==202 and next_receipt.get('window_queued') is True
         wait(interrupted.is_set,'Core close attempted the broker retirement',seconds=15)
         assert self.read("SELECT state FROM execution_windows WHERE id=?",(predecessor,))==[('closed',)]
@@ -134,7 +134,7 @@ class MaintenanceRehearsal(Rehearsal):
         self.stop_instance()
         self.start_rehearsal()
         assert self.process.pid!=interrupted_pid
-        assert self.request(path+'/messages','POST',next_post,window_intent=None)==(200,next_receipt)
+        assert self.request(path+'/messages','POST',next_post,window_intent='automatic')==(200,next_receipt)
         wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",
                               (next_receipt['event_id'],)),
              'the next automatic post opens after broker retirement repair',seconds=35)
@@ -144,18 +144,91 @@ class MaintenanceRehearsal(Rehearsal):
         self.stop_instance()
         self.start_rehearsal()
         assert self.process.pid!=second_pid
-        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
+        assert self.request(path+'/messages','POST',post,window_intent='automatic')==(200,receipt)
         assert self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep'",
                          (receipt['event_id'],))==[run]
         assert self.read("SELECT count(*) FROM execution_window_inputs WHERE event_id=?",
                          (receipt['event_id'],))==[(1,)]
         assert self.read("SELECT request_id FROM admissions WHERE event_id=?",
                          (receipt['event_id'],),manager=True)==[('owner-post:'+receipt['event_id'],)]
+        self.legacy_browser_post()
+        self.crash_after_broker_admit(marker)
         source=self.request('/api/v2/health')[1]['build']['source_commit']
         assert source==self.expected_source, 'exact source-stamped server required'
         return {'passed':True,'actual_http_restart':True,'root_hold_survived_restart':True,
                 'queued_input_run':run[0],'adapter_input_single_admission':True,'natural_due_timer_fires':1,'timer_run':timer_run[0][0],'actual_provider':False,
                 'live_activation':False,'source':source}
+
+    def legacy_browser_post(self):
+        path=f'/api/v2/conversations/{self.conversation}'
+        key='synthetic-legacy-browser'
+        post={'client_message_id':key,'text':'synthetic ordinary HTTP input 5','author':'owner'}
+        status,receipt=self.request(path+'/messages','POST',post,window_intent=None)
+        assert status==202 and 'window_queued' not in receipt,(status,receipt)
+        status,prior=self.request(path+'/window')
+        assert status==200 and prior['state']=='closed',prior
+        intent={'request_key':'synthetic-legacy-browser-window','input_message_id':receipt['message_id'],
+                'input_event_id':receipt['event_id'],'input_request_key':key,'window_id':None,
+                'expected_generation':prior['generation'],'predecessor_window_id':prior['window_id']}
+        status,admission=self.request(path+'/window','POST',intent)
+        assert status==201 and admission['input_event_id']==receipt['event_id'],(status,admission)
+        event=(receipt['event_id'],)
+        wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",event),
+             'old browser two-step send reaches Deep',seconds=35)
+        assert self.request(path+'/window','POST',intent)[0]==200
+        assert self.read("SELECT request_id FROM admissions WHERE event_id=?",event,manager=True)==[
+            ('synthetic-legacy-browser-window',)]
+        # Start the next fault with no prior in-process custody.
+        self.stop_instance()
+        self.start_rehearsal()
+
+    def crash_after_broker_admit(self, marker):
+        from codex_bounded.trust import process
+        from codex_service.ownership import Adopted
+
+        marker.touch(mode=0o600)
+        path=f'/api/v2/conversations/{self.conversation}/messages'
+        post={'client_message_id':'synthetic-crash-after-admit','text':'synthetic ordinary HTTP input 6'}
+        status,receipt=self.request(path,'POST',post,window_intent='automatic')
+        assert status==202 and receipt.get('window_queued') is True
+        event=(receipt['event_id'],)
+        dispatch=self.manager.dispatch
+        original=self.process
+        interrupted=threading.Event()
+        def kill_before_admit_reply(request,*args,**kwargs):
+            result=dispatch(request,*args,**kwargs)
+            if request['operation']=='admit' and request['input_event_id']==event[0]:
+                assert result['ok'] and result['fresh_window']
+                assert original is self.manager.child
+                self.pump_stop.set()
+                original.kill()
+                interrupted.set()
+            return result
+        self.manager.dispatch=kill_before_admit_reply
+        marker.unlink()
+        wait(interrupted.is_set,'broker durably admitted the opener before Core received its reply',seconds=15)
+        self.pump.join(timeout=3)
+        assert not self.pump.is_alive() and not self.pump_errors,self.pump_errors
+        assert original.wait(timeout=3)==-9
+        first=self.read("SELECT w.id,w.credential_issued FROM execution_windows w WHERE input_event_id=?",event)
+        assert len(first)==1 and first[0][1]==0,first
+        assert self.read("SELECT w.attempts,w.reserved_bytes FROM windows w JOIN admissions a ON a.window_id=w.id WHERE a.event_id=?",
+                         event,manager=True)==[(0,0)]
+        self.manager.close()  # The intentionally killed Core reports a failed shutdown.
+        original.stderr.close()
+        self.manager=self.process=None
+        assert not Adopted.children(process(os.getpid())), 'the crashed fixture left an owned child'
+        self.pump_stop=threading.Event()
+        self.start_rehearsal()
+        assert self.request(path,'POST',post,window_intent='automatic')==(200,receipt)
+        wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",event),
+             'acknowledged, unused opening is retired and retried after Core restart',seconds=85)
+        assert self.read("SELECT state,outcome,attempts,reserved_bytes,run_id,terminal_event_id FROM windows WHERE id=?",
+                         (first[0][0],),manager=True)==[('retired','failed',0,0,None,None)]
+        assert self.read("SELECT request_id FROM admissions WHERE event_id=? ORDER BY rowid",event,manager=True)==[
+            ('owner-post:'+event[0],),('owner-post:'+event[0]+':retry1',)]
+        assert self.read("SELECT count(*) FROM production_runs WHERE event_id=? AND role='deep'",event)==[(1,)]
+        assert self.request(path,'POST',post,window_intent='automatic')==(200,receipt)
 
     def paired_adapter_post(self):
         # Exercise the WhatsApp adapter's real HTTP client in browser auth
