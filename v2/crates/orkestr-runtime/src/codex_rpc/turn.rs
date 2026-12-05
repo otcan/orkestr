@@ -432,8 +432,7 @@ impl TurnStream {
                 && !self.stop_adopted);
         let event = match status {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
-            // The provider's answer moderation withheld the answer: Core's
-            // closed `policy` class, which the owner sees as a policy notice.
+            // The broker's closed policy class becomes an owner policy notice.
             // Only Runtime's own stall interrupt turns into the policy
             // failure; an owner stop that ended the same turn stays a stop.
             "failed" if policy => {
@@ -497,8 +496,7 @@ enum TurnErrorClass {
     Policy,
 }
 
-/// The broker's closed failure evidence: absent, `capacity`, or `policy` (an
-/// answer the provider's moderation withheld; the broker never forwards it).
+/// The broker's closed failure evidence: absent, `capacity`, or `policy`.
 fn error_class(turn: &Value) -> Result<TurnErrorClass, Blocker> {
     match turn.get("error") {
         None | Some(Value::Null) => Ok(TurnErrorClass::None),

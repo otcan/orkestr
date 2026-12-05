@@ -42,7 +42,38 @@ def item(method="item/completed", phase="final_answer"):
         "memoryCitation": {"unrelated": "not forwarded"}}}}
 
 
+def terminal(channel, error, status="failed"):
+    # App-server's wire form of the native task_complete event and its error.
+    frame = {"method": "turn/completed", "params": {"threadId": "synthetic-native",
+        "turn": {"id": "synthetic-turn", "status": status, "items": [],
+                 "itemsView": "notLoaded", "error": error}}}
+    return channel.provider(frame)["params"]["frame"]["params"]["turn"]
+
+
 class OutputItems(unittest.TestCase):
+    def test_native_policy_error_before_any_answer(self):
+        for field, code in (("codexErrorInfo", "misalignmentPolicyViolation"),
+                            ("codex_error_info", "misalignment_policy_violation")):
+            with self.subTest(field=field):
+                error = {"message": "Synthetic failure.", field: code}
+                self.assertEqual(terminal(active(), error), {
+                    "id": "synthetic-turn", "status": "failed", "items": [],
+                    "itemsView": "notLoaded", "error": {"class": "policy"}, "sideEffects": False})
+                self.assertNotIn("error", terminal(active(), {"message": code}))
+                self.assertNotIn("error", terminal(active(), error, status="interrupted"))
+
+    def test_native_policy_error_during_remote_compaction(self):
+        channel = active()
+        error = {"message": "Synthetic compaction failure.",
+                 "codexErrorInfo": "misalignmentPolicyViolation", "additionalDetails": None,
+                 "misalignment": None}
+        self.assertIsNone(channel.provider({"method": "error", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn", "willRetry": False,
+            "error": error}}))
+        self.assertEqual(terminal(channel, error), {
+            "id": "synthetic-turn", "status": "failed", "items": [],
+            "itemsView": "notLoaded", "error": {"class": "policy"}, "sideEffects": False})
+
     def test_bound_item_identity_phase_and_text_survive_without_other_metadata(self):
         for phase in (None, "commentary", "partial_answer", "final_answer"):
             channel = active()
