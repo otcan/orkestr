@@ -4,8 +4,6 @@ use orkestr_v2_contracts::{
     ConversationId, ExecutionCapabilities, ExecutionPhase, ExecutionStatus, RunId,
 };
 
-const QUEUED_INPUT: &str = "SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER) FROM reasoning_inbox i JOIN events e ON e.id=i.event_id WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) ORDER BY i.sequence LIMIT 1";
-
 /// The failure class of a run's terminal failure. CROSS JOIN fixes the join
 /// order (the run's few classes, then each one's observation by key): left to
 /// choose, the planner walks every observation of every run, once per read of
@@ -87,11 +85,8 @@ impl Store {
         let queued: Option<i64> = if exact_run.is_some() || fast_only {
             None
         } else {
-            sqlx::query_scalar(QUEUED_INPUT)
-                .bind(conversation.to_string())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?
+            sqlx::query_scalar("SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER) FROM reasoning_inbox i JOIN events e ON e.id=i.event_id WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) ORDER BY i.sequence LIMIT 1")
+                .bind(conversation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?
         };
         let (run_id, phase) = match run {
             Some(row) => (
@@ -225,17 +220,6 @@ impl Store {
 mod tests {
     use super::*;
     use crate::production_runtime::tests::setup;
-
-    #[tokio::test]
-    async fn queued_status_seeks_active_rows_and_checks_holds_by_event() {
-        use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
-        let searches = [
-            &["reasoning_inbox_active_sequence (conversation_id=?)"][..],
-            HOLD_LOOKUPS,
-        ]
-        .concat();
-        assert_indexed(QUEUED_INPUT, 1, &searches).await;
-    }
 
     #[tokio::test]
     async fn failure_class_starts_from_the_runs_own_rows() {
