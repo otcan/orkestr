@@ -835,7 +835,7 @@ class Ledger:
                 # No "Update:" line after the answer (deep_updates.py).
                 from .deep_updates import withdraw
                 withdraw(self, db, data)
-            # A real reply to V1-local input also goes to the group, once.
+            # Eligible V1-local finals also produce one group outcome.
             from . import local_reply_mirror
             if local_reply_mirror.wanted(data, kind, message):
                 local_reply_mirror.copy(self, db, data, message)

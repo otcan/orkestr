@@ -25,7 +25,7 @@ from . import deep_updates
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
 from . import switch_command
-from .notices import TEMPLATES
+from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
 from .participants import compose
 from .rust_client import ClientError
 from .model_identity import observed_identity, quick_identity, run_identity
@@ -80,7 +80,6 @@ WEB_WATCHES_PER_PASS = 8
 WEB_ANSWER_MAX_S = 5 * 3600
 # A web message with no Deep run of its own once no window is open is dropped.
 WEB_NO_RUN_GRACE_S = 120
-OPERATOR_NOTE_FALLBACK = "Noted."
 DEEP_TERMINAL_PHASES = ("failed", "lost", "cancelled", "blocked", "stopped", "interrupted")
 APP_FILES = re.compile(r"\n*\[Files attached in the Orkestr app[^\n]*:\n((?:- [^\n]*\n?)*)\]?", re.S)
 # The encrypted-upload note (one file): "[File attached in the Orkestr app,
@@ -783,7 +782,7 @@ class Worker:
                 operator_note = OPERATOR_NOTE_MARKER in watch.get("excerpt", "")
             if not operator_note:
                 return self.web_dropped(watch, "no_reply")
-            self.ledger.complete_web(watch, OPERATOR_NOTE_FALLBACK, self.provider_identity(run_id=run_id))
+            self.ledger.complete_web(watch, SILENT_FINAL_ACKNOWLEDGEMENT, self.provider_identity(run_id=run_id))
             print("orkestr-v2-wa-adapter web_answer_fallback conversation=%s message=%s"
                   % (getattr(self.client, "conversation", "?"), watch["message_id"]), file=sys.stderr, flush=True)
             return

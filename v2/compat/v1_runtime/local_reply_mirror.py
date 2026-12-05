@@ -1,4 +1,4 @@
-"""Group copy of a real reply to V1-local input.
+"""Group copy of a reply outcome for V1-local input.
 
 A V1-local input (connected assistant, CLI `orkestr send`, thread watch,
 Worker, mailbox, V1 web UI; see local_inputs.py) is answered to its
@@ -14,11 +14,11 @@ The copy opens with a header naming the requester and, unless the input is
 external (untrusted) content, a one-line excerpt of the request, so the group
 can tell what it answers. The full request is not posted.
 
-Never copied: an exact NO_REPLY or empty reply, progress and Quick notes
-(interim), inputs admitted before this rule (`group_mirror` absent: their
-note told the model the reply stays private), inputs whose requester opted
-out (`origin.groupReply: false`) and bindings with `local_reply_mirror:
-false`. The copy is keyed by the input and the exported reply, written in the
+For connected-assistant inputs with group mirroring enabled, an exact
+NO_REPLY or empty final yields a fixed acknowledgement in the group. Progress
+and Quick notes are excluded. Group mirroring requires the pinned
+`group_mirror` flag, which respects both requester and binding opt-outs.
+The copy is keyed by the input and the exported reply, written in the
 caller's transaction, and a replay adopts nothing new. Nothing here sends.
 """
 import time
@@ -32,17 +32,26 @@ NAMESPACE = uuid.UUID("4f6c2d1a-9b7e-4c35-8e0a-6d2b9f1c7a54")
 # The pseudo timer's source id: a named transport source, not a reminder, so
 # the relay adds no timer header and V1 types the copy as a final answer.
 SOURCE_ID = "local-reply"
+CONNECTED_ASSISTANT_SOURCE = "thread_bridge_message"
 EXCERPT_CHARS = 80
 MAX_FILE_NAMES = 8
+
+
+def _silent_final(text):
+    return text.strip() in ("", "NO_REPLY")
 
 
 def wanted(data, kind, message):
     """Whether this newly exported message of `data` gets a group copy."""
     author = data.get("author") or {}
     text = message.get("text") if isinstance(message, dict) else None
-    return (kind == "final" and data.get("origin") is None and author.get("role") in LOCAL_ROLES
-            and author.get("group_mirror") is True and not message.get("noReply")
-            and isinstance(text, str) and bool(text.strip()) and text.strip() != "NO_REPLY")
+    if (kind != "final" or data.get("origin") is not None or author.get("role") not in LOCAL_ROLES
+            or author.get("group_mirror") is not True or not isinstance(text, str)):
+        return False
+    if _silent_final(text):
+        return (author.get("role") == "v1_agent" and author.get("source") == CONNECTED_ASSISTANT_SOURCE
+                and not message.get("attachments"))
+    return not message.get("noReply")
 
 
 def excerpt(text, limit=EXCERPT_CHARS):
@@ -64,7 +73,10 @@ def file_names(message):
 def compose(lang, data, message):
     """(header, text) of the group copy."""
     author = data["author"]
-    header = notices.render(lang, "local_reply_header", label=author.get("label") or "Orkestr")
+    if author.get("source") == CONNECTED_ASSISTANT_SOURCE:
+        header = notices.render(lang, "connected_assistant_reply_header")
+    else:
+        header = notices.render(lang, "local_reply_header", label=author.get("label") or "Orkestr")
     lines = [header]
     request = excerpt(data.get("text")) if author["role"] != "v1_external" else ""
     if request:
@@ -80,6 +92,8 @@ def copy(ledger, db, data, message):
     """Export the group copy of `message`, in the caller's transaction.
 
     Returns the copy's reply, or None when it already exists."""
+    if _silent_final(message["text"]):
+        message = dict(message, text=notices.SILENT_FINAL_ACKNOWLEDGEMENT)
     header, text = compose(notices.language_for(db, data), data, message)
     key = "%s:%s" % (data["remote_id"], message["id"])
     remote_id = str(uuid.uuid5(NAMESPACE, "copy:" + key))
