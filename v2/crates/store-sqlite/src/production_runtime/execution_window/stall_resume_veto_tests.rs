@@ -303,8 +303,8 @@ async fn stall_resume_does_not_enqueue_with_external_release_publication() {
         .with_external_release_publication();
     expire(&store, &deep).await;
     assert_eq!(
-        settle(&store, &w, w.status.window_id, 1).await,
-        [deep.run.run_id.clone()]
+        settle(&store, &w, w.status.window_id, 1).await.as_slice(),
+        std::slice::from_ref(&deep.run.run_id)
     );
     reconcile(&store, &w, Decision::AbandonUnaccepted, Actor::Startup)
         .await

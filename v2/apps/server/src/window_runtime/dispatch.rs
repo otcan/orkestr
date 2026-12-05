@@ -490,8 +490,8 @@ impl Controller {
                     continue;
                 }
             };
-            if self.release_owns_stall_resume(browser, &row).await? {
-                self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
+            if self.release_owns_stall_resume(browser, row).await? {
+                self.withdraw(browser, row, QueuedWindowWithdrawal::InputUnavailable)
                     .await?;
                 progressed = true;
                 continue;
