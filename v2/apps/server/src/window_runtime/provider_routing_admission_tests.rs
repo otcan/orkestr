@@ -496,3 +496,5 @@ async fn policy_switch_waits_only_for_work_in_flight_and_admits_the_source_first
 
 #[path = "provider_routing_fenced_head_tests.rs"]
 mod fenced_head;
+#[path = "provider_routing_refresh_tests.rs"]
+mod refresh;

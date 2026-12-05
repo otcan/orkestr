@@ -32,16 +32,18 @@ pub(crate) struct Term {
 }
 
 impl ProviderRouting {
-    /// No successor input exists yet. Account for text that could match a
-    /// standing exclusion as well as an explicit or inherited match.
+    /// With no successor input yet, consider possible text matches as well as
+    /// explicit or inherited matches. Only configured targets can switch.
     pub(crate) fn can_exclude(
         &self,
         conversation: &ConversationId,
         provider: ConversationProvider,
         inherited: &[String],
+        target_configured: impl Fn(ConversationProvider) -> bool,
     ) -> bool {
         self.rules.iter().any(|rule| {
             rule.excluded == provider
+                && target_configured(rule.preferred)
                 && (rule.conversations.contains(conversation)
                     || inherited.contains(&rule.id)
                     || rule.terms.iter().map(|term| term.weight).sum::<u32>() >= rule.threshold)
@@ -216,17 +218,19 @@ mod tests {
         let mut p = policy();
         let chat = ConversationId(uuid::Uuid::new_v4());
         let other = ConversationId(uuid::Uuid::new_v4());
-        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[]));
-        assert!(!p.can_exclude(&chat, ConversationProvider::Codex, &[]));
+        let configured = |_| true;
+        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[], configured));
+        assert!(!p.can_exclude(&chat, ConversationProvider::Codex, &[], configured));
 
         p.rules[0].terms.clear();
         p.rules[0].conversations.push(chat.clone());
-        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[]));
-        assert!(!p.can_exclude(&other, ConversationProvider::Claude, &[]));
+        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[], configured));
+        assert!(!p.can_exclude(&other, ConversationProvider::Claude, &[], configured));
         assert!(p.can_exclude(
             &other,
             ConversationProvider::Claude,
             &["synthetic-category".into()],
+            configured,
         ));
     }
     #[test]
