@@ -40,46 +40,44 @@ pub struct SidebarConversations {
     pub hidden: std::collections::BTreeSet<String>,
 }
 
+// Fetch previews in the same statement as the capped directory. Each archived
+// source contributes only its newest timestamp via the source/time index.
+// The accepted-reply CROSS JOIN starts at the acceptance and its run payloads,
+// so the planner cannot start by scanning the entire observation history.
 const LIST: &str = "SELECT d.conversation_id,d.name,c.sequence,
  (SELECT e.occurred_at FROM events e WHERE e.conversation_id=d.conversation_id AND e.owner_id=d.owner_id ORDER BY e.sequence DESC LIMIT 1) AS last_event_at,
- (SELECT m.created_at FROM archived_history_messages m JOIN archived_history_sources s ON s.row_sequence=m.source_row
-   WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id AND m.created_at IS NOT NULL
-   ORDER BY m.created_at DESC LIMIT 1) AS last_archived_at,
+ (SELECT max((SELECT m.created_at FROM archived_history_messages m
+    WHERE m.source_row=s.row_sequence AND m.created_at IS NOT NULL
+    ORDER BY m.created_at DESC LIMIT 1))
+   FROM archived_history_sources s WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id) AS last_archived_at,
  (SELECT count(*) FROM events e WHERE e.conversation_id=d.conversation_id AND e.owner_id=d.owner_id AND e.kind='execution_accepted'
    AND e.sequence>max(
      coalesce((SELECT r.marker FROM sidebar_read_marks r WHERE r.owner_id=d.owner_id AND r.entry_key='v2:'||d.conversation_id),0),
      coalesce((SELECT max(o.sequence) FROM messages o WHERE o.conversation_id=d.conversation_id AND o.owner_id=d.owner_id),0))) AS unread,
- coalesce((SELECT s.source_thread_id FROM archived_history_sources s WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id
-   ORDER BY s.row_sequence LIMIT 1),
-  (SELECT p.v1_thread_id FROM whatsapp_chat_provisions p WHERE p.owner_id=d.owner_id AND p.conversation_id=d.conversation_id)) AS source_thread_id,
- l.source_instance AS lineage_instance,l.source_thread_id AS lineage_thread,l.source_parent_thread_id AS lineage_parent
+ l.source_instance AS lineage_instance,l.source_thread_id AS lineage_thread,l.source_parent_thread_id AS lineage_parent,
+ coalesce(source.source_thread_id,(SELECT p.v1_thread_id FROM whatsapp_chat_provisions p WHERE p.owner_id=d.owner_id AND p.conversation_id=d.conversation_id)) AS source_thread_id,
+ e.kind AS preview_kind,m.text AS owner_text,
+ (SELECT p.text FROM production_acceptances a CROSS JOIN production_payloads p ON p.run_id=a.run_id AND p.owner_id=a.owner_id
+   CROSS JOIN production_observations o ON o.event_id=p.event_id AND o.kind='progress'
+   WHERE a.event_id=e.id ORDER BY o.run_sequence DESC LIMIT 1) AS reply_text,
+ archived.role AS archived_role,archived.text AS archived_text
  FROM conversation_directory d
  JOIN conversations c ON c.id=d.conversation_id AND c.owner_id=d.owner_id
  LEFT JOIN conversation_lineage l ON l.owner_id=d.owner_id AND l.conversation_id=d.conversation_id
+ LEFT JOIN archived_history_sources source ON source.row_sequence=(SELECT min(s.row_sequence)
+   FROM archived_history_sources s WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id)
+ LEFT JOIN events e ON e.id=(SELECT x.id FROM events x
+   WHERE x.conversation_id=d.conversation_id AND x.owner_id=d.owner_id AND x.kind IN ('message_accepted','execution_accepted')
+   AND NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=x.message_id AND r.reason='adapter_readmit')
+   ORDER BY x.sequence DESC LIMIT 1)
+ LEFT JOIN messages m ON m.id=e.message_id AND m.owner_id=e.owner_id
+ LEFT JOIN archived_history_messages archived ON archived.archive_sequence=CASE WHEN e.id IS NULL THEN (
+   SELECT a.archive_sequence FROM archived_history_messages a
+   WHERE a.source_row=(SELECT max(s.row_sequence) FROM archived_history_sources s
+     WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id
+     AND EXISTS(SELECT 1 FROM archived_history_messages x WHERE x.source_row=s.row_sequence))
+   ORDER BY a.source_position DESC LIMIT 1) END
  WHERE d.owner_id=? ORDER BY d.row_sequence LIMIT ?";
-
-/// Latest owner message or accepted reply; the reply text is the last
-/// progress payload before completion, as accepted results present it.
-/// CROSS JOIN fixes the join order (acceptance, its run's payloads, their
-/// observation by key); the planner otherwise scanned every observation.
-const NATIVE_PREVIEW: &str = "SELECT e.kind,m.text AS owner_text,
- (SELECT p.text FROM production_acceptances a CROSS JOIN production_payloads p ON p.run_id=a.run_id AND p.owner_id=a.owner_id
-   CROSS JOIN production_observations o ON o.event_id=p.event_id AND o.kind='progress'
-   WHERE a.event_id=e.id ORDER BY o.run_sequence DESC LIMIT 1) AS reply_text
- FROM events e LEFT JOIN messages m ON m.id=e.message_id AND m.owner_id=e.owner_id
- WHERE e.conversation_id=? AND e.owner_id=? AND e.kind IN ('message_accepted','execution_accepted')
-   AND NOT EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.message_id=e.message_id AND x.reason='adapter_readmit')
- ORDER BY e.sequence DESC LIMIT 1";
-
-/// Last message of the newest source that has any: the source first, then
-/// one indexed step on `(source_row,source_position)`. Sorting the joined
-/// rows instead read every archived message of the conversation.
-const ARCHIVED_PREVIEW: &str = "SELECT m.role,m.text FROM archived_history_messages m
- WHERE m.source_row=(SELECT s.row_sequence FROM archived_history_sources s
-   WHERE s.conversation_id=? AND s.owner_id=?
-   AND EXISTS(SELECT 1 FROM archived_history_messages x WHERE x.source_row=s.row_sequence)
-   ORDER BY s.row_sequence DESC LIMIT 1)
- ORDER BY m.source_position DESC LIMIT 1";
 
 async fn session(
     tx: &mut Transaction<'_, Sqlite>,
@@ -141,32 +139,20 @@ impl Store {
         for row in rows {
             let id: String = row.get("conversation_id");
             let conversation_id = ConversationId(id.parse().map_err(unavailable)?);
-            let preview = match sqlx::query(NATIVE_PREVIEW)
-                .bind(&id)
-                .bind(&owner_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(unavailable)?
-            {
-                Some(p) if p.get::<String, _>("kind") == "message_accepted" => p
+            let preview = match row.get::<Option<&str>, _>("preview_kind") {
+                Some("message_accepted") => row
                     .get::<Option<String>, _>("owner_text")
-                    .map(|t| (SidebarAuthor::Owner, t)),
-                Some(p) => p
+                    .map(|text| (SidebarAuthor::Owner, text)),
+                Some(_) => row
                     .get::<Option<String>, _>("reply_text")
-                    .map(|t| (SidebarAuthor::Assistant, t)),
-                None => sqlx::query(ARCHIVED_PREVIEW)
-                    .bind(&id)
-                    .bind(&owner_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(unavailable)?
-                    .map(|p| {
-                        let author = match p.get::<String, _>("role").as_str() {
-                            "user" | "owner" => SidebarAuthor::Owner,
-                            _ => SidebarAuthor::Assistant,
-                        };
-                        (author, p.get::<String, _>("text"))
-                    }),
+                    .map(|text| (SidebarAuthor::Assistant, text)),
+                None => row.get::<Option<String>, _>("archived_text").map(|text| {
+                    let author = match row.get::<&str, _>("archived_role") {
+                        "user" | "owner" => SidebarAuthor::Owner,
+                        _ => SidebarAuthor::Assistant,
+                    };
+                    (author, text)
+                }),
             };
             let lineage = row
                 .get::<Option<String>, _>("lineage_instance")

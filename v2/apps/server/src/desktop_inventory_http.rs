@@ -3,7 +3,10 @@
 use super::*;
 use crate::archived_history_http::owner_credential;
 use crate::conversation_resources_http::{conversation, failure, invalid};
-use axum::extract::{rejection::JsonRejection, Path};
+use axum::extract::{
+    rejection::{JsonRejection, QueryRejection},
+    Path, Query,
+};
 use orkestr_v2_contracts::{DesktopInventory, DesktopReservationKind, DesktopResource};
 use orkestr_v2_store_sqlite::DesktopCaller;
 use serde_json::{json, Value};
@@ -90,54 +93,61 @@ pub(crate) fn project(value: &Value) -> Result<Vec<DesktopResource>, Error> {
         })
         .collect()
 }
-async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
+#[derive(serde::Deserialize)]
+struct InventoryQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<InventoryQuery>, QueryRejection>,
+) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| invalid())?;
     let broker = state.desktop_broker.as_ref().ok_or_else(unavailable)?;
-    let (status, value) = broker
-        .read("/api/browser-sessions?inventory=owner", 1024 * 1024)
-        .await
-        .map_err(|_| unavailable())?;
-    if status != 200 {
-        return Err(unavailable());
-    }
-    let mut resources = project(&value)?;
-    // Revalidate the original credential after the remote observation.
-    let bindings = state
-        .store
-        .desktop_resource_bindings(&credential, &owner)
-        .await
-        .map_err(failure)?;
-    // Beside V1's lease of the current step: V2's reservation between steps
-    // and the owner's viewing window, so a reserved desk never looks free.
-    for view in state
-        .store
-        .owner_desktop_reservations(&credential, &owner)
-        .await
-        .map_err(failure)?
-    {
-        if let Some(desk) = resources.iter_mut().find(|desk| desk.slug == view.desk) {
-            if view.kind == DesktopReservationKind::OwnerViewer {
-                desk.owner_viewer = Some(view);
-            } else {
-                desk.reservation = Some(view);
+    loop {
+        let inventory =
+            crate::desktop_inventory_cache::InventoryCache::read(broker, query.refresh).await?;
+        // Revalidate the original credential after the remote observation.
+        let bindings = state
+            .store
+            .desktop_resource_bindings(&credential, &owner)
+            .await
+            .map_err(failure)?;
+        let reservations = state
+            .store
+            .owner_desktop_reservations(&credential, &owner)
+            .await
+            .map_err(failure)?;
+        if !broker.inventory.is_current(&inventory) {
+            continue;
+        }
+        let mut resources = inventory.resources.clone();
+        // Alongside V1's lease of the current step, show Core's reservation
+        // between steps and the owner's viewing window.
+        for view in reservations {
+            if let Some(desk) = resources.iter_mut().find(|desk| desk.slug == view.desk) {
+                if view.kind == DesktopReservationKind::OwnerViewer {
+                    desk.owner_viewer = Some(view);
+                } else {
+                    desk.reservation = Some(view);
+                }
             }
         }
+        let mut response = Json(DesktopInventory {
+            schema_version: 1,
+            resources,
+            bindings,
+            observed_at_ms: inventory.observed_at_ms,
+        })
+        .into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return Ok(response);
     }
-    let observed_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| unavailable())?
-        .as_millis() as i64;
-    let mut response = Json(DesktopInventory {
-        schema_version: 1,
-        resources,
-        bindings,
-        observed_at_ms,
-    })
-    .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    Ok(response)
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

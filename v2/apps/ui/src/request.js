@@ -17,7 +17,7 @@ const credentials = /^\/api\/v2\/credentials(?:\/(?:vi_[A-Za-z0-9_-]{6,64}|[a-z0
 // and only the fixed owner lifecycle verbs and freeing a reservation apply to
 // a desk without one. The owner's desk sharing switch is one fixed path, read
 // and replaced whole.
-const deskRequest = (input.method === 'GET' && input.path === '/api/v2/desktops') ||
+const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/desktops?refresh=true'].includes(input.path)) ||
     (['GET', 'PUT'].includes(input.method) && input.path === '/api/v2/desktop-sharing') ||
     (input.method === 'POST' && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:acquire|release|reset)$/.test(input.path)) ||
     (input.method === 'POST' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:start|stop|link)$/.test(input.path)) ||

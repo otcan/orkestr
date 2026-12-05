@@ -46,6 +46,7 @@ mod deploy_maintenance;
 mod deployment_identity;
 mod desktop_broker;
 mod desktop_http;
+mod desktop_inventory_cache;
 mod desktop_inventory_http;
 mod desktop_open_http;
 mod desktop_owner_actions_http;

@@ -26,17 +26,16 @@ pub fn VirtualDesks(
         offset.set(crate::host_metrics_fetch::clock().await.1);
     });
     use_resource(move || {
-        let _ = reload();
+        let path = if reload() == 0 {
+            "/api/v2/desktops"
+        } else {
+            "/api/v2/desktops?refresh=true"
+        };
         async move {
             loading.set(true);
-            let result = crate::transport::request::<DesktopInventory>(
-                "GET",
-                "/api/v2/desktops",
-                Value::Null,
-                "",
-                "",
-            )
-            .await;
+            let result =
+                crate::transport::request::<DesktopInventory>("GET", path, Value::Null, "", "")
+                    .await;
             // Read on its own, so the switch works while V1 is unreachable. A
             // server without it has no switch: each chat keeps its own desks.
             let shared = crate::transport::request::<DesktopSharing>(

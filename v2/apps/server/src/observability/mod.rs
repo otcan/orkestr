@@ -24,7 +24,7 @@ use axum::{
     response::Response,
     Router,
 };
-pub(crate) use context::{request_id, rows, scoped, span, upstream, RequestContext};
+pub(crate) use context::{current, request_id, rows, scoped, span, upstream, RequestContext};
 pub(crate) use log::try_log_line;
 use std::{
     sync::{Arc, LazyLock, Mutex},

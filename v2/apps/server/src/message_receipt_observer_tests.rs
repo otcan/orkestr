@@ -69,7 +69,12 @@ fn cache_keys_keep_owner_conversation_link_and_broker_identity_separate() {
         thread: "thread-a".into(),
         broker: broker.clone(),
     };
+    #[allow(
+        clippy::mutable_key_type,
+        reason = "The key hashes the stable Arc address and ignores inventory state"
+    )]
     let mut keys = HashMap::from([(key.clone(), ())]);
+    broker.inventory.invalidate();
     for changed in [
         Key {
             owner: "owner-b".into(),
