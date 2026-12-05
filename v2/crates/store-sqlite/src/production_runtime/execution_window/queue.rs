@@ -137,7 +137,7 @@ impl Store {
             if !owner_post::can_recover(&mut tx, &owner, credential, conversation, input).await? {
                 return Err(RuntimeStoreError::Fenced);
             }
-            owner_post::first_digest(&digest)
+            owner_post::recovered_digest(&digest)
         } else {
             digest
         };

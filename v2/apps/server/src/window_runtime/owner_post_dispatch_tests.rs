@@ -196,6 +196,80 @@ async fn recovered_explicit_post_survives_reconciliation_and_dispatches_once() {
 }
 
 #[tokio::test]
+async fn a_core_close_wake_cannot_spend_the_retry_during_broker_retirement() {
+    use orkestr_v2_contracts::{
+        ExecutionWindowReconciliationActor as Actor,
+        ExecutionWindowReconciliationDecision as Decision,
+    };
+    use orkestr_v2_store_sqlite::{OwnerPostAttempt, StrandedExecutionWindow};
+
+    let f = fixture().await;
+    let c = f.conversation("owner-post-local-retirement").await;
+    let state = http_state(&f).await;
+    let (_, posted) = post(&state, &c, "retry-waits-for-broker", false).await;
+    let event = posted["event_id"].as_str().unwrap();
+    let rows = f
+        .store
+        .execution_window_queue_authenticated(BROWSER, Some(&c))
+        .await
+        .unwrap();
+    let Plan::Admit(first) = plan(&rows[0], None, now_ms(), 900_000) else {
+        panic!("expected first admission")
+    };
+    let old = f
+        .store
+        .admit_execution_window_authenticated(BROWSER, &c, &first)
+        .await
+        .unwrap()
+        .status;
+    f.store
+        .reconcile_execution_window_authenticated(BROWSER, &c, old.window_id, 1)
+        .await
+        .unwrap();
+    let decision = Decision::AbandonUnaccepted;
+    let actor = Actor::Owner;
+    let StrandedExecutionWindow::Pending(plan) = f
+        .store
+        .plan_stranded_execution_window_authenticated(
+            BROWSER,
+            &c,
+            old.window_id,
+            1,
+            decision,
+            actor,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("failed opener must have a reconciliation plan")
+    };
+    let controller = state.window_controller.as_ref().unwrap();
+    let entry = controller.entry(&c).unwrap();
+    entry.model_retiring_task().await;
+    f.store
+        .reconcile_stranded_execution_window_authenticated(BROWSER, &plan, decision, actor)
+        .await
+        .unwrap();
+
+    controller.drain_locked(BROWSER).await;
+    assert_eq!(f.windows(&c).await, 1);
+    let queued = f
+        .store
+        .execution_window_dispatch_queue_authenticated(BROWSER)
+        .await
+        .unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0.request_key, first.request_key);
+    assert_eq!(queued[0].1, Some(OwnerPostAttempt::Retry));
+
+    entry.finish_model_retirement().await;
+    controller.queue.settled(event);
+    controller.drain_locked(BROWSER).await;
+    assert_eq!(f.windows(&c).await, 2);
+    assert_eq!(counts(&f, event), serde_json::json!([[1, 1, 0]]));
+}
+
+#[tokio::test]
 async fn a_delayed_post_wake_keeps_the_rotated_session() {
     use orkestr_v2_contracts::{InputAuthor, MessageInput};
 

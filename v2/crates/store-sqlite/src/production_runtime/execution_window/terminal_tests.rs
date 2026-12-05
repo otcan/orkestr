@@ -11,15 +11,27 @@ use std::{
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expired_proposal_acceptance_closes_only_with_terminal_provenance_then_reattaches() {
-    expired_proposal_with_waiting_post(false).await;
+    expired_proposal_with_waiting_post(WaitingPost::Queued).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn broker_acknowledged_unstarted_owner_join_admits_one_deep_run_in_the_successor() {
-    expired_proposal_with_waiting_post(true).await;
+    expired_proposal_with_waiting_post(WaitingPost::ManagedJoin).await;
 }
 
-async fn expired_proposal_with_waiting_post(join: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_of_an_unrun_legacy_browser_join_recovers_through_the_broker() {
+    expired_proposal_with_waiting_post(WaitingPost::LegacyJoin).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitingPost {
+    Queued,
+    ManagedJoin,
+    LegacyJoin,
+}
+
+async fn expired_proposal_with_waiting_post(waiting: WaitingPost) {
     let f = fixtures::setup().await;
     let browser = browser(&f).await;
     let binding = fixtures::ready(&f).await;
@@ -94,32 +106,55 @@ async fn expired_proposal_with_waiting_post(join: bool) {
         )
         .await
         .unwrap();
-    let (posted, queued) = f
-        .store
-        .admit_owner_post(
-            &browser,
-            &f.owner,
-            &f.conversation,
-            &MessageInput {
-                client_message_id: "second-window-source".into(),
-                text: "Synthetic follow-up".into(),
-            },
-            None,
-            Some(InputAuthor::Owner),
-        )
-        .await
-        .unwrap();
-    assert!(queued);
-    let mut ledger = if join {
-        let followup = ExecutionWindowRequest {
-            request_key: format!("owner-post:{}", posted.receipt.event_id),
-            input_message_id: posted.receipt.message_id.clone(),
-            input_event_id: posted.receipt.event_id.clone(),
-            input_request_key: "second-window-source".into(),
-            expected_generation: 1,
-            window_id: Some(a.status.window_id),
-            predecessor_window_id: None,
-        };
+    let note = MessageInput {
+        client_message_id: "second-window-source".into(),
+        text: "Synthetic follow-up".into(),
+    };
+    let posted = if waiting == WaitingPost::LegacyJoin {
+        f.store
+            .admit_authenticated_attributed(
+                &browser,
+                &f.owner,
+                &f.conversation,
+                &note,
+                None,
+                None,
+                None,
+                Some(InputAuthor::Owner),
+                None,
+            )
+            .await
+            .unwrap()
+    } else {
+        let (posted, queued) = f
+            .store
+            .admit_owner_post(
+                &browser,
+                &f.owner,
+                &f.conversation,
+                &note,
+                None,
+                Some(InputAuthor::Owner),
+            )
+            .await
+            .unwrap();
+        assert!(queued);
+        posted
+    };
+    let followup = ExecutionWindowRequest {
+        request_key: if waiting == WaitingPost::LegacyJoin {
+            "legacy-browser-window-key".into()
+        } else {
+            format!("owner-post:{}", posted.receipt.event_id)
+        },
+        input_message_id: posted.receipt.message_id.clone(),
+        input_event_id: posted.receipt.event_id.clone(),
+        input_request_key: note.client_message_id,
+        expected_generation: 1,
+        window_id: Some(a.status.window_id),
+        predecessor_window_id: None,
+    };
+    let mut ledger = if waiting != WaitingPost::Queued {
         let (receipt, broker_key) = f
             .store
             .admit_execution_window_with_broker_key_authenticated(
@@ -197,7 +232,7 @@ async fn expired_proposal_with_waiting_post(join: bool) {
             .execution_window_switch_ready_authenticated(&browser, &f.conversation)
             .await
             .unwrap(),
-        !join
+        waiting == WaitingPost::Queued
     );
     bound
         .retire_terminal_supervisor(cap.credential(), &p.run.run_id)
@@ -254,6 +289,16 @@ async fn expired_proposal_with_waiting_post(join: bool) {
         None
     );
 
+    if waiting == WaitingPost::LegacyJoin {
+        // The Core join was released and the caller only holds its exact
+        // original request. The broker still remembers that admission.
+        let recovered = f
+            .store
+            .enqueue_stale_owner_post_authenticated(&browser, &f.conversation, &followup)
+            .await
+            .unwrap();
+        assert_eq!(recovered.request_key, followup.request_key);
+    }
     let queue = f
         .store
         .execution_window_queue_authenticated(&browser, Some(&f.conversation))
@@ -297,7 +342,12 @@ async fn expired_proposal_with_waiting_post(join: bool) {
             "{}",
             String::from_utf8_lossy(&reply.stderr)
         );
-        assert_eq!(broker_key, format!("{}:retry1", row.request_key));
+        let expected_key = if waiting == WaitingPost::LegacyJoin {
+            format!("owner-post:recovered:{}", row.input_event_id)
+        } else {
+            format!("{}:retry1", row.request_key)
+        };
+        assert_eq!(broker_key, expected_key);
     }
     let new_cap = retired
         .issue_execution_window_credential(

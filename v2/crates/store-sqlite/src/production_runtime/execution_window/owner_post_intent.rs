@@ -4,17 +4,21 @@
 use super::*;
 
 const FIRST: &str = "owner-post:first:";
+const RECOVERED: &str = "owner-post:recovered:";
 const RETRY: &str = "owner-post:retry1:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerPostAttempt {
     First,
+    Recovered,
     Retry,
 }
 
 pub(super) fn attempt(digest: &str) -> Option<OwnerPostAttempt> {
     if digest.starts_with(FIRST) {
         Some(OwnerPostAttempt::First)
+    } else if digest.starts_with(RECOVERED) {
+        Some(OwnerPostAttempt::Recovered)
     } else if digest.starts_with(RETRY) {
         Some(OwnerPostAttempt::Retry)
     } else {
@@ -26,9 +30,14 @@ pub(super) fn first_digest(digest: &str) -> String {
     format!("{FIRST}{digest}")
 }
 
+pub(super) fn recovered_digest(digest: &str) -> String {
+    format!("{RECOVERED}{digest}")
+}
+
 pub(super) fn original_digest(digest: &str) -> &str {
     digest
         .strip_prefix(FIRST)
+        .or_else(|| digest.strip_prefix(RECOVERED))
         .or_else(|| digest.strip_prefix(RETRY))
         .unwrap_or(digest)
 }
@@ -68,6 +77,7 @@ pub(super) async fn broker_key(
     let event = &input.input_event_id;
     Ok(match attempt {
         OwnerPostAttempt::First => format!("owner-post:{event}"),
+        OwnerPostAttempt::Recovered => format!("owner-post:recovered:{event}"),
         OwnerPostAttempt::Retry => format!("owner-post:{event}:retry1"),
     })
 }
@@ -118,7 +128,7 @@ pub(super) async fn release(tx: &mut SqliteConnection, window: Uuid, event: &str
         sqlx::query("UPDATE reasoning_inbox SET state='queued',claimant_session_id=NULL,claim_deadline_ms=NULL WHERE event_id=? AND state='claimed'")
             .bind(event).execute(&mut *tx).await.map_err(db)?;
         let (state, withdrawal) = match attempt {
-            OwnerPostAttempt::First => ("queued", None),
+            OwnerPostAttempt::First | OwnerPostAttempt::Recovered => ("queued", None),
             OwnerPostAttempt::Retry => ("withdrawn", Some("admission_refused")),
         };
         sqlx::query("UPDATE execution_window_queue SET state=?,window_id=NULL,withdrawal=?,semantic_digest=? WHERE event_id=? AND window_id=?")
@@ -208,8 +218,23 @@ pub(super) async fn can_recover(
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-    if !verified {
+    let event = input.input_event_id.to_string();
+    if !verified || !eligible(tx, &event, None).await? {
         return Ok(false);
     }
-    eligible(tx, &input.input_event_id.to_string(), None).await
+    // Older turn reconciliations could release a joined input before applying
+    // the platform Stop hold. Respect their archived cancellation provenance.
+    let cut: Option<String> = sqlx::query_scalar(
+        "SELECT c.request_key FROM execution_window_released_inputs i
+         JOIN execution_window_reconciliations r ON r.id=i.reconciliation_id AND r.outcome='stopped'
+         JOIN production_cancellations c ON c.run_id=r.prior_run_id
+         WHERE i.event_id=?",
+    )
+    .bind(event)
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?;
+    Ok(!cut
+        .as_deref()
+        .is_some_and(super::super::stop_origin::platform_cut))
 }

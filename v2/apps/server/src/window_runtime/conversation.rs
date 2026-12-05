@@ -107,6 +107,16 @@ impl ConversationController {
     pub(super) async fn model_starting_task(&self) {
         *self.state.lock().await = State::Starting;
     }
+    #[cfg(test)]
+    pub(super) async fn model_retiring_task(&self) {
+        *self.state.lock().await = State::Running(WindowTask::model_pending_cleanup());
+    }
+
+    #[cfg(test)]
+    pub(super) async fn finish_model_retirement(&self) {
+        *self.state.lock().await = State::Idle;
+    }
+
     pub(crate) fn new(
         config: BetaConfig,
         home: PathBuf,
@@ -141,6 +151,11 @@ impl ConversationController {
     ) -> Result<ExecutionWindowAdmission, &'static str> {
         let _operation = self.operation.lock().await;
         self.refresh().await?;
+        // A task can commit Core's close before finishing its broker
+        // retirement. Keep the queue entry intact until local custody ends.
+        if input.window_id.is_none() && !matches!(*self.state.lock().await, State::Idle) {
+            return Err("window replacement requires exact retirement");
+        }
         super::integers::generation(input.expected_generation)?;
         self.apply_provider_routing(browser, owner, conversation, input)
             .await?;

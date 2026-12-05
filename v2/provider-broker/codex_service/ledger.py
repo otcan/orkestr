@@ -320,15 +320,23 @@ class Ledger:
           on Core's proof for joined inputs only; an input that opened a window
           that ran, a second retry and any other key stay refused.
 
-        Browser posts always use the one named retry, even after a failed open.
+        Browser posts use the named retry even after a failed open. A verified
+        stale browser post can also arrive under the recovery key after a
+        legacy caller already joined it. Only one retired legacy admission
+        can be superseded, and a subsequent retry cannot supersede both rows.
         """
         earlier = self.db.execute(
             "SELECT a.conversation,a.request_id,a.input_id,a.event_id,w.input_id AS opener,w.state,w.outcome,w.run_id,w.terminal_event_id,w.attempts,w.reserved_bytes FROM admissions a JOIN windows w ON w.id=a.window_id WHERE a.input_id=? OR a.event_id=?",
             (request["input_message_id"], request["input_event_id"])).fetchall()
         first_key = first_key_of_retry(request["request_id"], request["input_event_id"])
         owner_first = OWNER_POST + request["input_event_id"]
+        owner_recovered = OWNER_POST + "recovered:" + request["input_event_id"]
         owner_retry = owner_first + FIRST_RETRY
+        managed = (owner_first, owner_recovered, owner_retry)
+        recovering = request["request_id"] == owner_recovered
         retry = request["request_id"] == owner_retry
+        if recovering or retry:
+            require(len(earlier) <= 1, "input_reused")
         if retry:
             require(request["generation"] == request["expected_generation"] + 1,
                     "input_reused")
@@ -338,8 +346,10 @@ class Ledger:
                            row["terminal_event_id"] is None and
                            row["attempts"] == 0 and row["reserved_bytes"] == 0)
             joined = row["opener"] != row["input_id"]
-            if row["request_id"] in (owner_first, owner_retry) or retry:
-                return retry and row["request_id"] == owner_first and (failed_open or joined)
+            if recovering:
+                return row["request_id"] not in managed and (failed_open or joined)
+            if row["request_id"] in managed or retry:
+                return retry and row["request_id"] in (owner_first, owner_recovered) and (failed_open or joined)
             return failed_open or (row["request_id"] == first_key and joined)
 
         require(all(row["conversation"] == request["conversation_id"] and

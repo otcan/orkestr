@@ -223,7 +223,7 @@ impl Store {
 /// Keep every still-waiting join on the platform-stopped window, including
 /// joins made while its last run was stopping. The cut is scoped to these
 /// associations, so an ordinary queued input can still open the successor.
-async fn hold_joined_after_platform_stop(
+pub(super) async fn hold_joined_after_platform_stop(
     tx: &mut SqliteConnection,
     window: Uuid,
     run: &RunId,

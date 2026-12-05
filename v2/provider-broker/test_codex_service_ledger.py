@@ -390,6 +390,29 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "input_reused"):
             self.ledger.admit({**self.request(3), **source, "request_id": f"{key}:retry2"})
 
+    def test_recovered_browser_post_can_supersede_one_retired_legacy_join(self):
+        opening = self.admit()
+        event = uid()
+        source = {"input_message_id": uid(), "input_event_id": event,
+                  "input_request_key": uid()}
+        legacy = {**opening, **source, "request_id": "legacy-browser-window-key",
+                  "expected_generation": 1}
+        self.assertFalse(self.ledger.admit(legacy)[1])
+        recovery_key = f"owner-post:recovered:{event}"
+        successor = {**self.request(2), **source, "request_id": recovery_key}
+        with self.assertRaisesRegex(Refused, "input_reused"):
+            self.ledger.admit(successor)
+        self.ledger.retire(self.retirement(opening))
+        receipt, fresh = self.ledger.admit(successor)
+        self.assertTrue(fresh)
+        self.assertEqual(self.ledger.admit(successor), (receipt, False))
+
+        self.ledger.uncertain(successor["window_id"], 2, "runtime_refused")
+        self.ledger.reconcile({**self.reconciliation(successor, "failed"),
+                               "run_id": None, "terminal_event_id": None})
+        with self.assertRaisesRegex(Refused, "input_reused"):
+            self.ledger.admit({**self.request(3), **source, "request_id": f"owner-post:{event}:retry1"})
+
     def test_owner_failed_open_retries_only_with_its_named_key(self):
         first = self.request()
         key = f"owner-post:{first['input_event_id']}"
