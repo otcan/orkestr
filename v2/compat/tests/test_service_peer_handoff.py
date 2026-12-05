@@ -10,6 +10,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+from v1_runtime import service_peer
 from v1_runtime.service_peer import Connection, PeerError
 from peer_test_fixture import CorePeer
 from test_service_client import Peer, OWNER
@@ -29,20 +30,15 @@ class PeerHandoffTests(unittest.TestCase):
         self.addCleanup(value.close);value.connect();return value
 
     def missing_reverse_row(self, connection, always=False):
-        original = Path.read_text
-        wanted = ('0100007F:' + format(self.core.server_port, '04X'),
-                  '0100007F:' + format(connection.sock.getsockname()[1], '04X'))
+        original = service_peer._diag_tcp_row
+        wanted = (connection.sock.getpeername(), connection.sock.getsockname())
         observed = []
-        def read(path, *args, **kwargs):
-            raw = original(path, *args, **kwargs)
-            if str(path) != '/proc/net/tcp' or (observed and not always):return raw
-            lines = raw.splitlines();kept = [lines[0]]
-            for line in lines[1:]:
-                fields = line.split()
-                if tuple(fields[1:3]) == wanted:
-                    observed.append(fields[9]);continue
-                kept.append(line)
-            return '\n'.join(kept) + '\n'
+        def read(diag, port_id, seq, deadline, local, remote):
+            row = original(diag, port_id, seq, deadline, local, remote)
+            if row is not None and (local, remote) == wanted and (always or not observed):
+                observed.append(row)
+                return None
+            return row
         return read, observed
 
     def read_health(self, connection):
@@ -54,7 +50,7 @@ class PeerHandoffTests(unittest.TestCase):
     def test_post_connect_reverse_snapshot_miss_reproves_same_socket_before_headers(self):
         connection = self.connection();retained = connection.sock
         read, missed = self.missing_reverse_row(connection)
-        with patch.object(Path, 'read_text', read), patch.object(connection.binding, 'verify', wraps=connection.binding.verify) as proof:
+        with patch.object(service_peer, '_diag_tcp_row', read), patch.object(connection.binding, 'verify', wraps=connection.binding.verify) as proof:
             self.read_health(connection)
         self.assertEqual(len(missed), 1);self.assertIs(proof.call_args[0][0], retained)
         self.assertTrue(connection.offered_bytes);self.assertEqual(self.core.calls, [('GET', '/api/v2/health', None)])
@@ -80,7 +76,7 @@ class PeerHandoffTests(unittest.TestCase):
         time.sleep(.2)
         read, missed = self.missing_reverse_row(connection, always=True)
         started = time.monotonic()
-        with patch.object(Path, 'read_text', read), self.assertRaises(PeerError):
+        with patch.object(service_peer, '_diag_tcp_row', read), self.assertRaises(PeerError):
             connection.request('GET', '/api/v2/health')
         self.assertLess(time.monotonic() - started, .2)
         self.assertTrue(missed);self.assertFalse(connection.offered_bytes);self.assertEqual(self.core.calls, [])
@@ -112,7 +108,7 @@ class PeerHandoffTests(unittest.TestCase):
         connection.putrequest('POST', '/synthetic')
         connection.putheader('Content-Length', str(len(body)));connection.endheaders()
         read, missed = self.missing_reverse_row(connection)
-        with patch.object(Path, 'read_text', read):connection.send(body)
+        with patch.object(service_peer, '_diag_tcp_row', read):connection.send(body)
         response = connection.getresponse()
         try:self.assertEqual(response.status, 404);response.read()
         finally:response.close()
