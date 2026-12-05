@@ -22,9 +22,7 @@ use super::{
     conversation::ConversationController,
 };
 use orkestr_v2_application::runtime::RuntimeStoreError;
-use orkestr_v2_contracts::{
-    ConversationId, ExecutionWindowQueued, ExecutionWindowRequest, OwnerId,
-};
+use orkestr_v2_contracts::{ConversationId, ExecutionWindowRequest, OwnerId};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -43,12 +41,11 @@ impl Controller {
     }
 
     /// The conversations of one dispatch pass's queued rows that the owner
-    /// holds now. Their rows keep their place until a later pass admits them.
-    /// A held conversation with more than `HELD_QUEUE_ALERT` queued intents
-    /// raises a rate-limited alert.
-    pub(super) fn native_attach_held_rows(
+    /// holds now. Their rows keep their place until a later pass admits them. A held conversation with more than
+    /// `HELD_QUEUE_ALERT` queued intents raises a rate-limited alert.
+    pub(super) fn native_attach_held_rows<'a>(
         &self,
-        rows: &[(ExecutionWindowQueued, bool)],
+        conversations: impl Iterator<Item = &'a ConversationId>,
     ) -> HashSet<ConversationId> {
         let mut held = HashSet::new();
         let Some(holds) = &self.config.native_attach else {
@@ -56,8 +53,8 @@ impl Controller {
         };
         let now = super::dispatch::now_ms();
         let mut queued: HashMap<&ConversationId, usize> = HashMap::new();
-        for (row, _) in rows {
-            *queued.entry(&row.conversation_id).or_default() += 1;
+        for conversation in conversations {
+            *queued.entry(conversation).or_default() += 1;
         }
         for (conversation, count) in queued {
             if !holds.held(conversation, now) {

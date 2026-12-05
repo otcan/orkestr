@@ -3,7 +3,8 @@
 use super::*;
 
 impl Store {
-    /// Distinguish an ineligible automatic input from an outdated window tuple.
+    /// Check only the source, without making the last observed window tuple
+    /// part of its eligibility. The dispatcher uses this before withdrawing.
     pub async fn check_execution_window_source_authenticated(
         &self,
         credential: &str,

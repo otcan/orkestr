@@ -337,7 +337,7 @@ impl Store {
 }
 
 pub use production_runtime::{
-    ConversationStatusSnapshot, LiveMapConversationSnapshot, WindowQueueSnapshot,
+    ConversationStatusSnapshot, LiveMapConversationSnapshot, OwnerPostAttempt, WindowQueueSnapshot,
 };
 
 pub use production_runtime::{
