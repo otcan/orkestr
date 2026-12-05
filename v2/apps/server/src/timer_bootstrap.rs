@@ -1,7 +1,11 @@
 //! Trusted local scheduler configuration, never an HTTP/browser selector.
+use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_store_sqlite::Store;
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::{
+    future::{pending, Future},
+    path::{Path, PathBuf},
+};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -52,21 +56,63 @@ fn private_file(path: &Path, home: &Path, cap: u64) -> Result<Vec<u8>, &'static 
 fn private_file(_: &Path, _: &Path, _: u64) -> Result<Vec<u8>, &'static str> {
     Err("timer bootstrap requires Unix ownership checks")
 }
-/// No provider is launched. Core supplies a current bound scheduler identity.
-pub async fn load(store: &Store, home: &Path, path: &Path) -> Result<Store, &'static str> {
-    let config: Config = serde_json::from_slice(&private_file(path, home, 4096)?)
-        .map_err(|_| "invalid timer configuration")?;
-    if config.schema_version != 1 {
-        return Err("unsupported timer configuration");
+/// Trusted local inputs to the initial acquisition and every later acquisition.
+pub struct TimerSupervisorBootstrap {
+    store: Store,
+    home: PathBuf,
+    config_path: PathBuf,
+}
+
+impl TimerSupervisorBootstrap {
+    pub fn new(store: Store, home: PathBuf, config_path: PathBuf) -> Self {
+        Self {
+            store,
+            home,
+            config_path,
+        }
     }
-    let bytes = private_file(&config.machine_token_file, home, 128)?;
-    let token = std::str::from_utf8(&bytes)
-        .map_err(|_| "invalid timer machine credential")?
-        .trim();
-    store
-        .authorize_timer_supervisor(token)
-        .await
-        .map_err(|_| "timer supervisor bootstrap refused")
+
+    /// Core supplies a fresh bound scheduler identity. Read the private files
+    /// again so an operator can replace a revoked credential without a restart.
+    /// A valid credential with a live predecessor starts with timers disarmed.
+    pub async fn acquire(&self) -> Result<Option<Store>, &'static str> {
+        self.acquire_until(pending()).await
+    }
+
+    pub(crate) async fn acquire_until(
+        &self,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Store>, &'static str> {
+        tokio::pin!(stop);
+        let home = self.home.clone();
+        let path = self.config_path.clone();
+        let token = tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(None),
+            result = tokio::task::spawn_blocking(move || Self::read_token(&home, &path)) => {
+                result.map_err(|_| "timer credential reader failed")??
+            }
+        };
+        match self
+            .store
+            .authorize_timer_supervisor_until(token.trim(), stop)
+            .await
+        {
+            Ok(supervisor) => Ok(supervisor),
+            Err(RuntimeStoreError::Busy) => Ok(None),
+            Err(_) => Err("timer supervisor bootstrap refused"),
+        }
+    }
+
+    fn read_token(home: &Path, path: &Path) -> Result<String, &'static str> {
+        let config: Config = serde_json::from_slice(&private_file(path, home, 4096)?)
+            .map_err(|_| "invalid timer configuration")?;
+        if config.schema_version != 1 {
+            return Err("unsupported timer configuration");
+        }
+        let bytes = private_file(&config.machine_token_file, home, 128)?;
+        String::from_utf8(bytes).map_err(|_| "invalid timer machine credential")
+    }
 }
 
 #[cfg(all(test, unix))]
