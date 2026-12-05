@@ -290,6 +290,16 @@ impl Store {
     }
 }
 
+// A steering receipt and its canonical inbox/queue intent share the event.
+// Use the unique event index to check all queue states without walking history.
+const PENDING_POLICY_STEERING: &str = "SELECT s.* FROM production_steering s
+ JOIN reasoning_inbox i ON i.message_id=s.message_id AND i.event_id=s.event_id
+ WHERE s.owner_id=? AND s.state='queued' AND s.disposition IN ('queued_unsupported','queued_ordered')
+ AND i.state='queued' AND i.admitted_run_id IS NULL
+ AND NOT EXISTS(SELECT 1 FROM execution_window_queue q
+     WHERE q.event_id=s.event_id AND q.owner_id=s.owner_id AND q.message_id=s.message_id)
+ ORDER BY s.scope_sequence LIMIT 128";
+
 impl Store {
     /// Recover ONLY never-consumed steering intent, never arbitrary messages or
     /// a delivery-unknown native frame. Existing/withdrawn queue rows stay final.
@@ -303,8 +313,11 @@ impl Store {
         if browser_owner(self, &mut tx, credential).await? != *owner {
             return Err(RuntimeStoreError::Unauthorized);
         }
-        let rows=sqlx::query("SELECT s.* FROM production_steering s JOIN reasoning_inbox i ON i.message_id=s.message_id WHERE s.owner_id=? AND s.state='queued' AND s.disposition IN ('queued_unsupported','queued_ordered') AND i.state='queued' AND i.admitted_run_id IS NULL AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.owner_id=s.owner_id AND q.message_id=s.message_id) ORDER BY s.scope_sequence LIMIT 128")
-            .bind(owner.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        let rows = sqlx::query(PENDING_POLICY_STEERING)
+            .bind(owner.to_string())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
         let result = rows
             .into_iter()
             .map(|row| {
@@ -345,5 +358,27 @@ impl Store {
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(found == 1)
+    }
+}
+
+#[cfg(test)]
+mod steering_query_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn recovery_probes_the_exact_queue_event() {
+        let case = crate::production_runtime::tests::setup().await;
+        let steps = sqlx::query(&format!("EXPLAIN QUERY PLAN {PENDING_POLICY_STEERING}"))
+            .bind(case.owner.to_string())
+            .fetch_all(&case.store.pool)
+            .await
+            .unwrap();
+        let details: Vec<String> = steps.iter().map(|row| row.get("detail")).collect();
+        assert!(
+            details
+                .iter()
+                .any(|step| step.contains("SEARCH q") && step.contains("event_id=?")),
+            "{details:?}"
+        );
     }
 }
