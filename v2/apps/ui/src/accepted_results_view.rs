@@ -10,7 +10,7 @@ use orkestr_v2_ui::{
     accepted_results::{next_chat_page, refresh_cursor, valid_page, CHAT_PAGES},
     execution::Execution,
     live_answer::{LiveAnswer, MessageKind},
-    run_updates,
+    message_file_refs, run_updates,
     session_scope::SessionScope,
 };
 use serde_json::{json, Value};
@@ -39,6 +39,9 @@ pub fn AcceptedReplies(
     updates: Vec<RunUpdate>,
     #[props(default)] update: Option<Signal<i64>>,
     #[props(default)] inline: bool,
+    /// The input page has yet to establish the lower bound for run updates.
+    #[props(default)]
+    opening: bool,
     #[props(default)] live: Option<LiveContext>,
     /// Receives the files of the shown messages, newest first (the Files
     /// panel's "In this chat", ORK-809).
@@ -236,12 +239,8 @@ pub fn AcceptedReplies(
     let answers = crate::accepted_payloads_view::answers(owner, &id, &results, &failed.read());
     // Updates from the oldest input on screen (an older one belongs to a turn
     // whose question is not loaded); never a reply's own text.
-    let from = messages.iter().map(|m| m.sequence).min().unwrap_or(0);
-    let shown_updates = if inline {
-        run_updates::shown(&updates, &results, from)
-    } else {
-        Vec::new()
-    };
+    let from = (inline && !opening).then(|| messages.iter().map(|m| m.sequence).min().unwrap_or(0));
+    let shown_updates = run_updates::shown(&updates, &results, from);
     let reader_rows: Vec<AcceptedResult> =
         shown_updates.iter().map(run_updates::reader_row).collect();
     let plan_id = id.clone();
@@ -292,8 +291,8 @@ pub fn AcceptedReplies(
         }
         _ => Vec::new(),
     };
-    use_effect(use_reactive((&shown_files,), move |(list,)| {
-        if let Some(mut sink) = files {
+    use_effect(use_reactive((&files, &shown_files), move |(sink, list)| {
+        if let Some(mut sink) = sink {
             if *sink.peek() != list {
                 sink.set(list);
             }
@@ -320,48 +319,17 @@ pub fn AcceptedReplies(
         .filter(|status| status.run_id.is_some())
         .and_then(|status| orkestr_v2_ui::live_answer::working_line(status.phase));
     let times_now = times.read();
+    let input_csrf = live.as_ref().map(|context| context.csrf.clone());
     rsx! { section { class: if inline { "chat-transcript" } else { "accepted-history" }, "aria-label":"Accepted replies",
         if !inline { h2 { "Accepted replies" } }
         if let Ok(rows) = rows {
-            if inline && rows.is_empty() && !busy() { p { class: "empty-conversation", "Start a conversation. Your messages and accepted replies will appear here." } }
+            if inline && !opening && rows.is_empty() && !busy() { p { class: "empty-conversation", "Start a conversation. Your messages and accepted replies will appear here." } }
             ol { class: if inline { "chat-messages" } else { "messages" },
                 for row in rows.into_iter().filter(|row| !row.is_silenced(&silent.read()) && !row.is_silent_notice()) {
                     li { key: "{row.key()}", class: match &row { _ if row.is_notice() => "revision-notice-row", Row::Input(_) => "user-message", Row::Reply(_) => "assistant-message", Row::Post(_) => "assistant-message post-message", Row::Update(_) => "assistant-message update-message" }, "data-replyable": "{inline && row.is_replyable()}",
                         match &row {
-                            Row::Input(input) if input.revisions.notice.is_some() => rsx! {
-                                if let Some(notice) = &input.revisions.notice { p { class: "revision-notice", role: "status", "{chat_timeline::notice_line(notice)}" } }
-                            },
-                            Row::Input(input) if input.revisions.deleted => rsx! { article { "data-message-id": "{input.id}",
-                                strong { if input.actor == "owner" { "You" } else { "{input.actor}" } }
-                                p { class: "message-removed", "You deleted this message." }
-                                if inline {
-                                    if let Some(context) = &live { crate::message_actions_view::MessageMenu { key: "menu-{input.id}", message_id: input.id.clone(), history: Some(crate::message_actions_view::History { conversation: id.clone(), csrf: context.csrf.clone() }), onexpired } }
-                                }
-                            } },
-                            Row::Input(input) => rsx! { article { "data-message-id": "{input.id}",
-                                strong { if input.actor == "owner" { "You" } else { "{input.actor}" } }
-                                if let Some(quote) = &input.reply_to {
-                                    blockquote { class: "reply-quote", "data-reply-quote": "true", "data-reply-unavailable": "{quote.unavailable}",
-                                        cite { "{chat_timeline::quote_label(quote)}" }
-                                        if !quote.unavailable { p { "{quote.text}" } }
-                                    }
-                                }
-                                crate::rich_text_view::RichText { text: orkestr_v2_ui::message_file_refs::display_text(&input.text), attachments: !orkestr_v2_ui::message_file_refs::references(&input.text).is_empty() }
-                                crate::message_files_view::MessageFiles {key: "files-{input.id}", conversation:id.clone(),message:input.id.clone(),text:input.text.clone(),session_scope}
-                                if let Some(source) = input.revisions.edited_from {
-                                    small { class: "message-edited", "{chat_timeline::edited_label(source)}" }
-                                }
-                                if inline {
-                                    // One actions menu: Reply, Copy text, and Edit, Delete, History where allowed.
-                                    crate::message_actions_view::MessageMenu { key: "menu-{input.id}-{input.revisions.revision}", message_id: input.id.clone(),
-                                        reply: Some(crate::message_actions_view::ReplyTarget { draft_key: id.clone(), composer: "composer".into(),
-                                            author: if input.actor == "owner" { chat_timeline::QuoteAuthor::Owner } else { chat_timeline::QuoteAuthor::Other }, text: input.text.clone() }),
-                                        copy: Some(orkestr_v2_ui::message_file_refs::display_text(&input.text)),
-                                        revise: live.as_ref().filter(|_| input.revisions.can_revise).map(|context| crate::message_actions_view::Revise { conversation: id.clone(), text: input.text.clone(), revision: input.revisions.revision, csrf: context.csrf.clone() }),
-                                        history: live.as_ref().filter(|_| input.revisions.edited_from.is_some()).map(|context| crate::message_actions_view::History { conversation: id.clone(), csrf: context.csrf.clone() }),
-                                        onexpired }
-                                }
-                                crate::outbox_view::TimelineDelivery { message_id: input.id.clone() }
+                            Row::Input(input) => rsx! { crate::chat_input_view::ChatInput {
+                                input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired
                             } },
                             Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired,
                                 answer: answers.get(&reply.acceptance_sequence).cloned().unwrap_or(Answer::Loading) } },
@@ -458,14 +426,23 @@ fn AcceptedReply(
         KindLabel { kind: MessageKind::Final }
         span { class: "reply-state", "{notice}" }
         if waiting && slow() { span { class: "reply-loading", role: "status", "aria-label": "Loading answer" } }
-        if let Some(text)=shown.clone(){div { class: "accepted-output", "data-accepted-output": "true", crate::rich_text_view::RichText { text: orkestr_v2_ui::message_file_refs::display_text(&text), attachments: !orkestr_v2_ui::message_file_refs::references(&text).is_empty() }
-            crate::message_files_view::MessageFiles {key: "files-{row.completion_event_id}",conversation:reply_conversation.clone(),message:row.completion_event_id.to_string(),text,session_scope}
-        }}
-        if let Some(text)=shown{
-            crate::message_actions_view::MessageMenu { message_id: row.completion_event_id.to_string(),
-                copy: Some(orkestr_v2_ui::message_file_refs::display_text(&text)),
-                reply: Some(crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text }),
-                onexpired }
+        if let Some(text) = shown {
+            {
+                let display = message_file_refs::display_text(&text);
+                let files = message_file_refs::references(&text);
+                rsx! {
+                    div { class: "accepted-output", "data-accepted-output": "true",
+                        crate::rich_text_view::RichText { text: display.clone(), attachments: !files.is_empty() }
+                        if !files.is_empty() {
+                            crate::message_files_view::MessageFiles { key: "files-{row.completion_event_id}", conversation: reply_conversation.clone(), message: row.completion_event_id.to_string(), files, session_scope }
+                        }
+                    }
+                    crate::message_actions_view::MessageMenu { message_id: row.completion_event_id.to_string(),
+                        copy: Some(display),
+                        reply: Some(crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text }),
+                        onexpired }
+                }
+            }
         }
     } }
 }

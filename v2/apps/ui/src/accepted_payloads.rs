@@ -5,7 +5,10 @@ use crate::accepted_results::bound_payload;
 use orkestr_v2_contracts::{
     AcceptedResult, ProviderPayload, ProviderPayloads, PROVIDER_PAYLOAD_BATCH,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
 
 /// Reads of one batch or one answer before the chat says it could not be loaded.
 pub const ATTEMPTS: u32 = 8;
@@ -38,9 +41,14 @@ pub enum Answer {
 #[derive(Default)]
 pub struct PayloadCache {
     generation: u64,
-    entries: BTreeMap<(String, String), ProviderPayload>,
+    entries: BTreeMap<(String, String), CachedPayload>,
     order: VecDeque<(String, String)>,
     bytes: usize,
+}
+
+struct CachedPayload {
+    sequence: i64,
+    payload: ProviderPayload,
 }
 
 fn key(conversation: &str, payload: &str) -> (String, String) {
@@ -66,37 +74,60 @@ impl PayloadCache {
         let payload = row.payload_id.as_ref()?.to_string();
         self.entries
             .get(&key(conversation, &payload))
+            .map(|entry| &entry.payload)
             .filter(|payload| bound_payload(row, conversation, payload))
     }
 
     /// Keeps a read. Text never comes back once its removal was seen.
-    pub fn insert(&mut self, payload: ProviderPayload) {
+    pub fn insert(&mut self, sequence: i64, payload: ProviderPayload) {
         let at = key(
             &payload.conversation_id.to_string(),
             &payload.payload_id.to_string(),
         );
-        match self.entries.get(&at) {
-            Some(old) if old.text.is_none() => return,
-            Some(old) => self.bytes -= size(old),
-            None => self.order.push_back(at.clone()),
-        }
-        self.bytes += size(&payload);
-        self.entries.insert(at, payload);
-        while self.entries.len() > CACHE_ENTRIES || self.bytes > CACHE_BYTES {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if let Some(old) = self.entries.remove(&oldest) {
-                self.bytes -= size(&old);
+        let sequence = match self.entries.get(&at) {
+            Some(old) if old.payload.text.is_none() => return,
+            Some(old) => {
+                self.bytes -= size(&old.payload);
+                old.sequence.max(sequence)
             }
+            None => {
+                self.order.push_back(at.clone());
+                sequence
+            }
+        };
+        self.bytes += size(&payload);
+        self.entries
+            .insert(at.clone(), CachedPayload { sequence, payload });
+        self.trim(&at.0);
+    }
+
+    fn trim(&mut self, conversation: &str) {
+        while self.entries.len() > CACHE_ENTRIES || self.bytes > CACHE_BYTES {
+            // Evict old reads from other chats first. In this chat, retain
+            // the newest visible events even when older texts finish later.
+            let (index, _) = self
+                .order
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, key)| {
+                    if key.0 == conversation {
+                        (true, self.entries[*key].sequence)
+                    } else {
+                        (false, 0)
+                    }
+                })
+                .expect("an over-budget cache has entries");
+            let oldest = self.order.remove(index).expect("cache order index");
+            let old = self.entries.remove(&oldest).expect("cached payload");
+            self.bytes -= size(&old.payload);
         }
     }
 
     /// The owner removed this text on this page: it is never shown again.
     pub fn removed(&mut self, conversation: &str, payload: &str) {
         if let Some(entry) = self.entries.get_mut(&key(conversation, payload)) {
-            self.bytes -= size(entry);
-            entry.text = None;
+            self.bytes -= size(&entry.payload);
+            entry.payload.text = None;
         }
     }
 
@@ -115,18 +146,17 @@ pub fn wanted(
     rows: &[AcceptedResult],
     cache: &PayloadCache,
 ) -> Vec<AcceptedResult> {
-    let mut seen = Vec::<String>::new();
-    rows.iter()
-        .rev()
+    let mut missing: Vec<_> = rows
+        .iter()
         .filter(|row| !row.payload_removed && cache.get(conversation, row).is_none())
-        .filter(|row| {
-            let Some(payload) = row.payload_id.as_ref().map(ToString::to_string) else {
-                return false;
-            };
-            let new = !seen.contains(&payload);
-            seen.push(payload);
-            new
-        })
+        .collect();
+    // Accepted replies and interim updates arrive in separate pages. Read the
+    // newest visible text first regardless of which page described it.
+    missing.sort_by_key(|row| Reverse(row.acceptance_sequence));
+    let mut seen = BTreeSet::new();
+    missing
+        .into_iter()
+        .filter(|row| row.payload_id.as_ref().is_some_and(|id| seen.insert(id.0)))
         .cloned()
         .collect()
 }

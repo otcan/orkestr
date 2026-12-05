@@ -102,6 +102,15 @@ pub(crate) fn floor(path: &str) -> Option<Duration> {
     })
 }
 
+/// Whether an already validated watch is the conversation snapshot itself.
+pub(super) fn is_message_path(path: &str) -> bool {
+    path.split('?').next().is_some_and(|route| {
+        route
+            .strip_prefix("/api/v2/conversations/")
+            .is_some_and(uuid)
+    })
+}
+
 /// What one read answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Answer {
