@@ -87,8 +87,10 @@ impl InventoryCache {
                 .ok()
                 .and_then(|v| v.clone());
             if cache.0.lock().unwrap().generation == generation {
-                if let Some(value) = value {
-                    return value.map_err(|()| desktop_inventory_http::unavailable());
+                match value {
+                    Some(Ok(sample)) if sample.observed.elapsed() < MAX_AGE => return Ok(sample),
+                    Some(Err(())) => return Err(desktop_inventory_http::unavailable()),
+                    _ => {}
                 }
             }
         }
