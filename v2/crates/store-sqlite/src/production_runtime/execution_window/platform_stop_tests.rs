@@ -1,6 +1,8 @@
 use super::super::stranded::timer_retry::fired;
 use super::*;
-use orkestr_v2_contracts::InputAuthor;
+use orkestr_v2_contracts::{ExecutionControlRequest, InputAuthor};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 
 #[tokio::test]
 async fn platform_stop_preserves_inputs_and_owner_stop_holds_them() {
@@ -114,4 +116,212 @@ async fn queued_inputs_after_stop(platform: bool) {
             assert!(held.held.iter().any(|input| input.source_event_id == event));
         }
     }
+}
+
+#[tokio::test]
+async fn platform_stop_retirement_dispatches_only_inputs_that_never_joined() {
+    let w = Window::open().await;
+    w.activate().await;
+    let (store, browser, conversation) = (&w.f.store, &w.browser_credential, &w.f.conversation);
+    let writing = writer(&w, "platform-cut-writer").await;
+    let p = writing.provider();
+    w.bound
+        .append_provider_event(&w.f.owner, p, &observation(p, 1, ProviderEvent::Started))
+        .await
+        .unwrap();
+    let joined = ExecutionWindowRequest {
+        window_id: Some(w.status.window_id),
+        expected_generation: 1,
+        ..input(&w.f, "pending-joined-note").await
+    };
+    store
+        .enqueue_execution_window_authenticated(browser, conversation, &joined)
+        .await
+        .unwrap();
+    store
+        .admit_execution_window_authenticated(browser, conversation, &joined)
+        .await
+        .unwrap();
+    let manager = |request: &ExecutionWindowRequest, status: &ExecutionWindowStatus| {
+        serde_json::json!({
+            "version": 1, "operation": "admit",
+            "owner_id": w.f.owner, "conversation_id": conversation,
+            "request_id": request.request_key, "window_id": status.window_id,
+            "generation": status.generation, "expected_generation": request.expected_generation,
+            "input_message_id": request.input_message_id, "input_event_id": request.input_event_id,
+            "input_request_key": request.input_request_key,
+            "predecessor_window_id": request.predecessor_window_id,
+            "opened_at_ms": status.opened_at_ms, "work_deadline_ms": status.work_deadline_ms,
+            "expires_at_ms": status.expires_at_ms,
+        })
+    };
+    let mut ledger = Command::new("python3")
+        .arg("-B")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/platform_stop_manager.py"
+        ))
+        .arg(w.f.root.join("platform-stop-manager.sqlite3"))
+        .arg(
+            serde_json::json!([manager(&w.source, &w.status), manager(&joined, &w.status)])
+                .to_string(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ack = String::new();
+    BufReader::new(ledger.stdout.take().unwrap())
+        .read_line(&mut ack)
+        .unwrap();
+    if ack.trim() != "joined" {
+        let output = ledger.wait_with_output().unwrap();
+        panic!(
+            "manager join refused: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let waiting = input(&w.f, "ordinary-waiting-note").await;
+    store
+        .enqueue_execution_window_authenticated(browser, conversation, &waiting)
+        .await
+        .unwrap();
+    let timer = fired(&w).await;
+    let result = store
+        .admit_authenticated_attributed(
+            browser,
+            &w.f.owner,
+            conversation,
+            &MessageInput {
+                client_message_id: "ordinary-waiting-result".into(),
+                text: "Synthetic host result".into(),
+            },
+            None,
+            Some(0),
+            Some(&p.run.run_id),
+            Some(InputAuthor::V1Agent),
+            None,
+        )
+        .await
+        .unwrap()
+        .receipt;
+    let revision = store
+        .execution_status(&w.f.owner, conversation)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    let (_, cancel) = w
+        .bound
+        .stop_execution_for_release_train_authenticated(
+            browser,
+            conversation,
+            &ExecutionControlRequest {
+                run_id: p.run.run_id.clone(),
+                expected_revision: revision,
+                expected_control_revision: None,
+                request_key: "synthetic-release-cut".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut stopped = p.clone();
+    stopped.run = cancel.new_fenced_admission;
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &stopped,
+            &observation(&stopped, 2, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
+    let (credential, window) = (w.credential.credential(), w.status.window_id);
+    w.bound
+        .begin_execution_window_retirement(credential, window, 1, "role-test-boot")
+        .await
+        .unwrap();
+    w.bound
+        .retire_terminal_supervisor(credential, &p.run.run_id)
+        .await
+        .unwrap();
+    let (_, terminal) = w
+        .bound
+        .retire_execution_window(credential, window, 1, "role-test-boot", &p.run.run_id)
+        .await
+        .unwrap();
+    let queue = store
+        .execution_window_queue_authenticated(browser, Some(conversation))
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .iter()
+            .map(|row| row.input_event_id.clone())
+            .collect::<Vec<_>>(),
+        [
+            waiting.input_event_id.clone(),
+            timer.input_event_id,
+            result.event_id
+        ]
+    );
+    let holds: Vec<String> = sqlx::query_scalar("SELECT event_id FROM production_held_inputs")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(holds, [joined.input_event_id.to_string()]);
+
+    let successor_request = |request: &ExecutionWindowRequest| ExecutionWindowRequest {
+        window_id: None,
+        predecessor_window_id: Some(window),
+        expected_generation: 1,
+        ..request.clone()
+    };
+    for old in [&joined, &w.source] {
+        let replay = store
+            .admit_execution_window_authenticated(browser, conversation, old)
+            .await
+            .unwrap();
+        assert!(replay.duplicate);
+        assert_eq!(replay.status.window_id, window);
+        let mut next = successor_request(old);
+        assert!(matches!(
+            store
+                .admit_execution_window_authenticated(browser, conversation, &next)
+                .await,
+            Err(RuntimeStoreError::Conflict)
+        ));
+        next.request_key = format!("fresh:{}", old.request_key);
+        assert!(matches!(
+            store
+                .admit_execution_window_authenticated(browser, conversation, &next)
+                .await,
+            Err(RuntimeStoreError::Fenced)
+        ));
+    }
+    let next = successor_request(&waiting);
+    let successor = store
+        .admit_execution_window_authenticated(browser, conversation, &next)
+        .await
+        .unwrap();
+    assert_eq!(successor.status.generation, 2);
+    assert_eq!(successor.request_key, queue[0].request_key);
+    assert_eq!(successor.input_event_id, queue[0].input_event_id);
+
+    writeln!(
+        ledger.stdin.as_mut().unwrap(),
+        "{}",
+        serde_json::json!([
+            manager(&next, &successor.status),
+            terminal.run_id(),
+            terminal.terminal_event_id(),
+        ]),
+    )
+    .unwrap();
+    let output = ledger.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

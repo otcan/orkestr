@@ -174,18 +174,21 @@ impl Store {
         if !matches!(outcome.as_str(), "accepted" | "stopped") {
             return Err(RuntimeStoreError::Fenced);
         }
-        // Follow-ups that joined this window after its last Deep turn and were
-        // never taken return to ordinary admission, so its successor runs them
-        // instead of their staying bound to a closed window.
-        let unstarted: Vec<String> = sqlx::query_scalar(
-            "SELECT event_id FROM execution_window_inputs WHERE window_id=? ORDER BY rowid",
-        )
-        .bind(window.to_string())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        for event in &unstarted {
-            super::admission::release_unstarted(&mut tx, window, event).await?;
+        // The manager can already own the join key and event. Keep that
+        // association intact after a platform Stop.
+        let keep_joins = outcome == "stopped"
+            && hold_joined_after_platform_stop(&mut tx, window, prior_run).await?;
+        if !keep_joins {
+            let unstarted: Vec<String> = sqlx::query_scalar(
+                "SELECT event_id FROM execution_window_inputs WHERE window_id=? ORDER BY rowid",
+            )
+            .bind(window.to_string())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+            for event in &unstarted {
+                super::admission::release_unstarted(&mut tx, window, event).await?;
+            }
         }
         sqlx::query("UPDATE execution_windows SET state='closed',terminal_run_id=? WHERE id=?")
             .bind(prior_run.to_string())
@@ -206,6 +209,49 @@ impl Store {
             },
         ))
     }
+}
+
+/// Keep every still-waiting join on the platform-stopped window, including
+/// joins made while its last run was stopping. The cut is scoped to these
+/// associations, so an ordinary queued input can still open the successor.
+async fn hold_joined_after_platform_stop(
+    tx: &mut SqliteConnection,
+    window: Uuid,
+    run: &RunId,
+) -> Result<bool> {
+    let run = run.to_string();
+    let cancellation: Option<(String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT event_id,request_revision,request_key FROM production_cancellations WHERE run_id=?",
+    )
+    .bind(&run)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some((cut, revision, key)) = cancellation else {
+        return Ok(false);
+    };
+    if !(super::super::stop_origin::platform_cut(revision.is_some(), &key, &run)
+        || (revision.is_none() && key == "execution-run-budget-expired"))
+    {
+        return Ok(false);
+    }
+
+    sqlx::query("INSERT INTO production_stop_boundaries(event_id,owner_id,conversation_id,run_id,through_scope_sequence)
+        SELECT ?1,w.owner_id,w.conversation_id,?2,c.sequence FROM execution_windows w
+        JOIN conversations c ON c.id=w.conversation_id WHERE w.id=?3
+        ON CONFLICT(event_id) DO NOTHING")
+        .bind(&cut).bind(run).bind(window.to_string())
+        .execute(&mut *tx).await.map_err(db)?;
+    sqlx::query("INSERT INTO production_held_inputs(event_id,conversation_id,scope_sequence,message_id,boundary_event_id,reason)
+        SELECT i.event_id,i.conversation_id,i.sequence,i.message_id,b.event_id,'stop_boundary'
+        FROM production_stop_boundaries b JOIN reasoning_inbox i ON i.conversation_id=b.conversation_id
+        JOIN execution_window_inputs wi ON wi.event_id=i.event_id AND wi.window_id=?1
+        WHERE b.event_id=?2 AND i.state IN ('queued','claimed')
+          AND i.sequence<=b.through_scope_sequence
+        ON CONFLICT(event_id) DO NOTHING")
+        .bind(window.to_string()).bind(cut)
+        .execute(&mut *tx).await.map_err(db)?;
+    Ok(true)
 }
 
 impl Store {
