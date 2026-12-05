@@ -1325,6 +1325,8 @@ class Worker:
             reason, started = "window_ended_without_deep", False
         else:
             return False  # refuse_orphaned owns an input without any run.
+        if started and stall_watch.settle_declined(self, data, deep):
+            return True
         self.settle_own_fast(data, statuses.get("fast"), ids)
         if started and self.answered_by_progress(data, deep, reason):
             return True

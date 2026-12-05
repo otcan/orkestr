@@ -24,7 +24,7 @@ pub(super) fn admission_receipt(raw: &str) -> Result<ExecutionWindowAdmission> {
     fields.remove("manager_stall_skip");
     fields.remove("manager_stall_owner_stop");
     fields.remove("manager_stall_release");
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "fixture-test-controls")))]
     fields.remove("manager_stall_fixture");
     serde_json::from_value(value).map_err(db)
 }
@@ -208,9 +208,9 @@ async fn input_unavailable(tx: &mut SqliteConnection, run: &str) -> Result<bool>
 // A provider kind, prompt, or disabled managed poll does not attest native
 // effect visibility or restrict the successor's native tools. Every deployed
 // Deep profile (including the bounded profiles) lacks at least one guarantee.
-// Only the isolated in-process Store tests exercise an action-free provider.
+// Only the isolated Store tests and debug HTTP fixtures attest a synthetic provider.
 async fn profile_eligible(_tx: &mut SqliteConnection, _run: &str) -> Result<bool> {
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "fixture-test-controls")))]
     {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM execution_window_inputs
@@ -222,7 +222,7 @@ async fn profile_eligible(_tx: &mut SqliteConnection, _run: &str) -> Result<bool
         .await
         .map_err(db)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "fixture-test-controls"))))]
     Ok(false)
 }
 

@@ -312,6 +312,14 @@ jobs:
       - name: Stranded window restart reconciliation over real HTTP
         run: |
           sudo /usr/bin/python3 -B tests/stranded_window_http.py "$CARGO_TARGET_DIR/debug/orkestr-v2-server" --source "$(git rev-parse HEAD)" --report "$RUNNER_TEMP/v2-stranded-window.json"
+      - name: Root stall, Deep continuation and adapter final over real HTTP
+        run: |
+          ordinary="$RUNNER_TEMP/orkestr-v2-stall-ordinary"
+          fixture="$CARGO_TARGET_DIR/debug/orkestr-v2-server"
+          cp "$fixture" "$ordinary"
+          version=$(python3 -I -S -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          ORKESTR_V2_BUILD_IDENTITY="ORKESTR_V2_BUILD_IDENTITY_V1|server|$version|$(git rev-parse HEAD)|END" cargo +1.99.1 build --locked -p orkestr-v2-server --features orkestr-v2-store-sqlite/fixture-test-controls
+          sudo env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B tests/identity_split_stall_resume_http.py "$ordinary" --fixture-server "$fixture"
       - name: Make shared-window synthetic evidence readable
         if: ${{ always() }}
         run: |

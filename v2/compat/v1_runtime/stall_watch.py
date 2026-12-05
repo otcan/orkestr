@@ -2,7 +2,7 @@
 import sys
 import time
 
-from . import deep_group
+from . import deep_group, recovery
 
 FOREGROUND_WAIT_S = 90
 POLL_S = 5
@@ -41,6 +41,22 @@ def waiting(worker, data, original, status, ids):
         print("orkestr-v2-wa-adapter stall_watch_detached input=%s run=%s"
               % (data["remote_id"], watch["run_id"]), file=sys.stderr, flush=True)
         worker.ledger.save(data)
+    return True
+
+
+def settle_declined(worker, data, deep):
+    decision = deep.get("stall_resume")
+    if not isinstance(decision, dict) or decision.get("state") != "blocked":
+        return False
+    reason = decision.get("reason")
+    if reason not in (
+            "effect_or_reply", "input_unavailable", "native_profile_unverified", "owner_stopped"):
+        return False
+
+    # An unverified native might already have replied outside the adapter.
+    # Core already exposes the decline to the owner. Silently settle the adapter input.
+    worker.ledger.finish_silently(data, "held" if reason == "owner_stopped" else "suppressed")
+    recovery.log(worker, "stall_recovery_declined", data, reason=reason, run=deep["run_id"])
     return True
 
 
