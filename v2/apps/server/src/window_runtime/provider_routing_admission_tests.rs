@@ -207,7 +207,7 @@ async fn qualified(test: impl std::future::Future<Output = ()>) {
     crate::provider_policy::TEST_SOURCE_COMMIT
         .scope(
             "0123456789abcdef0123456789abcdef01234567",
-            crate::window_runtime::controller::TEST_MANAGER_RELEASED.scope(true, test),
+            crate::window_runtime::controller::TEST_MANAGER_RELEASED.scope(Box::new(|| true), test),
         )
         .await;
 }
@@ -496,3 +496,5 @@ async fn policy_switch_waits_only_for_work_in_flight_and_admits_the_source_first
 
 #[path = "provider_routing_fenced_head_tests.rs"]
 mod fenced_head;
+#[path = "provider_routing_refresh_tests.rs"]
+mod refresh;

@@ -1,8 +1,8 @@
 """Per-binding chat rules: one leading line on every intake sent to Rust.
 
-V2 Fast/Deep sessions share one role workspace, so a migrated chat has no
+A chat's sessions share one role workspace, so a migrated chat has no
 per-conversation AGENTS.md. A binding may name an `instructions_path`; every
-owner, member and V1-local intake of that binding then starts with
+owner, member and local intake of that binding then starts with
 
     [Chat rules v<12 hex>: before answering, read <path> (cat it) unless you
     already read this version in this session, and follow it.]
@@ -15,7 +15,7 @@ unreadable file sends the text without the line and is reported in health.
 
 Size never refuses a file, and load/reload only stat it (the hash is computed
 when a line is built, cached by file identity, and skipped above 16 MiB). Only the path travels in the line (agents read the
-file themselves); Fast inlines at most 20 KiB in Rust and keeps the line for
+file themselves); the server inlines at most 20 KiB in Rust and keeps the line for
 anything larger, so no downstream limit depends on the file size. Above
 SOFT_BYTES (32 KiB, the old hard limit) health reports `instructions_oversize`
 with the byte count and the operator gets one alert per file per day.

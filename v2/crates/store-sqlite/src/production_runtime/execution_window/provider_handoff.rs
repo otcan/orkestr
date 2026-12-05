@@ -1,6 +1,7 @@
 //! An explicit owner decision changes provider continuity, never execution.
+use super::continuity_fence::{has_unsafe_bindings, ContinuityChange};
 use super::*;
-use orkestr_v2_contracts::{ProviderHandoffReceipt, ProviderHandoffRequest};
+use orkestr_v2_contracts::{ConversationProvider, ProviderHandoffReceipt, ProviderHandoffRequest};
 
 async fn authenticated_owner(
     store: &Store,
@@ -88,7 +89,21 @@ impl Store {
         conversation: &ConversationId,
         request: &ProviderHandoffRequest,
     ) -> Result<ProviderHandoffReceipt> {
-        self.handoff_provider_with_policy(browser, conversation, request, None)
+        self.handoff_provider_with_owner_policy(browser, conversation, request, true)
+            .await
+    }
+
+    /// The controller evaluates whether a standing policy can exclude the
+    /// requested provider. Core applies that guard to the actual source under
+    /// the writer lock. InvalidInput also denotes a refused same-provider cut.
+    pub async fn handoff_provider_with_owner_policy(
+        &self,
+        browser: &str,
+        conversation: &ConversationId,
+        request: &ProviderHandoffRequest,
+        allow_same_provider: bool,
+    ) -> Result<ProviderHandoffReceipt> {
+        self.handoff_provider_with_policy(browser, conversation, request, None, allow_same_provider)
             .await
             .map(|(receipt, _)| receipt)
     }
@@ -103,7 +118,7 @@ impl Store {
         request: &ProviderHandoffRequest,
         proof: &super::operator_policy::OperatorProviderPolicy,
     ) -> Result<(ProviderHandoffReceipt, Vec<EventId>)> {
-        self.handoff_provider_with_policy(browser, conversation, request, Some(proof))
+        self.handoff_provider_with_policy(browser, conversation, request, Some(proof), false)
             .await
     }
 
@@ -113,6 +128,7 @@ impl Store {
         conversation: &ConversationId,
         request: &ProviderHandoffRequest,
         policy: Option<&super::operator_policy::OperatorProviderPolicy>,
+        allow_same_provider: bool,
     ) -> Result<(ProviderHandoffReceipt, Vec<EventId>)> {
         if !request.is_valid() || policy.is_some_and(|proof| !proof.valid(true)) {
             return Err(RuntimeStoreError::InvalidInput);
@@ -141,7 +157,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok((receipt, Vec::new()));
         }
-        let window = sqlx::query("SELECT w.*,s.namespace,s.supervisor_key FROM execution_windows w JOIN production_supervisors s ON s.context_id=w.context_id WHERE w.owner_id=? AND w.conversation_id=? ORDER BY w.generation DESC LIMIT 1")
+        let window = sqlx::query("SELECT w.*,s.namespace,s.supervisor_key,s.provider_kind FROM execution_windows w JOIN production_supervisors s ON s.context_id=w.context_id WHERE w.owner_id=? AND w.conversation_id=? ORDER BY w.generation DESC LIMIT 1")
             .bind(owner.to_string()).bind(conversation.to_string())
             .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(RuntimeStoreError::NotFound)?;
         let before = crate::conversation_resources::settings::current(&mut tx, conversation)
@@ -151,9 +167,21 @@ impl Store {
             || window.get::<i64, _>("generation") != request.generation as i64
             || window.get::<&str, _>("state") != "closed"
             || before.revision != request.expected_settings_revision
-            || before.provider == request.target_provider
         {
             return Err(RuntimeStoreError::Fenced);
+        }
+        let from_provider = if before.revision == 0 {
+            ConversationProvider::parse(window.get("provider_kind"))
+                .ok_or(RuntimeStoreError::Fenced)?
+        } else {
+            before.provider
+        };
+        if from_provider == request.target_provider && !allow_same_provider {
+            return Err(if policy.is_some() {
+                RuntimeStoreError::Fenced
+            } else {
+                RuntimeStoreError::InvalidInput
+            });
         }
         retired_context::all_prior_retired(
             &mut tx,
@@ -179,10 +207,13 @@ impl Store {
             sqlx::query_scalar::<_,i64>("SELECT (SELECT count(*) FROM reasoning_inbox WHERE conversation_id=? AND state='queued') + (SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND state='queued')")
                 .bind(conversation.to_string()).bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?
         };
-        // As for a native reset: a binding without a native session has no
-        // process or transcript to protect.
-        let unsafe_bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM session_bindings WHERE owner_id=? AND conversation_id=? AND state IN ('busy','lost','blocked') AND native_session_id IS NOT NULL")
-            .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let unsafe_bindings = has_unsafe_bindings(
+            &mut tx,
+            &owner,
+            conversation,
+            ContinuityChange::ProviderHandoff,
+        )
+        .await?;
         let children: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_provider_delegations d WHERE d.owner_id=? AND d.conversation_id=? AND ((d.admitted_run_id IS NULL AND d.state='delegated') OR (d.admitted_run_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM production_terminal_evidence t WHERE t.run_id=d.admitted_run_id)))")
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         let prior: i64 = sqlx::query_scalar(
@@ -192,7 +223,7 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        if queued + unsafe_bindings + children + prior != 0 {
+        if unsafe_bindings || queued + children + prior != 0 {
             return Err(RuntimeStoreError::Fenced);
         }
         let receipt = ProviderHandoffReceipt {
@@ -200,7 +231,7 @@ impl Store {
             conversation_id: conversation.clone(),
             window_id: request.window_id,
             generation: request.generation,
-            from_provider: before.provider,
+            from_provider,
             to_provider: request.target_provider,
             settings_revision: before
                 .revision
@@ -224,7 +255,7 @@ impl Store {
         sqlx::query("INSERT INTO conversation_provider_handoffs(id,owner_id,conversation_id,request_key,semantic_digest,window_id,window_generation,from_provider,to_provider,settings_revision,provider_generation,history_summary,history_sha256,created_at_ms,receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(receipt.handoff_id.to_string()).bind(owner.to_string()).bind(conversation.to_string())
             .bind(&request.request_key).bind(crate::digest(&serde_json::to_string(request).map_err(db)?))
-            .bind(request.window_id.to_string()).bind(request.generation as i64).bind(before.provider.as_str())
+            .bind(request.window_id.to_string()).bind(request.generation as i64).bind(receipt.from_provider.as_str())
             .bind(request.target_provider.as_str()).bind(receipt.settings_revision).bind(receipt.provider_generation)
             .bind(&request.history_summary).bind(&receipt.history_sha256).bind(receipt.created_at_ms)
             .bind(serde_json::to_string(&receipt).map_err(db)?).execute(&mut *tx).await.map_err(db)?;

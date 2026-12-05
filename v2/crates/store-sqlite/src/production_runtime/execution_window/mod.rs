@@ -12,7 +12,9 @@ pub const EXECUTION_WINDOW_MAX_LIFETIME_MS: i64 = 14_400_000;
 pub const EXECUTION_WINDOW_CLEANUP_MS: i64 = 30_000;
 mod admission;
 mod bootstrap;
+mod continuity_fence;
 pub(super) mod handoff_context;
+mod native_attach;
 mod native_reset;
 pub(super) mod provider_handoff;
 #[cfg(test)]
