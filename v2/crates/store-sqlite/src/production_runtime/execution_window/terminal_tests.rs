@@ -1,7 +1,7 @@
 use super::tests::{browser, input};
 use super::*;
 use crate::production_runtime::{observation_tests::input as observation, tests as fixtures};
-use orkestr_v2_contracts::ExecutionAcceptanceRequest;
+use orkestr_v2_contracts::{ExecutionAcceptanceRequest, InputAuthor, MessageInput};
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -151,7 +151,7 @@ async fn expired_proposal_acceptance_closes_only_with_terminal_provenance_then_r
                 text: "Synthetic follow-up".into(),
             },
             None,
-            Some(orkestr_v2_contracts::InputAuthor::Owner),
+            Some(InputAuthor::Owner),
         )
         .await
         .unwrap();
