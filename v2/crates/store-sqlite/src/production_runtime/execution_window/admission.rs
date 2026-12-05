@@ -68,6 +68,7 @@ impl Store {
             {
                 return Err(RuntimeStoreError::Fenced);
             }
+            wait_for_owner_post_opener(&mut tx, &r).await?;
             r
         } else {
             // Past its hard deadline a window holds no egress or live provider
@@ -200,6 +201,30 @@ pub(super) async fn release_unstarted(
     Ok(true)
 }
 
+/// Keep the automatic opener first. Older explicit inputs can join once
+/// the canonical writer has taken the opener, including during its turn.
+pub(super) async fn wait_for_owner_post_opener(
+    tx: &mut SqliteConnection,
+    window: &SqliteRow,
+) -> Result<()> {
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM execution_window_queue q
+         JOIN reasoning_inbox i ON i.event_id=q.event_id
+         WHERE q.window_id=? AND q.event_id=? AND q.semantic_digest GLOB ?
+           AND i.state IN ('queued','claimed'))",
+    )
+    .bind(window.get::<&str, _>("id"))
+    .bind(window.get::<&str, _>("input_event_id"))
+    .bind(super::queue::OWNER_POST_PATTERN)
+    .fetch_one(tx)
+    .await
+    .map_err(db)?;
+    if waiting {
+        return Err(RuntimeStoreError::Busy);
+    }
+    Ok(())
+}
+
 pub(super) async fn source_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -215,20 +240,28 @@ pub(super) async fn source_in(
     }
     // A Core-owned post has one dispatch, as an opener under its own key.
     // The durable intent remains the fence even after audited release.
-    let unavailable: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM execution_window_queue
-         WHERE event_id=? AND semantic_digest GLOB ?
-           AND (request_key!=? OR state!='queued' OR ?))",
+    let automatic: Option<(String, String)> = sqlx::query_as(
+        "SELECT request_key,state FROM execution_window_queue
+         WHERE event_id=? AND semantic_digest GLOB ?",
     )
     .bind(input.input_event_id.to_string())
-    .bind(format!("{}*", super::queue::OWNER_POST_DIGEST))
-    .bind(&input.request_key)
-    .bind(input.window_id.is_some())
-    .fetch_one(&mut *tx)
+    .bind(super::queue::OWNER_POST_PATTERN)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    if unavailable {
-        return Err(RuntimeStoreError::Fenced);
+    if let Some((key, state)) = automatic {
+        if key != input.request_key
+            || state != "queued"
+            || input.window_id.is_some()
+            || super::owner_post_release::source_blocked(
+                tx,
+                conversation,
+                &input.input_event_id.to_string(),
+            )
+            .await?
+        {
+            return Err(RuntimeStoreError::Fenced);
+        }
     }
     crate::source_continuation::validate(tx, owner, conversation, &input.input_message_id)
         .await

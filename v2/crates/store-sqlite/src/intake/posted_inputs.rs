@@ -41,8 +41,8 @@ pub(super) async fn ensure_intent(
     let receipt = &admission.receipt;
     let key = format!("owner-post:{}", receipt.event_id.0);
     if admission.duplicate {
-        return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_window_queue WHERE event_id=? AND request_key=?)")
-            .bind(receipt.event_id.to_string()).bind(key).fetch_one(tx).await.map_err(db);
+        return sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_window_queue WHERE event_id=? AND semantic_digest GLOB ?)")
+            .bind(receipt.event_id.to_string()).bind(crate::production_runtime::OWNER_POST_PATTERN).fetch_one(tx).await.map_err(db);
     }
     if !browser {
         return Ok(false);

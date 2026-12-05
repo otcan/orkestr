@@ -133,6 +133,23 @@ impl Controller {
                     if let Err(cause) = result {
                         warn_refused("released", &window, cause);
                     }
+                } else if let Some(proof) =
+                    self.unadmitted_owner_opening(browser, &window, now).await
+                {
+                    let result = self
+                        .reconcile_planned(
+                            browser,
+                            &window,
+                            Decision::AbandonUnaccepted,
+                            Actor::Server,
+                            Scope::FailedOpenOnly,
+                            Some(&proof),
+                        )
+                        .await;
+                    self.note_automatic(&window, result.as_ref().err().copied());
+                    if let Err(cause) = result {
+                        warn_refused("unadmitted_owner_open", &window, cause);
+                    }
                 }
                 continue;
             }
@@ -415,9 +432,8 @@ impl Controller {
             }
         };
         if local {
-            // Nothing of the manager's exists to retire: commit Core's failed
-            // open locally. Inputs are released exactly as on the manager
-            // path; nothing is replayed.
+            // No broker custody exists to retire. Core still validates the
+            // failed-open plan and may requeue a fresh unspent post.
             eprintln!(
                 "ALERT orkestr-v2-server window_unadmitted_closed conversation={} window={} generation={}",
                 conversation, window.window_id, window.generation,
@@ -444,7 +460,7 @@ impl Controller {
             // Core commits only the exact decision the manager just recorded.
             StrandedExecutionWindow::Pending(p) => self
                 .store
-                .reconcile_stranded_execution_window_authenticated(browser, &p, decision, actor)
+                .reconcile_window_after_broker_authenticated(browser, &p, decision, actor, local)
                 .await
                 .map_err(|_| "stranded window reconciliation refused")?,
         };

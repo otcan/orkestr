@@ -241,6 +241,11 @@ impl Controller {
         {
             Ok(Some(replay)) => return Ok(WindowOutcome::Admitted(replay)),
             Ok(None) => {}
+            Err(RuntimeStoreError::Busy) => {
+                let _opening = self.opening.lock().await;
+                self.remember_authenticated(browser).await;
+                return self.enqueue(browser, conversation, input).await;
+            }
             // This read-only boundary proves that this exact request acquired
             // no window authority. Storage/transport uncertainty remains 503.
             Err(RuntimeStoreError::Fenced) => {

@@ -106,14 +106,38 @@ class MaintenanceRehearsal(Rehearsal):
         timer_run=wait(lambda:self.read("SELECT r.id FROM production_runs r JOIN dormant_timer_inputs i ON i.message_id=r.message_id WHERE r.role='deep' AND r.state='succeeded'"),
                        'deferred timer provider result accepted before cleanup',seconds=35)
         self.paired_adapter_post()
-        next_status,next_receipt=self.request(path+'/messages','POST',{
+        # Refuse the exact broker retirement after the server commits Core's
+        # close. A replacement controller must repair that record before
+        # it spends the next post's opening intent.
+        from codex_bounded.trust import Refused
+        predecessor=self.read("SELECT id FROM execution_windows WHERE generation=1")[0][0]
+        dispatch=self.manager.dispatch
+        interrupted=threading.Event()
+        def withhold_retirement(request,*args,**kwargs):
+            if request.get('window_id')==predecessor and request['operation'] in ('retire','reconcile'):
+                interrupted.set()
+                raise Refused('original_cleanup_proof_missing')
+            return dispatch(request,*args,**kwargs)
+        self.manager.dispatch=withhold_retirement
+        next_post={
             'client_message_id':'synthetic-maintenance-successor',
             'text':'synthetic ordinary HTTP input 4',
-        },window_intent=None)
+        }
+        next_status,next_receipt=self.request(path+'/messages','POST',next_post,window_intent=None)
         assert next_status==202 and next_receipt.get('window_queued') is True
+        wait(interrupted.is_set,'Core close attempted the broker retirement',seconds=15)
+        assert self.read("SELECT state FROM execution_windows WHERE id=?",(predecessor,))==[('closed',)]
+        assert self.read("SELECT state FROM windows WHERE id=?",(predecessor,),manager=True)[0][0]!='retired'
+        assert self.read("SELECT state FROM execution_window_queue WHERE event_id=?",
+                         (next_receipt['event_id'],))==[('queued',)]
+        interrupted_pid=self.process.pid
+        self.stop_instance()
+        self.start_rehearsal()
+        assert self.process.pid!=interrupted_pid
+        assert self.request(path+'/messages','POST',next_post,window_intent=None)==(200,next_receipt)
         wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",
                               (next_receipt['event_id'],)),
-             'the next automatic post opens after idle retirement',seconds=35)
+             'the next automatic post opens after broker retirement repair',seconds=35)
         assert self.read("SELECT generation FROM execution_windows WHERE input_event_id=?",
                          (next_receipt['event_id'],))==[(2,)]
         second_pid=self.process.pid

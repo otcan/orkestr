@@ -153,6 +153,10 @@ pub async fn message(
     // The compatibility adapter owns its Fast/Deep routing and window
     // request. Browser owner posts use Core's durable queue by default.
     let queue_owner_post = s.window_controller.is_some()
+        && matches!(
+            author,
+            None | Some(orkestr_v2_contracts::InputAuthor::Owner)
+        )
         && expected_provider_generation.is_none()
         && continuation_source_run_id.is_none()
         && retry_of.is_none()
@@ -169,6 +173,12 @@ pub async fn message(
     // Own admission and wake across a disconnected HTTP caller. Replays retain
     // their first durable intent; they never gain missing continuation evidence.
     let (admitted, window_queued) = tokio::spawn(async move {
+        // A queue commit can wake a dispatcher that already knows this
+        // session. Try to restore its conversation grants before publishing it.
+        if queue_owner_post {
+            let _ =
+                crate::conversation_grants::ensure(&s, &credential, &owner, &conversation).await;
+        }
         let (admitted, window_queued) = if queue_owner_post {
             s.store
                 .admit_owner_post(
@@ -212,7 +222,10 @@ pub async fn message(
         // A conversation without its agent grant (created before ORK-794,
         // or its file lost) gets it before its Deep turn needs it. Best
         // effort: a failure is logged and never refuses the input.
-        let _ = crate::conversation_grants::ensure(&s, &credential, &owner, &conversation).await;
+        if !queue_owner_post {
+            let _ =
+                crate::conversation_grants::ensure(&s, &credential, &owner, &conversation).await;
+        }
         if window_queued || continuation_source_run_id.is_some() {
             if let Some(controller) = &s.window_controller {
                 controller.wake_authenticated_dispatcher(&credential).await;

@@ -63,7 +63,10 @@ impl Store {
             (Some(row), Some(id))
                 if row.get::<&str, _>("state") == "active"
                     && row.get::<String, _>("id") == id.to_string()
-                    && row.get::<i64, _>("work_deadline_ms") > now(&mut tx).await? => {}
+                    && row.get::<i64, _>("work_deadline_ms") > now(&mut tx).await? =>
+            {
+                admission::wait_for_owner_post_opener(&mut tx, row).await?;
+            }
             _ => return Err(RuntimeStoreError::Fenced),
         }
         tx.commit().await.map_err(db)?;

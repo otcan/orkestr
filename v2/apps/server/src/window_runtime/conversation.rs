@@ -398,12 +398,15 @@ impl ConversationController {
             expires_at_ms: s.expires_at_ms,
         }
     }
-    pub(super) async fn owner_successor_ready(&self) -> bool {
-        // Core can commit its close while the old task or broker still owns
-        // the predecessor. Check both before using the fresh post's intent.
-        self.refresh().await.is_ok()
-            && matches!(*self.state.lock().await, State::Idle)
-            && self.check_broker_available().await.is_ok()
+    /// Some(true) means this process proved its own custody clear and the
+    /// poisoned entry must be replaced after exact broker retirement.
+    pub(super) async fn owner_successor_local_ready(&self) -> Option<bool> {
+        let _ = self.refresh().await;
+        match *self.state.lock().await {
+            State::Idle => Some(false),
+            State::Released => Some(true),
+            _ => None,
+        }
     }
 
     async fn check_broker_available(&self) -> Result<(), &'static str> {

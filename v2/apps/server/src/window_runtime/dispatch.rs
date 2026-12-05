@@ -346,7 +346,11 @@ impl Controller {
             .execution_window_dispatch_queue_authenticated(browser)
             .await?;
         if rows.is_empty() {
-            self.queue.poll_queue.store(false, Ordering::Release);
+            let unfinished = self
+                .store
+                .unfinished_owner_opening_authenticated(browser, None)
+                .await?;
+            self.queue.poll_queue.store(unfinished, Ordering::Release);
             return Ok(false);
         }
         let mut live = self
@@ -406,6 +410,7 @@ impl Controller {
                 .await
             {
                 Ok(_) => {}
+                Err(RuntimeStoreError::Busy) => continue,
                 Err(RuntimeStoreError::Unauthorized) => {
                     return Err(RuntimeStoreError::Unauthorized)
                 }
@@ -425,6 +430,12 @@ impl Controller {
             let retry_key = row.input_event_id.to_string();
             if !self.queue.retry_due(&retry_key) {
                 continue;
+            }
+            if let Some(closed) = status.as_ref().filter(|_| automatic) {
+                if !self.prepare_owner_successor(browser, closed).await {
+                    self.queue.failed(&retry_key);
+                    continue;
+                }
             }
             let request = match self
                 .route_operator_policy(browser, &self.config.owner_id, conversation, &request)
@@ -447,13 +458,6 @@ impl Controller {
             let Some(entry) = self.entry_unless_held(conversation) else {
                 continue;
             };
-            if automatic
-                && request.predecessor_window_id.is_some()
-                && !entry.owner_successor_ready().await
-            {
-                self.queue.failed(&retry_key);
-                continue;
-            }
             let owner = self.config.owner_id.clone();
             let result = entry.process(browser, &owner, conversation, &request).await;
             if let Err(reason) = &result {

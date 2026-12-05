@@ -195,6 +195,29 @@ impl Store {
         Ok(result)
     }
 
+    /// Discover a fresh automatic opening still waiting for its first run.
+    pub async fn unfinished_owner_opening_authenticated(
+        &self,
+        credential: &str,
+        window: Option<Uuid>,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let owner = browser_owner(self, &mut tx, credential).await?;
+        let window = window.map(|id| id.to_string());
+        let unfinished = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM execution_windows w
+             JOIN execution_window_queue q ON q.event_id=w.input_event_id AND q.window_id=w.id
+             WHERE w.owner_id=?1 AND w.state!='closed'
+               AND (?2 IS NULL OR w.id=?2) AND q.state='dispatched'
+               AND q.semantic_digest GLOB ?3
+               AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=q.event_id AND r.role='deep'))",
+        )
+        .bind(owner.to_string()).bind(window).bind(OWNER_POST_PATTERN)
+        .fetch_one(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(unfinished)
+    }
+
     /// Owner windows that currently hold a manager budget and live processes.
     /// Reconciliation-required or past-deadline windows (for example stuck
     /// awaiting acceptance) block only their own conversation.
@@ -283,6 +306,7 @@ pub(super) async fn mark_dispatched(
 /// Tags an intent written by trusted browser intake. Client-supplied keys
 /// alone cannot identify its provenance.
 pub(crate) const OWNER_POST_DIGEST: &str = "owner-post:first:";
+pub(crate) const OWNER_POST_PATTERN: &str = "owner-post:first:*";
 
 /// Prefix of a source continuation's queue key (`source_continuation::enqueue`
 /// writes `source-continuation:<event>`).

@@ -180,6 +180,22 @@ impl Store {
         decision: Decision,
         actor: Actor,
     ) -> Result<ExecutionWindowReconciliation> {
+        self.reconcile_window_after_broker_authenticated(
+            credential, expected, decision, actor, false,
+        )
+        .await
+    }
+
+    /// The controller supplies whether the broker proved this failed opening
+    /// was never admitted.
+    pub async fn reconcile_window_after_broker_authenticated(
+        &self,
+        credential: &str,
+        expected: &StrandedExecutionWindowPlan,
+        decision: Decision,
+        actor: Actor,
+        never_admitted: bool,
+    ) -> Result<ExecutionWindowReconciliation> {
         if self.authority.is_some() {
             return Err(RuntimeStoreError::Unauthorized);
         }
@@ -244,6 +260,13 @@ impl Store {
                 Vec::new()
             }
         };
+        super::owner_post_release::settle(
+            &mut tx,
+            conversation,
+            p.window_id,
+            never_admitted && p.open_failure_cause.is_some() && p.prior_run_id.is_none(),
+        )
+        .await?;
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
         self.commit_inbox(tx, conversation).await.map_err(db)?;
         self.changes.wake_acceptance();

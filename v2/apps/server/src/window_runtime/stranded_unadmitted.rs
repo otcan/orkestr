@@ -184,6 +184,29 @@ impl Controller {
         else {
             return;
         };
+        if self
+            .replay_committed_predecessor(browser, window, &manager, &predecessor, true)
+            .await
+        {
+            eprintln!(
+                "ALERT orkestr-v2-server window_manager_predecessor_retired conversation={} window={} generation={} predecessor={} predecessor_generation={}",
+                window.conversation_id,
+                window.window_id,
+                window.generation,
+                predecessor.window_id,
+                predecessor.generation,
+            );
+        }
+    }
+
+    pub(in crate::window_runtime) async fn replay_committed_predecessor(
+        &self,
+        browser: &str,
+        window: &ExecutionWindowStatus,
+        manager: &crate::window_runtime::manager_client::ManagerClient,
+        predecessor: &Window,
+        stranded: bool,
+    ) -> bool {
         let retirement = match self
             .store
             .closed_execution_window_retirement_authenticated(
@@ -201,37 +224,96 @@ impl Controller {
                     window,
                     "predecessor has no committed retirement",
                 );
-                return;
+                return false;
             }
             Err(_) => {
                 warn_refused("predecessor", window, "predecessor retirement unavailable");
-                return;
+                return false;
             }
         };
         let outcome = match retirement.outcome {
             Outcome::Accepted => TerminalOutcome::Accepted,
             Outcome::Stopped => TerminalOutcome::Stopped,
-            _ => return,
+            _ => return false,
+        };
+        let id = format!("predecessor:{}", uuid::Uuid::new_v4());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let receipt = if stranded {
+            manager
+                .reconcile(
+                    &id,
+                    predecessor,
+                    outcome,
+                    Some((retirement.run_id.0, retirement.terminal_event_id)),
+                    deadline,
+                )
+                .await
+        } else {
+            // The ordinary retirement also verifies the manager's original
+            // child reap before it can record this exact committed decision.
+            manager
+                .retire(
+                    &id,
+                    predecessor,
+                    outcome,
+                    retirement.run_id.0,
+                    retirement.terminal_event_id,
+                    deadline,
+                )
+                .await
+        };
+        if receipt.is_err() {
+            warn_refused(
+                "predecessor",
+                window,
+                "manager predecessor retirement refused",
+            );
+        }
+        receipt.is_ok()
+    }
+
+    pub(in crate::window_runtime) async fn prepare_owner_broker_predecessor(
+        &self,
+        browser: &str,
+        closed: &ExecutionWindowStatus,
+    ) -> bool {
+        let Ok(manager) = self
+            .manager
+            .for_conversation(closed.conversation_id.clone())
+        else {
+            return false;
         };
         match manager
-            .reconcile(
-                &format!("predecessor:{}", uuid::Uuid::new_v4()),
-                &predecessor,
-                outcome,
-                Some((retirement.run_id.0, retirement.terminal_event_id)),
+            .status(
+                &format!("owner-successor:{}", uuid::Uuid::new_v4()),
                 Instant::now() + Duration::from_secs(5),
             )
             .await
         {
-            Ok(_) => eprintln!(
-                "ALERT orkestr-v2-server window_manager_predecessor_retired conversation={} window={} generation={} predecessor={} predecessor_generation={}",
-                window.conversation_id,
-                window.window_id,
-                window.generation,
-                predecessor.window_id,
-                predecessor.generation,
-            ),
-            Err(_) => warn_refused("predecessor", window, "manager predecessor retirement refused"),
+            Ok(ManagerReceipt::Idle { .. }) => true,
+            Ok(ManagerReceipt::Window(receipt))
+                if receipt.generation < closed.generation
+                    || (receipt.generation == closed.generation
+                        && receipt.window_id == closed.window_id) =>
+            {
+                receipt.state == WindowState::Retired
+                    || self
+                        .replay_committed_predecessor(
+                            browser,
+                            closed,
+                            &manager,
+                            &Window {
+                                window_id: receipt.window_id,
+                                generation: receipt.generation,
+                            },
+                            matches!(
+                                receipt.state,
+                                WindowState::Reconciliation | WindowState::Expired
+                            ),
+                        )
+                        .await
+            }
+            _ => false,
         }
     }
 
@@ -293,6 +375,40 @@ impl Controller {
         {
             warn_refused("refused_admission", &status, cause);
         }
+    }
+
+    /// A replacement controller can settle a fresh post's failed opening
+    /// before the normal deadline only if the broker proves it was absent.
+    pub(super) async fn unadmitted_owner_opening(
+        &self,
+        browser: &str,
+        window: &ExecutionWindowStatus,
+        now_ms: i64,
+    ) -> Option<ManagerReceipt> {
+        if !matches!(
+            window.state,
+            ExecutionWindowState::Opening | ExecutionWindowState::ReconciliationRequired
+        ) || window.opened_at_ms.saturating_add(UNADMITTED_MIN_AGE_MS) > now_ms
+            || !self
+                .store
+                .unfinished_owner_opening_authenticated(browser, Some(window.window_id))
+                .await
+                .ok()?
+        {
+            return None;
+        }
+        let manager = self
+            .manager
+            .for_conversation(window.conversation_id.clone())
+            .ok()?;
+        let receipt = manager
+            .status(
+                &format!("unadmitted-owner:{}", uuid::Uuid::new_v4()),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .ok()?;
+        never_admitted(&receipt, window).then_some(receipt)
     }
 
     /// Ask the manager whether it ever admitted this window (see
