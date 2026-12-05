@@ -439,6 +439,17 @@ impl Controller {
                 .await
                 .map_err(|_| MANAGER_REFUSED)?;
         }
+        if let StrandedExecutionWindow::Pending(p) = &plan {
+            if let Some(run) = p
+                .prior_run_id
+                .as_ref()
+                .filter(|_| p.outcome == Outcome::Failed)
+            {
+                self.apply_release_stall_veto(browser, conversation, run)
+                    .await
+                    .map_err(|_| "stranded release interruption check refused")?;
+            }
+        }
         let receipt = match plan {
             StrandedExecutionWindow::Reconciled(receipt) => receipt,
             // Core commits only the exact decision the manager just recorded.

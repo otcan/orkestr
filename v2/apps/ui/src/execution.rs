@@ -163,8 +163,14 @@ impl Execution {
                 } else {
                     old.capabilities.clone()
                 };
+                let recovery = if status.observed_at_ms == old.observed_at_ms {
+                    status.stall_resume.clone()
+                } else {
+                    old.stall_resume.clone()
+                };
                 status = old.clone();
                 status.capabilities = capabilities;
+                status.stall_resume = recovery;
                 received_ms = *self
                     .canonical_received
                     .get(&cache_key)

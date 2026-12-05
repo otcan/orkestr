@@ -209,3 +209,33 @@ fn states_have_distinct_markup_names() {
         status("completed", true, true).phase
     );
 }
+
+#[test]
+fn the_owner_can_distinguish_queued_running_and_declined_recovery() {
+    use orkestr_v2_contracts::{ExecutionStallResume, StallRecoveryReason, StallRecoveryState};
+    let mut observed = status("failed", false, false);
+    let mut recovery = ExecutionStallResume {
+        pending: true,
+        run_id: None,
+        state: Some(StallRecoveryState::Queued),
+        reason: None,
+    };
+    observed.stall_resume = Some(recovery.clone());
+    assert_eq!(live(&observed).label, "Recovery queued");
+    assert_eq!(live(&observed).state, RunState::Queued);
+    recovery.pending = false;
+    recovery.state = Some(StallRecoveryState::Running);
+    observed.stall_resume = Some(recovery.clone());
+    assert_eq!(live(&observed).label, "Resuming interrupted turn");
+    assert_eq!(live(&observed).state, RunState::Running);
+    recovery.state = Some(StallRecoveryState::Blocked);
+    recovery.reason = Some(StallRecoveryReason::NativeProfileUnverified);
+    observed.stall_resume = Some(recovery);
+    let view = live(&observed);
+    assert_eq!(view.state, RunState::AwaitingInput);
+    assert_eq!(
+        view.label,
+        "Recovery declined · the provider cannot verify that retrying is safe"
+    );
+    assert!(!view.stop && !view.steer);
+}

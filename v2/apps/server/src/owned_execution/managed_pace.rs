@@ -82,7 +82,10 @@ impl PendingOutage {
     /// stay fatal at once. The caller keeps the work and lease bounds fatal:
     /// it never reaches this check once either has passed.
     pub(super) fn tolerates(&mut self, error: ManagerError, now: Instant) -> bool {
-        if !matches!(error, ManagerError::Deadline | ManagerError::Unavailable) {
+        if !matches!(
+            error,
+            ManagerError::TransportTimeout | ManagerError::Unavailable
+        ) {
             return false;
         }
         let since = *self.since.get_or_insert(now);
@@ -179,25 +182,28 @@ mod tests {
         let mut outage = PendingOutage::default();
         for second in 5..=11 {
             let now = start + Duration::from_secs(second);
-            assert!(outage.tolerates(ManagerError::Deadline, now));
+            assert!(outage.tolerates(ManagerError::TransportTimeout, now));
         }
         outage.answered();
         // A later, separate stall gets the full grace again.
         let later = start + Duration::from_secs(120);
         assert!(outage.tolerates(ManagerError::Unavailable, later));
-        assert!(outage.tolerates(ManagerError::Deadline, later + Duration::from_secs(29)));
+        assert!(outage.tolerates(
+            ManagerError::TransportTimeout,
+            later + Duration::from_secs(29)
+        ));
     }
 
     #[test]
     fn an_unanswered_root_still_pauses_the_window_after_the_grace() {
         let start = Instant::now();
         let mut outage = PendingOutage::default();
-        assert!(outage.tolerates(ManagerError::Deadline, start));
+        assert!(outage.tolerates(ManagerError::TransportTimeout, start));
         assert!(outage.tolerates(
-            ManagerError::Deadline,
+            ManagerError::TransportTimeout,
             start + PENDING_OUTAGE_GRACE - Duration::from_millis(1)
         ));
-        assert!(!outage.tolerates(ManagerError::Deadline, start + PENDING_OUTAGE_GRACE));
+        assert!(!outage.tolerates(ManagerError::TransportTimeout, start + PENDING_OUTAGE_GRACE));
         assert!(!outage.tolerates(
             ManagerError::Unavailable,
             start + PENDING_OUTAGE_GRACE + Duration::from_secs(5)
@@ -216,7 +222,7 @@ mod tests {
             let mut outage = PendingOutage::default();
             assert!(!outage.tolerates(error, now), "{error:?}");
         }
-        for error in [ManagerError::Deadline, ManagerError::Unavailable] {
+        for error in [ManagerError::TransportTimeout, ManagerError::Unavailable] {
             let mut outage = PendingOutage::default();
             assert!(outage.tolerates(error, now), "{error:?}");
         }
@@ -226,8 +232,8 @@ mod tests {
     fn a_fatal_error_during_an_outage_does_not_reset_its_grace() {
         let start = Instant::now();
         let mut outage = PendingOutage::default();
-        assert!(outage.tolerates(ManagerError::Deadline, start));
+        assert!(outage.tolerates(ManagerError::TransportTimeout, start));
         assert!(!outage.tolerates(ManagerError::Protocol, start + Duration::from_secs(10)));
-        assert!(!outage.tolerates(ManagerError::Deadline, start + PENDING_OUTAGE_GRACE));
+        assert!(!outage.tolerates(ManagerError::TransportTimeout, start + PENDING_OUTAGE_GRACE));
     }
 }

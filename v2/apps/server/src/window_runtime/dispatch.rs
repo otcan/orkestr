@@ -231,7 +231,7 @@ fn plan(
 /// opening failed as well (2026-11-27). Waiting keeps the intent's own key,
 /// which Core and the manager both accept once the window is reconciled.
 fn core_owned(request_key: &str) -> bool {
-    ["timer-window:", "source-continuation:"]
+    ["timer-window:", "source-continuation:", "stall-resume:"]
         .iter()
         .any(|prefix| request_key.starts_with(prefix))
 }
@@ -266,7 +266,9 @@ impl Controller {
     }
 
     pub(super) async fn dispatch_once(&self) -> Option<PolicySleep> {
-        if !self.queue.pending.load(Ordering::Acquire) {
+        if !self.queue.pending.load(Ordering::Acquire)
+            && !self.stall_dispatch.load(Ordering::Acquire)
+        {
             return None;
         }
         let browser = self.queue.credential()?;
@@ -278,7 +280,9 @@ impl Controller {
         self.queue.dispatch_passes.fetch_add(1, Ordering::Relaxed);
         self.sweep(&browser).await;
         self.reconcile_expired_locked(&browser).await;
-        self.drain_locked(&browser).await
+        let sleep = self.drain_locked(&browser).await;
+        self.refresh_stall_dispatch(&browser).await;
+        sleep
     }
 
     /// Keep custody maintenance on its own cadence while dispatch is parked.
@@ -288,7 +292,11 @@ impl Controller {
         };
         let _opening = self.opening.lock().await;
         if !self.queue.is_closed() {
+            if self.stall_dispatch.load(Ordering::Acquire) {
+                self.sweep(&browser).await;
+            }
             self.reconcile_expired_locked(&browser).await;
+            self.refresh_stall_dispatch(&browser).await;
         }
     }
 
@@ -482,6 +490,12 @@ impl Controller {
                     continue;
                 }
             };
+            if self.release_owns_stall_resume(browser, &row).await? {
+                self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
+                    .await?;
+                progressed = true;
+                continue;
+            }
             let Some(entry) = self.entry_unless_held(conversation) else {
                 continue;
             };

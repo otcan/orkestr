@@ -274,10 +274,10 @@ impl Store {
         }
         let context = store.context()?;
         let message_id: String = row.get("message_id");
-        let text = match store.worker_task_input_in(&mut tx, &row).await? {
-            Some(instructions) => instructions,
-            None => sqlx::query_scalar(
-                "SELECT text FROM messages WHERE id=? AND owner_id=? AND conversation_id=?",
+        let (text, request_key): (String, String) = match store.worker_task_input_in(&mut tx, &row).await? {
+            Some(instructions) => (instructions, String::new()),
+            None => sqlx::query_as(
+                "SELECT text,request_key FROM messages WHERE id=? AND owner_id=? AND conversation_id=?",
             )
             .bind(&message_id)
             .bind(context.owner.to_string())
@@ -296,6 +296,19 @@ impl Store {
                 None => text,
             },
         };
+        let resume_prompt = if claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
+            && super::stall_resume::is_request_key(&request_key)
+        {
+            super::stall_resume::resume_prompt(
+                &mut tx,
+                &orkestr_v2_contracts::MessageId(message_id.parse().map_err(db)?),
+            )
+            .await?
+        } else {
+            None
+        };
+        let stall_resume = resume_prompt.is_some();
+        let text = resume_prompt.unwrap_or(text);
         // A Deep turn without the adapter's chat rules line (typed in the web
         // app, a timer, accepted results) reads the chat's rules like a
         // WhatsApp-typed one: the line of the latest earlier adapter intake
@@ -473,6 +486,7 @@ impl Store {
             launch,
             work_deadline_ms,
             extension_ceiling_ms: None,
+            stall_resume,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),

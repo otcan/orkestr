@@ -54,7 +54,10 @@ pub(crate) struct Controller {
     conversations: Mutex<HashMap<ConversationId, Arc<ConversationController>>>,
     pub(super) opening: tokio::sync::Mutex<()>,
     pub(super) queue: QueueState,
+    pub(super) stall_dispatch: Arc<std::sync::atomic::AtomicBool>,
     pub(super) drain: Arc<crate::deploy_drain::DeployDrain>,
+    pub(super) release_interruptions:
+        Option<Arc<crate::release_interruption::ReleaseInterruptions>>,
     /// Spacing of automatic reconcile attempts the manager refused.
     pub(super) reconcile_backoff: stranded::backoff::ReconcileBackoff,
 }
@@ -69,6 +72,8 @@ impl Controller {
         manager: ManagerClient,
     ) -> Result<Self, &'static str> {
         let primary = selected_config(&config, &config.conversation_id)?;
+        let configured_store_changes = store.changes().clone();
+        let stall_dispatch = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let configured = Arc::new(ConversationController::new(
             primary,
             home.clone(),
@@ -76,10 +81,10 @@ impl Controller {
             initial,
             handles,
             manager.clone(),
+            stall_dispatch.clone(),
         ));
         let mut conversations = HashMap::new();
         conversations.insert(config.conversation_id.clone(), configured);
-        let queue = QueueState::with_changes(store.changes().clone());
         Ok(Self {
             capacity: config.active_windows(),
             config,
@@ -88,8 +93,10 @@ impl Controller {
             manager,
             conversations: Mutex::new(conversations),
             opening: tokio::sync::Mutex::new(()),
-            queue,
+            queue: QueueState::with_changes(configured_store_changes),
+            stall_dispatch,
             drain: Arc::default(),
+            release_interruptions: None,
             reconcile_backoff: Default::default(),
         })
     }
@@ -152,6 +159,7 @@ impl Controller {
             initial,
             handles,
             manager,
+            self.stall_dispatch.clone(),
         ));
         conversations.insert(conversation.clone(), entry.clone());
         Ok(entry)

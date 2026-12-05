@@ -92,7 +92,9 @@ impl RootWorkspaceCustody for Custody {
         // either way: Unavailable, so a caller may retry. A refusal, a wrong
         // peer or a malformed proof is a custody failure: Fenced.
         let (snapshot, _new_handles) = self.fetch().map_err(|error| match error {
-            ManagerError::Deadline | ManagerError::Unavailable => RuntimeStoreError::Unavailable,
+            ManagerError::Deadline | ManagerError::TransportTimeout | ManagerError::Unavailable => {
+                RuntimeStoreError::Unavailable
+            }
             _ => RuntimeStoreError::Fenced,
         })?;
         if &snapshot.paths != paths

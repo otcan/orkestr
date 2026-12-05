@@ -127,6 +127,15 @@ impl Store {
                 if terminal != 1 {
                     return Err(RuntimeStoreError::Fenced);
                 }
+                if role == "deep" {
+                    super::super::stall_resume::report_unresolved(
+                        &mut tx,
+                        window,
+                        &run,
+                        self.external_release_publication,
+                    )
+                    .await?;
+                }
                 failed.push(RunId(run.parse().map_err(db)?));
             }
         }

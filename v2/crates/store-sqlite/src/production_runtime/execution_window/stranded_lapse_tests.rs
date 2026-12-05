@@ -556,3 +556,6 @@ async fn lapsed_deep_closes_before_the_window_deadline_on_the_owner_side() {
 
 #[path = "stranded_workspace_history_tests.rs"]
 mod workspace_history;
+
+#[path = "stall_resume_tests.rs"]
+mod stall_resume_tests;

@@ -13,6 +13,7 @@ pub(super) async fn commit_turns(
     decision: Decision,
     actor: Actor,
     clock: i64,
+    external_release_publication: bool,
 ) -> Result<Vec<super::released_resume::Released>> {
     let (Some(prior_run), Some(terminal_event)) = (&p.prior_run_id, &p.terminal_event_id) else {
         return Err(RuntimeStoreError::Fenced);
@@ -178,6 +179,18 @@ pub(super) async fn commit_turns(
         .execute(&mut *tx).await.map_err(db)?.rows_affected();
     if closed != 1 {
         return Err(RuntimeStoreError::Fenced);
+    }
+    if p.outcome == Outcome::Failed && actor != Actor::Owner {
+        super::super::stall_resume::enqueue(
+            tx,
+            owner,
+            conversation,
+            p.window_id,
+            prior_run,
+            clock,
+            external_release_publication,
+        )
+        .await?;
     }
     Ok(released)
 }

@@ -22,7 +22,7 @@ from . import thread_ask_relay
 from . import input_revisions
 from . import deep_group
 from . import deep_updates
-from . import parallel_watch
+from . import parallel_watch, stall_watch
 from .peer_observation import before_send_refused, alert_held
 from . import switch_command
 from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
@@ -104,7 +104,7 @@ BURST_TEXT_MAX_BYTES = 16 * 1024
 BURST_NOTE = ("[%d messages arrived together and are delivered as one turn. Read all of them, then answer "
               "in a single reply that covers everything; do not reply to each message separately.]")
 # Frozen per-attempt state dropped when an input is sent again as a new turn.
-RESET_KEYS = ("intake", "cursor", "fast_cursor", "window", "window_request", "previous_window", "matched_runs", "accepted",
+RESET_KEYS = ("intake", "cursor", "fast_cursor", "window", "window_request", "previous_window", "matched_runs", "accepted", "stall_watch",
               "fast_accept_request", "deep_accept_request", "fast_payload", "deep_payload", "admitted_at",
               "progress_at", "fast_unusable_since", "intake_rules", "questions_scanned", "question_payloads", "question_texts", "progress_hold", "activity", "deep_final_ready_at", "transport_activity",
               "deep_stop_seen_ms", "progress_report_wait_since")
@@ -709,13 +709,14 @@ class Worker:
             status, value = self.client.request("GET", "/execution?run_id=" + run, allowed=(200, 404))
             if status == 200 and isinstance(value, dict) and value.get("run_id") == run:
                 deep.append(value)
+        deep = [self.stall_resume_status(d, ids) for d in deep]
         done = [d for d in deep if d.get("phase") == "completed"]
         if done:
             return self.web_answer(watch, done[-1]["run_id"])
         live = [d for d in deep if d.get("phase") not in DEEP_TERMINAL_PHASES]
         for status in live:
             self.web_progress(watch, status)
-        if live:
+        if live or any((d.get("stall_resume") or {}).get("pending") is True for d in deep):
             return
         if deep:
             notice = policy_notice(deep[-1], ids)
@@ -942,7 +943,16 @@ class Worker:
         # to the guarded original-source watch, including on this serial pass.
         # A later timer or browser input can replace the current views before
         # this input is observed. Match every origin to its own proven run IDs.
-        statuses = self.own_statuses(ids, roles=("deep",) if deep_only else ("fast", "deep"))
+        watched = stall_watch.original_run(data)
+        if watched:
+            ids.add(watched)
+        statuses = self.own_statuses(ids, roles=("deep",) if deep_only else ("fast", "deep"),
+                                     deep_run=watched)
+        original = statuses["deep"]
+        if original:
+            statuses["deep"] = self.stall_resume_status(original, ids)
+        if stall_watch.waiting(self, data, original, statuses["deep"], ids):
+            return
         if deep_only:
             statuses = {"deep": statuses["deep"]}
         question_ids = ids
@@ -1059,6 +1069,8 @@ class Worker:
             pass  # A footer detail never holds up the final.
         deep_group.quote(data, reply)
         parallel_watch.quote(data, statuses.get("deep"), reply)
+        if "detached_at" in (data.get("stall_watch") or {}) and "quoteSource" not in reply:
+            reply.update(quoteSource=True, sourceInputId=data["remote_id"])
         if text is None:
             # V1 never transports an exact NO_REPLY; it acknowledges it as no_reply.
             reply.update(text="NO_REPLY", noReply=True)
@@ -1069,7 +1081,22 @@ class Worker:
                 reply["attachments"] = files
         self.ledger.complete(data, reply)
 
-    def own_statuses(self, ids, roles=None):
+    def stall_resume_status(self, original, ids):
+        """Follow one Core-authenticated successor of this exact Deep run."""
+        successor = (original.get("stall_resume") or {}).get("run_id")
+        if successor is None:
+            return original
+        successor = str(uuid.UUID(successor))
+        status, value = self.client.request("GET", "/execution?run_id=" + successor, allowed=(200, 404))
+        if status != 200 or not isinstance(value, dict) or value.get("run_id") != successor:
+            return {**original, "stall_resume": {"pending": True}}
+        ids.add(successor)
+        value = {**value, "stall_resume_successor": True}
+        if "grouped_inputs" in original:
+            value["grouped_inputs"] = original["grouped_inputs"]
+        return value
+
+    def own_statuses(self, ids, roles=None, deep_run=None):
         """Status of this input's own Fast and Deep runs, looked up by run ID
         (a run of the other role answers 404). Missing roles are None."""
         roles = roles or (("deep",) if execution_mode.single(self) else ("fast", "deep"))
@@ -1079,6 +1106,8 @@ class Worker:
         for run in sorted(ids):
             for role, route in (("deep", "/execution"), ("fast", "/fast/execution")):
                 if role not in roles or found[role] is not None:
+                    continue
+                if role == "deep" and deep_run is not None and run != deep_run:
                     continue
                 status, value = self.client.request("GET", "%s?run_id=%s" % (route, run), allowed=(200, 404))
                 if status == 200 and isinstance(value, dict) and value.get("run_id") == run:
@@ -1162,7 +1191,12 @@ class Worker:
             # Completed evidence is immutable and adoption still reads Core's
             # canonical receipt. A proposal needs a fresh revision, especially
             # after a legacy companion acceptance advanced that revision.
-            value = status if self.accepted_elsewhere(status, ids) else self.role_status(data, role, ids) or {}
+            if self.accepted_elsewhere(status, ids):
+                value = status
+            else:
+                selected = (status or {}).get("run_id")
+                candidates = {selected} if selected in ids else ids
+                value = self.role_status(data, role, candidates) or {}
             if self.accepted_elsewhere(value, ids):
                 result = self.adopt_acceptance(data, role, value["run_id"], ids)
                 if observed_results is not None:
@@ -1406,8 +1440,14 @@ class Worker:
             # leaves it in reconciliation until Core closes it.
             data["stop_window_state"] = self.own_window_state_now(data)
             self.ledger.save(data)
+        # Core owns the original run's stall recovery, including a veto.
+        # A successor can still be interrupted by its own proven release cut.
+        if isinstance(deep.get("stall_resume"), dict):
+            return False
         released = release_interruption.recorded(self.release_interruption_dir,
                                                  getattr(self.client, "conversation", None), deep.get("run_id"))
+        if not released and deep.get("stall_resume_successor") is True:
+            return False
         server = False
         if not released and not self.deadline_stopped(data):
             if not self.server_interrupted(data):
@@ -1612,6 +1652,7 @@ class Worker:
             drive_foreground(self, data, stop)
             if getattr(stop, "is_set", lambda: False)():
                 return True  # A stopped foreground never starts new discovery.
+        stall_watch.drive(self)
         polls = self.polls
         # Timer occurrences, web messages and thread-ask answers advance the
         # conversation's sequence: a poll that cannot find anything is left

@@ -4,7 +4,9 @@
 //! supports it, Steer only for a running run that supports it, and a finished
 //! run never offers either. Presentation only; it grants nothing.
 use crate::execution::{failure_label, model_label};
-use orkestr_v2_contracts::{ExecutionPhase, ExecutionStatus};
+use orkestr_v2_contracts::{
+    ExecutionPhase, ExecutionStatus, StallRecoveryReason, StallRecoveryState,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunState {
@@ -82,6 +84,23 @@ fn last_known(phase: ExecutionPhase) -> &'static str {
     }
 }
 
+fn recovery_reason(reason: Option<StallRecoveryReason>) -> &'static str {
+    use StallRecoveryReason::*;
+    match reason {
+        Some(NativeProfileUnverified) => "the provider cannot verify that retrying is safe",
+        Some(EffectOrReply) => "the turn may have already replied or taken an action",
+        Some(OwnerStopped) => "you stopped this turn",
+        Some(PlatformRelease) => "the release interrupted this turn",
+        Some(ReleasePublicationUnserialized) => "the release controls cannot safely order a retry",
+        Some(InputUnavailable) => "the original input is no longer available",
+        Some(NativeSessionUnavailable) => "the saved session is unavailable",
+        Some(AlreadyRetried) => "this input has already been retried",
+        Some(QueueFull) => "the work queue is full",
+        Some(SuccessorFailed) => "the resumed turn could not finish",
+        Some(IntakeKeyConflict | AdmissionUnavailable) | None => "the continuation could not start",
+    }
+}
+
 pub fn run_view(observation: Observation<'_>) -> RunView {
     let plain = |state, label: &str| RunView {
         state,
@@ -145,10 +164,30 @@ pub fn run_view(observation: Observation<'_>) -> RunView {
             None => plain(RunState::Stopped, "Stopped"),
         },
     };
+    if let Some(recovery) = &status.stall_resume {
+        match recovery.state {
+            Some(StallRecoveryState::Queued) => view = plain(RunState::Queued, "Recovery queued"),
+            Some(StallRecoveryState::Running)
+                if status.phase != ExecutionPhase::AwaitingAcceptance =>
+            {
+                view = plain(RunState::Running, "Resuming interrupted turn");
+            }
+            Some(StallRecoveryState::Blocked) => {
+                view = plain(
+                    RunState::AwaitingInput,
+                    &format!("Recovery declined · {}", recovery_reason(recovery.reason)),
+                );
+            }
+            _ => {}
+        }
+    }
     view.stop = has_run
         && status.capabilities.stop
         && matches!(view.state, RunState::Queued | RunState::Running);
-    view.steer = has_run && status.capabilities.steer && status.phase == ExecutionPhase::Running;
+    view.steer = has_run
+        && status.capabilities.steer
+        && status.phase == ExecutionPhase::Running
+        && view.state == RunState::Running;
     view.accept = status.phase == ExecutionPhase::AwaitingAcceptance && !observation.auto_accept;
     if matches!(
         view.state,

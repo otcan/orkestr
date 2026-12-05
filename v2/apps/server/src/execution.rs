@@ -7,7 +7,7 @@ mod projection;
 mod stop_request;
 use axum::extract::{rejection::QueryRejection, Path, Query};
 use orkestr_v2_application::runtime::RuntimeStoreError;
-pub(crate) use projection::current_status;
+pub(crate) use projection::{current_status, project_stall_recovery};
 use stop_request::{DeepStopRequest, StopOrigin};
 
 #[derive(Default, serde::Deserialize)]
@@ -106,6 +106,11 @@ async fn status_for(
         ),
     })?;
     if !fast && query.run_id.is_none() {
+        let status = if headers.contains_key(axum::http::header::COOKIE) {
+            project_stall_recovery(&state, &browser::credential(&headers)?, status, true).await?
+        } else {
+            status
+        };
         return current_status(&owner, &conversation, scope.as_ref(), status);
     }
     match status {
@@ -188,6 +193,9 @@ async fn status_for(
                             "Execution status unavailable",
                         )
                     })?;
+                status = project_stall_recovery(&state, &credential, Some(status), false)
+                    .await?
+                    .expect("an exact status remains present");
                 if !group.is_empty() || concurrent {
                     let mut value = serde_json::to_value(&status).map_err(|_| {
                         Error(
@@ -325,6 +333,27 @@ async fn stop_run(
     fast: bool,
     origin: StopOrigin,
 ) -> Result<orkestr_v2_contracts::ExecutionStopReceipt, Error> {
+    let credential = browser::credential(headers)?;
+    if !fast {
+        match origin {
+            StopOrigin::Owner => state
+                .store
+                .veto_owner_stall_resume_authenticated(&credential, conversation, input)
+                .await
+                .map_err(stop_error)?,
+            StopOrigin::ReleaseTrain => {
+                if let Some(grant) = state.release_interruptions.as_ref().and_then(|records| {
+                    records.grant(conversation, &input.run_id, crate::deploy_drain::now_ms())
+                }) {
+                    state
+                        .store
+                        .veto_released_stall_resume_authenticated(&credential, conversation, &grant)
+                        .await
+                        .map_err(stop_error)?;
+                }
+            }
+        }
+    }
     let (owner, conversation) = (owner.clone(), conversation.clone());
     let scope = if fast {
         state.fast_execution_scope(&owner, &conversation).await?
@@ -336,7 +365,6 @@ async fn stop_run(
         "control_unavailable",
         "Stop unavailable",
     ))?;
-    let credential = browser::credential(headers)?;
     let requested = match &scope.control {
         Some(control) => Some(control.request(&owner, &conversation, input).ok_or(Error(
             StatusCode::SERVICE_UNAVAILABLE,

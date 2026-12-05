@@ -14,7 +14,10 @@ pub(crate) struct WindowTask {
 impl ConfiguredExecution {
     /// Trusted window controller only, AFTER Core activation. Legacy startup
     /// keeps its existing task behavior. No browser DTO can call this method.
-    pub(crate) fn start_window(self) -> Result<WindowTask, &'static str> {
+    pub(crate) fn start_window(
+        self,
+        stall_dispatch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<WindowTask, &'static str> {
         if self.config.role != config::ExecutionRole::Deep {
             return Err("window execution requires a configured Deep primary");
         }
@@ -35,7 +38,18 @@ impl ConfiguredExecution {
                 // Only static local diagnostics; never provider text, token or paths.
                 eprintln!("owned window execution paused: {reason}");
                 if let Some(context) = context {
+                    if *reason == super::managed_tools::ROOT_STALL
+                        && store
+                            .record_deep_manager_stall(&token, context.window.window_id)
+                            .await
+                            .is_err()
+                    {
+                        eprintln!("WARN orkestr-v2-server deep_stall_resume_skipped reason=stall_evidence_unavailable");
+                    }
                     context.uncertain(&store, &token).await;
+                    if *reason == super::managed_tools::ROOT_STALL {
+                        stall_dispatch.store(true, std::sync::atomic::Ordering::Release);
+                    }
                 }
             }
             result

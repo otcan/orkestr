@@ -22,8 +22,13 @@ pub struct ConsumedProviderDispatch {
     pub(super) work_deadline_ms: Option<(i64, i64)>,
     /// Set by the window's writer: see `set_extension_ceiling_ms`.
     pub(super) extension_ceiling_ms: Option<i64>,
+    pub(super) stall_resume: bool,
 }
 impl ConsumedProviderDispatch {
+    pub fn is_stall_resume(&self) -> bool {
+        self.stall_resume
+    }
+
     pub fn provider(&self) -> &ProviderAdmission {
         &self.provider
     }

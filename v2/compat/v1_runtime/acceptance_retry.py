@@ -12,7 +12,7 @@ def reconcile(worker, data, role, ids):
         if str(error) != "execution_requires_review":
             raise
     request = data[role + "_accept_request"]
-    value = worker.role_status(data, role, ids) or {}
+    value = worker.role_status(data, role, {request["run_id"]}) or {}
     if worker.accepted_elsewhere(value, ids):
         # The acceptance may have committed between history and status reads.
         worker.adopt_acceptance(data, role, request["run_id"], ids)
