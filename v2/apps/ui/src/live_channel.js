@@ -5,7 +5,7 @@
 // down, waits end on a slow fallback timer instead; against a server without
 // the channel they end on each poller's previous interval.
 //
-//   orkestrLive.wait(path, since, legacyMs, signal) -> {reason, version, live}
+//   orkestrLive.wait(path, since, legacyMs, signal, healthyMs) -> {reason, version, live}
 //     reason: "changed" | "retry" | "fallback" | "legacy" | "timeout" | "aborted"
 //             | "recovered" (the channel is healthy again; nothing to read)
 //   orkestrLive.current(path)  the server is watching path on a healthy channel
@@ -77,7 +77,7 @@ if (!g.orkestrLive) g.orkestrLive = (() => {
         } else if (!healthy()) {
             at = Math.max(w.start, unhealthySince) + Math.max(T.fallbackMs, w.legacy); reason = "fallback";
         } else {
-            at = w.start + T.maxWaitMs; reason = "timeout";
+            at = w.start + Math.min(T.maxWaitMs, w.healthy); reason = "timeout";
         }
         w.mode = reason;
         w.timer = setTimeout(() => w.done(reason), Math.max(0, at - now()));
@@ -98,7 +98,7 @@ if (!g.orkestrLive) g.orkestrLive = (() => {
         rescheduleAll();
     }
 
-    function wait(path, since, legacyMs, signal) {
+    function wait(path, since, legacyMs, signal, healthyMs) {
         if (typeof path !== "string" || !path.startsWith("/api/v2/") || path.length > 2048) {
             return Promise.reject(new Error("Invalid live path"));
         }
@@ -106,7 +106,12 @@ if (!g.orkestrLive) g.orkestrLive = (() => {
         e.refs += 1;
         sync();
         return new Promise(resolve => {
-            const w = {start: now(), legacy: Math.max(100, Number(legacyMs) || 0), timer: null};
+            const w = {
+                start: now(),
+                legacy: Math.max(100, Number(legacyMs) || 0),
+                healthy: Math.max(100, Number(healthyMs) || T.maxWaitMs),
+                timer: null,
+            };
             const abort = () => w.done("aborted");
             w.done = reason => {
                 if (!e.waiters.delete(w)) return;

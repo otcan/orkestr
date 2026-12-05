@@ -20,6 +20,10 @@ use tokio::sync::{mpsc, watch as signal};
 /// between the browser's own read and the server's first one.
 const RECENT: Duration = Duration::from_secs(5);
 
+fn recent_for_watch(last_commit_age: Option<Duration>, registered_for: Duration) -> bool {
+    last_commit_age.is_some_and(|age| age < RECENT + registered_for)
+}
+
 pub(crate) struct Session {
     state: AppState,
     opening: Opening,
@@ -103,12 +107,9 @@ impl Session {
         out: &mpsc::Sender<Frame>,
     ) -> Result<(), Reason> {
         let frame = match result {
-            Some(ResultFrame::First(path)) => {
-                let recent = state
-                    .store
-                    .changes()
-                    .quiet_for()
-                    .is_some_and(|quiet| quiet < RECENT);
+            Some(ResultFrame::First(path, registered_at)) => {
+                let recent =
+                    recent_for_watch(state.store.changes().quiet_for(), registered_at.elapsed());
                 Frame::Watching {
                     paths: vec![path],
                     recent,
@@ -213,5 +214,19 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commits_during_a_queued_first_read_are_recent_for_that_watch() {
+        let queued = Duration::from_secs(8);
+        assert!(recent_for_watch(Some(Duration::from_secs(7)), queued));
+        assert!(recent_for_watch(Some(Duration::from_secs(10)), queued));
+        assert!(!recent_for_watch(Some(Duration::from_secs(15)), queued));
+        assert!(!recent_for_watch(None, queued));
     }
 }

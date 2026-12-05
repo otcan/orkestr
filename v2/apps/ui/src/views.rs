@@ -215,14 +215,14 @@ pub fn Conversation(
                 }
                 if failed.is_none() {
                     // Wait until the history after the cursor changes (the
-                    // live channel says so), the channel falls back to its
-                    // slow poll, or Retry; then catch up from the cursor.
+                    // live channel says so), the catch-up interval elapses,
+                    // or Retry; then catch up from the cursor.
                     let path = format!("/api/v2/conversations/{id}?after={cursor}&limit=100");
                     let since = watched
                         .as_ref()
                         .filter(|(watched, _)| *watched == path)
                         .map(|(_, version)| *version);
-                    let wake = crate::live::wait_or_recovered(&path, since, CATCH_UP_MS).await;
+                    let wake = crate::live::wait_conversation(&path, since, CATCH_UP_MS).await;
                     if !session_scope.read().is_current(generation) {
                         projection.set(Projection::default());
                         return;

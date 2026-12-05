@@ -9,7 +9,10 @@ use std::{
     collections::BTreeMap,
     future::{pending, Future},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -62,6 +65,7 @@ impl Budget {
 
 struct Watched {
     answer: Option<Answer>,
+    registered_at: Instant,
     floor: Duration,
     read_at: Option<Instant>,
     cost: Duration,
@@ -73,12 +77,14 @@ struct Watched {
 
 impl Watched {
     fn new(floor: Duration) -> Self {
+        let registered_at = Instant::now();
         Self {
             answer: None,
+            registered_at,
             floor,
             read_at: None,
             cost: Duration::ZERO,
-            pending: Some(Instant::now()),
+            pending: Some(registered_at),
             settle: None,
         }
     }
@@ -107,10 +113,11 @@ struct InFlight {
     /// Cleared if the client stopped watching this path during the read.
     path: Option<String>,
     result: Read,
+    started: Arc<AtomicBool>,
 }
 
 pub(super) enum ResultFrame {
-    First(Fingerprint),
+    First(Fingerprint, Instant),
     Changed(Fingerprint),
 }
 
@@ -145,9 +152,17 @@ impl ReadQueue {
 
     pub(super) fn remove(&mut self, path: &str) {
         self.watched.remove(path);
-        if let Some(read) = self.in_flight.as_mut() {
-            if read.path.as_deref() == Some(path) {
+        if let Some(read) = self
+            .in_flight
+            .as_mut()
+            .filter(|read| read.path.as_deref() == Some(path))
+        {
+            if read.started.load(Ordering::Relaxed) {
+                // Charge work already underway even if its answer is no longer needed.
                 read.path = None;
+            } else {
+                // Drop the permit waiter before it can read an unwatched path.
+                self.in_flight = None;
             }
         }
     }
@@ -191,11 +206,14 @@ impl ReadQueue {
                 headers.clone(),
                 path.clone(),
             );
+            let started_flag = Arc::new(AtomicBool::new(false));
+            let reading = started_flag.clone();
             let result = Box::pin(async move {
                 let _permit = permits
                     .acquire()
                     .await
                     .expect("live read semaphore remains open");
+                reading.store(true, Ordering::Relaxed);
                 let started = Instant::now();
                 let answer =
                     tokio::time::timeout(READ_TIMEOUT, watch::read(&router, &headers, &route))
@@ -207,6 +225,7 @@ impl ReadQueue {
             self.in_flight = Some(InFlight {
                 path: Some(path),
                 result,
+                started: started_flag,
             });
         }
         let (started, cost, answer) = self
@@ -235,7 +254,7 @@ impl ReadQueue {
             fp: answer.fp.clone(),
         };
         match watched.answer.replace(answer) {
-            None => Some(ResultFrame::First(fingerprint)),
+            None => Some(ResultFrame::First(fingerprint, watched.registered_at)),
             Some(previous) if previous.fp != fingerprint.fp => {
                 Some(ResultFrame::Changed(fingerprint))
             }
@@ -261,6 +280,23 @@ mod tests {
         assert!(budget.seconds.abs() < 1e-9);
         budget.refill(start + Duration::from_secs(1000));
         assert!((budget.seconds - budget.cap).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn removing_a_watch_cancels_a_read_waiting_for_a_permit() {
+        let path = "/api/v2/sidebar";
+        let mut queue = ReadQueue::new(Arc::new(Semaphore::new(0)), 0.04, 1.35);
+        queue.insert(path.into(), Duration::from_secs(30));
+        let router = Router::new();
+        let headers = HeaderMap::new();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), queue.next(&router, &headers))
+                .await
+                .is_err()
+        );
+        assert!(queue.in_flight.is_some());
+        queue.remove(path);
+        assert!(queue.in_flight.is_none());
     }
 
     #[test]

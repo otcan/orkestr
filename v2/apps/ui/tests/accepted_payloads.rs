@@ -44,7 +44,7 @@ fn one_batch_reads_every_uncached_answer_newest_first() {
     removed.payload_removed = true;
     let mut empty = row(27);
     empty.payload_id = None;
-    cache.insert(payload(25, Some("cached")));
+    cache.insert(25, payload(25, Some("cached")));
     let todo = wanted(C, &[rows.clone(), vec![removed, empty]].concat(), &cache);
     assert_eq!(sequences(&todo), (1..=24).rev().collect::<Vec<_>>());
 }
@@ -93,19 +93,19 @@ fn a_read_text_stays_and_a_removal_is_final() {
     let reply = row(1);
     assert_eq!(answer(C, &reply, &cache, false), Answer::Loading);
     assert_eq!(answer(C, &reply, &cache, true), Answer::Failed);
-    cache.insert(payload(1, Some("shown")));
+    cache.insert(1, payload(1, Some("shown")));
     // Once read, a failure elsewhere never blanks the text.
     assert_eq!(
         answer(C, &reply, &cache, true),
         Answer::Read(Some("shown".into()))
     );
     // A removal is never undone by a late read.
-    cache.insert(payload(1, None));
-    cache.insert(payload(1, Some("late read")));
+    cache.insert(1, payload(1, None));
+    cache.insert(1, payload(1, Some("late read")));
     assert_eq!(answer(C, &reply, &cache, false), Answer::Read(None));
-    cache.insert(payload(2, Some("removed on this page")));
+    cache.insert(2, payload(2, Some("removed on this page")));
     cache.removed(C, &id(4002));
-    cache.insert(payload(2, Some("late read")));
+    cache.insert(2, payload(2, Some("late read")));
     assert_eq!(answer(C, &row(2), &cache, false), Answer::Read(None));
     // A cached text never shows for a reply it does not belong to.
     let mut moved = row(1);
@@ -113,7 +113,7 @@ fn a_read_text_stays_and_a_removal_is_final() {
     assert_eq!(answer(C, &moved, &cache, false), Answer::Loading);
     assert_eq!(answer(OTHER, &row(1), &cache, false), Answer::Loading);
     let mut withdrawn = row(3);
-    cache.insert(payload(3, Some("text")));
+    cache.insert(3, payload(3, Some("text")));
     withdrawn.payload_removed = true;
     assert!(cache.get(C, &withdrawn).is_none());
 }
@@ -122,7 +122,7 @@ fn a_read_text_stays_and_a_removal_is_final() {
 fn the_cache_is_per_session_and_bounded() {
     let mut cache = PayloadCache::default();
     cache.scope(1);
-    cache.insert(payload(1, Some("first session")));
+    cache.insert(1, payload(1, Some("first session")));
     cache.scope(1);
     assert_eq!(cache.len(), 1, "the same session keeps its texts");
     cache.scope(2);
@@ -132,12 +132,26 @@ fn the_cache_is_per_session_and_bounded() {
     );
     let big = "x".repeat(8192);
     for n in 0..2000 {
-        cache.insert(payload(n, Some(&big)));
+        cache.insert(i64::from(n), payload(n, Some(&big)));
     }
     assert!(cache.len() <= 1000);
     assert!(cache.len() * big.len() <= 8 * 1024 * 1024);
     assert!(cache.get(C, &row(1999)).is_some(), "the newest stay");
     assert!(cache.get(C, &row(0)).is_none(), "the oldest go");
+}
+
+#[test]
+fn older_batches_cannot_evict_the_newest_reply_in_the_same_chat() {
+    let mut cache = PayloadCache::default();
+    let big = "x".repeat(32 * 1024);
+    cache.insert(300, payload(300, Some(&big)));
+    for n in (1..=257).rev() {
+        cache.insert(i64::from(n), payload(n, Some(&big)));
+    }
+    assert_eq!(cache.len(), 256);
+    assert!(cache.get(C, &row(300)).is_some());
+    assert!(cache.get(C, &row(257)).is_some());
+    assert!(cache.get(C, &row(1)).is_none());
 }
 
 #[test]

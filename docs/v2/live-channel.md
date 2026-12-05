@@ -84,7 +84,9 @@ Conversation snapshots and other watched reads use separate queues. Each
 queue has one read slot across channels, so a slow sidebar or status read
 cannot hold the snapshot slot. Each channel budgets 1% of wall time for
 snapshots and 4% for the other reads, with a combined burst credit of 1.5 s.
-An expensive read uses its own queue's future credit.
+An expensive read uses its own queue's future credit. The open chat also
+catches up from its cursor every 25 s while the channel is healthy if it
+has heard no change, so a delayed snapshot read cannot leave it stuck.
 
 ## Frames
 
@@ -97,7 +99,7 @@ Server to browser:
 |---|---|---|
 | `hello` | `v` (1), `channel`, `transport`, `heartbeat_ms` (12,000), `max_paths` | First frame. |
 | `hb` | `at_ms` | Every 12 s. The session is re-checked first. |
-| `watching` | `paths: [{path, fp}]`, `recent` | First fingerprints of newly watched paths. `recent`: a change was committed in the last 5 s, so a browser that cannot compare `fp` with the `ETag` it holds refetches once. |
+| `watching` | `paths: [{path, fp}]`, `recent` | First fingerprints of newly watched paths. `recent`: a change was committed since this path was registered or in the 5 s before it, so a browser that cannot compare `fp` with the `ETag` it holds refetches once. |
 | `changed` | `paths: [{path, fp}]` | These answers changed: refetch them. |
 | `refused` | `path`, `reason` (`not_watchable`, `limit`) | Not watched. |
 | `expired` | | The browser session ended; the channel closes. |

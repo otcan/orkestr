@@ -97,7 +97,9 @@ impl Reader {
     }
     fn keep(mut self, row: &AcceptedResult, payload: ProviderPayload) {
         let id = payload.payload_id.to_string();
-        with_cache(self.generation, |cache| cache.insert(payload.clone()));
+        with_cache(self.generation, |cache| {
+            cache.insert(row.acceptance_sequence, payload.clone())
+        });
         if self.failed.peek().contains(&id) {
             self.failed.write().remove(&id);
         }
