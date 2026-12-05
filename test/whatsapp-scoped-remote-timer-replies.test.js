@@ -310,16 +310,16 @@ test('each V2 pseudo-timer reply kind carries its agent and message type in the 
   const quota = '\ncodex: no data\nclaude: no data\nq:0 · ';
   const cases = [
     ['scheduled timer answer', {text: 'Scheduled timer: Morning brief', timerId: '00000000-0000-4000-8000-000000000001'}, agent,
-      /^⏰ Morning brief\nGood morning\.\n\n🤖 codex example-model · msg:\*final\*\n/],
-    ['adapter status line', {text: 'Status', timerId: 'status'}, agent, /^Good morning\.\n\n🤖 codex example-model · msg:\*update\*\n/],
+      /^⏰ Morning brief\nGood morning\.\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
+    ['adapter status line', {text: 'Status', timerId: 'status'}, agent, /^Good morning\.\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
     ['status line without a verified run', {text: 'Status', timerId: 'status'}, {}, /^Good morning\.\n\n🤖 Agent · msg:\*update\*\n/],
-    ['web progress note', {text: 'Web progress: excerpt', timerId: 'web-progress'}, agent, /\n\n🤖 codex example-model · msg:\*update\*\n/],
-    ['task progress note', {text: 'Task update', timerId: 'task-update-progress'}, agent, /\n\n🤖 codex example-model · msg:\*update\*\n/],
-    ['web answer', {text: 'Web answer: excerpt', timerId: 'web'}, agent, /\n\n🤖 codex example-model · msg:\*final\*\n/],
-    ['task answer', {text: 'Task update', timerId: 'task-update'}, agent, /\n\n🤖 codex example-model · msg:\*final\*\n/],
+    ['web progress note', {text: 'Web progress: excerpt', timerId: 'web-progress'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
+    ['task progress note', {text: 'Task update', timerId: 'task-update-progress'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
+    ['web answer', {text: 'Web answer: excerpt', timerId: 'web'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
+    ['task answer', {text: 'Task update', timerId: 'task-update'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
     ['coordinator post', {text: 'Coordinator', timerId: 'post', postAuthor: 'coordinator'},
       {remoteProvider: 'claude', remoteModel: 'example-opus', remoteLayer: 'coordinator', remoteIdentitySource: 'post'},
-      /\n\n🤖 claude example-opus · msg:\*final\*\n/],
+      /\n\n🤖 claude example-opus · Coordinator · msg:\*final\*\n/],
   ];
   for (const [name, parent, identity, footer] of cases) {
     const {notifier, state} = fixture(t, {footer: true});
