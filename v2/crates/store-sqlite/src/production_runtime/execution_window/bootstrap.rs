@@ -211,15 +211,35 @@ impl Store {
             return Err(RuntimeStoreError::Fenced);
         }
         if handoff {
-            // Only an explicit matching handoff may cross providers, and every
-            // old scope must still carry genuine retirement provenance now.
-            retired_context::all_prior_retired(
+            let mut abandon = None;
+            if let Some(supervisor) = &existing {
+                let deadline = supervisor.get::<i64, _>("lease_deadline_ms");
+                if deadline > 0
+                    && super::handoff_cut::unissued_bootstrap_in(
+                        &mut tx,
+                        &owner,
+                        conversation,
+                        supervisor,
+                    )
+                    .await?
+                {
+                    if deadline > clock {
+                        return Err(RuntimeStoreError::Busy);
+                    }
+                    // No native grant was issued for this incarnation.
+                    // Replacing it below revokes the old bootstrap capability;
+                    // a real prior execution still needs retirement evidence.
+                    abandon = Some(current.as_str());
+                }
+            }
+            retired_context::all_prior_retired_except_unissued_bootstrap(
                 &mut tx,
                 &owner,
                 conversation,
                 &config.namespace,
                 &config.supervisor_key,
                 None,
+                abandon,
             )
             .await?;
         }

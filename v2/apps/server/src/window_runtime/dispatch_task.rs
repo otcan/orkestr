@@ -16,12 +16,21 @@ impl Controller {
         );
         let wake = self.queue.wake.clone();
         let dispatch = async move {
+            let mut sleep: Option<PolicySleep> = None;
             loop {
-                tokio::select! {
-                    _ = wake.notified() => {}
-                    _ = tokio::time::sleep(POLL) => {}
+                let deferred = sleep.is_some();
+                let maintenance_only = tokio::select! {
+                    _ = wake.notified() => false,
+                    _ = async {
+                        if let Some(policy) = sleep.as_mut() {
+                            policy.until_change_or_deadline().await;
+                        } else {
+                            tokio::time::sleep(POLL).await;
+                        }
+                    } => false,
+                    _ = tokio::time::sleep(POLL), if deferred => true,
                     _ = stop.changed() => return,
-                }
+                };
                 let Some(controller) = weak.upgrade() else {
                     return;
                 };
@@ -29,9 +38,12 @@ impl Controller {
                     return;
                 }
                 if controller.drain.is_draining() {
+                    sleep = None;
                     controller.drain_step().await;
+                } else if maintenance_only {
+                    controller.reconcile_while_dispatch_deferred().await;
                 } else {
-                    controller.dispatch_once().await;
+                    sleep = controller.dispatch_once().await;
                 }
             }
         };

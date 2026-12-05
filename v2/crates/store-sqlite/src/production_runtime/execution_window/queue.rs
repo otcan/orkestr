@@ -175,6 +175,32 @@ impl Store {
         Ok(result)
     }
 
+    /// FIFO batch plus a lookahead so a full batch can still park dispatch
+    /// when there are exactly as many active intents as the batch can hold.
+    pub async fn execution_window_dispatch_queue_authenticated(
+        &self,
+        credential: &str,
+    ) -> Result<(Vec<ExecutionWindowQueued>, bool)> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let owner = browser_owner(self, &mut tx, credential).await?;
+        let rows = self.queue_entries_snapshot(&mut tx, &owner, None).await?;
+        let truncated = if rows.len() == MAX_QUEUED_WINDOW_REQUESTS as usize {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM execution_window_queue
+                  WHERE owner_id=? AND state='queued' ORDER BY position LIMIT 1 OFFSET ?)",
+            )
+            .bind(owner.to_string())
+            .bind(i64::from(MAX_QUEUED_WINDOW_REQUESTS))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        } else {
+            false
+        };
+        tx.commit().await.map_err(db)?;
+        Ok((rows, truncated))
+    }
+
     /// Owner windows that currently hold a manager budget and live processes.
     /// Reconciliation-required or past-deadline windows (for example stuck
     /// awaiting acceptance) block only their own conversation.

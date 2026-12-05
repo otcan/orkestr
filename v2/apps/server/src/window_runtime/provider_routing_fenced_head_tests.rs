@@ -187,12 +187,12 @@ async fn fenced_head_does_not_hold_switch(owner_authored: bool) {
             assert_eq!(retained, ("queued".into(), 0));
         }
         assert!(
-            !controller
+            controller
                 .queue
-                .failures
+                .policy_backoff
                 .lock()
                 .unwrap()
-                .contains_key(&head.input_event_id.to_string()),
+                .attempts(&head.input_event_id.to_string()) == 0,
             "the head was settled, never refused as the switch's source"
         );
         let switched = f
