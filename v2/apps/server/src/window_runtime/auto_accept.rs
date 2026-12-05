@@ -19,6 +19,7 @@ use tokio::{sync::watch, time};
 
 const SWEEP: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_millis(250);
+const MAX_RETRY: Duration = Duration::from_secs(1);
 
 struct AutoAcceptWake {
     changes: watch::Receiver<()>,
@@ -32,12 +33,12 @@ impl AutoAcceptWake {
         Self { changes, sweep }
     }
 
-    async fn next(&mut self, retry: bool) -> bool {
+    async fn next(&mut self, retry: Option<Duration>) -> bool {
         tokio::select! {
             biased;
             Ok(()) = self.changes.changed() => true,
             _ = self.sweep.tick() => false,
-            _ = time::sleep(RETRY), if retry => true,
+            _ = time::sleep(retry.unwrap_or(RETRY)), if retry.is_some() => false,
         }
     }
 }
@@ -48,7 +49,7 @@ pub(super) async fn run(
     mut stop: watch::Receiver<bool>,
 ) {
     let mut wake = AutoAcceptWake::new(changes);
-    let mut retry = false;
+    let mut retry = None;
     loop {
         let changed = tokio::select! {
             biased;
@@ -61,11 +62,14 @@ pub(super) async fn run(
         if controller.queue.is_closed() {
             return;
         }
-        if changed && controller.store.wait_for_runtime_commit().await.is_err() {
-            retry = true;
-            continue;
+        if changed {
+            retry = None;
         }
-        retry = controller.auto_accept_once().await.is_err();
+        retry = controller
+            .auto_accept_once()
+            .await
+            .is_err()
+            .then(|| retry.map_or(RETRY, |delay| (delay * 2).min(MAX_RETRY)));
     }
 }
 
@@ -109,7 +113,11 @@ impl Controller {
                         accepted += 1;
                     }
                 }
-                Err(e @ (RuntimeStoreError::Busy | RuntimeStoreError::Unavailable)) => {
+                Err(
+                    e @ (RuntimeStoreError::Busy
+                    | RuntimeStoreError::Unavailable
+                    | RuntimeStoreError::Conflict),
+                ) => {
                     error = Some(e);
                 }
                 Err(_) => {}

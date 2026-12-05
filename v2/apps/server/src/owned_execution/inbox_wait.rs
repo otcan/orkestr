@@ -12,9 +12,9 @@ pub(super) struct InboxWait {
 }
 
 impl InboxWait {
-    pub(super) fn new(store: &orkestr_v2_store_sqlite::Store) -> Self {
+    pub(super) fn new(store: &Store, conversation: &orkestr_v2_contracts::ConversationId) -> Self {
         Self {
-            changes: store.changes().subscribe_inbox(),
+            changes: store.changes().subscribe_inbox(conversation),
             idle_retry: INITIAL_RETRY,
         }
     }
@@ -53,7 +53,7 @@ impl ConfiguredExecution {
         shutdown: &mut watch::Receiver<bool>,
         heartbeat: &mut std::time::Instant,
         mut guard: impl FnMut() -> Result<bool, &'static str>,
-    ) -> Result<Option<bool>, &'static str> {
+    ) -> Result<bool, &'static str> {
         let now = Instant::now();
         let deadline = self
             .window
@@ -66,11 +66,11 @@ impl ConfiguredExecution {
         loop {
             tokio::select! {
                 biased;
-                _ = shutdown.changed() => return Ok(None),
-                woke = wait.wake_or_retry(deadline) => return Ok(Some(woke)),
+                _ = shutdown.changed() => return Ok(false),
+                _ = wait.wake_or_retry(deadline) => return Ok(true),
                 _ = guards.tick() => {
                     if !guard()? {
-                        return Ok(None);
+                        return Ok(false);
                     }
                 }
                 _ = maintenance.tick() => self.maintain(heartbeat).await?,

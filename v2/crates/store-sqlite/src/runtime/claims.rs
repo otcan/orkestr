@@ -43,6 +43,7 @@ pub(super) async fn next(
     } else {
         String::new()
     };
+    let sampled = std::time::Instant::now();
     let now: i64 =
         sqlx::query_scalar("SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)")
             .fetch_one(&mut *tx)
@@ -75,9 +76,10 @@ pub(super) async fn next(
         .filter(|deadline| row.get::<&str, _>("state") == "claimed" && *deadline > now)
     {
         tx.rollback().await.map_err(db)?;
-        return Ok(InboxPoll::Leased(Duration::from_millis(
-            deadline.saturating_sub(now) as u64,
-        )));
+        let remaining = Duration::from_millis(deadline.saturating_sub(now) as u64);
+        return Ok(InboxPoll::Leased(
+            remaining.saturating_sub(sampled.elapsed()),
+        ));
     }
     let sequence: i64 = row.get("sequence");
     // A fresh owner message may be the first part of one thought WhatsApp
@@ -96,7 +98,9 @@ pub(super) async fn next(
         .await?;
         if !settlement.is_zero() {
             tx.rollback().await.map_err(db)?;
-            return Ok(InboxPoll::Settling(settlement));
+            return Ok(InboxPoll::Settling(
+                settlement.saturating_sub(sampled.elapsed()),
+            ));
         }
     }
     let generation = row

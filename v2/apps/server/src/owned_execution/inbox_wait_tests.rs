@@ -15,7 +15,9 @@ async fn committed_input_wakes_an_idle_claim_before_its_next_retry() {
         .await
         .unwrap()
         .deep;
-    let mut wait = InboxWait::new(&store);
+    let mut wait = InboxWait::new(&store, &conv);
+    let other = orkestr_v2_contracts::ConversationId(uuid::Uuid::new_v4());
+    let unrelated = store.changes().subscribe_inbox(&other);
     let poll = || store.poll_inbox(&owner, &conv, &binding.session_id, Duration::from_secs(60));
     assert!(matches!(poll().await.unwrap(), InboxPoll::Empty));
     // Let the idle delay grow before delivering the first input.
@@ -33,6 +35,10 @@ async fn committed_input_wakes_an_idle_claim_before_its_next_retry() {
         .await
         .unwrap()
         .receipt;
+    assert!(
+        !unrelated.has_changed().unwrap(),
+        "another conversation must stay idle"
+    );
     time::pause();
     let start = Instant::now();
     assert!(wait.wake_or_retry(start + MAX_RETRY).await);
@@ -52,7 +58,8 @@ async fn fifty_idle_windows_back_off_to_one_claim_attempt_every_four_seconds() {
     let feed = ChangeFeed::default();
     let mut windows = tokio::task::JoinSet::new();
     for _ in 0..50 {
-        let changes = feed.subscribe_inbox();
+        let conversation = orkestr_v2_contracts::ConversationId(uuid::Uuid::new_v4());
+        let changes = feed.subscribe_inbox(&conversation);
         windows.spawn(async move {
             let mut wait = InboxWait {
                 changes,

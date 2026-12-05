@@ -636,7 +636,7 @@ impl Store {
             accepted,
         )
         .await?;
-        finish(
+        let receipt = finish(
             tx,
             settled,
             &caller,
@@ -646,7 +646,9 @@ impl Store {
             namespace,
             &request.request_key,
         )
-        .await
+        .await?;
+        self.changes.wake_inbox(conversation);
+        Ok(receipt)
     }
 
     /// Cancel, pause, resume or skip the next run of one timer of the grant's
@@ -710,7 +712,7 @@ impl Store {
             "accepted",
         )
         .await?;
-        finish(
+        let receipt = finish(
             tx,
             settled,
             &caller,
@@ -720,7 +722,9 @@ impl Store {
             namespace,
             &request.request_key,
         )
-        .await
+        .await?;
+        self.changes.wake_inbox(conversation);
+        Ok(receipt)
     }
 
     /// Owner diagnostics: the audit rows of one conversation, newest first.

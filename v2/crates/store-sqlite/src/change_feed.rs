@@ -1,6 +1,7 @@
 //! Commit-time change notifications for the browser and runtime waiters.
 //!
-//! Every pooled connection gets SQLite update, commit and rollback hooks. The
+//! Runtime writers send scoped inbox wakes and acceptance wakes after commit.
+//! Every pooled connection also gets SQLite update, commit and rollback hooks. The
 //! update hook only records that a row of a watched table changed; the commit
 //! hook then bumps one shared revision, so a reader learns "something
 //! committed" without polling. Rolled back changes are dropped. Lease, session
@@ -8,10 +9,12 @@
 //! any page shows, so they never count. The hooks run inside SQLite on the
 //! connection's worker thread: they only touch atomics and watch channels,
 //! never the connection, and cannot panic.
+use orkestr_v2_contracts::ConversationId;
 use std::{
+    collections::HashMap,
     sync::{
-        atomic::{AtomicU64, AtomicU8, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -32,33 +35,6 @@ pub fn counts(table: &str) -> bool {
     !IGNORED.contains(&table)
 }
 
-const BROWSER: u8 = 1;
-const INBOX: u8 = 2;
-const ACCEPTANCE: u8 = 4;
-
-fn runtime_changes(table: &str) -> u8 {
-    match table {
-        // The inbox, window membership and the inputs to ordinary_input_holds.
-        // Parallel claims and burst grouping settings can also change the head.
-        "reasoning_inbox"
-        | "production_held_inputs"
-        | "owner_input_retirements"
-        | "dormant_timer_inputs"
-        | "dormant_timer_claims"
-        | "dormant_timers"
-        | "production_parallel_deep_slots" => INBOX,
-        "execution_window_inputs" | "execution_windows" | "conversation_settings" => {
-            INBOX | ACCEPTANCE
-        }
-        // Includes a descendant becoming terminal, which can unblock its parent.
-        "production_runs"
-        | "production_observations"
-        | "worker_provider_delegations"
-        | "execution_revisions" => ACCEPTANCE,
-        _ => 0,
-    }
-}
-
 /// The store's commit revision. A store opened without hooks (upgrade
 /// fixtures) never changes it.
 #[derive(Clone)]
@@ -68,7 +44,7 @@ pub struct ChangeFeed {
 
 struct FeedState {
     revision: watch::Sender<u64>,
-    inbox: watch::Sender<()>,
+    inbox: Mutex<HashMap<ConversationId, watch::Sender<()>>>,
     acceptance: watch::Sender<()>,
     born: Instant,
     /// Milliseconds after `born` of the last counted commit, plus one (zero:
@@ -81,7 +57,7 @@ impl Default for ChangeFeed {
         Self {
             state: Arc::new(FeedState {
                 revision: watch::channel(0).0,
-                inbox: watch::channel(()).0,
+                inbox: Mutex::default(),
                 acceptance: watch::channel(()).0,
                 born: Instant::now(),
                 last: AtomicU64::default(),
@@ -108,8 +84,21 @@ impl ChangeFeed {
         self.state.revision.subscribe()
     }
 
-    pub fn subscribe_inbox(&self) -> watch::Receiver<()> {
-        self.state.inbox.subscribe()
+    pub fn subscribe_inbox(&self, conversation: &ConversationId) -> watch::Receiver<()> {
+        let mut inbox = self.state.inbox.lock().unwrap();
+        inbox.retain(|_, wake| wake.receiver_count() > 0);
+        inbox
+            .entry(conversation.clone())
+            .or_insert_with(|| watch::channel(()).0)
+            .subscribe()
+    }
+
+    /// Inbox writers know the conversation and signal it after commit returns.
+    pub(crate) fn wake_inbox(&self, conversation: &ConversationId) {
+        let wake = self.state.inbox.lock().unwrap().get(conversation).cloned();
+        if let Some(wake) = wake {
+            wake.send_replace(());
+        }
     }
 
     pub fn subscribe_acceptance(&self) -> watch::Receiver<()> {
@@ -138,47 +127,37 @@ impl ChangeFeed {
         &self,
         connection: &mut sqlx::SqliteConnection,
     ) -> Result<(), sqlx::Error> {
-        let pending = Arc::new(AtomicU8::new(0));
+        let pending = Arc::new(AtomicBool::new(false));
         let mut handle = connection.lock_handle().await?;
         let updated = pending.clone();
         handle.set_update_hook(move |change| {
-            let flags = (u8::from(counts(change.table)) * BROWSER) | runtime_changes(change.table);
-            updated.fetch_or(flags, Ordering::Relaxed);
+            if counts(change.table) {
+                updated.store(true, Ordering::Relaxed);
+            }
         });
         let committed = pending.clone();
         let feed = self.clone();
         handle.set_commit_hook(move || {
-            let flags = committed.swap(0, Ordering::Relaxed);
-            if flags & BROWSER != 0 {
+            if committed.swap(false, Ordering::Relaxed) {
                 feed.bump();
-            }
-            if flags & INBOX != 0 {
-                feed.state.inbox.send_replace(());
-            }
-            if flags & ACCEPTANCE != 0 {
-                feed.wake_acceptance();
             }
             // Never turn the commit into a rollback.
             true
         });
-        handle.set_rollback_hook(move || pending.store(0, Ordering::Relaxed));
+        handle.set_rollback_hook(move || pending.store(false, Ordering::Relaxed));
         Ok(())
     }
 }
 
 impl crate::Store {
-    /// SQLite calls its commit hook before publishing the WAL commit. A reader
-    /// woken by that hook must wait for the writer before taking its snapshot.
-    pub async fn wait_for_runtime_commit(
+    pub(crate) async fn commit_inbox(
         &self,
-    ) -> Result<(), orkestr_v2_application::runtime::RuntimeStoreError> {
-        self.pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(crate::production_runtime::db)?
-            .rollback()
-            .await
-            .map_err(crate::production_runtime::db)
+        tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+        conversation: &ConversationId,
+    ) -> Result<(), sqlx::Error> {
+        tx.commit().await?;
+        self.changes.wake_inbox(conversation);
+        Ok(())
     }
 }
 

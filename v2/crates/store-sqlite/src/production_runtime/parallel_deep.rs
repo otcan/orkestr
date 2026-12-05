@@ -304,7 +304,10 @@ impl Store {
             claim_generation: u64::try_from(generation).map_err(db)?,
             lease_deadline_ms: deadline,
         };
-        tx.commit().await.map_err(db)?;
+        // Taking this head can make the next input eligible for the writer.
+        self.commit_inbox(tx, &claim.conversation_id)
+            .await
+            .map_err(db)?;
         Ok(Some(claim))
     }
 

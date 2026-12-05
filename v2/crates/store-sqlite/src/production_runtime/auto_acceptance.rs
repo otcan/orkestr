@@ -169,6 +169,7 @@ impl Store {
             .bind(owner.to_string()).bind(conversation.to_string()).bind(&window).bind(MAX_PER_PASS)
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut receipts = Vec::new();
+        let mut revision_moved = false;
         for row in pending {
             let run = RunId(row.get::<String, _>("id").parse().map_err(db)?);
             let completion = EventId(row.get::<String, _>("event_id").parse().map_err(db)?);
@@ -190,16 +191,21 @@ impl Store {
                 .await
             {
                 Ok(receipt) => receipts.push(receipt),
-                // A Worker still running (Busy), a sibling moving the revision
-                // (Conflict) or a fenced run: try again on a later pass.
+                // Retry a moving revision even if the write that moved it
+                // (such as a lease renewal) did not wake the dispatcher.
+                Err(RuntimeStoreError::Conflict) => revision_moved = true,
+                // A Worker still running or a fenced run needs another
+                // authority change, not repeated acceptance attempts.
                 Err(
                     RuntimeStoreError::Busy
-                    | RuntimeStoreError::Conflict
                     | RuntimeStoreError::Fenced
                     | RuntimeStoreError::StaleLease,
                 ) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if revision_moved && receipts.is_empty() {
+            return Err(RuntimeStoreError::Conflict);
         }
         Ok(receipts)
     }

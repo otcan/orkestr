@@ -260,20 +260,29 @@ async fn proposal_commit_wakes_auto_accept_before_the_sweep() {
     let f = running().await;
     let controller = f.local_controller().await;
     let mut wake = AutoAcceptWake::new(f.store.changes().subscribe_acceptance());
-    assert!(!wake.next(false).await, "initial sweep");
+    assert!(!wake.next(None).await, "initial sweep");
     assert_eq!(controller.auto_accept_once().await.unwrap(), 0);
 
     f.propose().await;
     tokio::time::pause();
-    let observed = wake.next(false).await;
+    let observed = wake.next(None).await;
     assert!(
         observed,
         "proposal must wake the dispatcher before its next sweep"
     );
     tokio::time::resume();
-    f.store.wait_for_runtime_commit().await.unwrap();
     assert_eq!(controller.auto_accept_once().await.unwrap(), 1);
     assert_eq!(f.phase().await, ExecutionPhase::Completed);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn provider_progress_does_not_wake_acceptance() {
+    let f = running().await;
+    let receiver = f.store.changes().subscribe_acceptance();
+    f.observe(2, ProviderEvent::Progress("synthetic progress".into()))
+        .await;
+    assert!(!receiver.has_changed().unwrap());
     f.finish().await;
 }
 
@@ -284,14 +293,14 @@ async fn sweep_recovers_an_acceptable_proposal_without_a_notification() {
     // The test receiver is deliberately disconnected from the store's hooks.
     let (_missed, changes) = watch::channel(());
     let mut wake = AutoAcceptWake::new(changes);
-    assert!(!wake.next(false).await, "initial sweep");
+    assert!(!wake.next(None).await, "initial sweep");
     assert_eq!(controller.auto_accept_once().await.unwrap(), 0);
 
     f.propose().await;
     tokio::time::pause();
     wake.sweep.reset();
     let start = time::Instant::now();
-    assert!(!wake.next(false).await);
+    assert!(!wake.next(None).await);
     assert!((SWEEP..=SWEEP + Duration::from_millis(1)).contains(&start.elapsed()));
     tokio::time::resume();
     assert_eq!(controller.auto_accept_once().await.unwrap(), 1);

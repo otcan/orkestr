@@ -35,8 +35,7 @@ impl ConfiguredExecution {
         heartbeat: &mut Instant,
         after_turn: bool,
     ) -> Result<bool, &'static str> {
-        let mut wait = InboxWait::new(&self.store);
-        let mut retry_commit = false;
+        let mut wait = InboxWait::new(&self.store, &self.config.conversation_id);
         loop {
             // An execution window accepts follow-up turns until its work
             // deadline; afterwards its owner retires it and a successor resumes.
@@ -58,23 +57,14 @@ impl ConfiguredExecution {
             if page.eligible_input_available {
                 return self.provider_input_allowed(None).await;
             }
-            let delay = if retry_commit {
-                Duration::from_millis(100)
-            } else {
-                wait.next_idle_retry()
-            };
-            match self
+            let delay = wait.next_idle_retry();
+            if !self
                 .idle_inbox_until(&mut wait, delay, shutdown, heartbeat, || {
                     Ok(!after_turn || !self.native_attach_held())
                 })
                 .await?
             {
-                None => return Ok(false),
-                Some(woke) => {
-                    if woke || retry_commit {
-                        retry_commit = self.store.wait_for_runtime_commit().await.is_err();
-                    }
-                }
+                return Ok(false);
             }
         }
     }
@@ -133,7 +123,7 @@ impl ConfiguredExecution {
         if binding.state != SessionState::Ready {
             return Err("execution binding is not ready for another run");
         }
-        let mut wait = InboxWait::new(&self.store);
+        let mut wait = InboxWait::new(&self.store, conversation);
         'input: loop {
             let claim = loop {
                 if *shutdown.borrow()
@@ -182,13 +172,12 @@ impl ConfiguredExecution {
                         return Err("execution inbox claim refused");
                     }
                 };
-                if self
+                if !self
                     .idle_inbox_until(&mut wait, delay, shutdown, heartbeat, || {
                         live()?;
                         Ok(!after_turn || !self.native_attach_held())
                     })
                     .await?
-                    .is_none()
                 {
                     return Ok(None);
                 }

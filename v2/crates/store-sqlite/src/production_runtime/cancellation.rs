@@ -258,7 +258,12 @@ impl Store {
         let result = receipt(&row, &cancel)?;
         #[cfg(feature = "fixture-test-controls")]
         self.production_checkpoint("cancel-before-commit").await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &provider.run.conversation_id)
+            .await
+            .map_err(db)?;
+        if state == "cancelled" {
+            self.changes.wake_acceptance();
+        }
         #[cfg(feature = "fixture-test-controls")]
         self.production_checkpoint("cancel-after-commit").await?;
         Ok((result, revision))
