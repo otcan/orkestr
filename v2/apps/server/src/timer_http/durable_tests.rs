@@ -7,6 +7,9 @@ use orkestr_v2_store_sqlite::history_import::timers::{
     authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
 };
 
+#[path = "durable/pass_deferral_tests.rs"]
+mod pass_deferral_tests;
+
 const MACHINE: &str = "abababababababababababababababababababababababababababababababab";
 const BROWSER: &str = "browser:synthetic-timer-creator";
 async fn fixture() -> (

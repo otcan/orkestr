@@ -10,6 +10,9 @@ use uuid::Uuid;
 mod pass_deferrals;
 use pass_deferrals::PassDeferrals;
 
+#[cfg(test)]
+type TestPass = Box<dyn FnMut() -> Result<DurableTick, HistoryError> + Send>;
+
 const PAGE: u16 = 32;
 /// Retry spacing for a due occurrence that could not be admitted (for example a
 /// changed Stop boundary, a removed conversation or a full window queue).
@@ -86,6 +89,10 @@ pub struct DurableTimerController {
     /// into a store call whose own deadline had lapsed meanwhile.
     #[cfg(test)]
     pub(crate) test_unscheduled_pass: Option<Duration>,
+    #[cfg(test)]
+    test_pass: Option<TestPass>,
+    #[cfg(test)]
+    test_deferral_log: Option<Box<dyn FnMut(String) -> bool + Send>>,
 }
 const DIGEST_CHECK: Duration = Duration::from_secs(30);
 impl DurableTimerController {
@@ -112,6 +119,10 @@ impl DurableTimerController {
             test_grace: None,
             #[cfg(test)]
             test_unscheduled_pass: None,
+            #[cfg(test)]
+            test_pass: None,
+            #[cfg(test)]
+            test_deferral_log: None,
         }
     }
     pub(crate) fn with_tracker_mail(
@@ -188,6 +199,10 @@ impl DurableTimerController {
         }
     }
     async fn pass(&mut self) -> Result<DurableTick, HistoryError> {
+        #[cfg(test)]
+        if let Some(pass) = &mut self.test_pass {
+            return pass();
+        }
         // Only occurrences that are due by the Store clock are scanned.
         let candidates = self
             .supervisor
@@ -449,7 +464,15 @@ impl DurableTimerController {
         let mut renewal = tokio::time::Instant::now();
         // Last call the Store accepted. The lease is good for 60 s beyond it.
         let mut accepted = tokio::time::Instant::now();
-        let mut deferrals = PassDeferrals::default();
+        #[cfg(test)]
+        let mut test_log = self.test_deferral_log.take();
+        let mut deferrals = PassDeferrals::new(move |line| {
+            #[cfg(test)]
+            if let Some(log) = &mut test_log {
+                return log(line);
+            }
+            crate::observability::try_log_line(line)
+        });
         loop {
             if *shutdown.borrow() {
                 return self
@@ -524,32 +547,14 @@ impl DurableTimerController {
                         // controller outlive its real lease without ever renewing.
                         // Only heartbeat_supervisor and renew_timer_supervisor_credential
                         // extend lease_deadline_ms, so only they may move `accepted`.
-                        Ok((_, true)) => {
-                            if let Some(duration) = deferrals.recover(Instant::now()) {
-                                eprintln!(
-                                    "timer controller pass recovered after {}s",
-                                    duration.as_secs()
-                                );
-                            }
-                        }
-                        Ok((_, false)) => deferrals.interrupt(),
+                        Ok((_, true)) => deferrals.recover(Instant::now()),
+                        Ok((_, false)) => {},
                         // Only an unavailable store is transient here: `fn db()` and
                         // `unavailable()` collapse every sqlx failure to this variant,
                         // so a locked database arrives as Unavailable and nothing else
                         // does. Authority errors keep terminating the controller.
                         Err(HistoryError::Unavailable) if accepted.elapsed() < self.grace() => {
-                            let report = deferrals.record(Instant::now(), heartbeat_healthy);
-                            if let Some(suppressed) = report.suppressed {
-                                eprintln!(
-                                    "timer controller pass deferred: store unavailable ({suppressed} deferrals suppressed)"
-                                );
-                            }
-                            if let Some(duration) = report.alert_after {
-                                eprintln!(
-                                    "timer controller pass failing for {}s while heartbeat healthy",
-                                    duration.as_secs()
-                                );
-                            }
+                            deferrals.record(Instant::now(), heartbeat_healthy);
                         }
                         // The window can also lapse because this task was delayed
                         // while the store answered everyone else. The
@@ -563,7 +568,7 @@ impl DurableTimerController {
                                         "timer controller pass deferred after {unrenewed}s without a heartbeat: lease renewed"
                                     );
                                     accepted = tokio::time::Instant::now();
-                                    deferrals.interrupt();
+                                    deferrals.record(accepted, true);
                                 }
                                 Err(error) if supervisor_authority_lost(&error) => {
                                     eprintln!(
