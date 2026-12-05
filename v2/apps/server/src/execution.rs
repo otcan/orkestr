@@ -363,13 +363,26 @@ async fn stop_run(
     }
     // The release train interrupts the run so it can resume after deployment.
     // A native-attach interrupt leaves the queue for after the terminal releases it.
-    let boundary =
-        origin == StopOrigin::Owner && (fast || !state.native_attach_held(&conversation));
-    let (receipt, issued_control) = scope
-        .store
-        .stop_execution_control_authenticated_holding(&credential, &conversation, input, boundary)
-        .await
-        .map_err(stop_error)?;
+    let (receipt, issued_control) = match origin {
+        StopOrigin::ReleaseTrain => {
+            scope
+                .store
+                .stop_execution_for_release_train_authenticated(&credential, &conversation, input)
+                .await
+        }
+        StopOrigin::Owner => {
+            scope
+                .store
+                .stop_execution_control_authenticated_holding(
+                    &credential,
+                    &conversation,
+                    input,
+                    fast || !state.native_attach_held(&conversation),
+                )
+                .await
+        }
+    }
+    .map_err(stop_error)?;
     if !receipt.is_valid()
         || receipt.conversation_id != conversation
         || receipt.run_id != input.run_id

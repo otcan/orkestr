@@ -27,6 +27,18 @@ async fn cookie_csrf_stop_replays_original_durable_receipt() {
             .save_session(&format!("browser:{token}"), &owner)
             .await
             .unwrap();
+        if origin_kind == "release_train" {
+            assert!(store
+                .create_service_credential(
+                    &format!("browser:{token}"),
+                    "synthetic-hash",
+                    "synthetic Stop adapter",
+                    &"bc".repeat(32),
+                )
+                .await
+                .unwrap()
+                .is_some());
+        }
         let bound = store
             .authorize_supervisor(
                 &token,

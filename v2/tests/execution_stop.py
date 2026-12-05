@@ -47,6 +47,19 @@ for mutation in [{"expected_revision": -1}, {"request_key": ""},
     assert request(dict(body, **mutation))[0] == 400
 assert request(dict(body, expected_revision=revision - 1))[0] == 409
 assert request(body, target=f"/api/v2/conversations/{uuid.uuid4()}/stop")[0] == 404
+service_headers = None
+if stop_origin == "release_train":
+    code, session, response = request(
+        {"service_token": "bc" * 32}, {"Cookie": None, "Origin": None, "x-orkestr-csrf": None},
+        target="/api/v2/machine/service-session",
+    )
+    assert code == 200, (code, session)
+    service_headers = {"Cookie": response["Set-Cookie"].split(";")[0],
+                       "x-orkestr-csrf": session["csrf_token"]}
+    # This cookie passes ordinary Stop authentication and CSRF.
+    assert request(dict(body, stop_origin="owner", expected_revision=revision - 1),
+                   service_headers)[0] == 409
+    assert request(body, service_headers)[0] == 401
 status, receipt, headers = request(body)
 assert status == 200, (status, receipt)
 assert headers["Cache-Control"] == "no-store"
@@ -56,6 +69,8 @@ assert receipt == {"schema_version": 1, "conversation_id": conversation,
                    "outcome": outcome}
 assert receipt["revision"] > revision
 assert request(body)[:2] == (200, receipt)
+if service_headers is not None:
+    assert request(body, service_headers)[0] == 401
 other_origin = "owner" if stop_origin == "release_train" else "release_train"
 assert request(dict(body, stop_origin=other_origin))[:2] == (200, receipt)
 assert request(dict(body, expected_revision=receipt["revision"]))[0] == 409

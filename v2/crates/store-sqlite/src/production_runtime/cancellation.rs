@@ -1,5 +1,6 @@
 //! Ordinary durable fencing precedes any interrupt-control receipt.
 use super::admission::envelope;
+use super::stop_origin::{self, StopMode};
 use super::*;
 use orkestr_v2_contracts::RunId;
 use sqlx::sqlite::SqliteRow;
@@ -31,7 +32,7 @@ impl Store {
         key: &str,
     ) -> Result<CancelReceipt> {
         Ok(self
-            .production_cancel_guarded(owner, run, key, None, None, true)
+            .production_cancel_guarded(owner, run, key, None, None, StopMode::Hold)
             .await?
             .0)
     }
@@ -44,13 +45,11 @@ impl Store {
         key: &str,
     ) -> Result<CancelReceipt> {
         Ok(self
-            .production_cancel_guarded(owner, run, key, None, None, false)
+            .production_cancel_guarded(owner, run, key, None, None, StopMode::PreserveQueue)
             .await?
             .0)
     }
-    /// `hold_inputs`: a canonical Deep Stop cuts the queue at a Stop boundary
-    /// and holds waiting inputs before it. Platform cuts and the owner's
-    /// native-attach interrupt leave the queue available to a successor.
+    /// A canonical Deep owner Stop holds waiting inputs at a Stop boundary.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn production_cancel_guarded(
         &self,
@@ -59,7 +58,7 @@ impl Store {
         key: &str,
         guard: Option<(&orkestr_v2_contracts::ConversationId, i64, Option<i64>)>,
         credential: Option<&str>,
-        hold_inputs: bool,
+        mode: StopMode,
     ) -> Result<(CancelReceipt, i64)> {
         let context = self.context()?;
         if owner != &context.owner {
@@ -69,9 +68,13 @@ impl Store {
             return Err(RuntimeStoreError::InvalidInput);
         }
         let mut tx = self.begin_writer().await?;
+        if mode == StopMode::ReleaseTrain && credential.is_none() {
+            return Err(RuntimeStoreError::Unauthorized);
+        }
         if let Some(credential) = credential {
-            let authorized: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()")
+            let authorized: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch() AND (NOT ? OR (kind='browser' AND service_credential_id IS NULL))")
                 .bind(crate::digest(credential)).bind(owner.to_string())
+                .bind(mode == StopMode::ReleaseTrain)
                 .fetch_one(&mut *tx).await.map_err(db)?;
             if authorized != 1 {
                 return Err(RuntimeStoreError::Unauthorized);
@@ -99,7 +102,7 @@ impl Store {
             .await
             .map_err(db)?
         {
-            if cancel.get::<&str, _>("request_key") != key {
+            if stop_origin::request_key(cancel.get("request_key")) != key {
                 return Err(RuntimeStoreError::Fenced);
             }
             if let Some((_, expected, control)) = guard {
@@ -204,15 +207,16 @@ impl Store {
         let event = Uuid::new_v4();
         sqlx::query("INSERT INTO events(id,owner_id,conversation_id,message_id,sequence,kind,schema_version) VALUES(?,?,?,NULL,?,'cancellation_requested',6)")
             .bind(event.to_string()).bind(owner.to_string()).bind(provider.run.conversation_id.to_string()).bind(sequence).execute(&mut *tx).await.map_err(db)?;
+        let recorded_key = stop_origin::recorded_key(key, run, guard.is_some(), mode);
         let cancel = sqlx::query("INSERT INTO production_cancellations(run_id,event_id,request_key,lease_generation,dispatch_fence,lease_deadline_ms,receipt_state,inflight_status) VALUES(?,?,?,?,?,?,?,?) RETURNING *")
-            .bind(run.to_string()).bind(event.to_string()).bind(key).bind(next).bind(fence).bind(deadline).bind(state).bind(inflight)
+            .bind(run.to_string()).bind(event.to_string()).bind(recorded_key.as_ref()).bind(next).bind(fence).bind(deadline).bind(state).bind(inflight)
             .fetch_one(&mut *tx).await.map_err(db)?;
         // Only Deep consumes this inbox. A Worker/Fast Stop must not hold its
         // parent's independent owner input. The cancellation event is the cut.
         // A read-only parallel Deep run consumed only its own input: stopping
         // it alone (deadline, shutdown, budget) holds no other input. The
         // owner's Stop still stops the canonical run, which holds the queue.
-        if hold_inputs
+        if mode == StopMode::Hold
             && provider.run.role == Role::Deep
             && !super::parallel_deep::is_slot(&mut tx, &provider.run.session_id.to_string()).await?
         {

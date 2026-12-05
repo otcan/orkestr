@@ -223,6 +223,15 @@ mod stale_settlement;
 
 #[tokio::test]
 async fn withdrawal_retires_a_result_held_by_a_later_legacy_deadline_only_after_its_fence_fails() {
+    withdraw_after_cross_run_cut(true).await;
+}
+
+#[tokio::test]
+async fn withdrawal_preserves_a_result_held_by_a_later_owner_stop() {
+    withdraw_after_cross_run_cut(false).await;
+}
+
+async fn withdraw_after_cross_run_cut(platform: bool) {
     let w = Window::open().await;
     w.activate().await;
     let store = &w.f.store;
@@ -269,16 +278,39 @@ async fn withdrawal_retires_a_result_held_by_a_later_legacy_deadline_only_after_
         )
         .await
         .unwrap();
-    // Reproduce a deadline from before platform cuts stopped creating holds.
-    let cancel = w
-        .bound
-        .request_cancel(
-            &w.f.owner,
-            &successor.run.run_id,
-            "execution-window-work-deadline",
-        )
-        .await
-        .unwrap();
+    let cancel = if platform {
+        // Reproduce a deadline from before platform cuts stopped holding the queue.
+        w.bound
+            .request_cancel(
+                &w.f.owner,
+                &successor.run.run_id,
+                "execution-window-work-deadline",
+            )
+            .await
+            .unwrap()
+    } else {
+        let revision = store
+            .execution_status(&w.f.owner, conversation)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        // Even a release-shaped key remains an owner Stop on this route.
+        w.bound
+            .stop_execution_control_authenticated(
+                browser,
+                conversation,
+                &orkestr_v2_contracts::ExecutionControlRequest {
+                    run_id: successor.run.run_id.clone(),
+                    expected_revision: revision,
+                    expected_control_revision: None,
+                    request_key: format!("release-0123456789ab-{}", successor.run.run_id),
+                },
+            )
+            .await
+            .unwrap()
+            .1
+    };
     let withdraw = |request: &ExecutionWindowRequest| {
         let key = request.request_key.clone();
         async move {
@@ -311,7 +343,14 @@ async fn withdrawal_retires_a_result_held_by_a_later_legacy_deadline_only_after_
     }
     for (input, expected) in [
         (&still_current, ("queued", None)),
-        (&superseded, ("retired", Some("source_superseded"))),
+        (
+            &superseded,
+            if platform {
+                ("retired", Some("source_superseded"))
+            } else {
+                ("queued", None)
+            },
+        ),
         (&owner, ("queued", None)),
         (&note, ("queued", None)),
     ] {
