@@ -37,9 +37,11 @@
   "configured_set_restart_requires_every_exact_terminal_predecessor": 11,
   "database_aliases_are_refused_without_mutation": 11,
   "idle_broker_loss_reaps_without_fabricating_durable_authority": 10,
+  "recovering_timer_authority_cannot_fire_alongside_a_successor": 8,
   "parent_proposal_cleans_workers_without_acceptance_or_new_dispatch": 7,
   "two_live_parent_worker_tasks_preserve_scope_and_independent_control": 6,
   "authenticated_execution_projection": 5,
+  "expired_timer_authority_recovers_in_the_same_server": 5,
   "mounted_worker_discovery_requires_current_cookie_and_exact_scope": 3,
   "resource_health_http": 3
  }

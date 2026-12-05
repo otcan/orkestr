@@ -1,17 +1,20 @@
-//! Commit-time change notifications for the browser live channel.
+//! Commit-time change notifications for the browser and runtime waiters.
 //!
-//! Every pooled connection gets SQLite update, commit and rollback hooks. The
+//! Runtime writers send scoped inbox wakes and acceptance wakes after commit.
+//! Every pooled connection also gets SQLite update, commit and rollback hooks. The
 //! update hook only records that a row of a watched table changed; the commit
 //! hook then bumps one shared revision, so a reader learns "something
 //! committed" without polling. Rolled back changes are dropped. Lease, session
 //! and supervisor heartbeats rewrite rows every second without changing what
 //! any page shows, so they never count. The hooks run inside SQLite on the
-//! connection's worker thread: they only touch atomics and a watch channel,
+//! connection's worker thread: they only touch atomics and watch channels,
 //! never the connection, and cannot panic.
+use orkestr_v2_contracts::ConversationId;
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -36,27 +39,31 @@ pub fn counts(table: &str) -> bool {
 /// fixtures) never changes it.
 #[derive(Clone)]
 pub struct ChangeFeed {
-    signals: Arc<Signals>,
+    state: Arc<FeedState>,
+}
+
+struct FeedState {
+    revision: watch::Sender<u64>,
+    inbox: Mutex<HashMap<ConversationId, watch::Sender<()>>>,
+    acceptance: watch::Sender<()>,
+    window_dispatch: watch::Sender<()>,
     born: Instant,
     /// Milliseconds after `born` of the last counted commit, plus one (zero:
     /// none yet).
-    last: Arc<AtomicU64>,
-}
-
-struct Signals {
-    revision: watch::Sender<u64>,
-    window_dispatch: watch::Sender<()>,
+    last: AtomicU64,
 }
 
 impl Default for ChangeFeed {
     fn default() -> Self {
         Self {
-            signals: Arc::new(Signals {
+            state: Arc::new(FeedState {
                 revision: watch::channel(0).0,
+                inbox: Mutex::default(),
+                acceptance: watch::channel(()).0,
                 window_dispatch: watch::channel(()).0,
+                born: Instant::now(),
+                last: AtomicU64::default(),
             }),
-            born: Instant::now(),
-            last: Arc::default(),
         }
     }
 }
@@ -64,10 +71,11 @@ impl Default for ChangeFeed {
 impl ChangeFeed {
     /// How long ago the last counted commit was (`None`: none since open).
     pub fn quiet_for(&self) -> Option<Duration> {
-        match self.last.load(Ordering::Relaxed) {
+        match self.state.last.load(Ordering::Relaxed) {
             0 => None,
             at => Some(
-                self.born
+                self.state
+                    .born
                     .elapsed()
                     .saturating_sub(Duration::from_millis(at - 1)),
             ),
@@ -75,29 +83,55 @@ impl ChangeFeed {
     }
     /// A receiver that wakes after each commit of a counted change.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.signals.revision.subscribe()
+        self.state.revision.subscribe()
+    }
+
+    pub fn subscribe_inbox(&self, conversation: &ConversationId) -> watch::Receiver<()> {
+        let mut inbox = self.state.inbox.lock().unwrap();
+        inbox.retain(|_, wake| wake.receiver_count() > 0);
+        inbox
+            .entry(conversation.clone())
+            .or_insert_with(|| watch::channel(()).0)
+            .subscribe()
+    }
+
+    /// Inbox writers know the conversation and signal it after commit returns.
+    pub(crate) fn wake_inbox(&self, conversation: &ConversationId) {
+        let wake = self.state.inbox.lock().unwrap().get(conversation).cloned();
+        if let Some(wake) = wake {
+            wake.send_replace(());
+        }
+    }
+
+    pub fn subscribe_acceptance(&self) -> watch::Receiver<()> {
+        self.state.acceptance.subscribe()
+    }
+
+    /// Also used when the server installs the local handle for an active window.
+    pub fn wake_acceptance(&self) {
+        self.state.acceptance.send_replace(());
     }
     pub fn subscribe_window_dispatch(&self) -> watch::Receiver<()> {
-        self.signals.window_dispatch.subscribe()
+        self.state.window_dispatch.subscribe()
     }
 
     /// Signal queue work only after the writer's transaction has committed.
     pub(crate) fn wake_window_dispatch(&self) {
-        self.signals.window_dispatch.send_replace(());
+        self.state.window_dispatch.send_replace(());
     }
 
     /// The current revision (monotonic, wraps only after 2^64 commits).
     pub fn revision(&self) -> u64 {
-        *self.signals.revision.borrow()
+        *self.state.revision.borrow()
     }
     /// Records one committed change (also used by tests and by writers that
     /// change state outside SQLite).
     pub fn bump(&self) {
-        let at = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
-        self.last.store(at.saturating_add(1), Ordering::Relaxed);
-        self.signals
-            .revision
-            .send_modify(|r| *r = r.wrapping_add(1));
+        let at = u64::try_from(self.state.born.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        self.state
+            .last
+            .store(at.saturating_add(1), Ordering::Relaxed);
+        self.state.revision.send_modify(|r| *r = r.wrapping_add(1));
     }
     /// Installs the hooks on one new pooled connection.
     pub(crate) async fn install(
@@ -122,6 +156,18 @@ impl ChangeFeed {
             true
         });
         handle.set_rollback_hook(move || pending.store(false, Ordering::Relaxed));
+        Ok(())
+    }
+}
+
+impl crate::Store {
+    pub(crate) async fn commit_inbox(
+        &self,
+        tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+        conversation: &ConversationId,
+    ) -> Result<(), sqlx::Error> {
+        tx.commit().await?;
+        self.changes.wake_inbox(conversation);
         Ok(())
     }
 }

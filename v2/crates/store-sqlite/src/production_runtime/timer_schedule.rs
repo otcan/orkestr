@@ -1,6 +1,7 @@
 //! Supervisor-side work for calendar timers: due digests and event triggers.
 //! Same trust boundary as `timer_window`: only the authenticated supervisor
 //! context can call these; browsers can only record events and read results.
+use super::timer_issuer::timer_context_error;
 use super::*;
 use crate::history_import::{
     timers::{authority, digest, input::TimerInputReceipt, trigger},
@@ -19,7 +20,7 @@ impl Store {
         context
             .validate(&mut tx)
             .await
-            .map_err(|_| HistoryError::Unauthorized)?;
+            .map_err(timer_context_error)?;
         let now = authority::store_clock(&mut tx).await?;
         let created = digest::generate_in_transaction(&mut tx, &context.owner, now).await?;
         tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
@@ -43,7 +44,7 @@ impl Store {
         context
             .validate(&mut tx)
             .await
-            .map_err(|_| HistoryError::Unauthorized)?;
+            .map_err(timer_context_error)?;
         let result = trigger::pending_in(&mut tx, &context.owner, limit).await?;
         tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
         Ok(result)

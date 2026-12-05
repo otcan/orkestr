@@ -25,6 +25,7 @@ mod fast_pool;
 mod fast_session;
 mod group;
 mod host_pressure;
+mod inbox_wait;
 mod managed_observation;
 mod managed_tools;
 mod native_attach;

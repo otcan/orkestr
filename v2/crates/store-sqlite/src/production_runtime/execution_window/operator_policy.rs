@@ -283,7 +283,9 @@ impl Store {
             return Err(RuntimeStoreError::Fenced);
         }
         record(&mut tx, &claim.owner_id, &claim.conversation_id, proof).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &claim.conversation_id)
+            .await
+            .map_err(db)?;
         Ok(())
     }
 }

@@ -283,8 +283,11 @@ impl Store {
             false
         };
         tx.commit().await.map_err(db)?;
-        if window_queued && !admission.duplicate {
-            self.changes.wake_window_dispatch();
+        if !admission.duplicate {
+            self.changes.wake_inbox(conversation);
+            if window_queued {
+                self.changes.wake_window_dispatch();
+            }
         }
         Ok((admission, window_queued))
     }
@@ -299,6 +302,9 @@ impl IntakeStore for Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let admission = admit_in_transaction(&mut tx, owner, conversation, input).await?;
         tx.commit().await.map_err(db)?;
+        if !admission.duplicate {
+            self.changes.wake_inbox(conversation);
+        }
         Ok(admission)
     }
     async fn create_project(

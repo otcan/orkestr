@@ -78,11 +78,17 @@ pub(super) fn line(entry: &RequestLine<'_>) -> Value {
 }
 
 /// Lines go to one writer thread through a bounded queue, so a slow or
-/// blocked stderr (a full pipe, a stalled journald) never blocks a request:
-/// when the queue is full the line is dropped and counted.
+/// blocked stderr (a full pipe, a stalled journald) never blocks the caller.
 struct Writer {
     queue: std::sync::mpsc::SyncSender<String>,
     dropped: std::sync::atomic::AtomicU64,
+}
+
+impl Writer {
+    fn try_line(&self, mut line: String) -> bool {
+        line.push('\n');
+        self.queue.try_send(line).is_ok()
+    }
 }
 
 fn writer() -> &'static Writer {
@@ -111,13 +117,16 @@ pub(super) fn request(entry: &RequestLine<'_>) {
     if dropped > 0 {
         value["dropped_before"] = json!(dropped);
     }
-    let mut out = value.to_string();
-    out.push('\n');
-    if writer.queue.try_send(out).is_err() {
+    if !writer.try_line(value.to_string()) {
         writer
             .dropped
             .fetch_add(1 + dropped, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Enqueue a diagnostic without waiting for stderr. False leaves retry to the caller.
+pub(crate) fn try_log_line(line: String) -> bool {
+    writer().try_line(line)
 }
 
 /// `Server-Timing`: total, upstream (summed per target), named spans and the

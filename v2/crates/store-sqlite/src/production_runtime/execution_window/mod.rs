@@ -25,6 +25,8 @@ mod credential;
 mod fast_metadata;
 mod guard;
 mod lifecycle;
+mod live_map;
+pub use live_map::LiveMapConversationSnapshot;
 mod owner_post_intent;
 pub use owner_post_intent::OwnerPostAttempt;
 mod queue;

@@ -146,7 +146,10 @@ impl Store {
             None,
         )
         .await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
+        if !failed.is_empty() {
+            self.changes.wake_acceptance();
+        }
         Ok(failed)
     }
 }

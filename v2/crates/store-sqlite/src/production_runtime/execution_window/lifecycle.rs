@@ -36,6 +36,7 @@ impl Store {
         if !allowed {
             return Err(RuntimeStoreError::Fenced);
         }
+        let changed = prior != target;
         sqlx::query("UPDATE execution_windows SET state=? WHERE id=?")
             .bind(target)
             .bind(window.to_string())
@@ -45,6 +46,9 @@ impl Store {
         let w = window_in(&mut tx, c, window, generation).await?;
         let result = status(&w)?;
         tx.commit().await.map_err(db)?;
+        if changed {
+            self.changes.wake_acceptance();
+        }
         Ok(result)
     }
     /// The opener extends its own active window's work deadline (and the exact
@@ -198,7 +202,9 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        let conversation =
+            ConversationId(w.get::<String, _>("conversation_id").parse().map_err(db)?);
+        self.commit_inbox(tx, &conversation).await.map_err(db)?;
         self.changes.wake_window_dispatch();
         // Retain the existing authenticated retirement identity, not a newly
         // minted token/budget. The next issuance is separately one-shot.

@@ -12,6 +12,8 @@ from v2.compat.v1_runtime.tests.test_worker import Peer
 WEB = "a1000000-0000-4000-8000-000000000001"
 WEB2 = "a1000000-0000-4000-8000-000000000002"
 LABEL = "\U0001f5a5️ (web)"
+OPERATOR_NOTE_MARKER = "[Operator note (not typed by the owner)"
+OPERATOR_NOTE = OPERATOR_NOTE_MARKER + ", synthetic coordinator]\nSynthetic task."
 
 
 def row(message_id=WEB, sequence=11, text="Deploy the window change", origin="web"):
@@ -26,6 +28,7 @@ class WebPeer(TimerPeer):
         super().__init__()
         self.snapshot, self.last_sequence = [], 10
         self.deep = {}          # run id -> phase
+        self.failures = {}      # run id -> failure
         self.runs = {}          # message id -> run ids
         self.results = []       # accepted-results rows
         self.payloads = {}
@@ -56,13 +59,18 @@ class WebPeer(TimerPeer):
         if route.startswith("/execution?run_id=") and route.split("=")[1] in self.deep:
             run = route.split("=")[1]
             self.reads.append((method, route))
-            return 200, {"run_id": run, "phase": self.deep[run], "progress": {"payload_id": "p-" + run}}
+            status = {"run_id": run, "phase": self.deep[run], "progress": {"payload_id": "p-" + run}}
+            if run in self.failures:
+                status["failure"] = self.failures[run]
+            return 200, status
         if route.startswith("/accepted-results?") and self.results:
             return 200, {"results": list(self.results), "next_after_sequence": None}
         if route.startswith("/payloads/") and route[10:] in self.payloads:
             return 200, self.payloads[route[10:]]
         if route == "/window" and method == "GET":
             return 200, {"state": self.window_state}
+        if method == "POST" and route == "/settings/render" and not body["text"].strip() and not self.render_missing:
+            return 200, {"outcome": "suppressed", "reason": "empty"}
         if route == "/messages":
             return Peer.request(self, method, route, body, allowed)
         return super().request(method, route, body, allowed)
@@ -213,6 +221,93 @@ class WebMirrorTests(Base):
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], ["Deploy the window change", "second"])
         self.assertEqual(self.ledger.health()["webAnswersAwaited"], 0)
+
+    def test_operator_note_no_reply_exports_one_fallback_with_run_identity(self):
+        run = "a2000000-0000-4000-8000-000000000001"
+        self.ledger.set_web_cursor(10)
+        note = OPERATOR_NOTE.replace("the owner", "Example Operator")
+        self.peer.snapshot = [row(origin="api", text="Earlier instruction. " * 4 + note)]
+        self.peer.runs[WEB] = [run]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], True)
+        self.assertNotIn("[Operator note", watch["excerpt"])
+
+        self.worker = Worker(self.peer, Ledger(Path(self.temp.name) / "ledger.sqlite3", SCOPE),
+                             legacy_companions=True)
+        self.peer.answer(run, "NO_REPLY")
+        self.scan()
+        self.ledger.set_web_cursor(10)  # Replay the note after completion.
+        self.scan()
+        mirror, answer = self.replies()
+        self.assertEqual(mirror["kind"], "notice")
+        self.assertEqual((answer["text"], answer["identitySource"], answer["runId"]), ("Noted.", "run", run))
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_old_operator_note_watch_without_flag_keeps_the_silent_drop(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs[WEB] = ["deep-note"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        del watch["operator_note"]
+        self.ledger.save_web_watch(watch)
+        self.peer.answer("deep-note", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_marker_after_first_400_raw_characters_does_not_trigger_fallback(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(text=" " * 400 + OPERATOR_NOTE)]
+        self.peer.runs[WEB] = ["deep-web"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], False)
+        self.assertIn(OPERATOR_NOTE_MARKER, watch["excerpt"])
+        self.peer.answer("deep-web", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
+
+    def test_incomplete_operator_note_does_not_trigger_fallback(self):
+        text = f"I saw the marker `{OPERATOR_NOTE_MARKER}` in a note."
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=text)]
+        self.peer.runs[WEB] = ["deep-note"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], False)
+        self.peer.answer("deep-note", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [text])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_operator_note_regular_answer_and_terminal_drop_are_unchanged(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE),
+                              row(message_id=WEB2, sequence=12, origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs = {WEB: ["deep-a"], WEB2: ["deep-b"]}
+        self.peer.answer("deep-a", "Finished.")
+        self.peer.deep["deep-b"] = "cancelled"
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, OPERATOR_NOTE, "Finished."])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_operator_note_policy_notice_and_removed_payload_do_not_use_fallback(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE),
+                              row(message_id=WEB2, sequence=12, origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs = {WEB: ["deep-a"], WEB2: ["deep-b"]}
+        self.peer.deep["deep-a"] = "failed"
+        self.peer.failures["deep-a"] = {"class": "policy"}
+        self.peer.answer("deep-b", "NO_REPLY")
+        self.peer.results[0]["payload_removed"] = True
+        self.scan()
+        first, second, notice = self.replies()
+        self.assertEqual((first["text"], second["text"]), (OPERATOR_NOTE, OPERATOR_NOTE))
+        self.assertEqual(notice["text"], worker_module.policy_notice(
+            {"run_id": "deep-a", "phase": "failed", "failure": {"class": "policy"}}, {"deep-a"})["text"])
+        self.assertEqual(self.ledger.web_watches(), [])
 
     def test_message_without_run_is_dropped_once_windows_close(self):
         self.ledger.set_web_cursor(10)

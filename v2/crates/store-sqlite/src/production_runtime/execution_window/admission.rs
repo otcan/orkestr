@@ -135,7 +135,8 @@ impl Store {
             .bind(&input.input_request_key).bind(serde_json::to_string(&receipt).map_err(db)?)
             .execute(&mut *tx).await.map_err(db)?;
         super::queue::mark_dispatched(&mut tx, &owner, input, receipt.status.window_id).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
+        self.changes.wake_acceptance();
         Ok((receipt, Some(broker_key)))
     }
 }
@@ -191,7 +192,7 @@ impl Store {
         .await
         .map_err(db)?;
         requeue_unstarted(&mut tx, window, &input.input_event_id.to_string()).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
         self.changes.wake_window_dispatch();
         Ok(true)
     }

@@ -250,9 +250,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         state = execution.install_control(state)?;
     }
     let timer_supervisor = match std::env::var_os("ORKESTR_V2_TIMER_CONFIG") {
-        Some(file) => Some(
-            orkestr_v2_server::timer_bootstrap::load(&store, &home, &PathBuf::from(file)).await?,
-        ),
+        Some(file) => {
+            let bootstrap = orkestr_v2_server::timer_bootstrap::TimerSupervisorBootstrap::new(
+                store.clone(),
+                home.clone(),
+                PathBuf::from(file),
+            );
+            let supervisor = bootstrap.acquire().await?;
+            if supervisor.is_none() {
+                eprintln!("timer supervisor lease busy at startup; timers disarmed");
+            }
+            Some((supervisor, bootstrap))
+        }
         None => None,
     };
     eprintln!(
@@ -295,7 +304,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let execution = execution.map(ConfiguredExecutions::start);
     let restricted = restricted_state.start_restricted();
-    let mut timers = timer_supervisor.map(|supervisor| timer_state.start_timers(supervisor));
+    let mut timers = timer_supervisor
+        .map(|(supervisor, bootstrap)| timer_state.start_timers(supervisor, bootstrap));
     let (shutdown, mut requested) = tokio::sync::watch::channel(false);
     let mut serving = tokio::spawn(async move {
         // Peer addresses key the authentication limits per source.
@@ -316,6 +326,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // An open SSE connection must not delay the owned execution fence/cleanup.
     // Stop accepting HTTP and stop the supervisor before waiting for HTTP drain.
     let _ = shutdown.send(true);
+    if let Some(timers) = &timers {
+        timers.request_shutdown();
+    }
     // Open browser live channels say goodbye now; browsers reconnect to the
     // next process instead of holding this one's drain.
     beta_state.close_live_channels();

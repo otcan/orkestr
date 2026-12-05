@@ -93,10 +93,19 @@ impl ConversationController {
     }
     /// A task this process started (or is starting) may still own the window.
     pub(super) async fn has_local_task(&self) -> bool {
-        matches!(
-            &*self.state.lock().await,
-            State::Starting | State::Running(_)
-        )
+        self.state.lock().await.has_local_task()
+    }
+
+    pub(super) fn try_has_local_task(&self) -> Option<bool> {
+        self.state
+            .try_lock()
+            .ok()
+            .map(|state| state.has_local_task())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn model_starting_task(&self) {
+        *self.state.lock().await = State::Starting;
     }
     pub(crate) fn new(
         config: BetaConfig,

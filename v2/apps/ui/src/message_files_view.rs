@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use orkestr_v2_ui::{message_file_refs, session_scope::SessionScope};
+use orkestr_v2_ui::{message_file_refs::FileRef, session_scope::SessionScope};
 use serde_json::{json, Value};
 
 /// Mounts file cards (`attachments/message_files.mjs`) for `files` (file
@@ -50,15 +50,10 @@ pub(crate) fn use_file_cards(
 pub fn MessageFiles(
     conversation: String,
     message: String,
-    text: String,
+    files: Vec<FileRef>,
     session_scope: Signal<SessionScope>,
 ) -> Element {
-    let files = message_file_refs::references(&text);
-    let has_files = !files.is_empty();
     let root = format!("message-files-{message}");
     use_file_cards(root.clone(), conversation, json!(files), session_scope);
-    if !has_files {
-        return rsx! {};
-    }
     rsx! {style { "{include_str!(\"message_files.css\")}" } div{id:"{root}",class:"message-files","aria-label":"Message attachments", "Loading attachment controls…"}}
 }

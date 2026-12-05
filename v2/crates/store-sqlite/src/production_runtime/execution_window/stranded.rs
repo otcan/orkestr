@@ -245,7 +245,8 @@ impl Store {
             }
         };
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
+        self.changes.wake_acceptance();
         self.changes.wake_window_dispatch();
         released_resume::report(&released, p.window_id, id);
         Ok(receipt)

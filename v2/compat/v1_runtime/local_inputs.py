@@ -21,6 +21,7 @@ from .participants import Refusal
 
 KIND = "v1_local"
 CONNECTOR = "orkestr-v1"
+CONNECTED_ASSISTANT_SOURCE = "thread_bridge_message"
 # origin.role -> stored author role
 ROLES = {"owner": "v1_owner", "agent": "v1_agent", "external": "v1_external"}
 SOURCE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
@@ -58,6 +59,10 @@ def is_local_author(author):
     return bool(author) and author.get("role") in NOTES
 
 
+def is_connected_assistant(author):
+    return author.get("role") == "v1_agent" and author.get("source") == CONNECTED_ASSISTANT_SOURCE
+
+
 def _label(value):
     return (isinstance(value, str) and 0 < len(value) <= 64 and ":" not in value and
             all(32 <= ord(c) != 127 for c in value) and value.strip() == value)
@@ -84,10 +89,14 @@ def author(config, body):
     group_reply = origin.get("groupReply", True)
     if not isinstance(group_reply, bool):
         raise Refusal(422, "invalid_local_input")
-    return {"role": ROLES[origin["role"]], "id": "v1:%s:%s" % (source, sender or "-"), "label": origin["label"],
-            "labelled": True, "source": source,
-            # Whether a real reply is also copied to the group (local_reply_mirror.py).
-            "group_mirror": group_reply and config.get("local_reply_mirror", True) is True}
+    value = {"role": ROLES[origin["role"]], "id": "v1:%s:%s" % (source, sender or "-"), "label": origin["label"],
+             "labelled": True, "source": source,
+             # Whether a real reply is also copied to the group (local_reply_mirror.py).
+             "group_mirror": group_reply and config.get("local_reply_mirror", True) is True}
+    assistant_label = config.get("connected_assistant_label")
+    if value["group_mirror"] and assistant_label and is_connected_assistant(value):
+        value["connected_assistant_label"] = assistant_label
+    return value
 
 
 def compose(data):

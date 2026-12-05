@@ -6,6 +6,7 @@
 //! cookie and Host as every polled read, and every watched path is read with
 //! that session, so a channel only reports on what the session may read.
 mod protocol;
+mod reads;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -42,8 +43,6 @@ use tokio::sync::{mpsc, watch as signal, Semaphore};
 /// Channels open at once; a new one replaces the oldest (a tab that went
 /// away behind a proxy can leave its stream open for minutes).
 const MAX_CHANNELS: usize = 16;
-/// Fingerprint reads running at once across all channels.
-const READS: usize = 2;
 /// The server ends a WebSocket after this; the browser reconnects at once.
 const WEBSOCKET_LIFETIME: Duration = Duration::from_secs(3600);
 /// Event streams end sooner: behind a buffering proxy the server cannot tell
@@ -67,7 +66,9 @@ pub(crate) fn router() -> Router<AppState> {
 pub(crate) struct Hub {
     channels: Mutex<VecDeque<(u64, signal::Sender<Option<Reason>>)>>,
     next: AtomicU64,
-    pub(crate) reads: Semaphore,
+    // Of the two concurrent fingerprint reads, reserve one for snapshots.
+    message_reads: Arc<Semaphore>,
+    background_reads: Arc<Semaphore>,
 }
 
 impl Default for Hub {
@@ -75,7 +76,8 @@ impl Default for Hub {
         Self {
             channels: Mutex::default(),
             next: AtomicU64::new(1),
-            reads: Semaphore::new(READS),
+            message_reads: Arc::new(Semaphore::new(1)),
+            background_reads: Arc::new(Semaphore::new(1)),
         }
     }
 }
