@@ -13,7 +13,7 @@ import socket
 import struct
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
@@ -270,13 +270,15 @@ class Windows(unittest.TestCase):
             receipt = self.ledger.status(request["conversation_id"])
             self.assertEqual((receipt["state"], receipt["reason"]), ("reconciliation", "server_lost"))
 
-    def test_core_exit_between_identity_check_and_executable_stat(self):
-        requests = (self.admit(self.home), self.admit(uid()))
+    def qualified_manager(self):
         manager = self.manager
         manager.identity = dict(pid=123, uid=456, ppid=os.getpid(), start=789)
-        manager.child = SimpleNamespace(poll=lambda: None)  # Not yet waitable.
+        manager.child = Mock(spec=subprocess.Popen)
+        manager.child.pid = manager.identity["pid"]
+        manager.child.returncode = None
+        manager.child.poll.side_effect = lambda: manager.child.returncode
         manager.start = lambda: None
-        manager.close = lambda: not manager.failed
+        manager.control = manager.launcher = manager.lock = None
         gate = Gate.__new__(Gate)
         gate.package = SimpleNamespace(runtime={}, authority_uid=manager.identity["uid"])
         gate.acknowledged = True
@@ -284,28 +286,77 @@ class Windows(unittest.TestCase):
         gate.marker_identity = 1
         gate.hold_identity = lambda: gate.marker_identity
         manager.qualification = gate
+        return manager
+
+    def run_qualified_manager(self):
+        # Inspect the real shutdown's committed receipts before fixture cleanup.
+        record = ({}, self.manager.qualification.record_hash)
+        with patch("codex_service.qualification.read", return_value=record), \
+                patch.object(module, "Manager", return_value=self.manager), \
+                patch.object(module.os, "umask"), patch.object(self.ledger, "close"), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main("synthetic", "expected"), 2)
+        return stderr.getvalue()
+
+    def test_core_exit_between_identity_check_and_executable_stat(self):
+        requests = (self.admit(self.home), self.admit(uid()))
+        manager = self.qualified_manager()
+        child = manager.child
         proc_exe = Path("/proc/123/exe")
         stat = Path.stat
 
+        def reap(timeout):
+            child.returncode = 0
+            return child.returncode
+
         def stat_after_exit(path, *args, **kwargs):
             if path == proc_exe:
+                # exe disappears before the child becomes waitable.
+                child.wait.side_effect = reap
                 raise FileNotFoundError(2, "No such file or directory", str(path))
             return stat(path, *args, **kwargs)
 
         with patch("codex_service.qualification.process", return_value=manager.identity), \
-                patch("codex_service.qualification.read", return_value=({}, gate.record_hash)), \
-                patch.object(Path, "stat", stat_after_exit), \
-                patch.object(module, "Manager", return_value=manager), \
-                patch.object(module.os, "umask"), \
-                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
-            self.assertEqual(module.main("synthetic", "expected"), 2)
+                patch.object(Path, "stat", stat_after_exit):
+            stderr = self.run_qualified_manager()
 
-        self.assertIn("server process gone", stderr.getvalue())
-        self.assertNotIn("Traceback", stderr.getvalue())
+        child.wait.assert_called_once_with(timeout=0.25)
+        child.send_signal.assert_not_called()
+        self.assertIn("server process gone", stderr)
+        self.assertNotIn("Traceback", stderr)
         self.assertTrue(manager.failed)
         for request in requests:
             receipt = self.ledger.status(request["conversation_id"])
             self.assertEqual((receipt["state"], receipt["reason"]), ("reconciliation", "server_lost"))
+
+    def test_live_core_can_retire_after_transient_identity_failure(self):
+        request = self.admit(self.home)
+        manager = self.qualified_manager()
+        child = manager.child
+        child.wait.side_effect = subprocess.TimeoutExpired("synthetic", 0.25)
+        scope = ("version", "owner_id", "conversation_id", "window_id", "generation")
+        retirement = dict({key: request[key] for key in scope}, operation="retire",
+                          request_id=uid(), outcome="accepted", run_id=uid(), terminal_event_id=uid())
+        server, client = socket.socketpair()
+        with server, client, patch("codex_service.qualification.process",
+                                   side_effect=[None, manager.identity]) as observe:
+            client.sendall(encode(retirement))
+            pending = iter([server])
+
+            def accept():
+                connection = next(pending, None)
+                if connection is None:
+                    child.returncode = 0
+                    raise socket.timeout()
+                return connection, None
+
+            manager.control = SimpleNamespace(socket=SimpleNamespace(accept=accept), close=lambda: None)
+            manager.peer = SimpleNamespace(accepts=lambda _: observe(child.pid) == manager.identity)
+            stderr = self.run_qualified_manager()
+
+        self.assertEqual(self.ledger.status(self.home)["state"], "retired")
+        child.send_signal.assert_called_once_with(module.signal.SIGINT)
+        self.assertIn("CoreUnavailable: qualification_core_identity", stderr)
 
 
 class TickPaceTests(unittest.TestCase):

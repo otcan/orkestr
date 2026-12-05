@@ -44,7 +44,7 @@ def report(event, error):
 
 
 class UnexpectedServerExit(Refused):
-    """The manager can no longer use its original Core child."""
+    """The original Core child exited before ordered shutdown."""
 
 
 class Manager:
@@ -416,7 +416,15 @@ class Manager:
                 try:
                     self.qualification.observe(self.identity)
                 except CoreUnavailable:
-                    self._server_lost()
+                    # procfs can fail while Core is still alive. Confirm exit
+                    # before preventing retirement during ordered shutdown.
+                    try:
+                        self.child.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self._server_lost()
+                    raise
         if getattr(self,'workspace_commands',None):self.workspace_commands.tick(self._desk_window_active)
         if getattr(self,'desk',None):self.desk.tick(self._desk_window_active)
         if getattr(self,'provider_login',None):self.provider_login.tick()
@@ -590,7 +598,7 @@ def main(root, expected):
         while not stopped.is_set():
             manager.once()
     except UnexpectedServerExit as error:
-        print(f"manager stopping after: server process gone or unavailable ({error})",
+        print(f"manager stopping after: server process gone ({error})",
               file=sys.stderr, flush=True)
         failed = True
     except Exception as error:
