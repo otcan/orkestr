@@ -203,6 +203,15 @@ impl Store {
                     run,
                 )
                 .await?;
+                // A Root release record settles its own runs. A marked
+                // manager stall must keep Core's stall recovery fences.
+                if released.is_some_and(|grant| &grant.source_run_id == run)
+                    && crate::production_runtime::stall_resume::marked(&mut tx, &run.to_string())
+                        .await
+                        .map_err(db)?
+                {
+                    return Err(StoreError::SourceSuperseded);
+                }
                 // ORK-792: one continuation of a run a recorded release cut.
                 let released = match released {
                     Some(grant)
@@ -473,8 +482,9 @@ mod reply_to_tests;
 /// admissions use fixed prefixes; the web composer sends a bare UUID; anything
 /// else came through the owner messages API (helpers, relays, scripts).
 pub(crate) fn message_origin(request_key: &str) -> &'static str {
-    const SYSTEM: [(&str, &str); 6] = [
+    const SYSTEM: [(&str, &str); 7] = [
         (crate::message_revisions::NOTICE_KEY_PREFIX, "revision"),
+        ("stall-resume:", "stall_resume"),
         ("timer:", "timer"),
         ("timer-window:", "timer"),
         ("steering:", "steering"),

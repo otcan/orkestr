@@ -98,6 +98,7 @@ impl Store {
             #[cfg(feature = "fixture-test-controls")]
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
+            external_release_publication: self.external_release_publication,
             agent_timer_daily: self.agent_timer_daily,
             changes: self.changes.clone(),
             pool: self.pool.clone(),

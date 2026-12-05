@@ -66,6 +66,44 @@ pub struct ExecutionAcceptanceCandidate {
     pub run_id: RunId,
     pub completion_event_id: EventId,
 }
+/// Read-only status of a recovery owned by Core for this exact Deep run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionStallResume {
+    pub pending: bool,
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StallRecoveryState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<StallRecoveryReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallRecoveryState {
+    Queued,
+    Running,
+    Blocked,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallRecoveryReason {
+    NativeProfileUnverified,
+    EffectOrReply,
+    OwnerStopped,
+    PlatformRelease,
+    ReleasePublicationUnserialized,
+    InputUnavailable,
+    AlreadyRetried,
+    NativeSessionUnavailable,
+    QueueFull,
+    IntakeKeyConflict,
+    AdmissionUnavailable,
+    SuccessorFailed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionStatus {
@@ -73,8 +111,8 @@ pub struct ExecutionStatus {
     pub conversation_id: ConversationId,
     pub run_id: Option<RunId>,
     /// Monotonic per-conversation durable-state revision, assigned by the store.
-    /// observed_at_ms and derived queue_age_ms are read-time samples, excluded
-    /// from equal-revision semantic identity; all other fields must match.
+    /// Read-time samples and the independently updated window recovery
+    /// evidence do not participate in equal-revision identity.
     pub revision: i64,
     /// Exact-run control state CAS, independent of Progress and sibling runs.
     /// Absence is legacy/read-only evidence, never a fabricated control version.
@@ -97,10 +135,12 @@ pub struct ExecutionStatus {
     /// Exact-run native model evidence; absent when the provider did not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<crate::ExecutionModels>,
+    /// Present on the exact interrupted run while Core manages its recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_resume: Option<ExecutionStallResume>,
 }
 impl ExecutionStatus {
-    /// Compare equal-revision durable meaning, excluding only read-time clock
-    /// sampling and derived queue age. Call is_valid and scope/auth checks first.
+    /// Compare equal-revision run state. Call is_valid and scope/auth checks first.
     pub fn same_revision_state(&self, other: &Self) -> bool {
         self.schema_version == other.schema_version
             && self.conversation_id == other.conversation_id
@@ -149,6 +189,18 @@ impl ExecutionStatus {
                 .as_ref()
                 .is_none_or(crate::ExecutionModels::is_valid)
             && (self.models.is_none() || self.run_id.is_some())
+            && self.stall_resume.as_ref().is_none_or(|resume| {
+                self.run_id.is_some()
+                    && resume.state.is_none_or(|state| {
+                        (state == StallRecoveryState::Blocked) == resume.reason.is_some()
+                            && (!resume.pending || state == StallRecoveryState::Queued)
+                    })
+                    && (!resume.pending || resume.run_id.is_none())
+                    && resume
+                        .run_id
+                        .as_ref()
+                        .is_none_or(|id| !id.0.is_nil() && Some(id) != self.run_id.as_ref())
+            })
     }
 }
 
@@ -156,9 +208,10 @@ impl ExecutionStatus {
 mod tests {
     use super::*;
     #[test]
-    fn equal_revision_excludes_only_clock_and_queue_age_samples() {
+    fn equal_revision_excludes_read_time_samples() {
         let first = ExecutionStatus {
             models: None,
+            stall_resume: None,
             failure: None,
             schema_version: 1,
             conversation_id: ConversationId(uuid::Uuid::from_u128(1)),

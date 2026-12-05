@@ -16,6 +16,14 @@ mod result_release;
 #[path = "managed_workers.rs"]
 mod workers;
 
+// Only a Root transport timeout or outage identifies a stall. Local work
+// deadlines and protocol or authorization refusals keep their own outcomes.
+pub(super) const ROOT_STALL: &str = "managed Root control stalled";
+
+fn root_stall(error: ManagerError, local_open: bool) -> bool {
+    local_open && crate::window_runtime::manager_stall::transient(&error)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum ManagedRpc {
     RunOpen,
@@ -82,7 +90,7 @@ impl ConfiguredExecution {
         &self,
         consumed: &ConsumedProviderDispatch,
     ) -> Result<Option<ManagedTools>, &'static str> {
-        if !self.managed_enabled() {
+        if !self.managed_enabled() || consumed.is_stall_resume() {
             return Ok(None);
         }
         let setup = self
@@ -158,12 +166,21 @@ impl ManagedTools {
         .map_err(|_| "managed control deadline passed")
     }
 
+    fn control_attempt(&self) -> Result<super::managed_observation::ControlAttempt, ManagerError> {
+        super::managed_observation::attempt(
+            self.context.work_deadline(),
+            self.parent.lease_deadline_ms(),
+        )
+    }
+
     pub(super) async fn refresh_lease(
         &mut self,
         authority: &orkestr_v2_store_sqlite::RunRenewalAuthority,
     ) -> Result<(), &'static str> {
         if self.operation.is_some() {
-            let deadline = self.control_deadline()?;
+            let attempt = self
+                .control_attempt()
+                .map_err(|_| "managed control deadline passed")?;
             let operation = self.operation.as_mut().ok_or("managed operation lost")?;
             let renewal = self
                 .store
@@ -180,11 +197,16 @@ impl ManagedTools {
                     &self.context.window,
                     operation,
                     &renewal,
-                    deadline,
+                    attempt.until,
                 )
                 .await;
-            observed_rpc(ManagedRpc::Renew, started, result)
-                .map_err(|_| "managed renewal delivery unknown")?;
+            observed_rpc(ManagedRpc::Renew, started, result).map_err(|error| {
+                if root_stall(error, attempt.local_open()) {
+                    ROOT_STALL
+                } else {
+                    "managed renewal delivery unknown"
+                }
+            })?;
         }
         self.store
             .refresh_managed_operation_parent(&self.credential, &mut self.parent, authority)
@@ -203,19 +225,12 @@ impl ManagedTools {
             }
             let started = Instant::now();
             // A passed work or lease bound still pauses the window at once.
-            let deadline = observed_rpc(
-                ManagedRpc::Pending,
-                started,
-                super::managed_observation::deadline(
-                    self.context.work_deadline(),
-                    self.parent.lease_deadline_ms(),
-                ),
-            )
-            .map_err(|_| "managed Root source unavailable")?;
+            let attempt = observed_rpc(ManagedRpc::Pending, started, self.control_attempt())
+                .map_err(|_| "managed Root source unavailable")?;
             let result = self
                 .context
                 .manager
-                .pending_managed(&self.context.window, deadline)
+                .pending_managed(&self.context.window, attempt.until)
                 .await;
             let found = match observed_rpc(ManagedRpc::Pending, started, result) {
                 Ok(found) => {
@@ -226,11 +241,11 @@ impl ManagedTools {
                 // time; nothing changed there. Retry at the idle pace, unless
                 // the work or lease bound itself has passed meanwhile.
                 Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
-                    self.control_deadline()
-                        .map_err(|_| "managed Root source unavailable")?;
+                    self.control_deadline()?;
                     self.pending_pace.idle(Instant::now());
                     return Ok(());
                 }
+                Err(error) if root_stall(error, attempt.local_open()) => return Err(ROOT_STALL),
                 Err(_) => return Err("managed Root source unavailable"),
             };
             let Some(request) = found else {
@@ -288,15 +303,13 @@ impl ManagedTools {
             return Err("managed operation fence closed");
         }
         let started = Instant::now();
+        let attempt = self
+            .control_attempt()
+            .map_err(|_| "managed control deadline passed")?;
         let result = self
             .context
             .manager
-            .query_managed(
-                &self.context.window,
-                operation,
-                false,
-                self.control_deadline()?,
-            )
+            .query_managed(&self.context.window, operation, false, attempt.until)
             .await;
         let receipt = match observed_rpc(ManagedRpc::Query, started, result) {
             Ok(receipt) => {
@@ -308,14 +321,12 @@ impl ManagedTools {
             // passed work or lease bound stays fatal, before and after the
             // pause, so nothing continues past it.
             Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
-                let bound = self
-                    .control_deadline()
-                    .map_err(|_| "managed Root result unknown")?;
+                let bound = self.control_deadline()?;
                 tokio::time::sleep_until((Instant::now() + RETRY_PAUSE).min(bound).into()).await;
-                self.control_deadline()
-                    .map_err(|_| "managed Root result unknown")?;
+                self.control_deadline()?;
                 return Ok(());
             }
+            Err(error) if root_stall(error, attempt.local_open()) => return Err(ROOT_STALL),
             Err(_) => return Err("managed Root result unknown"),
         };
         if let Some(outcome) = receipt.terminal {
@@ -531,6 +542,14 @@ mod rpc_diagnostic_tests {
     use super::*;
 
     #[test]
+    fn only_a_transport_failure_with_live_local_authority_marks_a_stall() {
+        assert!(!root_stall(ManagerError::Deadline, true)); // preflight or local expiry
+        assert!(root_stall(ManagerError::TransportTimeout, true));
+        assert!(root_stall(ManagerError::Unavailable, true));
+        assert!(!root_stall(ManagerError::TransportTimeout, false));
+    }
+
+    #[test]
     fn observation_preserves_each_closed_rpc_error() {
         for operation in [
             ManagedRpc::RunOpen,
@@ -544,6 +563,7 @@ mod rpc_diagnostic_tests {
                 ManagerError::InvalidRequest,
                 ManagerError::Peer,
                 ManagerError::Deadline,
+                ManagerError::TransportTimeout,
                 ManagerError::Unavailable,
                 ManagerError::Protocol,
                 ManagerError::Refused,

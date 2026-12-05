@@ -2,6 +2,24 @@
 use super::*;
 
 impl Controller {
+    pub(super) async fn refresh_stall_dispatch(&self, browser: &str) {
+        // Clear before reading. A new marker committed during this read keeps
+        // its own wake, independently of the ordinary queue snapshot.
+        if self.stall_dispatch.swap(false, Ordering::AcqRel)
+            && !matches!(
+                self.store.pending_deep_stall_authenticated(browser).await,
+                Ok(false)
+            )
+        {
+            self.stall_dispatch.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn wake_stall_dispatch(&self, credential: &str) {
+        self.stall_dispatch.store(true, Ordering::Release);
+        self.wake_source_continuation(credential);
+    }
+
     /// Start the background dispatcher. It holds only a weak controller link.
     pub(crate) fn start_dispatcher(self: &Arc<Self>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {

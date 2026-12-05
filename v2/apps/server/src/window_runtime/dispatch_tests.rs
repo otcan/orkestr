@@ -547,3 +547,6 @@ fn core_owned_intents_wait_for_a_reconciliation_instead_of_being_withdrawn() {
 mod expired_join_http_tests;
 #[path = "reconcile_backoff_tests.rs"]
 mod reconcile_backoff_tests;
+
+#[path = "dispatch_stall_tests.rs"]
+mod stall;

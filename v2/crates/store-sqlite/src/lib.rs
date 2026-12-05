@@ -131,6 +131,7 @@ pub struct Store {
     /// input waits this long for the rest of its split message before its
     /// Deep turn is claimed (see `deep_groups`). Copied into every handle.
     deep_burst_quiet_ms: i64,
+    external_release_publication: bool,
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
     /// Commit revision for the browser live channel (hooks on every pooled
@@ -215,10 +216,19 @@ impl Store {
             #[cfg(feature = "fixture-test-controls")]
             production_checkpoint: None,
             deep_burst_quiet_ms: 0,
+            external_release_publication: false,
             agent_timer_daily: Default::default(),
             changes,
         })
     }
+    /// Bind the sealed startup profile that publishes protected release
+    /// records separately from SQLite. This profile cannot dispatch a stall
+    /// recovery while its release publisher has no common writer fence.
+    pub fn with_external_release_publication(mut self) -> Self {
+        self.external_release_publication = true;
+        self
+    }
+
     /// Set the Deep burst quiet window (ms, clamped to
     /// `0..=MAX_DEEP_BURST_QUIET_MS`; 0 turns burst waiting off). The server
     /// sets it once at startup; a plain `open` leaves it off.

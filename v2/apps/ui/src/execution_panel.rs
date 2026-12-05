@@ -32,7 +32,7 @@ pub fn ExecutionPanel(
         fresh: model.fresh(now_ms),
         auto_accept,
     });
-    let summary = if compact {
+    let summary = if compact || status.as_ref().is_some_and(|s| s.stall_resume.is_some()) {
         view.label.clone()
     } else {
         model.summary(now_ms)

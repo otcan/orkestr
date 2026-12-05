@@ -34,6 +34,7 @@ async fn populated_31_upgrade_preserves_legacy_output_without_inventing_native_c
         #[cfg(feature = "fixture-test-controls")]
         production_checkpoint: None,
         deep_burst_quiet_ms: 0,
+        external_release_publication: false,
         agent_timer_daily: Default::default(),
         changes: Default::default(),
     };

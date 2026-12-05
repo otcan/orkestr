@@ -18,7 +18,10 @@ pub(crate) const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 /// A late answer or a refused connection: the request may not have been read.
 pub(crate) fn transient(error: &ManagerError) -> bool {
-    matches!(error, ManagerError::Deadline | ManagerError::Unavailable)
+    matches!(
+        error,
+        ManagerError::TransportTimeout | ManagerError::Unavailable
+    )
 }
 
 /// Run `attempt` with `min(now + per_attempt, until)` as its deadline and
@@ -95,9 +98,9 @@ mod tests {
     #[tokio::test]
     async fn a_stall_shorter_than_the_grace_is_ridden_out() {
         let (deadlines, outcomes) = scripted(vec![
-            Err(ManagerError::Deadline),
+            Err(ManagerError::TransportTimeout),
             Err(ManagerError::Unavailable),
-            Err(ManagerError::Deadline),
+            Err(ManagerError::TransportTimeout),
             Ok(7),
         ]);
         let until = Instant::now() + Duration::from_secs(5);
@@ -120,6 +123,7 @@ mod tests {
             ManagerError::Protocol,
             ManagerError::Peer,
             ManagerError::InvalidRequest,
+            ManagerError::Deadline,
         ] {
             let (calls, outcomes) = scripted(vec![Err(error), Ok(1)]);
             let until = Instant::now() + Duration::from_secs(5);
@@ -142,10 +146,10 @@ mod tests {
             across_stall_paced(until, Duration::from_secs(2), PAUSE, |deadline| {
                 *attempts.borrow_mut() += 1;
                 assert!(deadline <= until);
-                async { Err(ManagerError::Deadline) }
+                async { Err(ManagerError::TransportTimeout) }
             })
             .await;
-        assert_eq!(result, Err(ManagerError::Deadline));
+        assert_eq!(result, Err(ManagerError::TransportTimeout));
         assert!(Instant::now() + PAUSE >= until);
         assert!(*attempts.borrow() >= 2);
     }
@@ -167,13 +171,14 @@ mod tests {
 
     #[test]
     fn only_late_or_refused_connections_are_transient() {
-        assert!(transient(&ManagerError::Deadline));
+        assert!(transient(&ManagerError::TransportTimeout));
         assert!(transient(&ManagerError::Unavailable));
         for error in [
             ManagerError::Refused,
             ManagerError::Protocol,
             ManagerError::Peer,
             ManagerError::InvalidRequest,
+            ManagerError::Deadline,
         ] {
             assert!(!transient(&error));
         }

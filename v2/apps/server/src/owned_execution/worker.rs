@@ -8,6 +8,9 @@ impl ConfiguredExecution {
         &self,
         parent: &ConsumedProviderDispatch,
     ) -> Result<Option<WorkerSchedule>, &'static str> {
+        if parent.is_stall_resume() {
+            return Ok(None);
+        }
         self.config
             .worker
             .as_ref()

@@ -30,10 +30,15 @@ pub(super) async fn retry_continuation_inputs(
     };
     let key = super::queue::SOURCE_CONTINUATION_KEY;
     for event in release {
-        let Some(row) = sqlx::query(&format!("SELECT q.message_id,q.input_request_key FROM execution_window_queue q JOIN reasoning_inbox i ON i.event_id=q.event_id AND i.message_id=q.message_id WHERE q.event_id=?1 AND q.window_id=?2 AND q.state='dispatched' AND q.request_key=?3||?1 AND i.state='queued' AND EXISTS(SELECT 1 FROM source_admission_fences f WHERE f.message_id=q.message_id) AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=?1) AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=?1) AND {released_once}"))
+        let Some(row) = sqlx::query(&format!("SELECT q.message_id,q.input_request_key FROM execution_window_queue q JOIN reasoning_inbox i ON i.event_id=q.event_id AND i.message_id=q.message_id WHERE q.event_id=?1 AND q.window_id=?2 AND q.state='dispatched' AND (q.request_key=?3||?1 OR (q.request_key=q.input_request_key AND EXISTS(
+            SELECT 1 FROM source_admission_fences f JOIN message_retries link ON link.message_id=f.message_id
+            JOIN messages m ON m.id=f.message_id AND m.request_key=q.input_request_key
+            WHERE f.message_id=q.message_id AND q.request_key=?4||f.source_run_id)))
+            AND i.state='queued' AND EXISTS(SELECT 1 FROM source_admission_fences f WHERE f.message_id=q.message_id) AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=?1) AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=?1) AND {released_once}"))
             .bind(event)
             .bind(window.to_string())
             .bind(key)
+            .bind(super::super::stall_resume::KEY)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?
@@ -50,10 +55,9 @@ pub(super) async fn retry_continuation_inputs(
             return Err(RuntimeStoreError::InvalidInput);
         }
         let digest = crate::digest(&serde_json::to_string(&retry).map_err(db)?);
-        let moved = sqlx::query("UPDATE execution_window_queue SET state='queued',window_id=NULL,request_key=?4,semantic_digest=?5 WHERE event_id=?1 AND window_id=?2 AND state='dispatched' AND request_key=?3||?1")
+        let moved = sqlx::query("UPDATE execution_window_queue SET state='queued',window_id=NULL,request_key=?3,semantic_digest=?4 WHERE event_id=?1 AND window_id=?2 AND state='dispatched'")
             .bind(event)
             .bind(window.to_string())
-            .bind(key)
             .bind(&retry.request_key)
             .bind(digest)
             .execute(&mut *tx)

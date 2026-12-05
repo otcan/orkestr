@@ -236,6 +236,7 @@ impl Store {
                     decision,
                     actor,
                     clock,
+                    self.external_release_publication,
                 )
                 .await?
             }

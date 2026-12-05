@@ -241,7 +241,7 @@ impl ManagerClient {
         }
         let mut frame = (raw.len() as u32).to_be_bytes().to_vec();
         frame.extend(raw);
-        tokio::time::timeout_at(deadline.into(), async {
+        let stream = transport_until(deadline, async {
             self.parent()?;
             let stream = UnixStream::connect(&self.socket)
                 .await
@@ -254,9 +254,15 @@ impl ManagerClient {
                 .writable()
                 .await
                 .map_err(|_| ManagerError::Unavailable)?;
-            if write(&stream, &frame)? != frame.len() {
-                return Err(ManagerError::Protocol);
-            }
+            Ok(stream)
+        })
+        .await?;
+        // The local writer can spend the remaining deadline acquiring its
+        // fence. Its outcome is separate from the Root response wait.
+        if write(&stream, &frame)? != frame.len() {
+            return Err(ManagerError::Protocol);
+        }
+        transport_until(deadline, async {
             let size = u32::from_be_bytes(
                 read(&stream, 4)
                     .await?
@@ -274,7 +280,6 @@ impl ManagerClient {
             Ok(value)
         })
         .await
-        .map_err(|_| ManagerError::Deadline)?
     }
     pub(crate) async fn pending_managed(
         &self,

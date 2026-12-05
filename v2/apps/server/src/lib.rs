@@ -270,6 +270,9 @@ impl AppState {
             .as_deref()
             .map(|dir| release_interruption::ReleaseInterruptions::bind(dir, home).map(Arc::new))
             .transpose()?;
+        if self.release_interruptions.is_some() {
+            self.store = self.store.with_external_release_publication();
+        }
         // Every window controller, dispatcher and Deep factory reads the same
         // Root-recorded holds through the configuration it is built from.
         self.native_attach = config
@@ -306,7 +309,8 @@ impl AppState {
                 handles.clone(),
                 manager,
             )?
-            .with_deploy_drain(self.deploy_drain.clone()),
+            .with_deploy_drain(self.deploy_drain.clone())
+            .with_release_interruptions(self.release_interruptions.clone()),
         );
         controller.start_dispatcher();
         self.window_controller = Some(controller);

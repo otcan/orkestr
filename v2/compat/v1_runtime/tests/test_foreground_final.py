@@ -127,3 +127,179 @@ class ForegroundFinalTests(fixture.IntakeBase):
             self.worker.step(self.ledger.next_input())
         self.assertFalse([m for m in self.ledger.messages() if m["role"] == "assistant"])
         self.assertFalse(self.mutations("/accept"))
+
+    def test_interrupted_turn_waits_for_core_then_delivers_only_successor_final(self):
+        data = self.canonical_final()
+        successor = self.peer.runs[0, "deep"]["run_id"]
+        original_run = "12029870-1ff3-4110-ba8c-ce3f2d85f519"
+        data["matched_runs"] = []
+        self.ledger.save(data)
+        waiting = True
+        request = self.peer.request
+
+        def read(method, route, **kwargs):
+            if (method, route) == ("GET", "/execution?run_id=" + original_run):
+                value = {"run_id": original_run, "phase": "failed"}
+                if waiting:
+                    value["stall_resume"] = {"pending": True, "run_id": None}
+                else:
+                    value["stall_resume"] = {"pending": False, "run_id": successor}
+                return 200, value
+            return request(method, route, **kwargs)
+
+        with patch.object(self.peer, "request", side_effect=read), patch.object(
+            self.peer, "matching_run_ids", return_value=[original_run],
+        ):
+            self.worker.step(data)
+            self.assertEqual(self.ledger.messages()[-1]["role"], "user")
+            waiting = False
+            self.worker.step(self.ledger.next_input())
+            self.worker.run_once(fixture.Stop())
+        finals = [m for m in self.ledger.messages() if m["role"] == "assistant"]
+        self.assertEqual([m["runId"] for m in finals], [successor])
+        self.assertFalse(self.mutations("/accept"))
+
+    def test_core_stall_skip_cannot_fall_back_to_adapter_reexecution(self):
+        data = self.canonical_final()
+        run = self.peer.runs[0, "deep"]["run_id"]
+        deep = {"run_id": run, "phase": "cancelled", "stall_resume": {"pending": False, "run_id": None}}
+        with patch.object(self.worker, "own_window_state_now", return_value="reconciliation_required"), patch.object(
+            self.worker, "server_interrupted", return_value=True,
+        ) as legacy_recovery:
+            self.assertFalse(self.worker.continue_after_deadline(data, {"deep": deep}, {run}))
+        legacy_recovery.assert_not_called()
+        self.assertNotIn("continued", self.ledger.next_input())
+
+    def test_stall_decline_takes_precedence_over_the_legacy_release_retry(self):
+        data = self.canonical_final()
+        run = self.peer.runs[0, "deep"]["run_id"]
+        deep = {"run_id": run, "phase": "cancelled",
+                "stall_resume": {"pending": False, "run_id": None, "state": "blocked",
+                                 "reason": "platform_release"}}
+        with patch.object(self.worker, "own_window_state_now", return_value="reconciliation_required"), patch(
+            "v2.compat.v1_runtime.worker.release_interruption.recorded", return_value=True,
+        ), patch("v2.compat.v1_runtime.worker.continuation_guard.freeze", return_value={"source_run_id": run}):
+            self.assertFalse(self.worker.continue_after_deadline(data, {"deep": deep}, {run}))
+        self.assertNotIn("continued", self.ledger.next_input())
+
+    def test_stalled_head_detaches_durably_and_exports_its_exact_late_reply_once(self):
+        for unresolved in ("pending", "missing_original", "running_successor"):
+            with self.subTest(unresolved=unresolved):
+                self.setUp()
+                self.detached_late_final(unresolved)
+
+    def detached_late_final(self, unresolved):
+        data = self.canonical_final()
+        successor = self.peer.runs[0, "deep"]["run_id"]
+        original = "a0000000-0000-4000-8000-000000000001"
+        data["matched_runs"] = []
+        self.ledger.save(data)
+        request = self.peer.request
+        phase = "pending"
+
+        def read(method, route, **kwargs):
+            if (method, route) == ("GET", "/execution?run_id=" + original):
+                if phase == "missing_original":
+                    return 404, {}
+                return 200, {"run_id": original, "phase": "failed",
+                             "stall_resume": {"pending": phase == "pending",
+                                              "state": "queued" if phase == "pending" else phase if phase == "completed" else "running",
+                                              "run_id": None if phase == "pending" else successor}}
+            if (method, route) == ("GET", "/execution?run_id=" + successor) and phase == "running_successor":
+                return 200, {"run_id": successor, "phase": "running"}
+            return request(method, route, **kwargs)
+
+        with patch.object(self.peer, "request", side_effect=read), patch.object(
+            self.peer, "matching_run_ids", return_value=[original],
+        ):
+            self.worker.step(data)
+            data = self.ledger.next_input()
+            self.assertEqual(data["stall_watch"]["run_id"], original)
+            data["stall_watch"]["since"] -= 120
+            self.ledger.save(data)
+            later = self.enqueue("later")["remote_id"]
+            phase = unresolved
+            self.worker.step(data)
+            self.worker = self.new_worker()
+            self.assertEqual(self.ledger.next_input()["remote_id"], later)
+            self.assertEqual(len(self.ledger.detached_stall_watches(time.time(), 1)), 1)
+            self.assertFalse([m for m in self.ledger.messages() if m["role"] == "assistant"])
+            phase = "completed"
+            from v2.compat.v1_runtime import stall_watch
+            stall_watch.drive(self.worker)
+            self.worker = self.new_worker()
+            stall_watch.drive(self.worker)
+
+        finals = [m for m in self.ledger.messages() if m["role"] == "assistant"]
+        self.assertEqual([m["runId"] for m in finals], [successor])
+        self.assertEqual(self.ledger.next_input()["remote_id"], later)
+        self.assertFalse(self.mutations("/accept"))
+
+    def test_unfinished_decline_can_detach_without_retrying(self):
+        self.enqueue()
+        self.worker.run_once(fixture.Stop())
+        data = self.ledger.next_input()
+        original = self.peer.runs[0, "deep"]["run_id"]
+        request = self.peer.request
+
+        def read(method, route, **kwargs):
+            if (method, route) == ("GET", "/execution?run_id=" + original):
+                return 200, {"run_id": original, "phase": "running",
+                             "stall_resume": {"pending": False, "run_id": None, "state": "blocked",
+                                              "reason": "native_profile_unverified"}}
+            return request(method, route, **kwargs)
+
+        with patch.object(self.peer, "request", side_effect=read):
+            self.worker.step(data)
+            data = self.ledger.next_input()
+            data["stall_watch"]["since"] -= 120
+            self.ledger.save(data)
+            self.worker.step(data)
+        self.assertIsNone(self.ledger.next_input())
+        self.assertEqual(len(self.ledger.detached_stall_watches(time.time(), 1)), 1)
+        self.assertEqual(len(self.mutations("/messages")), 1)
+        self.assertFalse(self.mutations("/accept"))
+
+    def test_adapter_accepts_the_exact_successor_in_either_uuid_order(self):
+        for original_run, sorts_before in (("00000000-0000-0000-0000-000000000001", True),
+                                           ("ffffffff-ffff-4fff-8fff-ffffffffffff", False)):
+            with self.subTest(original_run=original_run):
+                self.setUp()
+                self.enqueue()
+                self.worker.run_once(fixture.Stop())
+                data = self.ledger.next_input()
+                run = self.peer.runs[0, "deep"]
+                run["phase"] = "awaiting_acceptance"
+                successor = run["run_id"]
+                self.assertEqual(original_run < successor, sorts_before)
+                data["matched_runs"] = []
+                reads_after_conflict = []
+                conflicted = False
+
+                def bump(body):
+                    nonlocal conflicted
+                    self.assertEqual(body["run_id"], successor)
+                    if not conflicted:
+                        conflicted = True
+                        self.peer.revision += 1
+
+                self.peer.before_accept = bump
+                request = self.peer.request
+
+                def read(method, route, **kwargs):
+                    if conflicted and method == "GET" and route.startswith("/execution?run_id="):
+                        reads_after_conflict.append(route)
+                    if (method, route) == ("GET", "/execution?run_id=" + original_run):
+                        return 200, {"run_id": original_run, "phase": "cancelled",
+                                     "stall_resume": {"pending": False, "run_id": successor}}
+                    return request(method, route, **kwargs)
+
+                with patch.object(self.peer, "request", side_effect=read), patch.object(
+                    self.peer, "matching_run_ids", return_value=[original_run],
+                ):
+                    self.worker.step(data)
+                    self.worker.run_once(fixture.Stop())
+                finals = [m for m in self.ledger.messages() if m["role"] == "assistant"]
+                self.assertEqual([m["runId"] for m in finals], [successor])
+                self.assertEqual(len(self.mutations("/accept")), 2)
+                self.assertIn("/execution?run_id=" + successor, reads_after_conflict)

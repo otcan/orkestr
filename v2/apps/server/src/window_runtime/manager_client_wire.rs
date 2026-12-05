@@ -15,6 +15,7 @@ pub enum ManagerError {
     InvalidRequest,
     Peer,
     Deadline,
+    TransportTimeout,
     Unavailable,
     Protocol,
     Refused,
@@ -25,6 +26,20 @@ impl std::fmt::Display for ManagerError {
     }
 }
 impl std::error::Error for ManagerError {}
+
+/// A timeout after starting socket I/O is distinct from an already spent
+/// local bound and from a timeout while waiting on local preflight.
+pub(super) async fn transport_until<T>(
+    deadline: Instant,
+    io: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if Instant::now() >= deadline {
+        return Err(ManagerError::Deadline);
+    }
+    tokio::time::timeout_at(deadline.into(), io)
+        .await
+        .map_err(|_| ManagerError::TransportTimeout)?
+}
 
 pub(super) fn bind_deadline_ms(deadline: Instant) -> Result<u64> {
     let wall_ms = SystemTime::now()
@@ -145,4 +160,30 @@ pub(super) async fn write(stream: &UnixStream, mut bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_expiry_and_an_unanswered_socket_exchange_are_distinct() {
+        use tokio::io::AsyncWriteExt;
+        let (client, mut healthy) = UnixStream::pair().unwrap();
+        healthy.write_all(b"x").await.unwrap();
+        let past = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            transport_until(past, read(&client, 1)).await,
+            Err(ManagerError::Deadline)
+        );
+        assert_eq!(read(&client, 1).await.unwrap(), b"x");
+
+        // The peer is still connected and simply never answers this exchange.
+        let (client, _unanswered) = UnixStream::pair().unwrap();
+        let future = Instant::now() + Duration::from_millis(25);
+        assert_eq!(
+            transport_until(future, read(&client, 1)).await,
+            Err(ManagerError::TransportTimeout)
+        );
+    }
 }

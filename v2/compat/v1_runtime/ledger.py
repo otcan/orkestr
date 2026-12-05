@@ -726,7 +726,7 @@ class Ledger:
         """Rowid of the earliest running input whose own Deep run was last
         observed running within LIVE_HEAD_ACTIVITY_S, else None."""
         for rowid, raw in db.execute("SELECT rowid, data FROM inputs WHERE %s AND json_extract(data,'$.phase')='running' "
-                                     "ORDER BY rowid LIMIT 8" % OPEN_PHASE).fetchall():
+                                     "AND json_extract(data,'$.stall_watch.detached_at') IS NULL ORDER BY rowid LIMIT 8" % OPEN_PHASE).fetchall():
             data = json.loads(raw)
             activity = data.get("transport_activity") or {}
             observed = activity.get("observed_at_ms")
@@ -802,16 +802,29 @@ class Ledger:
         from .auto_steer_store import unsteer
         return unsteer(self, row, reason, audit)
 
+    def _foreground_inputs(self, limit):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT data FROM inputs WHERE %s AND json_extract(data,'$.stall_watch.detached_at') IS NULL "
+                "ORDER BY rowid LIMIT ?" % OPEN_ROWS, (limit,)
+            ).fetchall()
+
     def pending_inputs(self):
         """A bounded FIFO snapshot for independent owner intake/Fast work."""
-        with self.connect() as db:
-            rows = db.execute("SELECT data FROM inputs WHERE %s ORDER BY rowid LIMIT 64" % OPEN_ROWS).fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return [json.loads(row[0]) for row in self._foreground_inputs(64)]
 
     def next_input(self):
+        rows = self._foreground_inputs(1)
+        return json.loads(rows[0][0]) if rows else None
+
+    def detached_stall_watches(self, due, limit):
         with self.connect() as db:
-            row = db.execute("SELECT data FROM inputs WHERE %s ORDER BY rowid LIMIT 1" % OPEN_ROWS).fetchone()
-        return json.loads(row[0]) if row else None
+            rows = db.execute(
+                "SELECT data,coalesce(json_extract(data,'$.stall_watch.checked_at'),0) AS checked "
+                "FROM inputs WHERE %s AND json_extract(data,'$.stall_watch.detached_at') IS NOT NULL "
+                "AND checked<=? ORDER BY checked,rowid LIMIT ?" % OPEN_ROWS, (due, limit)
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     # Exports -----------------------------------------------------------
     def scrub(self, message):

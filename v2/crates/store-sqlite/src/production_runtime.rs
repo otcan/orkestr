@@ -112,6 +112,7 @@ mod payload_migration_tests;
 #[cfg(test)]
 mod payload_tests;
 mod payloads;
+pub(crate) use execution_window::stall_resume;
 pub use metadata::{BoundSessionMetadata, ReadySessionTransition};
 #[cfg(all(test, unix))]
 mod process_tests;
@@ -271,6 +272,7 @@ impl Store {
             #[cfg(feature = "fixture-test-controls")]
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
+            external_release_publication: self.external_release_publication,
             agent_timer_daily: self.agent_timer_daily,
             changes: self.changes.clone(),
             pool: self.pool.clone(),
@@ -299,6 +301,8 @@ impl Store {
             #[cfg(feature = "fixture-test-controls")]
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
+            external_release_publication: self.external_release_publication
+                || store.external_release_publication,
             agent_timer_daily: self.agent_timer_daily,
             changes: store.changes.clone(),
             pool: store.pool.clone(),
