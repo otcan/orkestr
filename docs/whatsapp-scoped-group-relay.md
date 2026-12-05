@@ -201,8 +201,8 @@ the same parent or timer-proof authorization, deduplication and uncertainty
 rules as a text; it needs a scoped native worker (`/send-document`). Timer
 notifications behave the same way. Payloads frozen by an older build keep their
 stored chunks on retry. The footer rides on the last part (or the only
-message) and is not counted against the budget; a footer (`⚡ Quick:` or older
-`dbg:`) already embedded at the end of a long reply stays there as well. When WhatsApp Web delivers a message but
+message) and is not counted against the budget; a footer (`🤖 `, or the older
+`⚡ Quick:` and `dbg:` forms) already embedded at the end of a long reply stays there as well. When WhatsApp Web delivers a message but
 `sendMessage` returns no usable model (or throws), the transport confirms the
 send only by exactly one own, server-acked, not yet journaled message in that
 group created after the send started; otherwise it stays `uncertain`. Quota telemetry comes from

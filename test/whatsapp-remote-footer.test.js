@@ -5,7 +5,7 @@ import { appendWhatsAppDebugFooter, stripWhatsAppDebugFooter, whatsappDebugFoote
 import { normalizedDeliveryText } from "../packages/connectors/src/whatsapp-delivery-ledger.js";
 
 // One footer spec for every model reply (see whatsappDebugFooter):
-//   ⚡ Quick: <provider model | —> · 🧠 Deep|Coordinator: <provider model | pending | —> · ▶ <writer>
+//   🤖 <provider> <model>/<effort> · <Coordinator|Agent> · msg:*final|update*
 const LAYER_LINE = /^(?:🤖 |dbg: )[^\n]+$/;
 const env = { ORKESTR_WHATSAPP_DEBUG_FOOTER: "1" };
 const quotaThread = { whatsAppDebugProviderQuota: {
@@ -30,69 +30,72 @@ function assertSpec(lines, layerLine) {
   assert.equal(lines.length, 4);
 }
 
-test("Quick reply: its own identity, Deep pending, writer Quick", () => {
-  assertSpec(footerLines(fast), "🤖 codex gpt-example-mini low · msg:*final*");
-  assertSpec(footerLines(fast, [fast, deep]), "🤖 codex gpt-example-mini low · msg:*final*");
+test("a first reply carries only its own identity, no pending second layer", () => {
+  assertSpec(footerLines(fast), "🤖 codex gpt-example-mini/low · Agent · msg:*final*");
+  assertSpec(footerLines(fast, [fast, deep]), "🤖 codex gpt-example-mini/low · Agent · msg:*final*");
 });
 
-test("Deep final: the input's Quick and its own identity, writer Deep", () => {
-  assertSpec(footerLines(deep, [fast, deep]), "🤖 codex gpt-example high · msg:*final*");
+test("a final answer carries only its own identity, never the first reply's", () => {
+  assertSpec(footerLines(deep, [fast, deep]), "🤖 codex gpt-example/high · Agent · msg:*final*");
 });
 
-test("Deep final whose Quick V1 cannot correlate uses the adapter-reported Quick", () => {
-  // A grouped or parallel final names the burst's last input; the adapter
-  // reports the Quick run itself, so the Quick line is never silently dropped.
+test("a grouped final keeps its own identity; imported first-reply metadata is not shown", () => {
   const imported = remoteLayerMetadata({ layer: "deep", phase: "final_answer", sourceInputId: "input-last", quoteSource: true,
     quickProvider: "codex", quickModel: "gpt-example-mini", quickObservedReasoningEffort: "low" });
   assert.deepEqual(imported, { remoteLayer: "deep", remoteOriginalInputId: "input-last", remoteQuickProvider: "codex",
     remoteQuickModel: "gpt-example-mini", remoteQuickEffort: "low", remoteQuoteSource: true });
   const grouped = { ...deep, ...imported };
-  assertSpec(footerLines(grouped, [fast]), "🤖 codex gpt-example high · msg:*final*");
+  assertSpec(footerLines(grouped, [fast]), "🤖 codex gpt-example/high · Agent · msg:*final*");
 });
 
-test("Deep final with no Quick run (timer, health probe, Fast off) keeps the Quick slot as —", () => {
+test("a final with no first reply (timer, health probe) shows the same one line", () => {
   const timer = { ...deep, ...remoteLayerMetadata({ layer: "deep", phase: "final_answer", quick: "none" }) };
   assert.equal(timer.remoteQuickState, "none");
-  assertSpec(footerLines(timer, [fast]), "🤖 codex gpt-example high · msg:*final*");
-  // An older adapter without the field: no correlated Quick also reads —.
-  assertSpec(footerLines({ ...deep, remoteOriginalInputId: undefined }, [fast]), "🤖 codex gpt-example high · msg:*final*");
+  assertSpec(footerLines(timer, [fast]), "🤖 codex gpt-example/high · Agent · msg:*final*");
+  assertSpec(footerLines({ ...deep, remoteOriginalInputId: undefined }, [fast]), "🤖 codex gpt-example/high · Agent · msg:*final*");
 });
 
 test("timer answer delivered as timer_reply carries the same model-reply footer", () => {
   const timer = { ...deep, remoteQuickState: "none" };
-  assertSpec(footerLines(timer, [], quotaThread, "timer_reply"), "🤖 codex gpt-example high · msg:*final*");
+  assertSpec(footerLines(timer, [], quotaThread, "timer_reply"), "🤖 codex gpt-example/high · Agent · msg:*final*");
 });
 
 test("coordinator post: its declared post identity, never the native Deep", () => {
-  assertSpec(footerLines(coordinator, [fast, deep, coordinator]), "🤖 claude opus-5.5 · msg:*final*");
-  assertSpec(footerLines({ ...coordinator, remoteOriginalInputId: undefined }), "🤖 claude opus-5.5 · msg:*final*");
+  assertSpec(footerLines(coordinator, [fast, deep, coordinator]), "🤖 claude opus-5.5 · Coordinator · msg:*final*");
+  assertSpec(footerLines({ ...coordinator, remoteOriginalInputId: undefined }), "🤖 claude opus-5.5 · Coordinator · msg:*final*");
   const attributed = {
     ...coordinator,
     remoteProvider: "codex",
     remoteModel: "gpt-example",
     ...remoteLayerMetadata({ identitySource: "post", observedReasoningEffort: "high" }, { postAuthor: "coordinator" }),
   };
-  assertSpec(footerLines(attributed, [fast, deep]), "🤖 codex gpt-example high · msg:*final*");
+  assertSpec(footerLines(attributed, [fast, deep]), "🤖 codex gpt-example/high · Coordinator · msg:*final*");
+  // A Claude Code coordinator post as the adapter exports it, with and without effort.
+  const exported = { provider: "claude-code", model: "opus-5.5", identitySource: "post", layer: "coordinator" };
+  const posted = (remote) => ({ ...scope, remoteProvider: remote.provider, remoteModel: remote.model,
+    ...remoteLayerMetadata(remote, { timerId: "post", postAuthor: "coordinator" }) });
+  assertSpec(footerLines(posted(exported)), "🤖 claude-code opus-5.5 · Coordinator · msg:*final*");
+  assertSpec(footerLines(posted({ ...exported, observedReasoningEffort: "high" })), "🤖 claude-code opus-5.5/high · Coordinator · msg:*final*");
   const old = { ...coordinator, remoteIdentitySource: undefined, remoteProvider: "codex", remoteModel: "unreported" };
-  assert.equal(remoteLayerFooter(old, [fast, deep]), "⚡ Quick: codex gpt-example-mini/low · 🧠 Coordinator: — · ▶ Coordinator");
+  assert.equal(remoteLayerFooter(old, [fast, deep]), "🤖 Coordinator");
   assert.deepEqual(remoteLayerMetadata({ provider: "codex", model: "unreported" }, { postAuthor: "coordinator" }), { remoteLayer: "coordinator", remoteProvider: null, remoteModel: null });
   assert.deepEqual(remoteLayerMetadata({ phase: "final_answer", provider: "codex", model: "native-deep" }, { timerId: "post", postAuthor: "coordinator" }), { remoteLayer: "coordinator", remoteProvider: null, remoteModel: null });
 });
 
-test("a native question is the Deep run's own post; any other post is writer Post, never Deep", () => {
+test("a native question keeps its run identity; any other post is a plain agent line", () => {
   const question = remoteLayerMetadata({ layer: "deep", identitySource: "run", runId: "run-one", sourceInputId: "input-one" }, { timerId: "post", postAuthor: "assistant_question" });
   assert.equal(question.remoteLayer, "deep");
-  assert.equal(remoteLayerFooter({ ...deep, ...question }, [fast]), "⚡ Quick: codex gpt-example-mini/low · 🧠 Deep: codex gpt-example/high · ▶ Deep");
+  assert.equal(remoteLayerFooter({ ...deep, ...question }, [fast]), "🤖 codex gpt-example/high · Agent");
   assert.deepEqual(remoteLayerMetadata({ phase: "final_answer" }, { timerId: "post" }), { remoteLayer: "post" });
-  assert.equal(remoteLayerFooter({ ...scope, remoteLayer: "post", remoteProvider: "claude", remoteModel: "opus-5.5" }), "⚡ Quick: — · 🧠 Deep: claude opus-5.5 · ▶ Post");
+  assert.equal(remoteLayerFooter({ ...scope, remoteLayer: "post", remoteProvider: "claude", remoteModel: "opus-5.5" }), "🤖 claude opus-5.5 · Agent");
 });
 
 test("a provider without a reported model keeps the slot shape and never prints unknown or settings", () => {
   const message = { ...deep, remoteModel: "unreported", remoteObservedReasoningEffort: undefined, model: "configured-wrong", codexReasoningEffort: "xhigh" };
   const footer = whatsappDebugFooter({ message, thread: { codexModel: "thread-wrong", codexReasoningEffort: "xhigh" }, env: { OPENAI_MODEL: "env-wrong" } });
-  assert.match(footer, /^🤖 codex · msg:\*final\*\n/);
+  assert.match(footer, /^🤖 codex \? · Agent · msg:\*final\*\n/);
   assert.doesNotMatch(footer, /unknown|configured-wrong|thread-wrong|env-wrong|xhigh/);
-  assert.equal(remoteLayerFooter({ ...scope, remoteLayer: "deep" }), "⚡ Quick: — · 🧠 Deep: — · ▶ Deep");
+  assert.equal(remoteLayerFooter({ ...scope, remoteLayer: "deep" }), "🤖 Agent");
 });
 
 test("adapter refusal notices are notices: quota and q/load lines only", () => {
@@ -103,25 +106,25 @@ test("adapter refusal notices are notices: quota and q/load lines only", () => {
   assert.deepEqual(lines.slice(0, 2), ["codex wk: 80%", "claude 5h: 90% wk: 70%"]);
   assert.match(lines[2], /^q:\d+ · load:/);
   assert.equal(lines.length, 3);
-  assert.equal(remoteLayerFooter(fast, [notice]), "⚡ Quick: codex gpt-example-mini/low · 🧠 Deep: pending · ▶ Quick");
+  assert.equal(remoteLayerFooter(fast, [notice]), "🤖 codex gpt-example-mini/low · Agent");
   assert.deepEqual(remoteLayerMetadata({ kind: "notice", phase: "final_answer", layer: "deep" }), { remoteLayer: "notice" });
   assert.deepEqual(remoteLayerMetadata({ kind: "notice", firstResponse: true }), { remoteLayer: "fast" });
 });
 
-test("a Claude conversation uses the two distinct observed Claude runs", () => {
+test("a Claude conversation shows the answering Claude run only", () => {
   const quick = { ...fast, remoteProvider: "claude", remoteModel: "haiku-example", remoteObservedReasoningEffort: undefined };
   const final = { ...deep, remoteProvider: "claude", remoteModel: "opus-example", remoteObservedReasoningEffort: "medium" };
-  assert.equal(remoteLayerFooter(final, [quick]), "⚡ Quick: claude haiku-example · 🧠 Deep: claude opus-example/medium · ▶ Deep");
+  assert.equal(remoteLayerFooter(final, [quick]), "🤖 claude opus-example/medium · Agent");
 });
 
-test("foreign inputs/runtime scopes and conflicting peer evidence cannot fill a layer", () => {
+test("other replies, foreign or conflicting, never change a reply's line", () => {
   for (const foreign of [{ ...fast, remoteOriginalInputId: "another-input" }, { ...fast, remoteBackend: "other" }, { ...fast, remoteThreadId: "other" }]) {
-    assert.equal(remoteLayerFooter(deep, [foreign]), "⚡ Quick: — · 🧠 Deep: codex gpt-example/high · ▶ Deep");
+    assert.equal(remoteLayerFooter(deep, [foreign]), "🤖 codex gpt-example/high · Agent");
   }
-  assert.equal(remoteLayerFooter(deep, [fast, { ...fast, id: "other", remoteModel: "conflict" }]), "⚡ Quick: — · 🧠 Deep: codex gpt-example/high · ▶ Deep");
+  assert.equal(remoteLayerFooter(deep, [fast, { ...fast, id: "other", remoteModel: "conflict" }]), "🤖 codex gpt-example/high · Agent");
 });
 
-test("V1-native reply uses the same layer line with Quick —", () => {
+test("a V1-native reply keeps its thread identity line", () => {
   const local = { role: "assistant", source: "codex-app-server", phase: "final_answer" };
   const lines = footerLines(local, [], { ...quotaThread, codexModel: "gpt-example", codexReasoningEffort: "low" });
   assertSpec(lines, "dbg: codex/gpt-example/l · msg:*final*");

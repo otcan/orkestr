@@ -38,7 +38,7 @@ observations and rate-limited accounts; a provider without data reads
 [whatsapp-remote-footer.md](whatsapp-remote-footer.md).
 
 ```text
-⚡ Quick: codex gpt-6-luna · 🧠 Deep: codex gpt-6.1-sol · ▶ Deep
+🤖 codex gpt-6.1-sol/high · Agent · msg:*final*
 codex wk: 80% (2d3h)
 claude 5h: 90% (1h30) wk: 70% (4d2h)
 q:0 · load:20% · api:3% · help:/help
