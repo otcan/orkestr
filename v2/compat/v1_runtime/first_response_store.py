@@ -33,7 +33,7 @@ def add(ledger, data, payload_id, text, identity=None, quote=False):
             message.pop("quoteSource", None)
             ledger._export(db, data, "progress", "first-response:" + source, message)
         else:
-            ledger._pseudo_timer(db, remote, "Quick reply", int(data["first_response"]["at"] * 1000),
+            ledger._pseudo_timer(db, remote, "First reply", int(data["first_response"]["at"] * 1000),
                 {"first_response_for": dict(input_id=data["remote_id"], run_id=data["first_response"]["run_id"],
                                             payload_id=payload_id)}, message, source_id="fast")
     return message
