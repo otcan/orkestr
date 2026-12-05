@@ -215,7 +215,7 @@ pub async fn message(
         let _ = crate::conversation_grants::ensure(&s, &credential, &owner, &conversation).await;
         if window_queued || continuation_source_run_id.is_some() {
             if let Some(controller) = &s.window_controller {
-                controller.wake_authenticated_dispatcher(&credential);
+                controller.wake_authenticated_dispatcher(&credential).await;
             }
         }
         Ok::<_, orkestr_v2_application::StoreError>((admitted, window_queued))

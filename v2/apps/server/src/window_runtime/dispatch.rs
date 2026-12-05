@@ -13,6 +13,7 @@ use orkestr_v2_contracts::{
     ExecutionWindowQueued, ExecutionWindowRequest, ExecutionWindowState, ExecutionWindowStatus,
     QueuedWindowWithdrawal,
 };
+use orkestr_v2_store_sqlite::OwnerPostAttempt;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -49,10 +50,13 @@ pub(super) fn joinable(status: &ExecutionWindowStatus, now_ms: i64, max_lifetime
 }
 
 pub(crate) struct QueueState {
-    credential: Mutex<Option<String>>,
+    credential: tokio::sync::Mutex<Option<String>>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     wake: Notify,
     pending: AtomicBool,
+    poll_queue: AtomicBool,
+    #[cfg(test)]
+    before_inspection: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     swept: AtomicBool,
     closed: AtomicBool,
     stop: watch::Sender<bool>,
@@ -61,11 +65,14 @@ pub(crate) struct QueueState {
 impl Default for QueueState {
     fn default() -> Self {
         Self {
-            credential: Mutex::new(None),
+            credential: tokio::sync::Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
             wake: Notify::new(),
+            pending: AtomicBool::new(false),
             // Rows may survive a restart; the first pass discovers them.
-            pending: AtomicBool::new(true),
+            poll_queue: AtomicBool::new(true),
+            #[cfg(test)]
+            before_inspection: Mutex::new(None),
             swept: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             stop: watch::channel(false).0,
@@ -74,23 +81,14 @@ impl Default for QueueState {
     }
 }
 impl QueueState {
-    pub(super) fn remember(&self, browser: &str) {
-        if let Ok(mut credential) = self.credential.lock() {
-            if credential.as_deref() != Some(browser) {
-                *credential = Some(browser.to_owned());
-            }
-        }
-        self.wake.notify_one();
-    }
-    fn forget(&self, browser: &str) {
-        if let Ok(mut credential) = self.credential.lock() {
-            if credential.as_deref() == Some(browser) {
-                *credential = None;
-            }
+    async fn forget(&self, browser: &str) {
+        let mut credential = self.credential.lock().await;
+        if credential.as_deref() == Some(browser) {
+            *credential = None;
         }
     }
-    fn credential(&self) -> Option<String> {
-        self.credential.lock().ok()?.clone()
+    pub(super) async fn credential(&self) -> Option<String> {
+        self.credential.lock().await.clone()
     }
     pub(super) fn wake(&self) {
         self.pending.store(true, Ordering::Release);
@@ -132,9 +130,7 @@ impl QueueState {
         if let Some(task) = task {
             let _ = task.await;
         }
-        if let Ok(mut credential) = self.credential.lock() {
-            *credential = None;
-        }
+        *self.credential.lock().await = None;
     }
 }
 
@@ -195,7 +191,7 @@ fn plan(
 /// opening failed as well (2026-11-27). Waiting keeps the intent's own key,
 /// which Core and the manager both accept once the window is reconciled.
 fn core_owned(request_key: &str) -> bool {
-    ["timer-window:", "source-continuation:", "owner-post:"]
+    ["timer-window:", "source-continuation:"]
         .iter()
         .any(|prefix| request_key.starts_with(prefix))
 }
@@ -224,9 +220,30 @@ impl Controller {
 
     /// A freshly authenticated input already has durable intent.
     /// Re-authentication still happens at every normal window admission.
-    pub(crate) fn wake_authenticated_dispatcher(&self, credential: &str) {
-        self.queue.remember(credential);
+    pub(crate) async fn wake_authenticated_dispatcher(&self, credential: &str) {
+        self.remember_authenticated(credential).await;
         self.queue.wake();
+    }
+
+    /// Serialize credential replacement with validation. A delayed request
+    /// that committed before rotation may wake dispatch with a revoked token.
+    pub(super) async fn remember_authenticated(&self, browser: &str) {
+        let mut credential = self.queue.credential.lock().await;
+        if credential.as_deref() == Some(browser) || self.queue.is_closed() {
+            return;
+        }
+        if self
+            .store
+            .authenticate(browser)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            == Some(&self.config.owner_id)
+        {
+            *credential = Some(browser.to_owned());
+            self.queue.wake.notify_one();
+        }
     }
 
     /// Start the background dispatcher. It holds only a weak controller link.
@@ -236,7 +253,7 @@ impl Controller {
         };
         let weak = Arc::downgrade(self);
         let mut stop = self.queue.stop.subscribe();
-        let mut changes = self.store.changes().subscribe();
+        let mut changes = self.store.changes().subscribe_window_dispatch();
         let task = runtime.spawn(async move {
             loop {
                 let Some(controller) = Weak::upgrade(&weak) else {
@@ -245,16 +262,16 @@ impl Controller {
                 tokio::select! {
                     _ = controller.queue.wake.notified() => {}
                     _ = tokio::time::sleep(POLL) => {}
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        controller.queue.poll_queue.store(true, Ordering::Release);
+                    }
                     _ = stop.changed() => return,
                 }
                 if controller.queue.is_closed() {
                     return;
-                }
-                if changes.has_changed().unwrap_or(false) {
-                    // Bound window tasks can requeue unstarted joins when
-                    // they retire, without going through this controller.
-                    changes.mark_unchanged();
-                    controller.queue.pending.store(true, Ordering::Release);
                 }
                 if controller.drain.is_draining() {
                     controller.drain_step().await;
@@ -270,10 +287,12 @@ impl Controller {
     }
 
     pub(super) async fn dispatch_once(&self) {
-        if !self.queue.pending.load(Ordering::Acquire) {
+        if !self.queue.pending.load(Ordering::Acquire)
+            && !self.queue.poll_queue.load(Ordering::Acquire)
+        {
             return;
         }
-        let Some(browser) = self.queue.credential() else {
+        let Some(browser) = self.queue.credential().await else {
             return;
         };
         let _opening = self.opening.lock().await;
@@ -332,7 +351,7 @@ impl Controller {
                 Ok(true) => continue,
                 Ok(false) => return,
                 Err(RuntimeStoreError::Unauthorized) => {
-                    self.queue.forget(browser);
+                    self.queue.forget(browser).await;
                     return;
                 }
                 Err(_) => {
@@ -348,27 +367,28 @@ impl Controller {
         // Clear the hint before reading so a producer committing during the
         // read can wake the next pass even when this snapshot is empty.
         self.queue.pending.store(false, Ordering::Release);
-        let rows = match self
+        self.queue.poll_queue.store(true, Ordering::Release);
+        let rows = self
             .store
-            .execution_window_queue_authenticated(browser, None)
-            .await
-        {
-            Ok(rows) if rows.is_empty() => return Ok(false),
-            result => {
-                self.queue.pending.store(true, Ordering::Release);
-                result?
-            }
-        };
+            .execution_window_dispatch_queue_authenticated(browser)
+            .await?;
+        if rows.is_empty() {
+            self.queue.poll_queue.store(false, Ordering::Release);
+            return Ok(false);
+        }
         let mut live = self
             .store
             .live_execution_windows_authenticated(browser)
             .await?;
-        let queued: HashSet<_> = rows.iter().map(|row| row.conversation_id.clone()).collect();
+        let queued: HashSet<_> = rows
+            .iter()
+            .map(|(row, _)| row.conversation_id.clone())
+            .collect();
         // Held by the owner's terminal: neither open nor join (`native_attach_gate`).
-        let held = self.native_attach_held_rows(&rows);
+        let held = self.native_attach_held_rows(rows.iter().map(|(row, _)| &row.conversation_id));
         let mut seen = HashSet::new();
         let mut progressed = false;
-        for row in rows {
+        for (row, owner_post) in rows {
             if !seen.insert(row.conversation_id.clone()) {
                 continue;
             }
@@ -380,6 +400,15 @@ impl Controller {
                 .store
                 .execution_window_status_authenticated(browser, conversation)
                 .await?;
+            if owner_post.is_some()
+                && status.as_ref().is_some_and(|s| {
+                    s.state == ExecutionWindowState::ReconciliationRequired
+                        || (owner_post == Some(OwnerPostAttempt::Retry)
+                            && s.state != ExecutionWindowState::Closed)
+                })
+            {
+                continue;
+            }
             let lifetime = self.config.window_max_lifetime_ms_for(conversation);
             let request = match plan(&row, status.as_ref(), now_ms(), lifetime) {
                 Plan::Wait => continue,
@@ -396,6 +425,10 @@ impl Controller {
                     continue;
                 }
                 live = live.saturating_sub(1);
+            }
+            #[cfg(test)]
+            if let Some(before_inspection) = self.queue.before_inspection.lock().unwrap().take() {
+                before_inspection();
             }
             // Source still eligible (not held, consumed or admitted elsewhere)?
             match self

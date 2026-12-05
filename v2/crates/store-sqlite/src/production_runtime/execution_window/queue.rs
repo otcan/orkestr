@@ -1,6 +1,7 @@
 //! Durable owner intent waiting for execution window capacity.
 //! Rows never grant execution: Core admission repeats every source predicate
 //! and marks a row dispatched in the same transaction that admits its input.
+use super::owner_post_intent::{self as owner_post, OwnerPostAttempt};
 use super::*;
 use orkestr_v2_contracts::{
     ExecutionWindowQueued, QueuedWindowState, QueuedWindowWithdrawal, MAX_QUEUED_WINDOW_REQUESTS,
@@ -82,6 +83,28 @@ impl Store {
         conversation: &ConversationId,
         input: &ExecutionWindowRequest,
     ) -> Result<ExecutionWindowQueued> {
+        self.enqueue_window(credential, conversation, input, false)
+            .await
+    }
+
+    /// Recover a stale exact request only for a verified ordinary browser post.
+    pub async fn enqueue_stale_owner_post_authenticated(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionWindowRequest,
+    ) -> Result<ExecutionWindowQueued> {
+        self.enqueue_window(credential, conversation, input, true)
+            .await
+    }
+
+    async fn enqueue_window(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionWindowRequest,
+        recovering_owner_post: bool,
+    ) -> Result<ExecutionWindowQueued> {
         if !input.is_valid() {
             return Err(RuntimeStoreError::InvalidInput);
         }
@@ -90,7 +113,7 @@ impl Store {
         crate::runtime::scope(&mut tx, &owner, conversation).await?;
         let digest = crate::digest(&serde_json::to_string(input).map_err(db)?);
         if let Some(row) = by_key(&mut tx, &owner, conversation, &input.request_key).await? {
-            if row.get::<String, _>("semantic_digest") != digest {
+            if owner_post::original_digest(row.get("semantic_digest")) != digest {
                 return Err(RuntimeStoreError::Conflict);
             }
             let result = queued(&mut tx, &row).await?;
@@ -110,6 +133,14 @@ impl Store {
             return Err(RuntimeStoreError::Conflict);
         }
         admission::source_in(&mut tx, &owner, conversation, input).await?;
+        let digest = if recovering_owner_post {
+            if !owner_post::can_recover(&mut tx, &owner, credential, conversation, input).await? {
+                return Err(RuntimeStoreError::Fenced);
+            }
+            owner_post::first_digest(&digest)
+        } else {
+            digest
+        };
         let total: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
         )
@@ -128,6 +159,7 @@ impl Store {
             .fetch_one(&mut *tx).await.map_err(db)?;
         let result = queued(&mut tx, &row).await?;
         tx.commit().await.map_err(db)?;
+        self.changes.wake_window_dispatch();
         Ok(result)
     }
 
@@ -149,7 +181,7 @@ impl Store {
             return Ok(None);
         };
         let digest = crate::digest(&serde_json::to_string(input).map_err(db)?);
-        if row.get::<String, _>("semantic_digest") != digest {
+        if owner_post::original_digest(row.get("semantic_digest")) != digest {
             return Err(RuntimeStoreError::Conflict);
         }
         let result = queued(&mut tx, &row).await?;
@@ -171,6 +203,24 @@ impl Store {
         let result = self
             .queue_entries_snapshot(&mut tx, &owner, conversation)
             .await?;
+        tx.commit().await.map_err(db)?;
+        Ok(result)
+    }
+
+    /// Internal FIFO view with Core's owner post attempt metadata.
+    pub async fn execution_window_dispatch_queue_authenticated(
+        &self,
+        credential: &str,
+    ) -> Result<Vec<(ExecutionWindowQueued, Option<OwnerPostAttempt>)>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let owner = browser_owner(self, &mut tx, credential).await?;
+        let mut result = Vec::new();
+        for row in self.queue_rows_snapshot(&mut tx, &owner, None).await? {
+            result.push((
+                queued(&mut tx, &row).await?,
+                owner_post::attempt(row.get("semantic_digest")),
+            ));
+        }
         tx.commit().await.map_err(db)?;
         Ok(result)
     }
@@ -359,8 +409,15 @@ pub(crate) async fn enqueue_trusted_intent(
         return Err(RuntimeStoreError::InvalidInput);
     }
     let digest = crate::digest(&serde_json::to_string(&input).map_err(db)?);
+    let digest = if input.request_key == format!("owner-post:{}", input.input_event_id) {
+        owner_post::first_digest(&digest)
+    } else {
+        digest
+    };
     if let Some(row) = by_key(tx, owner, conversation, &input.request_key).await? {
-        return if row.get::<String, _>("semantic_digest") == digest {
+        return if owner_post::original_digest(row.get("semantic_digest"))
+            == owner_post::original_digest(&digest)
+        {
             Ok(())
         } else {
             Err(RuntimeStoreError::Conflict)

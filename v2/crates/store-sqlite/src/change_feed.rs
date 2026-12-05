@@ -36,17 +36,25 @@ pub fn counts(table: &str) -> bool {
 /// fixtures) never changes it.
 #[derive(Clone)]
 pub struct ChangeFeed {
-    revision: Arc<watch::Sender<u64>>,
+    signals: Arc<Signals>,
     born: Instant,
     /// Milliseconds after `born` of the last counted commit, plus one (zero:
     /// none yet).
     last: Arc<AtomicU64>,
 }
 
+struct Signals {
+    revision: watch::Sender<u64>,
+    window_dispatch: watch::Sender<()>,
+}
+
 impl Default for ChangeFeed {
     fn default() -> Self {
         Self {
-            revision: Arc::new(watch::channel(0).0),
+            signals: Arc::new(Signals {
+                revision: watch::channel(0).0,
+                window_dispatch: watch::channel(()).0,
+            }),
             born: Instant::now(),
             last: Arc::default(),
         }
@@ -67,18 +75,29 @@ impl ChangeFeed {
     }
     /// A receiver that wakes after each commit of a counted change.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.revision.subscribe()
+        self.signals.revision.subscribe()
     }
+    pub fn subscribe_window_dispatch(&self) -> watch::Receiver<()> {
+        self.signals.window_dispatch.subscribe()
+    }
+
+    /// Signal queue work only after the writer's transaction has committed.
+    pub(crate) fn wake_window_dispatch(&self) {
+        self.signals.window_dispatch.send_replace(());
+    }
+
     /// The current revision (monotonic, wraps only after 2^64 commits).
     pub fn revision(&self) -> u64 {
-        *self.revision.borrow()
+        *self.signals.revision.borrow()
     }
     /// Records one committed change (also used by tests and by writers that
     /// change state outside SQLite).
     pub fn bump(&self) {
         let at = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
         self.last.store(at.saturating_add(1), Ordering::Relaxed);
-        self.revision.send_modify(|r| *r = r.wrapping_add(1));
+        self.signals
+            .revision
+            .send_modify(|r| *r = r.wrapping_add(1));
     }
     /// Installs the hooks on one new pooled connection.
     pub(crate) async fn install(

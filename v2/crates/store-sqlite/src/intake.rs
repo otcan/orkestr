@@ -283,6 +283,9 @@ impl Store {
             false
         };
         tx.commit().await.map_err(db)?;
+        if window_queued && !admission.duplicate {
+            self.changes.wake_window_dispatch();
+        }
         Ok((admission, window_queued))
     }
 }

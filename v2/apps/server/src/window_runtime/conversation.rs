@@ -135,7 +135,7 @@ impl ConversationController {
         super::integers::generation(input.expected_generation)?;
         self.apply_provider_routing(browser, owner, conversation, input)
             .await?;
-        let admission = self
+        let (admission, broker_key) = self
             .initial
             .admit(&self.store, browser, owner, conversation, input)
             .await
@@ -156,7 +156,10 @@ impl ConversationController {
         super::integers::generation(admission.status.generation)?;
         super::integers::timestamp(admission.status.opened_at_ms)?;
         super::integers::timestamp(admission.status.expires_at_ms)?;
-        self.admitted(browser, input, &admission).await?;
+        if let Some(broker_key) = broker_key {
+            self.admitted(browser, input, &admission, broker_key)
+                .await?;
+        }
         Ok(admission)
     }
     pub(crate) async fn status(
@@ -290,15 +293,14 @@ impl ConversationController {
         }
         Ok(())
     }
-    pub(crate) async fn admitted(
+    async fn admitted(
         &self,
         browser: &str,
         input: &ExecutionWindowRequest,
         admission: &ExecutionWindowAdmission,
+        broker_key: String,
     ) -> Result<(), &'static str> {
-        if admission.duplicate {
-            return Ok(());
-        }
+        let request = Self::request(input, admission, broker_key);
         let mut state = self.state.lock().await;
         if input.window_id.is_some() {
             // Core already holds this follow-up in the live window. A manager
@@ -308,10 +310,7 @@ impl ConversationController {
             let ack = if matches!(*state, State::Running(_)) {
                 join_ack(
                     self.manager
-                        .admit(
-                            &self.request(input, admission),
-                            Instant::now() + Duration::from_secs(5),
-                        )
+                        .admit(&request, Instant::now() + Duration::from_secs(5))
                         .await
                         .map(|_| ()),
                 )
@@ -348,7 +347,7 @@ impl ConversationController {
             return Err("window replacement requires exact retirement");
         }
         *state = State::Starting;
-        let result = self.open(browser, input, admission).await;
+        let result = self.open(browser, admission, &request).await;
         match result {
             Ok(task) => {
                 *state = State::Running(task);
@@ -368,13 +367,13 @@ impl ConversationController {
         }
     }
     fn request(
-        &self,
         input: &ExecutionWindowRequest,
         admission: &ExecutionWindowAdmission,
+        broker_key: String,
     ) -> Admission {
         let s = &admission.status;
         Admission {
-            request_id: input.request_key.clone(),
+            request_id: broker_key,
             window: Window {
                 window_id: s.window_id,
                 generation: s.generation,
@@ -392,8 +391,8 @@ impl ConversationController {
     async fn open(
         &self,
         browser: &str,
-        input: &ExecutionWindowRequest,
         admission: &ExecutionWindowAdmission,
+        request: &Admission,
     ) -> Result<WindowTask, &'static str> {
         match self
             .manager
@@ -418,10 +417,7 @@ impl ConversationController {
         }
         let ack = match self
             .manager
-            .admit_or_refused(
-                &self.request(input, admission),
-                Instant::now() + Duration::from_secs(5),
-            )
+            .admit_or_refused(request, Instant::now() + Duration::from_secs(5))
             .await
         {
             Ok(AdmitOutcome::Admitted(ack)) => *ack,

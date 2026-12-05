@@ -165,7 +165,9 @@ pub async fn login(
         state.store.revoke_session(&stored(&old)).await?;
     }
     if let Some(controller) = &state.window_controller {
-        controller.wake_authenticated_dispatcher(&stored(&value));
+        controller
+            .wake_authenticated_dispatcher(&stored(&value))
+            .await;
     }
     Ok((
         [(header::SET_COOKIE, cookie(&state, &value, TTL))],

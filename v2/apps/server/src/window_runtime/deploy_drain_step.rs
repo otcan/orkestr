@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 impl Controller {
     pub(in crate::window_runtime) async fn drain_step(&self) {
         self.queue.pending.store(true, Ordering::Release);
-        let Some(browser) = self.queue.credential() else {
+        let Some(browser) = self.queue.credential().await else {
             self.drain.observe(None, None);
             self.drain.observe_diagnostics(Vec::new());
             return;

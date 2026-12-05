@@ -230,7 +230,7 @@ impl Controller {
             .await
             .map_err(unavailable)?
         {
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return Ok(WindowOutcome::Queued(queued));
         }
         let inspection = self
@@ -251,11 +251,11 @@ impl Controller {
             let _opening = self.opening.lock().await;
             match self
                 .store
-                .enqueue_execution_window_authenticated(browser, conversation, input)
+                .enqueue_stale_owner_post_authenticated(browser, conversation, input)
                 .await
             {
                 Ok(queued) => {
-                    self.wake_authenticated_dispatcher(browser);
+                    self.wake_authenticated_dispatcher(browser).await;
                     return Ok(WindowOutcome::Queued(queued));
                 }
                 Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {}
@@ -280,14 +280,14 @@ impl Controller {
         let _opening = self.opening.lock().await;
         if self.drain.is_draining() {
             // Hold before policy handoff or any new execution authority.
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
         if self.native_attach_held(conversation) {
             // The owner works in this native session from a terminal: no
             // open, join or provider switch. The dispatcher admits the
             // durable intent in order once the hold is released or lapses.
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
         let Some(routed) = self
@@ -297,7 +297,7 @@ impl Controller {
             return self.enqueue(browser, conversation, input).await;
         };
         let input = &routed;
-        self.queue.remember(browser);
+        self.remember_authenticated(browser).await;
         if self.drain.is_draining() {
             // Deploy drain: neither open nor join; the next process (or this
             // one after resume) admits it from Core's durable queue in order.
@@ -419,7 +419,7 @@ impl Controller {
         }
         let result = self.status_inner(browser, conversation).await;
         if result.is_ok() {
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
         }
         result
     }
@@ -461,8 +461,8 @@ impl Controller {
     }
 
     /// Called only after Core's batch snapshot authenticated a valid queue row.
-    pub(crate) fn queue_snapshot_capacity(&self, browser: &str) -> u32 {
-        self.queue.remember(browser);
+    pub(crate) async fn queue_snapshot_capacity(&self, browser: &str) -> u32 {
+        self.remember_authenticated(browser).await;
         self.capacity
     }
 
@@ -484,7 +484,7 @@ impl Controller {
             .store
             .live_execution_windows_authenticated(browser)
             .await?;
-        self.queue.remember(browser);
+        self.remember_authenticated(browser).await;
         Ok(ExecutionWindowQueue {
             conversation_id: conversation.clone(),
             capacity: self.capacity,

@@ -19,55 +19,6 @@ impl Store {
         Ok(())
     }
 
-    /// An owner can explicitly recover an unjoined browser post whose original
-    /// window tuple aged out. Authenticate both the post and the historical
-    /// window before allowing the caller to queue it for current dispatch.
-    pub async fn can_queue_stale_owner_post_authenticated(
-        &self,
-        credential: &str,
-        conversation: &ConversationId,
-        input: &ExecutionWindowRequest,
-    ) -> Result<bool> {
-        if !input.is_valid() {
-            return Err(RuntimeStoreError::InvalidInput);
-        }
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let owner = browser_owner(self, &mut tx, credential).await?;
-        crate::runtime::scope(&mut tx, &owner, conversation).await?;
-        let target = input.window_id.or(input.predecessor_window_id);
-        if (input.expected_generation == 0) != target.is_none() {
-            return Ok(false);
-        }
-        let eligible = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM message_request_sources s
-             JOIN reasoning_inbox i ON i.message_id=s.message_id
-             LEFT JOIN message_authors a ON a.message_id=s.message_id
-             WHERE s.session_kind='browser' AND s.owner_id=?1 AND i.conversation_id=?2
-               AND i.message_id=?3 AND i.event_id=?4
-               AND (a.author IS NULL OR a.author='owner')
-               AND i.state='queued'
-               AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
-               AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
-               AND NOT EXISTS(SELECT 1 FROM source_admission_fences f WHERE f.message_id=i.message_id)
-               AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=i.event_id)
-               AND EXISTS(SELECT 1 FROM auth_sessions k WHERE k.token_hash=?5 AND k.kind='browser')
-               AND (?6=0 OR EXISTS(SELECT 1 FROM execution_windows w WHERE w.owner_id=?1
-                   AND w.conversation_id=?2 AND w.generation=?6 AND w.id=?7)))",
-        )
-        .bind(owner.to_string())
-        .bind(conversation.to_string())
-        .bind(input.input_message_id.to_string())
-        .bind(input.input_event_id.to_string())
-        .bind(crate::digest(credential))
-        .bind(input.expected_generation as i64)
-        .bind(target.map(|id| id.to_string()))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        Ok(eligible)
-    }
-
     /// Validate the current caller and intent before closing another thread.
     /// A historical identical receipt is read evidence, never launch authority.
     /// Admission still repeats all predicates under its write transaction.

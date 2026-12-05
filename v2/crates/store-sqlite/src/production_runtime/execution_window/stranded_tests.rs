@@ -495,3 +495,6 @@ mod native_reset_tests;
 mod provider_handoff_tests;
 #[path = "unconfigured_binding_fence_tests.rs"]
 mod unconfigured_binding_fence_tests;
+
+#[path = "stranded_owner_post_tests.rs"]
+mod owner_posts;

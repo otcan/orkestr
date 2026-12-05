@@ -35,6 +35,26 @@ impl Store {
         input: &ExecutionWindowRequest,
         capacity: u32,
     ) -> Result<ExecutionWindowAdmission> {
+        self.admit_execution_window_with_broker_key_authenticated(
+            credential,
+            conversation,
+            input,
+            capacity,
+        )
+        .await
+        .map(|(receipt, _)| receipt)
+    }
+
+    /// The broker attempt key is assigned with Core membership and never
+    /// changes the logical request key in the owner's receipt. A replay
+    /// returns only the receipt and grants no broker attempt.
+    pub async fn admit_execution_window_with_broker_key_authenticated(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionWindowRequest,
+        capacity: u32,
+    ) -> Result<(ExecutionWindowAdmission, Option<String>)> {
         if !input.is_valid() || capacity == 0 {
             return Err(RuntimeStoreError::InvalidInput);
         }
@@ -47,9 +67,10 @@ impl Store {
             .fetch_optional(&mut *tx).await.map_err(db)? {
             if row.get::<String,_>("semantic_digest")!=digest { return Err(RuntimeStoreError::Conflict); }
             let mut receipt:ExecutionWindowAdmission=serde_json::from_str(row.get("receipt_json")).map_err(db)?;
-            receipt.duplicate=true; tx.commit().await.map_err(db)?; return Ok(receipt);
+            receipt.duplicate=true; tx.commit().await.map_err(db)?; return Ok((receipt, None));
         }
         source_in(&mut tx, &owner, conversation, input).await?;
+        let broker_key = super::owner_post_intent::broker_key(&mut tx, input).await?;
         let latest=sqlx::query("SELECT * FROM execution_windows WHERE owner_id=? AND conversation_id=? ORDER BY generation DESC LIMIT 1")
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
         let clock = now(&mut tx).await?;
@@ -115,7 +136,7 @@ impl Store {
             .execute(&mut *tx).await.map_err(db)?;
         super::queue::mark_dispatched(&mut tx, &owner, input, receipt.status.window_id).await?;
         tx.commit().await.map_err(db)?;
-        Ok(receipt)
+        Ok((receipt, Some(broker_key)))
     }
 }
 
@@ -150,7 +171,7 @@ impl Store {
         {
             return Err(RuntimeStoreError::Conflict);
         }
-        if !release_unstarted(&mut tx, window, &input.input_event_id.to_string()).await? {
+        if !release_unstarted(&mut tx, window, &input.input_event_id.to_string(), false).await? {
             tx.commit().await.map_err(db)?;
             return Ok(false);
         }
@@ -169,23 +190,28 @@ impl Store {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        requeue_unstarted(&mut tx, window, &input.input_event_id.to_string()).await?;
         tx.commit().await.map_err(db)?;
+        self.changes.wake_window_dispatch();
         Ok(true)
     }
 }
 
-/// Return one window input that no Deep run took (still `queued`, never the
-/// window's own opening input) to ordinary admission: drop its window
-/// membership and put a dispatched queue intent back in line for the
-/// successor. `false` when a run already took it (nothing changes).
+/// Drop membership for a join with no run. Terminal retirement can also
+/// release a claim held by its own Deep. Caller updates the queue in the
+/// same transaction after settling any hold.
 pub(super) async fn release_unstarted(
     tx: &mut SqliteConnection,
     window: Uuid,
     event: &str,
+    retired: bool,
 ) -> Result<bool> {
     let unstarted: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_window_inputs wi JOIN reasoning_inbox i ON i.event_id=wi.event_id JOIN execution_windows w ON w.id=wi.window_id WHERE wi.window_id=? AND wi.event_id=? AND i.state='queued' AND w.input_event_id!=wi.event_id AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=wi.event_id)")
         .bind(window.to_string()).bind(event).fetch_one(&mut *tx).await.map_err(db)?;
-    if unstarted != 1 {
+    if unstarted != 1
+        && !(retired
+            && super::owner_post_intent::releasable_retired_claim(tx, window, event).await?)
+    {
         return Ok(false);
     }
     sqlx::query("DELETE FROM execution_window_inputs WHERE window_id=? AND event_id=?")
@@ -194,9 +220,19 @@ pub(super) async fn release_unstarted(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    sqlx::query("UPDATE execution_window_queue SET state='queued',window_id=NULL WHERE event_id=? AND window_id=? AND state='dispatched'")
-        .bind(event).bind(window.to_string()).execute(&mut *tx).await.map_err(db)?;
     Ok(true)
+}
+
+pub(super) async fn requeue_unstarted(
+    tx: &mut SqliteConnection,
+    window: Uuid,
+    event: &str,
+) -> Result<()> {
+    if !super::owner_post_intent::release(tx, window, event).await? {
+        sqlx::query("UPDATE execution_window_queue SET state='queued',window_id=NULL WHERE event_id=? AND window_id=? AND state='dispatched'")
+            .bind(event).bind(window.to_string()).execute(tx).await.map_err(db)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn source_in(

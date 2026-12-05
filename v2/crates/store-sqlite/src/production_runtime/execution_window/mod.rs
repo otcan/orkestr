@@ -25,6 +25,8 @@ mod credential;
 mod fast_metadata;
 mod guard;
 mod lifecycle;
+mod owner_post_intent;
+pub use owner_post_intent::OwnerPostAttempt;
 mod queue;
 mod queue_snapshot;
 pub use conversation_status::{ConversationStatusSnapshot, WindowQueueSnapshot};

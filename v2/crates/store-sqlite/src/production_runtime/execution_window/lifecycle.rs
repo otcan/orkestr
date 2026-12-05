@@ -187,7 +187,9 @@ impl Store {
             .await
             .map_err(db)?;
             for event in &unstarted {
-                super::admission::release_unstarted(&mut tx, window, event).await?;
+                if super::admission::release_unstarted(&mut tx, window, event, true).await? {
+                    super::admission::requeue_unstarted(&mut tx, window, event).await?;
+                }
             }
         }
         sqlx::query("UPDATE execution_windows SET state='closed',terminal_run_id=? WHERE id=?")
@@ -197,6 +199,7 @@ impl Store {
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)?;
+        self.changes.wake_window_dispatch();
         // Retain the existing authenticated retirement identity, not a newly
         // minted token/budget. The next issuance is separately one-shot.
         Ok((

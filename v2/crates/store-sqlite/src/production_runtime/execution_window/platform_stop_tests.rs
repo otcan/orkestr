@@ -289,15 +289,30 @@ async fn platform_stop_retirement_dispatches_only_inputs_that_never_joined() {
         .append_provider_event(&w.f.owner, p, &observation(p, 1, ProviderEvent::Started))
         .await
         .unwrap();
+    let (posted, queued) = store
+        .admit_owner_post(
+            browser,
+            &w.f.owner,
+            conversation,
+            &MessageInput {
+                client_message_id: "pending-joined-note".into(),
+                text: "Synthetic follow-up".into(),
+            },
+            None,
+            Some(InputAuthor::Owner),
+        )
+        .await
+        .unwrap();
+    assert!(queued);
     let joined = ExecutionWindowRequest {
         window_id: Some(w.status.window_id),
         expected_generation: 1,
-        ..input(&w.f, "pending-joined-note").await
+        predecessor_window_id: None,
+        request_key: format!("owner-post:{}", posted.receipt.event_id),
+        input_message_id: posted.receipt.message_id,
+        input_event_id: posted.receipt.event_id,
+        input_request_key: "pending-joined-note".into(),
     };
-    store
-        .enqueue_execution_window_authenticated(browser, conversation, &joined)
-        .await
-        .unwrap();
     store
         .admit_execution_window_authenticated(browser, conversation, &joined)
         .await
