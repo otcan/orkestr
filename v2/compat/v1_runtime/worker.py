@@ -25,7 +25,7 @@ from . import deep_updates
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
 from . import switch_command
-from .notices import TEMPLATES
+from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
 from .participants import compose
 from .rust_client import ClientError
 from .model_identity import observed_identity, quick_identity, run_identity
@@ -776,7 +776,14 @@ class Worker:
             raise Refused("payload_mismatch")
         text = self.render_final(payload["text"])
         if text is None:
-            return self.web_dropped(watch, "no_reply")
+            # Only watches that recorded the flag at mirror time: a watch from an
+            # older release keeps the old silent drop (its excerpt is too short).
+            if watch.get("operator_note") is not True:
+                return self.web_dropped(watch, "no_reply")
+            self.ledger.complete_web(watch, SILENT_FINAL_ACKNOWLEDGEMENT, self.provider_identity(run_id=run_id))
+            print("orkestr-v2-wa-adapter web_answer_fallback conversation=%s message=%s"
+                  % (getattr(self.client, "conversation", "?"), watch["message_id"]), file=sys.stderr, flush=True)
+            return
         text, files = reply_files.prepare(self, text)
         self.ledger.complete_web(watch, text, self.provider_identity(run_id=run_id), attachments=files)
 

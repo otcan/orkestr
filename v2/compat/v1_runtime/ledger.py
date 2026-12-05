@@ -43,6 +43,7 @@ POST_SOURCE_ID = "post"
 # timer input for the message itself, one for its answer, one per progress note.
 WEB_NAMESPACE = uuid.UUID("7c2e9b14-6d3a-4f8e-a1b5-9e0d4c7f2a68")
 WEB_SOURCE_ID = "web"
+OPERATOR_NOTE_MARKER = "[Operator note (not typed by Can)"
 TASK_UPDATE_SOURCE_ID = "task-update"
 # A progress note's parent names its own source, so V1's footer marks it an
 # update rather than a final answer (the note itself is exported as a final:
@@ -512,7 +513,8 @@ class Ledger:
         excerpt = " ".join(text.split())
         excerpt = excerpt if len(excerpt) <= WEB_EXCERPT_CHARS else excerpt[:WEB_EXCERPT_CHARS].rstrip() + "\u2026"
         watch = {"message_id": message_id, "sequence": message["sequence"], "excerpt": excerpt,
-                 "since": time.time(), "cursor": message["sequence"] - 1, "runs": [], "progress": []}
+                 "since": time.time(), "cursor": message["sequence"] - 1, "runs": [], "progress": [],
+                 "operator_note": OPERATOR_NOTE_MARKER in message["text"][:400]}
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             created = self._pseudo_timer(db, remote_id, WEB_LABEL, int(time.time() * 1000),
@@ -833,7 +835,7 @@ class Ledger:
                 # No "Update:" line after the answer (deep_updates.py).
                 from .deep_updates import withdraw
                 withdraw(self, db, data)
-            # A real reply to V1-local input also goes to the group, once.
+            # Eligible V1-local finals also produce one group outcome.
             from . import local_reply_mirror
             if local_reply_mirror.wanted(data, kind, message):
                 local_reply_mirror.copy(self, db, data, message)

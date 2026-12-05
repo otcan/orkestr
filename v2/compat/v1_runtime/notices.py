@@ -15,6 +15,7 @@ META_KEY = "chat_language"
 RECENT = 8
 # Roles whose text reflects the language people use in the chat.
 CHAT_ROLES = (None, "owner", "member", "v1_owner", "v1_external")
+SILENT_FINAL_ACKNOWLEDGEMENT = "Noted."
 
 # Notice wording rules (owner review, 2026-10-26): never blame the person or
 # push work onto them, say honestly what happened, and follow the chat's
@@ -108,6 +109,11 @@ TEMPLATES = {
         "en": "↩ Reply to %(label)s (request via Orkestr)",
         "tr": "↩ %(label)s için yanıt (istek Orkestr üzerinden)",
         "de": "↩ Antwort an %(label)s (Anfrage über Orkestr)",
+    },
+    "connected_assistant_reply_header": {
+        "en": "↩ Reply to your connected assistant (ChatGPT app), relayed, not typed by Can",
+        "tr": "↩ Bağlı asistanına (ChatGPT uygulaması) yanıt; aktarılan istek, Can yazmadı",
+        "de": "↩ Antwort an deinen verbundenen Assistenten (ChatGPT-App), weitergeleitet, nicht von Can getippt",
     },
     "local_reply_files": {
         "en": "\U0001f4ce In the Orkestr app: %(files)s",
