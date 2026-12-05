@@ -7,8 +7,8 @@ import threading
 import time
 import uuid
 
-from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, PROGRESS_LIMIT, WEB_TEXT_LIMIT,
-                     no_reply)
+from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, OPERATOR_NOTE_MARKER,
+                     PROGRESS_LIMIT, WEB_TEXT_LIMIT, no_reply)
 from . import failure_cause
 from .attachment_files import MEDIA_EXTENSIONS, attachment_export_settings, export_attachment
 from . import execution_mode, intake_ahead
@@ -80,6 +80,7 @@ WEB_WATCHES_PER_PASS = 8
 WEB_ANSWER_MAX_S = 5 * 3600
 # A web message with no Deep run of its own once no window is open is dropped.
 WEB_NO_RUN_GRACE_S = 120
+OPERATOR_NOTE_FALLBACK = "Noted."
 DEEP_TERMINAL_PHASES = ("failed", "lost", "cancelled", "blocked", "stopped", "interrupted")
 APP_FILES = re.compile(r"\n*\[Files attached in the Orkestr app[^\n]*:\n((?:- [^\n]*\n?)*)\]?", re.S)
 # The encrypted-upload note (one file): "[File attached in the Orkestr app,
@@ -776,7 +777,12 @@ class Worker:
             raise Refused("payload_mismatch")
         text = self.render_final(payload["text"])
         if text is None:
-            return self.web_dropped(watch, "no_reply")
+            if not watch.get("operator_note", OPERATOR_NOTE_MARKER in watch.get("excerpt", "")):
+                return self.web_dropped(watch, "no_reply")
+            self.ledger.complete_web(watch, OPERATOR_NOTE_FALLBACK, self.provider_identity(run_id=run_id))
+            print("orkestr-v2-wa-adapter web_answer_fallback conversation=%s message=%s"
+                  % (getattr(self.client, "conversation", "?"), watch["message_id"]), file=sys.stderr, flush=True)
+            return
         text, files = reply_files.prepare(self, text)
         self.ledger.complete_web(watch, text, self.provider_identity(run_id=run_id), attachments=files)
 

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from v2.compat.v1_runtime import outbound_text, worker as worker_module
-from v2.compat.v1_runtime.ledger import Ledger
+from v2.compat.v1_runtime.ledger import Ledger, OPERATOR_NOTE_MARKER
 from v2.compat.v1_runtime.worker import Worker
 from v2.compat.v1_runtime.tests.test_timer_relay import SCOPE, Base, TimerPeer, _Stop
 from v2.compat.v1_runtime.tests.test_worker import Peer
@@ -12,6 +12,7 @@ from v2.compat.v1_runtime.tests.test_worker import Peer
 WEB = "a1000000-0000-4000-8000-000000000001"
 WEB2 = "a1000000-0000-4000-8000-000000000002"
 LABEL = "\U0001f5a5️ (web)"
+OPERATOR_NOTE = OPERATOR_NOTE_MARKER + "), synthetic coordinator]\nSynthetic task."
 
 
 def row(message_id=WEB, sequence=11, text="Deploy the window change", origin="web"):
@@ -213,6 +214,65 @@ class WebMirrorTests(Base):
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], ["Deploy the window change", "second"])
         self.assertEqual(self.ledger.health()["webAnswersAwaited"], 0)
+
+    def test_operator_note_no_reply_exports_one_fallback_with_run_identity(self):
+        run = "a2000000-0000-4000-8000-000000000001"
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text="Earlier instruction. " * 4 + OPERATOR_NOTE)]
+        self.peer.runs[WEB] = [run]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], True)
+        self.assertNotIn(OPERATOR_NOTE_MARKER, watch["excerpt"])
+
+        self.peer.answer(run, "NO_REPLY")
+        self.scan()
+        self.ledger.set_web_cursor(10)  # Replay the note after restarting.
+        self.worker = Worker(self.peer, Ledger(Path(self.temp.name) / "ledger.sqlite3", SCOPE),
+                             legacy_companions=True)
+        self.scan()
+        mirror, answer = self.replies()
+        self.assertEqual(mirror["kind"], "notice")
+        self.assertEqual((answer["text"], answer["identitySource"], answer["runId"]), ("Noted.", "run", run))
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_old_operator_note_watch_falls_back_for_an_empty_final(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs[WEB] = ["deep-note"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        del watch["operator_note"]
+        self.ledger.save_web_watch(watch)
+        self.peer.render_missing = True  # Legacy render also suppresses blank text.
+        self.peer.answer("deep-note", "")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, "Noted."])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_marker_after_first_400_raw_characters_does_not_trigger_fallback(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(text=" " * 400 + OPERATOR_NOTE)]
+        self.peer.runs[WEB] = ["deep-web"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], False)
+        self.assertIn(OPERATOR_NOTE_MARKER, watch["excerpt"])
+        self.peer.answer("deep-web", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_operator_note_regular_answer_and_terminal_drop_are_unchanged(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE),
+                              row(message_id=WEB2, sequence=12, origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs = {WEB: ["deep-a"], WEB2: ["deep-b"]}
+        self.peer.answer("deep-a", "Finished.")
+        self.peer.deep["deep-b"] = "cancelled"
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, OPERATOR_NOTE, "Finished."])
+        self.assertEqual(self.ledger.web_watches(), [])
 
     def test_message_without_run_is_dropped_once_windows_close(self):
         self.ledger.set_web_cursor(10)
