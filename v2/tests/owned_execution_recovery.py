@@ -13,10 +13,13 @@ class RecoveryCase(Case):
     def configure_mode(self, mode):
         self.stop()
         self.configure()
+        self.configure_recovery_peer(mode)
+        self.start(configured=True)
+
+    def configure_recovery_peer(self, mode):
         shutil.copyfile(Path(__file__).with_name("owned_execution_recovery_peer.py"),
                         self.root / "synthetic-provider")
         (self.workspace / "recovery-mode").write_text(mode)
-        self.start(configured=True)
 
     def peer_gone(self):
         return super().peer_gone()

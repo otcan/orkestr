@@ -5,9 +5,11 @@ import sys
 import time
 
 from owned_execution_http import Case, wait_for
+from owned_execution_recovery import RecoveryCase, accept, counts
+from owned_native_probe import process_start
 
 
-def configure(case, policy):
+def configure(case, policy, *, resume_after_budget=False):
     case.setup()
     case.stop()
     case.configure()
@@ -15,37 +17,57 @@ def configure(case, policy):
     config = json.loads(path.read_text())
     config["execution_budget"] = policy
     path.write_text(json.dumps(config))
-    (case.workspace / "stop-mode").write_text("terminal")
-    (case.workspace / "release-stop").touch()
+    if resume_after_budget:
+        case.configure_recovery_peer("budget")
+    else:
+        (case.workspace / "stop-mode").write_text("terminal")
+        (case.workspace / "release-stop").touch()
     case.start(configured=True)
     assert case.message()[0] == 202
     return wait_for(lambda: case.phase("running"), "synthetic run must start")
 
 
-def terminal(case, key):
+def terminal(case, recorded_key):
     status = wait_for(lambda: case.phase("cancelled"), "budget must use actual terminal Stop")
     assert not status["capabilities"]["stop"]
-    wait_for(case.peer_gone, "budget cleanup must reap the original native host identity")
+    original = next(row for row in case.trace() if row["kind"] == "spawn")
+    wait_for(lambda: process_start(original["pid"]) != original["process_start"],
+             "Stop must reap the original native host identity")
     trace = case.trace()
-    assert sum(row["kind"] == "spawn" for row in trace) == 1
+    assert sum(row["kind"] == "ready" for row in trace) == 1
     assert sum(row["kind"] == "turn" for row in trace) == 1
     assert sum(row["kind"] == "interrupt" for row in trace) == 1
     with sqlite3.connect(case.home / "core.sqlite3") as db:
-        assert db.execute("SELECT request_key FROM production_cancellations").fetchall() == [(key,)]
+        assert db.execute("SELECT request_key FROM production_cancellations").fetchall() == [(recorded_key,)]
         assert db.execute("SELECT count(*) FROM production_observations WHERE kind='stopped'").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM production_runs").fetchone()[0] == 1
 
 
 def short_budget(policy, key):
-    case = Case()
+    case = RecoveryCase()
     try:
-        configure(case, policy)
-        assert case.message(2)[0] == 202
-        terminal(case, key)
-        code, page, _ = case.request(case.path + "/held-inputs")
-        assert code == 200 and len(page["held"]) == 1
-        assert page["held"][0]["reason"] == "stop_boundary"
-        assert not page["eligible_input_available"]
+        original = configure(case, policy, resume_after_budget=True)
+        code, queued, _ = case.message(2)
+        assert code == 202
+        terminal(case, f"platform/{key}")
+        event = queued["event_id"]
+        # Verify that this input was already waiting when the budget cut occurred.
+        assert case.rows(
+            "SELECT i.state FROM reasoning_inbox i "
+            "JOIN production_cancellations c ON c.run_id=? JOIN events e ON e.id=c.event_id "
+            "WHERE i.event_id=? AND i.sequence<e.sequence",
+            (original["run_id"], event),
+        ) == [("queued",)]
+        assert not case.rows("SELECT 1 FROM execution_window_inputs WHERE event_id=?", (event,))
+        page = case.held()
+        assert page["held"] == [] and page["eligible_input_available"]
+
+        (case.workspace / "release-budget-resume").touch()
+        successor = wait_for(lambda: case.phase("awaiting_acceptance"), "queued input must run next")
+        assert successor["run_id"] != original["run_id"]
+        assert case.rows("SELECT event_id FROM production_runs WHERE id=?", (successor["run_id"],)) == [(event,)]
+        counts(case, 2, [1, 2])
+        accept(case, successor, "synthetic-accept-after-budget")
     finally:
         case.cleanup()
 
@@ -73,6 +95,7 @@ def natural_lease_renewal():
         code, receipt, _ = case.request(case.path + "/stop", "POST", body)
         assert code == 200 and receipt["outcome"] == "requested_unknown"
         terminal(case, body["request_key"])
+        assert sum(row["kind"] == "spawn" for row in case.trace()) == 1
         assert case.request(case.path + "/stop", "POST", body)[:2] == (200, receipt)
     finally:
         case.cleanup()

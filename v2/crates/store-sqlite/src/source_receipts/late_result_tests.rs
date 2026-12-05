@@ -10,8 +10,7 @@ use super::continuation_groups::{
 use super::*;
 use orkestr_v2_application::{runtime::RunAdmissionResult, IntakeStore};
 use orkestr_v2_contracts::{
-    ExecutionControlRequest, MessageId, Receipt, SourceContextProof, SourceContextQuery,
-    SourceSuccessor,
+    MessageId, Receipt, SourceContextProof, SourceContextQuery, SourceSuccessor,
 };
 
 /// The source-run lookup the broker makes before every handback.
@@ -448,68 +447,29 @@ async fn a_reset_or_handed_off_session_names_no_successor() {
     }
 }
 
-/// Stop `source` through the guarded Stop the HTTP route uses (the owner's
-/// credential, his expected revisions and `key`), then observe it stopped.
-async fn guarded_stop(f: &Case, source: &ProviderAdmission, key: &str) {
-    f.handle
-        .append_provider_event(&f.owner, source, &input(source, 1, ProviderEvent::Started))
-        .await
-        .unwrap();
-    let status = f
-        .store
-        .execution_status(&f.owner, &f.conversation)
-        .await
-        .unwrap()
-        .unwrap();
-    let (_, cancel) = f
-        .handle
-        .stop_execution_control_authenticated(
-            &f.token,
-            &f.conversation,
-            &ExecutionControlRequest {
-                run_id: source.run.run_id.clone(),
-                expected_revision: status.revision,
-                expected_control_revision: status.control_revision,
-                request_key: key.into(),
-            },
-        )
-        .await
-        .unwrap();
-    let mut control = source.clone();
-    control.run = cancel.new_fenced_admission;
-    f.handle
-        .append_provider_event(
-            &f.owner,
-            &control,
-            &input(&control, 2, ProviderEvent::Stopped),
-        )
-        .await
-        .unwrap();
-}
-
-/// Review R1: only the owner's own Stop ends a source's successors. The
-/// release train, an operator and Core itself stop through the same cut, and
-/// the result of such a run still goes to the turn after it. Every Stop but
-/// the internal one goes through the guarded path the HTTP route takes; the
-/// rule is read from the cancellation record (request revision and key).
+/// Only the owner's WebUI Stop ends a source's successors. Include the legacy
+/// guarded keys alongside the recorded release-train and internal cuts.
 #[tokio::test]
 async fn only_an_owner_stop_suppresses_the_successor() {
-    for (key, origin) in [
+    for (key, origin, suppresses_successor) in [
         (
-            Some("release-043be0906976-6f9619ff-8b86-4011-b42d-00c04fc964ff"),
-            "release",
+            "release-043be0906976-6f9619ff-8b86-4011-b42d-00c04fc964ff",
+            SourceStop::Owner,
+            false,
         ),
-        (Some("forced-release-synthetic"), "release"),
-        (Some("lead-stop-synthetic"), "operator"),
-        (Some("synthetic-unknown-stop"), "other"),
-        (None, "internal"),
-        (Some("6f9619ff-8b86-4011-b42d-00c04fc964ff"), "owner"),
+        ("forced-release-synthetic", SourceStop::Owner, false),
+        ("lead-stop-synthetic", SourceStop::Owner, false),
+        ("synthetic-unknown-stop", SourceStop::Owner, false),
+        ("release-cut", SourceStop::ReleaseTrain, false),
+        ("isolated-runtime-shutdown", SourceStop::Platform, false),
+        (
+            "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+            SourceStop::Owner,
+            true,
+        ),
     ] {
         let (f, source, _, _) = fixture().await;
-        match key {
-            Some(key) => guarded_stop(&f, &source, key).await,
-            None => stopped_for_release(&f, &source).await,
-        }
+        stop_source(&f, &source, key, origin).await;
         unfenced(&f, "synthetic-next-input", false).await;
         let (turn, _, _) = start(&f, "next-turn").await;
         assert!(
@@ -519,12 +479,8 @@ async fn only_an_owner_stop_suppresses_the_successor() {
         );
         let proof = lookup(&f, &source.run.run_id).await;
         assert!(!proof.eligible_for_continuation);
-        let expected = if origin == "owner" {
-            None
-        } else {
-            Some(turn.provider.run.run_id.clone())
-        };
-        assert_eq!(proof.successor.map(|s| s.run_id), expected, "{origin}");
+        let expected = (!suppresses_successor).then(|| turn.provider.run.run_id.clone());
+        assert_eq!(proof.successor.map(|s| s.run_id), expected, "{key}");
         close(f).await;
     }
 }

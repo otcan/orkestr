@@ -72,6 +72,7 @@ mod held_inputs;
 mod native_attach_note;
 pub(crate) mod retired_inputs;
 mod stale_inputs;
+mod stop_origin;
 mod superseded_source;
 pub use fast::FastAdmissionInput;
 mod fast_source;

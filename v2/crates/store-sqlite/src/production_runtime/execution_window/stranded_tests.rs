@@ -44,12 +44,18 @@ async fn propose(w: &Window, provider: &ProviderAdmission) -> EventId {
 }
 
 async fn deep_dispatch(w: &Window, key: &str) -> ConsumedProviderDispatch {
+    let binding = w
+        .bound
+        .ensure_role_bindings(&w.f.owner, &w.f.conversation)
+        .await
+        .unwrap()
+        .deep;
     let claim = w
         .bound
         .claim_next(
             &w.f.owner,
             &w.f.conversation,
-            &w.roles.deep.session_id,
+            &binding.session_id,
             Duration::from_secs(30),
         )
         .await
@@ -57,12 +63,7 @@ async fn deep_dispatch(w: &Window, key: &str) -> ConsumedProviderDispatch {
         .unwrap();
     let admission = w
         .bound
-        .admit_run(
-            &claim,
-            &w.roles.deep.session_id,
-            w.roles.deep.generation,
-            key,
-        )
+        .admit_run(&claim, &binding.session_id, binding.generation, key)
         .await
         .unwrap();
     w.consume(&admission).await
@@ -480,7 +481,7 @@ mod decisions;
 mod failures;
 
 #[path = "stranded_timer_retry_tests.rs"]
-mod timer_retry;
+pub(super) mod timer_retry;
 
 #[path = "stranded_continuation_retry_tests.rs"]
 mod continuation_retry;

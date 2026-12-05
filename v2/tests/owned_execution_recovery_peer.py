@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
 assert set(os.environ) == {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "CODEX_HOME", "PWD"}
@@ -17,7 +18,7 @@ old = [row for row in prior if row["kind"] == "spawn"]
 instance = len(old) + 1
 native = "synthetic-recovery-native"
 mode = Path("recovery-mode").read_text()
-assert mode in ("stop", "ack-only", "restart")
+assert mode in ("stop", "ack-only", "restart", "budget")
 
 
 def record(kind, **metadata):
@@ -45,6 +46,12 @@ for line in sys.stdin:
         emit({"id": frame["id"], "result": {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}})
     elif method in ("thread/start", "thread/resume"):
         assert method == ("thread/start" if instance == 1 else "thread/resume")
+        if mode == "budget" and method == "thread/resume":
+            # Keep the second input queued until Core's post-Stop eligibility is checked.
+            deadline = time.monotonic() + 8
+            while not Path("release-budget-resume").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
         params = {"cwd": os.getcwd(), "approvalPolicy": "never", "sandbox": "read-only", "modelProvider": "openai"}
         params.update({"ephemeral": False} if instance == 1 else {"threadId": native, "excludeTurns": True})
         assert frame["params"] == params
@@ -54,9 +61,8 @@ for line in sys.stdin:
         record("ready", resumed=instance > 1)
     else:
         assert method == "turn/start"
-        # The pre-Stop second input is intentionally absent from eligible native
-        # work. These fixed expected bytes independently catch accidental replay.
-        number = 1 if instance == 1 else (2 if mode == "restart" else 3)
+        # Owner Stop holds input 2. A budget Stop lets it resume next.
+        number = 1 if instance == 1 else (2 if mode in ("restart", "budget") else 3)
         expected = "synthetic ordinary HTTP input" + (f" {number}" if number > 1 else "")
         assert frame["params"]["input"][0]["text"] == expected
         turn = f"synthetic-recovery-turn-{instance}"
@@ -65,7 +71,7 @@ for line in sys.stdin:
         emit({"method": "turn/started", "params": {"threadId": native, "turn": {"id": turn, "status": "inProgress"}}})
         emit({"method": "item/agentMessage/delta", "params": {"threadId": native, "turnId": turn, "delta": "synthetic recovery progress"}})
         terminal = "completed"
-        if instance == 1 and mode in ("stop", "ack-only"):
+        if instance == 1 and mode in ("stop", "ack-only", "budget"):
             interrupt = json.loads(sys.stdin.readline())
             assert interrupt["method"] == "turn/interrupt"
             assert interrupt["params"] == {"threadId": native, "turnId": turn}

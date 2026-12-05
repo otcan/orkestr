@@ -6,6 +6,15 @@ use super::*;
 
 #[tokio::test]
 async fn a_result_of_the_previous_provider_queued_ahead_of_the_source_never_holds_the_switch() {
+    fenced_head_does_not_hold_switch(false).await;
+}
+
+#[tokio::test]
+async fn a_fenced_owner_head_leaves_the_fifo_and_keeps_its_inbox_input() {
+    fenced_head_does_not_hold_switch(true).await;
+}
+
+async fn fenced_head_does_not_hold_switch(owner_authored: bool) {
     qualified(async {
         use orkestr_v2_application::runtime::NativeSessionConfirmation;
         use orkestr_v2_contracts::ConversationProvider;
@@ -117,6 +126,24 @@ async fn a_result_of_the_previous_provider_queued_ahead_of_the_source_never_hold
             "INSERT INTO source_admission_fences(message_id,expected_provider_generation,source_run_id,source_native_session_id,source_provider,source_binding_generation) SELECT ?1,0,r.id,r.native_session_id,r.provider_kind,r.binding_generation FROM production_runs r WHERE r.conversation_id=?2 AND r.role='deep'",
             serde_json::json!([head.input_message_id, conversation]),
         );
+        if owner_authored {
+            sql(
+                &f,
+                "INSERT INTO message_authors(message_id,author) VALUES(?1,'owner')",
+                serde_json::json!([head.input_message_id]),
+            );
+        }
+        assert!(f
+            .store
+            .inspect_execution_window_request_authenticated(BROWSER, &conversation, &{
+                let mut next = head.clone();
+                next.window_id = None;
+                next.predecessor_window_id = Some(window.window_id);
+                next
+            })
+            .await
+            .unwrap()
+            .is_none(), "fence is still valid before the policy switch");
         // Dispatch takes the head first. It never becomes the switch's
         // source and never holds the source behind it.
         for _ in 0..3 {
@@ -136,11 +163,29 @@ async fn a_result_of_the_previous_provider_queued_ahead_of_the_source_never_hold
                 Some(QueuedWindowWithdrawal::InputUnavailable)
             )
         );
-        assert!(f
-            .store
-            .execution_window_input_retired_authenticated(BROWSER, &conversation, &head)
+        assert_eq!(
+            f.store
+                .execution_window_input_retired_authenticated(BROWSER, &conversation, &head)
+                .await
+                .unwrap(),
+            !owner_authored
+        );
+        if owner_authored {
+            let pool = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(f.root.join("core.sqlite3")),
+            )
             .await
-            .unwrap());
+            .unwrap();
+            let retained: (String, i64) = sqlx::query_as(
+                "SELECT i.state,EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.event_id=i.event_id)
+                 FROM reasoning_inbox i WHERE i.event_id=?",
+            )
+            .bind(head.input_event_id.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(retained, ("queued".into(), 0));
+        }
         assert!(
             !controller
                 .queue

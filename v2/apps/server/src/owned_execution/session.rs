@@ -301,7 +301,8 @@ impl ConfiguredExecution {
                 steering.retire();
                 // Fence durably before local child cleanup; no success is inferred.
                 let receipt = self
-                    .request_cancel_for(&run, key)
+                    .store
+                    .request_platform_cancel(&self.owner, &run, key)
                     .await
                     .map_err(|_| "execution shutdown requires reconciliation")?;
                 run_control.disable();
