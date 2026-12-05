@@ -52,6 +52,33 @@ async fn owner_post_dispatches_without_manual_admit_and_replays_once() {
 }
 
 #[tokio::test]
+async fn dispatcher_notices_a_queue_write_outside_the_controller() {
+    let f = fixture().await;
+    let c = f.conversation("owner-post-store-wake").await;
+    let request = f.request(&c, "owner-post-store-wake").await;
+    let state = http_state(&f).await;
+    let controller = state.window_controller.as_ref().unwrap();
+    controller.queue.remember(BROWSER);
+    controller.dispatch_once().await;
+    assert!(!controller.queue.pending.load(Ordering::Acquire));
+    controller.start_dispatcher();
+    // Like a window's retirement transaction, this commits intent without a
+    // notification from a controller request.
+    f.store
+        .enqueue_execution_window_authenticated(BROWSER, &c, &request)
+        .await
+        .unwrap();
+    let dispatched = tokio::time::timeout(Duration::from_secs(8), async {
+        while f.windows(&c).await == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    controller.queue.close().await;
+    dispatched.expect("dispatcher missed the store commit");
+}
+
+#[tokio::test]
 async fn posts_during_a_window_can_dispatch_past_its_successor() {
     let f = fixture().await;
     let c = f.conversation("owner-post-successor").await;

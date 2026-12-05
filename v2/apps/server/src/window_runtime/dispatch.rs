@@ -236,6 +236,7 @@ impl Controller {
         };
         let weak = Arc::downgrade(self);
         let mut stop = self.queue.stop.subscribe();
+        let mut changes = self.store.changes().subscribe();
         let task = runtime.spawn(async move {
             loop {
                 let Some(controller) = Weak::upgrade(&weak) else {
@@ -248,6 +249,12 @@ impl Controller {
                 }
                 if controller.queue.is_closed() {
                     return;
+                }
+                if changes.has_changed().unwrap_or(false) {
+                    // Bound window tasks can requeue unstarted joins when
+                    // they retire, without going through this controller.
+                    changes.mark_unchanged();
+                    controller.queue.pending.store(true, Ordering::Release);
                 }
                 if controller.drain.is_draining() {
                     controller.drain_step().await;
