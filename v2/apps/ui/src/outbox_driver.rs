@@ -193,9 +193,20 @@ async fn native_step(item: &Item, id: &str, csrf: &str) -> Result<Outcome, Expir
             body["reply_to"] = json!(reply_to);
         }
         let path = format!("/api/v2/conversations/{id}/messages");
-        return match transport::request::<Receipt>("POST", &path, body, csrf, "").await {
-            Ok(receipt) if !receipt.message_id.0.is_nil() && receipt.sequence > 0 => {
-                Ok(Outcome::Saved(receipt))
+        return match transport::request::<MessageReceipt>("POST", &path, body, csrf, "").await {
+            Ok(response)
+                if !response.receipt.message_id.0.is_nil()
+                    && !response.receipt.event_id.0.is_nil()
+                    && response.receipt.sequence > 0 =>
+            {
+                Ok(if response.window_queued {
+                    Outcome::Sent {
+                        message_id: Some(response.receipt.message_id.to_string()),
+                        notice: "Sent. Queued for execution.".into(),
+                    }
+                } else {
+                    Outcome::Saved(response.receipt)
+                })
             }
             Ok(_) => Ok(Outcome::Transient(
                 "Receipt could not be verified; retrying.".into(),
@@ -304,6 +315,14 @@ async fn native_step(item: &Item, id: &str, csrf: &str) -> Result<Outcome, Expir
         ),
         _ => Outcome::Transient("Saved. Work not confirmed yet; retrying.".into()),
     })
+}
+
+#[derive(serde::Deserialize)]
+struct MessageReceipt {
+    #[serde(flatten)]
+    receipt: Receipt,
+    #[serde(default)]
+    window_queued: bool,
 }
 
 async fn v1_step(item: &Item, thread: &str, csrf: &str) -> Result<Outcome, Expired> {

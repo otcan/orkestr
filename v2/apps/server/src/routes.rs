@@ -150,6 +150,15 @@ pub async fn message(
     let retry_of = request.retry_of.clone();
     let (input, reply_to) = request.into_parts();
     let conversation = conversation(id)?;
+    // The compatibility adapter owns its Fast/Deep routing and window
+    // request. Browser owner posts use Core's durable queue by default.
+    let queue_owner_post = s.window_controller.is_some()
+        && expected_provider_generation.is_none()
+        && continuation_source_run_id.is_none()
+        && retry_of.is_none()
+        && headers
+            .get("x-orkestr-window-intent")
+            .is_none_or(|value| value != "explicit");
     // ORK-792: a continuation of a run a Root-recorded release cut.
     let released = match (&continuation_source_run_id, &s.release_interruptions) {
         (Some(run), Some(records)) => {
@@ -160,20 +169,34 @@ pub async fn message(
     // Own admission and wake across a disconnected HTTP caller. Replays retain
     // their first durable intent; they never gain missing continuation evidence.
     let admitted = tokio::spawn(async move {
-        let admitted = s
-            .store
-            .admit_authenticated_attributed(
-                &credential,
-                &owner,
-                &conversation,
-                &input,
-                reply_to.as_ref(),
-                expected_provider_generation,
-                continuation_source_run_id.as_ref(),
-                author,
-                released.as_ref(),
-            )
-            .await?;
+        let (admitted, window_queued) = if queue_owner_post {
+            s.store
+                .admit_owner_post(
+                    &credential,
+                    &owner,
+                    &conversation,
+                    &input,
+                    reply_to.as_ref(),
+                    author,
+                )
+                .await?
+        } else {
+            let admitted = s
+                .store
+                .admit_authenticated_attributed(
+                    &credential,
+                    &owner,
+                    &conversation,
+                    &input,
+                    reply_to.as_ref(),
+                    expected_provider_generation,
+                    continuation_source_run_id.as_ref(),
+                    author,
+                    released.as_ref(),
+                )
+                .await?;
+            (admitted, false)
+        };
         if let Some(retry_of) = &retry_of {
             // Also on a replay: the link is idempotent, and it only names an
             // attempt Core itself retired for re-admission.
@@ -186,16 +209,16 @@ pub async fn message(
                 )
                 .await?;
         }
-        if continuation_source_run_id.is_some() {
-            if let Some(controller) = &s.window_controller {
-                controller.wake_source_continuation(&credential);
-            }
-        }
         // A conversation without its agent grant (created before ORK-794,
         // or its file lost) gets it before its Deep turn needs it. Best
         // effort: a failure is logged and never refuses the input.
         let _ = crate::conversation_grants::ensure(&s, &credential, &owner, &conversation).await;
-        Ok::<_, orkestr_v2_application::StoreError>(admitted)
+        if window_queued || continuation_source_run_id.is_some() {
+            if let Some(controller) = &s.window_controller {
+                controller.wake_authenticated_dispatcher(&credential);
+            }
+        }
+        Ok::<_, orkestr_v2_application::StoreError>((admitted, window_queued))
     })
     .await
     .map_err(|_| {
@@ -205,14 +228,26 @@ pub async fn message(
             "Admission outcome unavailable",
         )
     })??;
+    let (admitted, window_queued) = admitted;
     Ok((
         if admitted.duplicate {
             StatusCode::OK
         } else {
             StatusCode::ACCEPTED
         },
-        Json(admitted.receipt),
+        Json(MessageReceipt {
+            receipt: admitted.receipt,
+            window_queued,
+        }),
     ))
+}
+
+#[derive(serde::Serialize)]
+struct MessageReceipt {
+    #[serde(flatten)]
+    receipt: orkestr_v2_contracts::Receipt,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    window_queued: bool,
 }
 pub async fn events(
     State(s): State<AppState>,

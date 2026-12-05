@@ -159,6 +159,7 @@ class ClientTests(unittest.TestCase):
         headers = self.posts(PREFIX + "/messages")[0][2]
         self.assertEqual(headers["Cookie"], f"orkestr_v2_session={TOKEN}")
         self.assertEqual(headers["X-Orkestr-CSRF"], CSRF)
+        self.assertEqual(headers["X-Orkestr-Window-Intent"], "explicit")
 
     def test_source_drift_prevents_credentials_and_later_mutation(self):
         original = self.respond
