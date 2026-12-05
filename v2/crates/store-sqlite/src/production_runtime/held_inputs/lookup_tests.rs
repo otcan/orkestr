@@ -75,6 +75,14 @@ async fn a_message_past_the_first_page_is_found_even_when_most_holds_are_retired
             .await
             .unwrap();
     }
+    // A Stop hold and a later retirement can both cover the same event.
+    let hold_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ordinary_input_holds WHERE event_id=?")
+            .bind(held[0].event_id.to_string())
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(hold_count, 1);
     // The old reading: one page of 50 that does not reach the later inputs.
     let page = f
         .store

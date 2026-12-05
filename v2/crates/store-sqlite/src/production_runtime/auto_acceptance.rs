@@ -26,6 +26,34 @@ use sqlx::{Sqlite, Transaction};
 /// Proposals accepted per pass at most; later ones wait for the next pass.
 const MAX_PER_PASS: i64 = 16;
 
+// Start with the small set of pending runs. A reorderable join can start at
+// events and walk the conversation's observations even with no proposals.
+const PENDING: &str = "SELECT r.id,o.event_id FROM production_runs r
+    CROSS JOIN production_observations o ON o.run_id=r.id
+    CROSS JOIN events e ON e.id=o.event_id
+    WHERE r.owner_id=?1 AND r.conversation_id=?2 AND r.state='awaiting_acceptance'
+      AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance'
+      AND e.kind='provider_observed' AND e.schema_version=5
+      AND e.owner_id=r.owner_id AND e.conversation_id=r.conversation_id
+      AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i
+        WHERE i.window_id=?3 AND i.owner_id=?1 AND i.conversation_id=?2)
+    ORDER BY CASE r.role WHEN 'worker' THEN 0 WHEN 'fast' THEN 1 ELSE 2 END,r.scope_sequence,r.id LIMIT ?4";
+
+#[cfg(test)]
+#[tokio::test]
+async fn auto_acceptance_seeks_pending_runs_before_history() {
+    crate::query_plan_tests::assert_indexed(
+        PENDING,
+        4,
+        &[
+            "production_runs_pending_acceptance (owner_id=? AND conversation_id=?)",
+            "sqlite_autoindex_production_observations_2 (run_id=?)",
+            "sqlite_autoindex_events_1 (id=?)",
+        ],
+    )
+    .await;
+}
+
 pub(super) struct AutoAuthority {
     window: String,
     context: String,
@@ -131,9 +159,14 @@ impl Store {
             }
             w.get::<String, _>("id")
         };
-        let pending = sqlx::query("SELECT r.id,o.event_id FROM production_runs r JOIN production_observations o ON o.run_id=r.id JOIN events e ON e.id=o.event_id WHERE r.owner_id=? AND r.conversation_id=? AND r.state='awaiting_acceptance' AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance' AND e.kind='provider_observed' AND e.schema_version=5 AND e.owner_id=r.owner_id AND e.conversation_id=r.conversation_id AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i WHERE i.window_id=? AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id) ORDER BY CASE r.role WHEN 'worker' THEN 0 WHEN 'fast' THEN 1 ELSE 2 END,r.scope_sequence,r.id LIMIT ?")
-            .bind(owner.to_string()).bind(conversation.to_string()).bind(&window).bind(MAX_PER_PASS)
-            .fetch_all(&self.pool).await.map_err(db)?;
+        let pending = sqlx::query(PENDING)
+            .bind(owner.to_string())
+            .bind(conversation.to_string())
+            .bind(&window)
+            .bind(MAX_PER_PASS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
         let mut receipts = Vec::new();
         for row in pending {
             let run = RunId(row.get::<String, _>("id").parse().map_err(db)?);
