@@ -47,6 +47,7 @@ def conversation_workspace(config, beta, cwd):
 
 def main(root):
     pump = None
+    effort = None
     try:
         package = Package(root)
         provider_privileges(package)
@@ -58,6 +59,7 @@ def main(root):
         from claude_connector import ClaudeConfiguration
         from claude_protocol import ClaudeChannel
         from claude_quota import QuotaSink
+        from claude_telemetry import ClaudeAnswerEffort, effort_environment
         from startup_diagnostics import StderrCapture, report_failure
         fresh = ["open-owned-session", "--protocol", PROTOCOL]
         resumed = ["resume-owned-session", "--protocol", PROTOCOL]
@@ -105,8 +107,20 @@ def main(root):
             if session.managed_mcp_options:
                 original_environment=session.environment
                 session.environment=lambda:{**original_environment(),'MCP_TOOL_TIMEOUT':'330000'}
+            environment = config.managed_host or config.host_full_access
+            if (environment.get("ORKESTR_CLAUDE_FOOTER_EFFORT") == "1"
+                    and not any(key.startswith("OTEL_") for key in environment)):
+                observer = ClaudeAnswerEffort(str(session.native))
+                try:
+                    endpoint = observer.start()
+                except (OSError, RuntimeError):
+                    pass  # Failure to collect metadata must not block a turn.
+                else:
+                    effort = observer
+                    native_environment = session.environment
+                    session.environment = lambda: effort_environment(native_environment(), endpoint)
             pump = Pump(session, ClaudeChannel(session, catalog_warning=catalog_warning,
-                        quota_observer=QuotaSink.optional(package, config)),
+                        quota_observer=QuotaSink.optional(package, config), effort_observer=effort),
                         handoff=handoff, diagnostics=True, stderr_capture=StderrCapture())
             pump.run()
             if pump.parent_eof and pump.child is not None and pump.reaped:
@@ -121,3 +135,6 @@ def main(root):
             report_failure(pump, sys.argv[1:] == resumed, emit)
         code = pump.failure_exit if pump is not None else 2
         return code if type(code) is int and 80 <= code <= 217 else 2
+    finally:
+        if effort is not None:
+            effort.close()

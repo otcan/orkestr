@@ -331,6 +331,18 @@ impl ClaudeRpc {
             {
                 return Err(Blocker::Protocol);
             }
+            if let Some((model, effort)) = self.models.actual_model.as_ref().zip(
+                value
+                    .get("observed_reasoning_effort")
+                    .and_then(Value::as_str)
+                    .filter(|level| matches!(*level, "low" | "medium" | "high" | "xhigh" | "max")),
+            ) {
+                self.model_observation = Some(orkestr_v2_contracts::ExecutionModelObservation {
+                    source: orkestr_v2_contracts::ExecutionModelSource::Answer,
+                    model: model.clone(),
+                    reasoning_effort: Some(effort.to_owned()),
+                });
+            }
             ClaudeObservation::CompletedProposal
         };
         self.terminal = true;

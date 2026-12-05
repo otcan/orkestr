@@ -1,4 +1,5 @@
 """Separate Claude stream channel. Private pipe correlation is not Core proof."""
+import hashlib
 import json
 import secrets
 import uuid
@@ -14,6 +15,10 @@ TOOL_NOTICES = ("user", "tool_progress", "tool_use_summary", "prompt_suggestion"
 
 PROVIDER_ERRORS = ("authentication_failed", "billing_error", "rate_limit", "invalid_request",
                    "server_error", "max_output_tokens", "unknown")
+
+
+def answer_digest(text):
+    return hashlib.sha256(text.encode()).digest()
 
 
 def provider_error(value):
@@ -70,7 +75,9 @@ def compaction_summary(channel, frame):
 
 
 class ClaudeChannel:
-    def __init__(self, session, catalog_warning=None, quota_observer=None):
+    def __init__(self, session, catalog_warning=None, quota_observer=None, effort_observer=None):
+        self.effort_observer = effort_observer
+        self.answer_sample = None
         require(catalog_warning is None or callable(catalog_warning))
         self.session = session
         self.quota_observer = quota_observer
@@ -331,6 +338,10 @@ class ClaudeChannel:
             if model is not None:
                 self.current_model = model
                 clean["message"]["model"] = model
+            if self.effort_observer is not None and blocks:
+                text = "".join(block["text"] for block in content if block["type"] == "text")
+                if text:
+                    self.answer_sample = (frame.get("uuid"), model, answer_digest(text))
             if "error" in frame:
                 # Closed native failure class (auth, quota, billing...); Runtime
                 # records Failed and never retries on another account/provider.
@@ -349,6 +360,12 @@ class ClaudeChannel:
             # Runtime bounds every forwarded string to 32 KiB: a longer result is
             # cut with the same note as the reply, never refused.
             clean["result"] = clip_with_note(frame["result"])
+            if self.effort_observer is not None and not frame["is_error"] and frame["subtype"] == "success":
+                message, model, digest = self.answer_sample or (None, None, None)
+                if message and model and digest == answer_digest(frame["result"]):
+                    effort = self.effort_observer.answer(message, model)
+                    if effort is not None:
+                        clean["observed_reasoning_effort"] = effort
         else:
             require(False)  # No tool requests, raw controls or unknown passthrough.
         for key in ("uuid", "user_message_uuid"):
