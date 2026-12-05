@@ -102,6 +102,9 @@ impl Reader {
             self.failed.write().remove(&id);
         }
         self.shown(row, &payload);
+    }
+
+    fn publish(mut self) {
         let next = *self.loaded.peek() + 1;
         self.loaded.set(next);
     }
@@ -166,8 +169,11 @@ impl Reader {
                         match serde_json::from_str::<ProviderPayloads>(&text) {
                             Ok(answer) => {
                                 let sorted = sort_batch(&conversation, &asked, &answer);
-                                for (row, payload) in sorted.read {
-                                    self.keep(&row, payload);
+                                if !sorted.read.is_empty() {
+                                    for (row, payload) in sorted.read {
+                                        self.keep(&row, payload);
+                                    }
+                                    self.publish();
                                 }
                                 alone.extend(sorted.alone);
                             }
@@ -221,7 +227,10 @@ impl Reader {
             match reply {
                 Reply::Text(text) => {
                     match serde_json::from_str::<ProviderPayload>(&text) {
-                        Ok(read) if bound_payload(row, conversation, &read) => self.keep(row, read),
+                        Ok(read) if bound_payload(row, conversation, &read) => {
+                            self.keep(row, read);
+                            self.publish();
+                        }
                         // Not this reply's text: it can never show it.
                         _ => {
                             self.fail(row);

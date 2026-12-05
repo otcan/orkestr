@@ -50,6 +50,17 @@ fn one_batch_reads_every_uncached_answer_newest_first() {
 }
 
 #[test]
+fn the_newest_reply_is_read_ahead_of_older_updates() {
+    let mut rows = vec![row(2), row(100)];
+    rows.extend((3..=63).map(row));
+    let groups = batches(&wanted(C, &rows, &PayloadCache::default()));
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0][0].acceptance_sequence, 100);
+    assert_eq!(groups[0][1].acceptance_sequence, 63);
+    assert_eq!(groups[1].last().unwrap().acceptance_sequence, 2);
+}
+
+#[test]
 fn batch_answers_are_checked_against_their_replies() {
     let asked: Vec<_> = (1..=3).map(row).collect();
     // 2 is left out (unknown, or too large for the batch), 3 names another run.

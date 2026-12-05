@@ -5,7 +5,10 @@ use crate::accepted_results::bound_payload;
 use orkestr_v2_contracts::{
     AcceptedResult, ProviderPayload, ProviderPayloads, PROVIDER_PAYLOAD_BATCH,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
 
 /// Reads of one batch or one answer before the chat says it could not be loaded.
 pub const ATTEMPTS: u32 = 8;
@@ -115,18 +118,17 @@ pub fn wanted(
     rows: &[AcceptedResult],
     cache: &PayloadCache,
 ) -> Vec<AcceptedResult> {
-    let mut seen = Vec::<String>::new();
-    rows.iter()
-        .rev()
+    let mut missing: Vec<_> = rows
+        .iter()
         .filter(|row| !row.payload_removed && cache.get(conversation, row).is_none())
-        .filter(|row| {
-            let Some(payload) = row.payload_id.as_ref().map(ToString::to_string) else {
-                return false;
-            };
-            let new = !seen.contains(&payload);
-            seen.push(payload);
-            new
-        })
+        .collect();
+    // Accepted replies and interim updates arrive in separate pages. Read the
+    // newest visible text first regardless of which page described it.
+    missing.sort_by_key(|row| Reverse(row.acceptance_sequence));
+    let mut seen = BTreeSet::new();
+    missing
+        .into_iter()
+        .filter(|row| row.payload_id.as_ref().is_some_and(|id| seen.insert(id.0)))
         .cloned()
         .collect()
 }
