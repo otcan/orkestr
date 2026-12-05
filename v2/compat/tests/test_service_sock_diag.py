@@ -150,6 +150,22 @@ class SockDiagTests(unittest.TestCase):
         self.diag.sendto.assert_not_called()
         self.proc.assert_not_called()
 
+    def test_unavailable_reply_after_deadline_cannot_start_proc_scan(self):
+        now = self.deadline - 1
+
+        def receive(_size):
+            nonlocal now
+            if self.diag.sendto.call_count == 1:
+                return self.error(1, errno.ENOENT)
+            now = self.deadline
+            return self.datagram(2, struct.pack('=i', -errno.ENOENT), kind=3, flags=2)
+
+        self.diag.recvmsg.side_effect = receive
+        with (patch.object(service_peer.time, 'monotonic', side_effect=lambda: now),
+              self.assertRaisesRegex(service_peer.PeerError, 'peer_proof_deadline_expired')):
+            self.lookup()
+        self.proc.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

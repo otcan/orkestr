@@ -47,6 +47,12 @@ def require(value,reason):
     if not value:raise PeerError(reason)
 
 
+def _proof_time_left(deadline):
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, 'peer_proof_deadline_expired')
+    return remaining
+
+
 def _sock_diag_open():
     if not hasattr(socket, 'AF_NETLINK'):
         return None
@@ -61,14 +67,11 @@ def _sock_diag_open():
 def _diag_exchange(diag, port_id, seq, deadline, request, flags=0):
     message = _NL_HEADER.pack(_NL_HEADER.size + len(request), _SOCK_DIAG_BY_FAMILY,
                               _NLM_F_REQUEST | flags, seq, port_id) + request
-    remaining = deadline - time.monotonic()
-    require(remaining > 0, 'peer_proof_deadline_expired')
-    diag.settimeout(remaining)
+    diag.settimeout(_proof_time_left(deadline))
     require(diag.sendto(message, _KERNEL) == len(message), 'peer_kernel_proof_unavailable')
-    remaining = deadline - time.monotonic()
-    require(remaining > 0, 'peer_proof_deadline_expired')
-    diag.settimeout(remaining)
+    diag.settimeout(_proof_time_left(deadline))
     data, _, recv_flags, sender = diag.recvmsg(8192)
+    _proof_time_left(deadline)
     require(sender == _KERNEL and not recv_flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
             and len(data) >= _NL_HEADER.size, 'peer_kernel_proof_unavailable')
     length, kind, flags, got_seq, pid = _NL_HEADER.unpack_from(data)
@@ -142,6 +145,7 @@ def _proc_tcp_peer(local, remote, client_inode, core_uid):
 
 
 def _tcp_peer_inode(local, remote, client_inode, core_uid, deadline):
+    _proof_time_left(deadline)
     diag = _sock_diag_open()
     if diag is not None:
         with diag:
@@ -155,6 +159,7 @@ def _tcp_peer_inode(local, remote, client_inode, core_uid, deadline):
                 return peer[1] if peer is not None and peer[0] == core_uid and peer[1] else None
             if _diag_tcp_supported(diag, port_id, deadline):
                 return None
+    _proof_time_left(deadline)
     return _proc_tcp_peer(local, remote, client_inode, core_uid)
 
 
@@ -251,12 +256,9 @@ class Binding:
         except (OSError,ValueError,TypeError,KeyError):
             self.close();raise PeerError("peer_binding_unavailable") from None
 
-    def _pidfds_live(self):
+    def actors(self):
         require(len(self.descriptors)==2,'peer_pidfd_required')
         require(not select.select(self.descriptors,[],[],0)[0],'peer_original_process_exited')
-
-    def actors(self):
-        self._pidfds_live()
         for name in ('manager','core'):
             expected=self.value[name];current=actor(expected['pid'])
             require(all(current[x]==expected[x] for x in ('pid','ppid','start','uid')),'peer_actor_changed')
@@ -268,7 +270,7 @@ class Binding:
                 actual=os.fstat(fd)
                 require((actual.st_dev,actual.st_ino)==(pinned.st_dev,pinned.st_ino) and file_hash(fd)==expected['exe_sha256'],'peer_executable_changed')
             finally:os.close(fd)
-        self._pidfds_live()
+        require(not select.select(self.descriptors,[],[],0)[0],'peer_original_process_exited')
 
     def verify(self,sock,wait=False):
         try:return self._verify(sock,wait)
@@ -276,8 +278,12 @@ class Binding:
         except (OSError,ValueError,TypeError,KeyError,struct.error):raise PeerError('peer_kernel_proof_unavailable') from None
 
     def _verify(self,sock,wait=False):
-        self._pidfds_live()
-        require(time.monotonic()<self.deadline,'peer_proof_deadline_expired')
+        # A live pidfd pins the process incarnation. Its executable, UID and
+        # network namespace can still change, so bracket socket and FD evidence
+        # with full identity checks. One check on a miss also anchors the retry.
+        _proof_time_left(self.deadline)
+        self.actors()
+        _proof_time_left(self.deadline)
         require(sock is not None and sock.fileno()>=0,'peer_socket_missing')
         local,remote=sock.getsockname(),sock.getpeername()
         require(local[0]==remote[0]=='127.0.0.1' and remote[1]==self.value['endpoint']['port'],'peer_socket_endpoint')
@@ -287,17 +293,17 @@ class Binding:
         core=self.value['core']
         while True:
             inode = _tcp_peer_inode(local, remote, client_inode, core['uid'], self.deadline)
-            owned = inode is not None and self._owns_socket(core['pid'], inode)
-            # The pidfds bracket the observation and rule out PID reuse.
-            # Refresh all mutable actor checks after the socket/FD evidence,
-            # before using it or waiting for a retry. An earlier full check
-            # would still need this final check before any bytes can leave.
+            if inode is not None:
+                _proof_time_left(self.deadline)
+                if self._owns_socket(core['pid'], inode):
+                    _proof_time_left(self.deadline)
+                    self.actors()
+                    _proof_time_left(self.deadline)
+                    return
+            require(wait and time.monotonic()<self.deadline,'peer_accepted_socket_not_original_core')
             self.actors()
-            if owned:
-                require(time.monotonic()<self.deadline,'peer_proof_deadline_expired')
-                return
             remaining = self.deadline - time.monotonic()
-            require(wait and remaining > 0, 'peer_accepted_socket_not_original_core')
+            require(remaining > 0, 'peer_accepted_socket_not_original_core')
             time.sleep(min(.005, remaining))
             require(time.monotonic()<self.deadline,'peer_accepted_socket_not_original_core')
 

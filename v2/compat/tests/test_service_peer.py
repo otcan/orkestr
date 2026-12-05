@@ -76,6 +76,29 @@ class KernelPeerTests(unittest.TestCase):
         self.assertIs(connection.sock,retained)
         self.assertFalse(connection.offered_bytes);self.assertEqual(self.core.calls,[])
 
+    def test_changed_actor_is_refused_before_socket_ownership_observation(self):
+        connection=self.connection();self.addCleanup(connection.close);connection.connect()
+        binding=connection.binding
+        ownership_observed=[]
+        actors=binding.actors
+        owns_socket=binding._owns_socket
+
+        def verify_actors():
+            if not ownership_observed:
+                raise PeerError('peer_executable_changed')
+            actors()
+
+        def observe_ownership(pid,inode):
+            ownership_observed.append(True)
+            return owns_socket(pid,inode)
+
+        with (patch.object(binding,'actors',verify_actors),
+              patch.object(binding,'_owns_socket',observe_ownership),
+              self.assertRaisesRegex(PeerError,'peer_executable_changed')):
+            connection.request('GET','/api/v2/health')
+        self.assertEqual(ownership_observed,[])
+        self.assertFalse(connection.offered_bytes);self.assertEqual(self.core.calls,[])
+
     def delayed_accept(self, delay):
         # A connection can enter the listener backlog before the original Core
         # accepts it. Keep that exact actor alive and resume it within the
@@ -100,7 +123,9 @@ class KernelPeerTests(unittest.TestCase):
                               owner=OWNER,source='a'*40,timeout=.1)
         self.addCleanup(connection.close)
         resume=self.delayed_accept(.4)
-        with self.assertRaisesRegex(PeerError,'peer_accepted_socket_not_original_core'):
+        # The same deadline can expire while waiting to retry or while
+        # receiving the last kernel observation.
+        with self.assertRaisesRegex(PeerError,'^(peer_accepted_socket_not_original_core|peer_proof_deadline_expired)$'):
             connection.connect()
         self.assertFalse(connection.offered_bytes)
         resume.join()
