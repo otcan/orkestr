@@ -1,11 +1,7 @@
-//! A binding without a native session (a role that was never configured, such
-//! as a Claude chat's `unconfigured` Fast in `starting`, or a setup that never
-//! confirmed a native id) has no process and no transcript to protect: it
-//! fences neither a native reset nor a provider handoff. A binding with a
-//! native session fences both exactly as before.
+//! Native continuity guards for handoff and reset, including unconfigured and lost Fast.
 use super::*;
 use orkestr_v2_contracts::{
-    ClaudeNativeResetRequest, ConversationProvider, ProviderHandoffRequest,
+    ClaudeNativeResetRequest, ConversationProvider, ProviderHandoffRequest, SessionId,
 };
 
 /// Replace the conversation's Fast binding with one that never got a native
@@ -27,17 +23,17 @@ async fn unconfigured_fast(store: &Store, w: &Window, state: &str) {
         .unwrap();
 }
 
-/// Put the conversation's Fast binding that has a native session in `state`.
-async fn native_fast(store: &Store, state: &str) {
+async fn set_binding_state(store: &Store, session: &SessionId, state: &str) {
     let changed = sqlx::query(
-        "UPDATE session_bindings SET state=? WHERE role='fast' AND native_session_id IS NOT NULL",
+        "UPDATE session_bindings SET state=? WHERE id=? AND native_session_id IS NOT NULL",
     )
     .bind(state)
+    .bind(session.to_string())
     .execute(&store.pool)
     .await
     .unwrap()
     .rows_affected();
-    assert_eq!(changed, 1, "the fixture has one native Fast binding");
+    assert_eq!(changed, 1, "the fixture has a native binding");
 }
 
 fn reset(w: &Window) -> ClaudeNativeResetRequest {
@@ -95,23 +91,6 @@ async fn a_never_configured_fast_binding_does_not_fence_a_claude_native_reset() 
     );
 }
 
-#[tokio::test]
-async fn a_busy_binding_with_a_native_session_still_fences_the_native_reset() {
-    let p = pending().await;
-    let w = &p.w;
-    let fresh = closed(w).await;
-    super::native_reset_tests::select_claude(&fresh, w).await;
-    native_fast(&fresh, "busy").await;
-    assert!(fresh
-        .reset_claude_native_authenticated(&w.browser_credential, &w.f.conversation, &reset(w))
-        .await
-        .is_err());
-    assert_eq!(
-        count(&fresh, "SELECT count(*) FROM conversation_native_resets").await,
-        0
-    );
-}
-
 async fn retire_old(store: &Store, w: &Window) {
     store
         .retire_owner_input_for_browser(
@@ -141,24 +120,175 @@ async fn a_lost_binding_without_a_native_session_does_not_fence_a_provider_hando
 }
 
 #[tokio::test]
-async fn a_busy_lost_or_blocked_binding_with_a_native_session_still_fences_a_handoff() {
-    for state in ["busy", "lost", "blocked"] {
-        let p = pending().await;
-        let w = &p.w;
-        let fresh = closed(w).await;
-        retire_old(&fresh, w).await;
-        native_fast(&fresh, state).await;
-        let refused = fresh
-            .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &handoff(w))
-            .await;
-        assert!(refused.is_err(), "{state}");
-        assert_eq!(
-            count(
-                &fresh,
-                "SELECT count(*) FROM conversation_provider_handoffs"
-            )
+async fn lost_native_fast_allows_same_provider_handoff_and_fresh_deep_bootstrap() {
+    let p = pending().await;
+    let w = &p.w;
+    let fresh = closed(w).await;
+    retire_old(&fresh, w).await;
+    let fast = &p.fast.binding;
+    set_binding_state(&fresh, &fast.session_id, "lost").await;
+    let request = ProviderHandoffRequest {
+        target_provider: ConversationProvider::Codex,
+        model: None,
+        reasoning_effort: None,
+        ..handoff(w)
+    };
+    let receipt = fresh
+        .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &request)
+        .await
+        .unwrap();
+    assert_eq!(receipt.from_provider, ConversationProvider::Codex);
+    assert_eq!(receipt.to_provider, ConversationProvider::Codex);
+    assert_eq!(receipt.provider_generation, 1);
+    assert_retired(
+        &fresh,
+        &fast.session_id,
+        fast.native_session_id.as_deref().unwrap(),
+    )
+    .await;
+    let initial = fresh
+        .rebootstrap_execution_window_authenticated(
+            &w.browser_credential,
+            &w.f.conversation,
+            fixtures::config(ProductionTakeover::First),
+        )
+        .await
+        .unwrap();
+    assert_ne!(initial.binding().session_id, p.deep.binding.session_id);
+    assert!(initial.binding().native_session_id.is_none());
+}
+
+async fn assert_retired(store: &Store, id: &SessionId, native_id: &str) {
+    let row: (String, String) =
+        sqlx::query_as("SELECT state,native_session_id FROM session_bindings WHERE id=?")
+            .bind(id.to_string())
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("retired".into(), native_id.into()));
+}
+
+#[tokio::test]
+async fn lost_native_fast_from_codex_allows_claude_native_reset() {
+    let p = pending().await;
+    let w = &p.w;
+    let fresh = closed(w).await;
+    super::native_reset_tests::select_claude(&fresh, w).await;
+    let fast = &p.fast.binding.session_id;
+    set_binding_state(&fresh, fast, "retired").await;
+    let legacy_fast = SessionId(Uuid::new_v4());
+    let native_id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO session_bindings(id,owner_id,conversation_id,role,provider_kind,provider_namespace,native_session_id,state) SELECT ?,owner_id,conversation_id,'fast','codex',provider_namespace,?,'ready' FROM session_bindings WHERE id=?")
+        .bind(legacy_fast.to_string())
+        .bind(&native_id)
+        .bind(fast.to_string())
+        .execute(&fresh.pool).await.unwrap();
+    assert!(matches!(
+        fresh
+            .reset_claude_native_authenticated(&w.browser_credential, &w.f.conversation, &reset(w))
             .await,
-            0
-        );
+        Err(RuntimeStoreError::Fenced)
+    ));
+    set_binding_state(&fresh, &legacy_fast, "lost").await;
+    fresh
+        .reset_claude_native_authenticated(&w.browser_credential, &w.f.conversation, &reset(w))
+        .await
+        .unwrap();
+    assert_retired(&fresh, &legacy_fast, &native_id).await;
+}
+
+async fn worker_binding(store: &Store, parent: &SessionId, state: &str) -> SessionId {
+    let worker = SessionId(Uuid::new_v4());
+    sqlx::query("INSERT INTO session_bindings(id,owner_id,conversation_id,role,provider_kind,provider_namespace,native_session_id,parent_session_id,state,request_key,request_digest) SELECT ?,owner_id,conversation_id,'worker',provider_kind,provider_namespace,?,id,?,'synthetic-worker',? FROM session_bindings WHERE id=?")
+        .bind(worker.to_string())
+        .bind(Uuid::new_v4().to_string())
+        .bind(state)
+        .bind("d".repeat(64))
+        .bind(parent.to_string())
+        .execute(&store.pool).await.unwrap();
+    worker
+}
+
+async fn assert_continuity_change_fenced(store: &Store, w: &Window) {
+    let request = ProviderHandoffRequest {
+        target_provider: ConversationProvider::Codex,
+        expected_settings_revision: 1,
+        model: None,
+        ..handoff(w)
+    };
+    assert!(matches!(
+        store
+            .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &request)
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+    assert!(matches!(
+        store
+            .reset_claude_native_authenticated(&w.browser_credential, &w.f.conversation, &reset(w))
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+}
+
+#[tokio::test]
+async fn native_reset_and_provider_handoff_fence_busy_blocked_and_non_fast_lost_bindings() {
+    let p = pending().await;
+    let w = &p.w;
+    let fresh = closed(w).await;
+    retire_old(&fresh, w).await;
+    super::native_reset_tests::select_claude(&fresh, w).await;
+    let fast = &p.fast.binding.session_id;
+    let deep = &p.deep.binding.session_id;
+    for session in [fast, deep] {
+        for state in ["busy", "blocked"] {
+            set_binding_state(&fresh, session, state).await;
+            assert_continuity_change_fenced(&fresh, w).await;
+        }
+        set_binding_state(&fresh, session, "ready").await;
     }
+    set_binding_state(&fresh, fast, "lost").await;
+    set_binding_state(&fresh, deep, "lost").await;
+    assert_continuity_change_fenced(&fresh, w).await;
+    set_binding_state(&fresh, deep, "ready").await;
+    let worker = worker_binding(&fresh, deep, "ready").await;
+    for state in ["busy", "blocked", "lost"] {
+        set_binding_state(&fresh, &worker, state).await;
+        assert_continuity_change_fenced(&fresh, w).await;
+    }
+}
+
+#[tokio::test]
+async fn lost_fast_does_not_bypass_queued_input_for_native_reset_or_provider_handoff() {
+    let p = pending().await;
+    let w = &p.w;
+    let fresh = closed(w).await;
+    retire_old(&fresh, w).await;
+    super::native_reset_tests::select_claude(&fresh, w).await;
+    set_binding_state(&fresh, &p.fast.binding.session_id, "lost").await;
+    let queued = input(&w.f, "synthetic-queued-after-close").await;
+    fresh
+        .enqueue_execution_window_authenticated(&w.browser_credential, &w.f.conversation, &queued)
+        .await
+        .unwrap();
+    assert_continuity_change_fenced(&fresh, w).await;
+}
+
+#[tokio::test]
+async fn lost_fast_does_not_bypass_open_child_for_native_reset_or_provider_handoff() {
+    let p = pending().await;
+    let w = &p.w;
+    let fresh = closed(w).await;
+    retire_old(&fresh, w).await;
+    super::native_reset_tests::select_claude(&fresh, w).await;
+    set_binding_state(&fresh, &p.fast.binding.session_id, "lost").await;
+    let worker = worker_binding(&fresh, &p.deep.binding.session_id, "ready").await;
+    // Inject an unconsumed grant in an otherwise retired scope.
+    sqlx::query("INSERT INTO worker_provider_delegations(id,owner_id,conversation_id,parent_run_id,parent_session_id,context_id,incarnation_id,parent_binding_generation,parent_lease_generation,parent_dispatch_fence,parent_deadline_ms,worker_session_id,worker_binding_generation,source_message_id,source_event_id,request_key,input_digest,requested_lifetime_ms,expires_at_ms,state,grant_hash) SELECT ?,owner_id,conversation_id,id,session_id,context_id,incarnation_id,binding_generation,lease_generation,dispatch_fence,lease_deadline_ms,?,1,message_id,event_id,'synthetic-child',?,1,lease_deadline_ms,'delegated',? FROM production_runs WHERE id=?")
+        .bind(Uuid::new_v4().to_string())
+        .bind(worker.to_string())
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind(p.deep.run.run_id.to_string())
+        .execute(&fresh.pool).await.unwrap();
+    assert_continuity_change_fenced(&fresh, w).await;
 }

@@ -1,4 +1,5 @@
 //! An explicit owner decision changes provider continuity, never execution.
+use super::continuity_fence::{has_unsafe_bindings, ContinuityChange};
 use super::*;
 use orkestr_v2_contracts::{ProviderHandoffReceipt, ProviderHandoffRequest};
 
@@ -151,7 +152,8 @@ impl Store {
             || window.get::<i64, _>("generation") != request.generation as i64
             || window.get::<&str, _>("state") != "closed"
             || before.revision != request.expected_settings_revision
-            || before.provider == request.target_provider
+            // An owner can explicitly start fresh with the same provider.
+            || (policy.is_some() && before.provider == request.target_provider)
         {
             return Err(RuntimeStoreError::Fenced);
         }
@@ -179,10 +181,13 @@ impl Store {
             sqlx::query_scalar::<_,i64>("SELECT (SELECT count(*) FROM reasoning_inbox WHERE conversation_id=? AND state='queued') + (SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND state='queued')")
                 .bind(conversation.to_string()).bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?
         };
-        // As for a native reset: a binding without a native session has no
-        // process or transcript to protect.
-        let unsafe_bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM session_bindings WHERE owner_id=? AND conversation_id=? AND state IN ('busy','lost','blocked') AND native_session_id IS NOT NULL")
-            .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let unsafe_bindings = has_unsafe_bindings(
+            &mut tx,
+            &owner,
+            conversation,
+            ContinuityChange::ProviderHandoff,
+        )
+        .await?;
         let children: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_provider_delegations d WHERE d.owner_id=? AND d.conversation_id=? AND ((d.admitted_run_id IS NULL AND d.state='delegated') OR (d.admitted_run_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM production_terminal_evidence t WHERE t.run_id=d.admitted_run_id)))")
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         let prior: i64 = sqlx::query_scalar(
@@ -192,7 +197,7 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        if queued + unsafe_bindings + children + prior != 0 {
+        if unsafe_bindings || queued + children + prior != 0 {
             return Err(RuntimeStoreError::Fenced);
         }
         let receipt = ProviderHandoffReceipt {

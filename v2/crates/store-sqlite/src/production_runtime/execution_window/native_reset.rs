@@ -1,4 +1,5 @@
 //! Explicit fresh-Claude lineage. No dispatch, replay or replacement history.
+use super::continuity_fence::{has_unsafe_bindings, ContinuityChange};
 use super::*;
 use orkestr_v2_contracts::{ClaudeNativeResetReceipt, ClaudeNativeResetRequest};
 
@@ -67,18 +68,20 @@ impl Store {
         let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND state='queued'")
             .bind(owner.to_string()).bind(conversation.to_string())
             .fetch_one(&mut *tx).await.map_err(db)?;
-        // A binding without a native session (a role never configured, such
-        // as a Claude chat's unconfigured Fast) has no process or transcript.
-        let unsafe_bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM session_bindings WHERE owner_id=? AND conversation_id=? AND role IN ('fast','deep') AND state!='retired' AND native_session_id IS NOT NULL AND (state='busy' OR provider_kind!='claude')")
-            .bind(owner.to_string()).bind(conversation.to_string())
-            .fetch_one(&mut *tx).await.map_err(db)?;
+        let unsafe_bindings = has_unsafe_bindings(
+            &mut tx,
+            &owner,
+            conversation,
+            ContinuityChange::ClaudeNativeReset,
+        )
+        .await?;
         let already: i64 =
             sqlx::query_scalar("SELECT count(*) FROM conversation_native_resets WHERE window_id=?")
                 .bind(request.window_id.to_string())
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
-        if queued != 0 || unsafe_bindings != 0 || already != 0 {
+        if queued != 0 || unsafe_bindings || already != 0 {
             return Err(RuntimeStoreError::Fenced);
         }
         let receipt = ClaudeNativeResetReceipt {
