@@ -10,6 +10,7 @@ import argparse
 import datetime
 import fcntl
 import hashlib
+from http.client import HTTPConnection
 import importlib.util
 import json
 import os
@@ -46,6 +47,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def openbao_http(check_listener):
+    class CheckedConnection(HTTPConnection):
+        def connect(self):
+            super().connect()
+            try:
+                # TCP is connected, but HTTP has sent no headers or body yet.
+                check_listener()
+            except BaseException:
+                self.close()
+                raise
+
+    class CheckedHandler(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            return self.do_open(CheckedConnection, request)
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(), CheckedHandler())
 
 
 def require(value, reason):
@@ -92,7 +111,11 @@ def replace(path, value):
     temporary = path.with_name('.' + path.name + '-' + uuid.uuid4().hex)
     write(temporary, value)
     os.replace(temporary, path)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -228,7 +251,14 @@ def authorize_permissions(grants, config):
 
 
 def framebuffer_identity(config):
-    value = subprocess.check_output(['/usr/bin/systemctl', 'show', config['framebuffer_unit'],
+    pid, start_ticks, listener, executable = service_listener_identity(config['framebuffer_unit'],
+                                                                       config['framebuffer_port'])
+    return {'pid': pid, 'start_ticks': start_ticks, 'listener_inode': listener,
+            'executable_sha256': hashlib.sha256(executable.read_bytes()).hexdigest()}
+
+
+def service_listener_identity(unit_name, port):
+    value = subprocess.check_output(['/usr/bin/systemctl', 'show', unit_name,
         '-p', 'MainPID,ActiveState,FragmentPath', '--no-pager'], text=True, timeout=5)
     unit = dict(line.split('=', 1) for line in value.splitlines() if '=' in line)
     require(unit.get('ActiveState') == 'active', 'controller_framebuffer_inactive')
@@ -248,13 +278,12 @@ def framebuffer_identity(config):
                 sockets.add(target[8:-1])
         except FileNotFoundError:
             pass
-    address = f'0100007F:{config["framebuffer_port"]:04X}'
+    address = f'0100007F:{port:04X}'
     listeners = [line.split()[9] for line in (proc / 'net/tcp').read_text().splitlines()[1:]
                  if len(line.split()) > 9 and line.split()[1] == address and line.split()[3] == '0A']
     require(len(listeners) == 1 and listeners[0] in sockets, 'controller_listener_not_owned')
     require(os.readlink(proc / 'ns/net') == os.readlink('/proc/self/ns/net'), 'controller_network_namespace')
-    return {'pid': pid, 'start_ticks': int(fields[19]), 'listener_inode': listeners[0],
-            'executable_sha256': hashlib.sha256(executable.read_bytes()).hexdigest()}
+    return pid, int(fields[19]), listeners[0], executable
 
 
 def desk_ensure_entry(config):
@@ -439,15 +468,16 @@ def execute(config, operation, values, session_id, request_id):
     lease.call('heartbeat', {'fencing_token': state['fencing_token'], 'extend_ttl_ms': 300000})
     if operation == 'type-credential':
         lease.require_no_owner_viewer()
-        value = credential.read_field(HTTP, protected, slug, field, config['conversation_id'], proven_operation)
+        value = credential.read_field(openbao_http, protected, service_listener_identity, slug, field,
+                                      config['conversation_id'], proven_operation)
         return perform(config, operation, values, session_id, state, state_path, target, lease, journal,
-                       fingerprint, credential_value=value)
+                       fingerprint, credential_value=value, credential_deadline=deadline)
     write(journal, {'state': 'intent', 'fingerprint': fingerprint})
     return perform(config, operation, values, session_id, state, state_path, target, lease, journal, fingerprint)
 
 
 def perform(config, operation, values, session_id, state, state_path, target, lease, journal, fingerprint,
-            *, credential_value=None):
+            *, credential_value=None, credential_deadline=None):
     """Run one journaled action on a held session and record its result."""
     result = {'ok': True, 'session_id': session_id, 'desktop_slug': config['desktop_slug'], 'operation': operation}
     if operation == 'release':
@@ -459,11 +489,21 @@ def perform(config, operation, values, session_id, state, state_path, target, le
         raw = None
         if operation == 'type-credential':
             keys = module.credential_keys(credential_value)
-            desktop = module.Desktop(config['framebuffer_port'], timeout=8 + len(keys) * module.CREDENTIAL_KEY_SECONDS)
+            remaining = credential_deadline - time.monotonic()
+            require(remaining > len(keys) * module.CREDENTIAL_KEY_SECONDS + 2 * module.SEND_TIMEOUT_SECONDS,
+                    'framebuffer_deadline')
+            desktop = module.Desktop(config['framebuffer_port'], timeout=remaining)
         else:
             desktop = module.Desktop(config['framebuffer_port'])
+
+        def recheck_credential_access():
+            lease.call('heartbeat', {'fencing_token': state['fencing_token']}, timeout=5)
+            lease.require_no_owner_viewer()
+
         try:
             desktop.initialize()
+            if operation == 'type-credential':
+                recheck_credential_access()
             require(framebuffer_identity(config) == target, 'controller_target_changed')
             if operation in ('move', 'click'):
                 desktop.pointer(*map(int, values))
@@ -474,7 +514,8 @@ def perform(config, operation, values, session_id, state, state_path, target, le
             elif operation == 'type-credential':
                 desktop.require_no_other_clients()
                 write(journal, {'state': 'intent', 'fingerprint': fingerprint, 'session_id': session_id})
-                desktop.type_credential(keys)
+                sync_directory(journal.parent)
+                desktop.type_credential(keys, recheck_credential_access)
                 result.update(credential_slug=values[0], field=values[1], length=len(keys),
                               sha256_prefix=hashlib.sha256(credential_value.encode()).hexdigest()[:2])
             if operation != 'type-credential':

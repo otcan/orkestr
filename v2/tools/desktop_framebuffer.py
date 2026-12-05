@@ -157,8 +157,15 @@ class Desktop:
             self.write(key_frame(value, True))
             self.write(key_frame(value, False))
 
-    def type_credential(self, keys):
+    def type_credential(self, keys, recheck_access):
+        require(self.deadline - time.monotonic() > len(keys) * CREDENTIAL_KEY_SECONDS + 2 * SEND_TIMEOUT_SECONDS,
+                'framebuffer_deadline')
+        recheck_at = time.monotonic() + 1
         for value in keys:
+            if time.monotonic() >= recheck_at:
+                recheck_access()
+                recheck_at = time.monotonic() + 1
+            self.require_no_other_clients()
             require(self.deadline - time.monotonic() > CREDENTIAL_KEY_SECONDS + 2 * SEND_TIMEOUT_SECONDS,
                     'framebuffer_deadline')
             # One key can be down at a time. Wait to deliver cancellation

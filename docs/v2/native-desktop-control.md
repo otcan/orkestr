@@ -99,16 +99,19 @@ typed text, reveal password fields, or read Chrome's credential/profile files.
 Desktop control does not add authorization for external submissions, messages
 or uploads. Keep the original task's approvals and limits.
 
-For a native password prompt, focus the intended field under the held native
-session, then send `type-credential <slug>` through `host.exec`. The broker-proven
+For a native password prompt, verify the intended prompt is visible, then click
+its password field under the held native session. Send `type-credential <slug>`
+through `host.exec`. RFB sends keys to the current focus. The broker-proven
 conversation must match the controller descriptor and appear explicitly in
-the OpenBao record's `allowed` metadata. The host needs its existing root-only
-OpenBao reader configuration at `/etc/orkestr/desk-login/openbao.json`.
+the root-only OpenBao index and the live record's `allowed` metadata. The host
+needs its root-only reader configuration at `/etc/orkestr/desk-login/openbao.json`
+and the configured loopback port must belong to `openbao.service`.
 The controller sends printable characters as paced RFB key events and rejects
 an unsupported value before sending any of it. It refuses credential input
-during an owner viewing window or while another RFB client is connected at
-the pre-input check. Keep viewers closed for the whole action. Framebuffer
-connections can join independently after that check.
+during an owner viewing window or while another RFB client is connected.
+It rechecks the fence and owner viewing state before typing and during longer
+entries, and checks for other RFB clients before each key. Keep viewers closed
+for the whole action.
 
 Credential input skips the automatic screenshot. The result and request
 journal include only the slug, field, length and two-hex-character SHA-256
