@@ -135,7 +135,7 @@ impl Store {
             }),
             _ => None,
         };
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
         Ok((receipt, reservation))
     }
 }

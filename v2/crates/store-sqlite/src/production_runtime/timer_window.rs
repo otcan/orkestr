@@ -78,7 +78,9 @@ impl Store {
                 _ => HistoryError::Conflict,
             })?;
         }
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        self.commit_inbox(tx, &result.claim.conversation_id)
+            .await
+            .map_err(|_| HistoryError::Unavailable)?;
         Ok(result)
     }
 }

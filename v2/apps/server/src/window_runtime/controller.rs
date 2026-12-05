@@ -79,6 +79,7 @@ impl Controller {
         ));
         let mut conversations = HashMap::new();
         conversations.insert(config.conversation_id.clone(), configured);
+        let queue = QueueState::with_changes(store.changes().clone());
         Ok(Self {
             capacity: config.active_windows(),
             config,
@@ -87,7 +88,7 @@ impl Controller {
             manager,
             conversations: Mutex::new(conversations),
             opening: tokio::sync::Mutex::new(()),
-            queue: QueueState::default(),
+            queue,
             drain: Arc::default(),
             reconcile_backoff: Default::default(),
         })

@@ -204,6 +204,9 @@ impl Store {
             })
             .await?;
         tx.commit().await.map_err(db)?;
+        if matches!(target, "awaiting_acceptance" | "cancelled") {
+            store.changes.wake_acceptance();
+        }
         #[cfg(feature = "fixture-test-controls")]
         store
             .production_checkpoint(if stopping {

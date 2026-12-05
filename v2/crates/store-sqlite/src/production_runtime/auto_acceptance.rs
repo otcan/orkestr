@@ -97,6 +97,40 @@ impl AutoAuthority {
 }
 
 impl Store {
+    /// Discover proposals across the owner's local windows in one pass. The
+    /// existing partial index limits this to occupied sessions and avoids
+    /// traversing the event journal or runs that already succeeded.
+    /// Discovery grants no authority; the window store still selects and
+    /// authorizes proposals in `auto_accept_window_proposals`.
+    pub async fn pending_auto_accept_conversations(
+        &self,
+        owner: &OwnerId,
+    ) -> Result<Vec<ConversationId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.conversation_id
+             FROM production_runs r INDEXED BY production_occupied_session
+             WHERE r.state NOT IN ('cancelled','succeeded')
+               AND r.state='awaiting_acceptance' AND r.owner_id=?
+               AND NOT EXISTS (
+                   SELECT 1 FROM conversation_settings s
+                   WHERE s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
+                     AND s.review_before_accepting=1
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_provider_delegations d
+                   JOIN production_runs child ON child.worker_delegation_id=d.id
+                   WHERE d.parent_run_id=r.id AND child.state NOT IN ('cancelled','succeeded')
+               )",
+        )
+        .bind(owner.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|id| id.parse().map(ConversationId).map_err(db))
+            .collect()
+    }
+
     /// Accept every pending proposal of this window's inputs on the owner's
     /// behalf, Workers first so a decided Worker never holds its Deep parent,
     /// then Fast, then Deep. Requires a Store bound by the window credential.
@@ -135,6 +169,7 @@ impl Store {
             .bind(owner.to_string()).bind(conversation.to_string()).bind(&window).bind(MAX_PER_PASS)
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut receipts = Vec::new();
+        let mut revision_moved = false;
         for row in pending {
             let run = RunId(row.get::<String, _>("id").parse().map_err(db)?);
             let completion = EventId(row.get::<String, _>("event_id").parse().map_err(db)?);
@@ -156,16 +191,21 @@ impl Store {
                 .await
             {
                 Ok(receipt) => receipts.push(receipt),
-                // A Worker still running (Busy), a sibling moving the revision
-                // (Conflict) or a fenced run: try again on a later pass.
+                // Retry a moving revision even if the write that moved it
+                // (such as a lease renewal) did not wake the dispatcher.
+                Err(RuntimeStoreError::Conflict) => revision_moved = true,
+                // A Worker still running or a fenced run needs another
+                // authority change, not repeated acceptance attempts.
                 Err(
                     RuntimeStoreError::Busy
-                    | RuntimeStoreError::Conflict
                     | RuntimeStoreError::Fenced
                     | RuntimeStoreError::StaleLease,
                 ) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if revision_moved && receipts.is_empty() {
+            return Err(RuntimeStoreError::Conflict);
         }
         Ok(receipts)
     }

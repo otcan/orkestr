@@ -16,6 +16,10 @@ pub(super) enum State {
     Released,
 }
 impl State {
+    pub(super) fn has_local_task(&self) -> bool {
+        matches!(self, Self::Starting | Self::Running(_))
+    }
+
     pub(super) async fn refresh_reaping(&mut self) {
         if let Self::Reaping(children) = self {
             if children.wait_empty(Duration::ZERO).await {

@@ -87,34 +87,35 @@ async fn owner_head(
     Ok(row.map(|row| (row.get("bytes"), row.get("arrived_ms"))))
 }
 
-/// Whether the canonical Deep claim of the queued head at `head` waits for
+/// How long the canonical Deep claim of the queued head at `head` waits for
 /// the rest of its owner burst: an owner message of the burst (the head or
 /// one that joins it) arrived less than `quiet_ms` ago, and the head arrived
 /// less than 4x `quiet_ms` ago. Never for a non-owner head, with the window
 /// off (0) or with the owner switch `deep_grouping` off.
-pub(crate) async fn settling(
+pub(crate) async fn settling_for(
     tx: &mut SqliteConnection,
     conversation: &ConversationId,
     head: i64,
     window: Option<&str>,
     quiet_ms: i64,
     now_ms: i64,
-) -> Result<bool> {
+) -> Result<std::time::Duration> {
+    use std::time::Duration;
     if quiet_ms <= 0 {
-        return Ok(false);
+        return Ok(Duration::ZERO);
     }
     let conversation = conversation.to_string();
     if !crate::conversation_resources::settings::deep_grouping(tx, &conversation)
         .await
         .map_err(db)?
     {
-        return Ok(false);
+        return Ok(Duration::ZERO);
     }
     let Some((_, head_at)) = owner_head(tx, &conversation, head).await? else {
-        return Ok(false);
+        return Ok(Duration::ZERO);
     };
     if now_ms.saturating_sub(head_at) >= burst_max_wait_ms(quiet_ms) {
-        return Ok(false);
+        return Ok(Duration::ZERO);
     }
     let slots = super::parallel_deep::present(tx).await?;
     let mut newest = head_at;
@@ -137,7 +138,12 @@ pub(crate) async fn settling(
         newest = newest.max(arrived);
         count += 1;
     }
-    Ok(now_ms.saturating_sub(newest) < quiet_ms)
+    let remaining_ms = newest
+        .saturating_add(quiet_ms)
+        .min(head_at.saturating_add(burst_max_wait_ms(quiet_ms)))
+        .saturating_sub(now_ms)
+        .max(0);
+    Ok(Duration::from_millis(remaining_ms as u64))
 }
 
 /// Consume, for the Deep run `run` that just consumed the claimed head

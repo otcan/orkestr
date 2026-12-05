@@ -92,7 +92,9 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &claim.conversation_id)
+            .await
+            .map_err(db)?;
         Ok(true)
     }
 }

@@ -82,7 +82,14 @@ impl Store {
             sqlx::query(&format!("SELECT id,state FROM production_runs WHERE owner_id=? AND conversation_id=? AND role='deep'{canonical} ORDER BY scope_sequence DESC LIMIT 1"))
                 .bind(owner.to_string()).bind(conversation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?
         };
-        let queued: Option<i64> = if exact_run.is_some() || fast_only {
+        let has_queue = if exact_run.is_some() || fast_only {
+            false
+        } else {
+            // The lease index can rule out idle conversations by state,
+            // without walking old inbox rows or materializing holds.
+            crate::runtime::has_active_inbox(tx, conversation).await?
+        };
+        let queued: Option<i64> = if !has_queue {
             None
         } else {
             sqlx::query_scalar("SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER) FROM reasoning_inbox i JOIN events e ON e.id=i.event_id WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) ORDER BY i.sequence LIMIT 1")
