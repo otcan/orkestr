@@ -112,9 +112,8 @@ impl RoleModel {
     /// turn will request (a changed selection, or a native fallback).
     pub fn drift(&self) -> Option<String> {
         let (next, last) = (self.next_model()?, self.last.as_deref()?);
-        (!same_model(next, last)).then(|| {
-            format!("The last reply used {last}; the next turn asks for {next}.")
-        })
+        (!same_model(next, last))
+            .then(|| format!("The last reply used {last}; the next turn asks for {next}."))
     }
 }
 

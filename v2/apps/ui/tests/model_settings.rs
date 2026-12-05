@@ -44,7 +44,8 @@ fn a_chosen_model_is_shown_and_a_different_last_reply_is_flagged() {
         role.drift().as_deref(),
         Some("The last reply used gpt-6.1-terra; the next turn asks for gpt-6.1-sol.")
     );
-    let settled = RoleModel::from_settings(&deep(Some("gpt-6.1-sol"), None), Some("gpt-6.1-sol".into()));
+    let settled =
+        RoleModel::from_settings(&deep(Some("gpt-6.1-sol"), None), Some("gpt-6.1-sol".into()));
     assert_eq!(settled.drift(), None);
 }
 
