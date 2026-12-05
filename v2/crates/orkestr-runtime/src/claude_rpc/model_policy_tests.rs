@@ -25,6 +25,44 @@ fn model_observations_report_native_values_without_terminal_authority() {
 }
 
 #[test]
+fn terminal_effort_is_optional_evidence_for_the_observed_answer_model() {
+    for (with_answer, effort, expected) in [
+        (true, "xhigh", Some("xhigh")),
+        (true, "ultra", None),
+        (false, "high", None),
+    ] {
+        let mut parser = ClaudeRpc::new(NATIVE, "request:1").unwrap();
+        let init =
+            json!({"type":"system","subtype":"init","session_id":NATIVE,"model":"selected-model"});
+        parser.receive("request:1", &init.to_string()).unwrap();
+        parser.take_model_observation();
+        if with_answer {
+            let answer = json!({"type":"assistant","session_id":NATIVE,
+                "message":{"role":"assistant","model":"answer-model","content":[{"type":"text","text":"synthetic"}]}});
+            parser.receive("request:1", &answer.to_string()).unwrap();
+            parser.take_model_observation();
+        }
+        let result = json!({"type":"result","subtype":"success","session_id":NATIVE,
+            "is_error":false,"result":"synthetic","observed_reasoning_effort":effort});
+        assert_eq!(
+            parser.receive("request:1", &result.to_string()).unwrap(),
+            Some(ClaudeObservation::CompletedProposal)
+        );
+        let observation = parser.take_model_observation();
+        assert_eq!(
+            observation
+                .as_ref()
+                .and_then(|value| value.reasoning_effort.as_deref()),
+            expected
+        );
+        if let Some(value) = observation {
+            assert_eq!(value.model, "answer-model");
+            assert!(value.is_valid());
+        }
+    }
+}
+
+#[test]
 fn policy_refusal_is_explicit_but_never_a_terminal_result_or_fallback_proposal() {
     let mut parser = ClaudeRpc::new(NATIVE, "request:1").unwrap();
     parser

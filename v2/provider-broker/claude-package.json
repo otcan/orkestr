@@ -4,13 +4,13 @@
   "files": {
     "claude_server.py": "e66ed5ce8f13d9b4e589783c2bc3144973c6c2c8db634a8bb3a7d63130cf37f0",
     "claude_connector.py": "3bee3e79ac58d30b980c54ce3ee584f3a76a84f35ab1a5941f69677cf81392cc",
-    "claude_protocol.py": "c0a70d946523692028b2a1a63b4bec8a0b7a82daee24543b0a877c79bc9c6b8f",
+    "claude_protocol.py": "e8a39f648c31f3e3a75ade624a890d4bd3c2c06ecd01eb7014e108ab48834cde",
     "protocol.py": "9d89fb77f5a35742fbb4e89374838893d6408e2523855c6313fabc12bbaa84d7",
     "transport.py": "dd6fad5ae56c07b8c8d1d679adb44a515b029fed09f6432de9647106e119e7fa",
     "claude_resume.py": "ecc014ec6578791adc2086b3d83dc161c61fbdffa043c957b0cc919c9a2d2850",
     "claude_bootstrap.py": "5fda8c272078640696b7ec2069829454f348fc13db586b7ca6916d75df236244",
     "reaping.py": "4632be4e94cef92a0b8a2970bad0a55a1925d07d7926eb05a6af32ef512954d7",
-    "claude_telemetry.py": "44e24c2787e0123af29a6fa214e73973ffa7ce034a1da7be266c0c7683e0e4e0",
+    "claude_telemetry.py": "0d865af4a1afc8f33f962f9bbc1bf0565b202f4e65f92ded0cc49f7c58798c85",
     "claude_control.py": "8994fee741cc606d1016f5f4420dce05e6ed9ad01a237171a18844a338deb4fa",
     "claude_policy.py": "929683817855f5032c16f08902986b0ffb20735081c65960799c485f60a654fd",
     "claude_quota.py": "3a60404d7c62dd36861cd111c7be9b0bc2714523d2c571165aa3e7cc09a36f67"
