@@ -385,21 +385,34 @@ impl AppState {
     /// The ordinary server owns the bounded controller task and its shutdown.
     /// With a beta window runtime, every timer occurrence also queues its Deep
     /// turn and wakes the window dispatcher; otherwise only the input is admitted.
-    pub fn start_timers(&self, supervisor: Store) -> timer_lifecycle::TimerTask {
+    pub fn start_timers(
+        &self,
+        supervisor: Option<Store>,
+        bootstrap: timer_bootstrap::TimerSupervisorBootstrap,
+    ) -> timer_lifecycle::TimerTask {
         let drain = self.deploy_drain.clone();
-        // A deploy drain defers fires: due occurrences stay due in Core.
-        let mut controller = timer_http::durable::DurableTimerController::new(supervisor)
-            .with_pause(Arc::new(move || drain.is_draining()))
-            .with_tracker_mail(self.tracker_mail.clone());
-        if let Some(window) = &self.window_controller {
-            let window = Arc::downgrade(window);
-            controller = controller.with_window_dispatch(Arc::new(move || {
-                if let Some(window) = window.upgrade() {
-                    window.wake_dispatcher();
+        let tracker_mail = self.tracker_mail.clone();
+        let window = self.window_controller.as_ref().map(Arc::downgrade);
+        timer_lifecycle::TimerTask::start(
+            supervisor,
+            bootstrap,
+            move |supervisor| {
+                let drain = drain.clone();
+                // A deploy drain defers fires: due occurrences stay due in Core.
+                let mut controller = timer_http::durable::DurableTimerController::new(supervisor)
+                    .with_pause(Arc::new(move || drain.is_draining()))
+                    .with_tracker_mail(tracker_mail.clone());
+                if let Some(window) = window.clone() {
+                    controller = controller.with_window_dispatch(Arc::new(move || {
+                        if let Some(window) = window.upgrade() {
+                            window.wake_dispatcher();
+                        }
+                    }));
                 }
-            }));
-        }
-        timer_lifecycle::TimerTask::start(controller, self.timers.ready.clone())
+                controller
+            },
+            self.timers.ready.clone(),
+        )
     }
     pub fn new(
         store: Store,

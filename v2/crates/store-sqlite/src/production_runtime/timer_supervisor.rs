@@ -1,5 +1,6 @@
 //! Reserved timer-only context: never takes over native provider authority.
 use super::*;
+use std::future::{pending, Future};
 const NAMESPACE: &str = "orkestr:durable-timers";
 const KEY: &str = "ordinary-timer-scheduler";
 impl Context {
@@ -8,6 +9,14 @@ impl Context {
             return Err(RuntimeStoreError::Fenced);
         }
         Ok(())
+    }
+
+    async fn timer_lease_live(&self, conn: &mut SqliteConnection) -> Result<bool> {
+        let clock = now(conn).await?;
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM production_supervisors WHERE context_id=? AND owner_id=? AND provider_kind='codex' AND namespace=? AND supervisor_key=? AND incarnation_id=? AND generation=? AND lease_deadline_ms>?)")
+            .bind(&self.id).bind(self.owner.to_string()).bind(NAMESPACE).bind(KEY)
+            .bind(&self.incarnation).bind(self.generation).bind(clock)
+            .fetch_one(conn).await.map_err(db)
     }
 }
 async fn empty_provider_context(tx: &mut SqliteConnection, id: &str) -> Result<()> {
@@ -23,6 +32,34 @@ impl Store {
     /// the same writer transaction as discovery and exact predecessor replacement.
     /// An active predecessor is Busy; no native bindings or runs are recovered.
     pub async fn authorize_timer_supervisor(&self, credential: &str) -> Result<Store> {
+        self.authorize_timer_supervisor_until(credential, pending())
+            .await?
+            .ok_or(RuntimeStoreError::Unavailable)
+    }
+
+    /// Cancel while waiting for the pool/writer or preparing the write. Once
+    /// committing, keep the acknowledgement so the caller can retire the exact
+    /// lease even if shutdown arrived during the commit.
+    pub async fn authorize_timer_supervisor_until(
+        &self,
+        credential: &str,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Store>> {
+        let (tx, bound) = tokio::select! {
+            biased;
+            _ = stop => return Ok(None),
+            result = self.prepare_timer_supervisor(credential) => result?,
+        };
+        // BEGIN IMMEDIATE already holds the writer. SQLite bounds any busy wait
+        // on this connection; a Tokio timeout here could discard a committed lease.
+        tx.commit().await.map_err(db)?;
+        Ok(Some(bound))
+    }
+
+    async fn prepare_timer_supervisor(
+        &self,
+        credential: &str,
+    ) -> Result<(sqlx::Transaction<'static, sqlx::Sqlite>, Store)> {
         if credential.len() != 64 || !credential.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(RuntimeStoreError::Unauthorized);
         }
@@ -57,8 +94,7 @@ impl Store {
         let incarnation = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO production_supervisors(context_id,owner_id,provider_kind,namespace,supervisor_key,incarnation_id,generation,lease_deadline_ms) VALUES(?,?,'codex',?,?,?,?,?) ON CONFLICT(context_id) DO UPDATE SET incarnation_id=excluded.incarnation_id,generation=excluded.generation,lease_deadline_ms=excluded.lease_deadline_ms")
             .bind(&id).bind(&owner).bind(NAMESPACE).bind(KEY).bind(&incarnation).bind(generation).bind(clock+60_000).execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        Ok(Store {
+        let bound = Store {
             #[cfg(feature = "fixture-test-controls")]
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
@@ -80,7 +116,8 @@ impl Store {
                 token_hash,
                 window_bootstrap_only: false,
             }),
-        })
+        };
+        Ok((tx, bound))
     }
     /// Trusted unattended-service lifecycle: renew a still-current machine session
     /// for a bounded twelve-hour window. This never revives expiry or revocation.
@@ -107,12 +144,39 @@ impl Store {
         if c.namespace != NAMESPACE || c.key != KEY {
             return Err(RuntimeStoreError::Fenced);
         }
+        let prepared = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.prepare_timer_retirement(c),
+        )
+        .await
+        .map_err(db)??;
+        if let Some(tx) = prepared {
+            tx.commit().await.map_err(db)?;
+        }
+        Ok(())
+    }
+
+    async fn prepare_timer_retirement(
+        &self,
+        c: &Context,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Sqlite>>> {
+        // Expiry and takeover already leave this exact incarnation unable to run.
+        // Check before queueing for the writer, then recheck under the writer.
+        {
+            let mut conn = self.pool.acquire().await.map_err(db)?;
+            if !c.timer_lease_live(&mut conn).await? {
+                return Ok(None);
+            }
+        }
         let mut tx = self.begin_writer().await?;
-        c.validate(&mut tx).await?;
+        if !c.timer_lease_live(&mut tx).await? {
+            return Ok(None);
+        }
+        c.authenticate(&mut tx).await?;
         empty_provider_context(&mut tx, &c.id).await?;
         sqlx::query("UPDATE production_supervisors SET lease_deadline_ms=0 WHERE context_id=? AND incarnation_id=? AND generation=?")
             .bind(&c.id).bind(&c.incarnation).bind(c.generation).execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)
+        Ok(Some(tx))
     }
 }
 
