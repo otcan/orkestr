@@ -7,8 +7,8 @@ import threading
 import time
 import uuid
 
-from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, OPERATOR_NOTE_MARKER,
-                     PROGRESS_LIMIT, WEB_TEXT_LIMIT, no_reply)
+from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, PROGRESS_LIMIT, WEB_TEXT_LIMIT,
+                     no_reply)
 from . import failure_cause
 from .attachment_files import MEDIA_EXTENSIONS, attachment_export_settings, export_attachment
 from . import execution_mode, intake_ahead
@@ -776,11 +776,9 @@ class Worker:
             raise Refused("payload_mismatch")
         text = self.render_final(payload["text"])
         if text is None:
-            operator_note = watch.get("operator_note")
-            if operator_note is None and not (watch.get("thread_ask") or watch.get("internal_context")):
-                # Older mirrored owner watches only have the excerpt.
-                operator_note = OPERATOR_NOTE_MARKER in watch.get("excerpt", "")
-            if not operator_note:
+            # Only watches that recorded the flag at mirror time: a watch from an
+            # older release keeps the old silent drop (its excerpt is too short).
+            if watch.get("operator_note") is not True:
                 return self.web_dropped(watch, "no_reply")
             self.ledger.complete_web(watch, SILENT_FINAL_ACKNOWLEDGEMENT, self.provider_identity(run_id=run_id))
             print("orkestr-v2-wa-adapter web_answer_fallback conversation=%s message=%s"

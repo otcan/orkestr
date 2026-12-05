@@ -73,7 +73,7 @@ def file_names(message):
 def compose(lang, data, message):
     """(header, text) of the group copy."""
     author = data["author"]
-    if author.get("source") == CONNECTED_ASSISTANT_SOURCE:
+    if author.get("role") == "v1_agent" and author.get("source") == CONNECTED_ASSISTANT_SOURCE:
         header = notices.render(lang, "connected_assistant_reply_header")
     else:
         header = notices.render(lang, "local_reply_header", label=author.get("label") or "Orkestr")

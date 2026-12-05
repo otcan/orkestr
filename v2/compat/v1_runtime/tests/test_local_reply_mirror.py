@@ -208,6 +208,14 @@ class LocalReplyMirrorTests(Harness):
         [original] = [row for row in self.listing(1)["messages"] if row["id"] == reply["id"]]
         self.assertEqual(original["attachments"], files)
 
+    def test_bridge_source_with_owner_or_external_role_keeps_the_generic_header(self):
+        for n, role in enumerate(("owner", "external"), start=1):
+            with self.subTest(role=role):
+                self.assertEqual(self.post(n, body=self.local(n=n, role=role, label="Bridge"))[0], 202)
+                self.answer(n=n, text="Done.")
+                [parent], [_] = self.copies(n)
+                self.assertEqual(parent["text"], "\u21a9 Reply to Bridge (request via Orkestr)")
+
     def test_header_follows_the_request_language(self):
         for n, (request, header) in enumerate((
             ("Bitte schicke mir das eingefrorene Protokoll und die Ergebnisse der Prüfung",

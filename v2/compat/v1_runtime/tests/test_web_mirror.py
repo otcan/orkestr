@@ -242,7 +242,7 @@ class WebMirrorTests(Base):
         self.assertEqual((answer["text"], answer["identitySource"], answer["runId"]), ("Noted.", "run", run))
         self.assertEqual(self.ledger.web_watches(), [])
 
-    def test_old_operator_note_watch_falls_back_for_an_empty_final(self):
+    def test_old_operator_note_watch_without_flag_keeps_the_silent_drop(self):
         self.ledger.set_web_cursor(10)
         self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE)]
         self.peer.runs[WEB] = ["deep-note"]
@@ -250,9 +250,9 @@ class WebMirrorTests(Base):
         watch, = self.ledger.web_watches()
         del watch["operator_note"]
         self.ledger.save_web_watch(watch)
-        self.peer.answer("deep-note", "")
+        self.peer.answer("deep-note", "NO_REPLY")
         self.scan()
-        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, "Noted."])
+        self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
         self.assertEqual(self.ledger.web_watches(), [])
 
     def test_marker_after_first_400_raw_characters_does_not_trigger_fallback(self):
