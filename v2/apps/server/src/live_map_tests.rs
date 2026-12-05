@@ -267,6 +267,45 @@ async fn endpoint_is_off_until_configured_and_owner_only() {
 }
 
 #[tokio::test]
+async fn response_rechecks_the_session_after_waiting_for_host_data() {
+    let (root, state, headers) = fixture().await;
+    let owner = browser::owner(&state, &headers)
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let credential = browser::credential(&headers).unwrap_or_else(|e| panic!("{}", e.1));
+    let context = Arc::new(observability::RequestContext::new("live-map-test".into()));
+    let (unblock, blocked) = tokio::sync::oneshot::channel();
+    let response = observability::scoped(
+        Some(context.clone()),
+        respond(&state, &owner, &credential, async move {
+            blocked.await.unwrap();
+            Ok(host(HostLiveMapStatus::Missing, None))
+        }),
+    );
+    let revoke = async {
+        // The native read has already passed authentication while the host
+        // future is still blocked.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !context
+                .spans()
+                .iter()
+                .any(|(name, _)| *name == "native_scopes")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        state.store.revoke_session(&credential).await.unwrap();
+        unblock.send(()).unwrap();
+    };
+    let (response, ()) = tokio::join!(response, revoke);
+    assert_eq!(response.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    state.store.close().await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn endpoint_links_delegated_view_and_never_serves_transcripts() {
     let (root, state, headers) = fixture().await;
     let created = state

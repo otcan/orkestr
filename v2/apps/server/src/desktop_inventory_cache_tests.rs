@@ -56,6 +56,7 @@ impl FakeV1 {
             resources: sample.resources.clone(),
             observed_at_ms: sample.observed_at_ms,
             observed: Instant::now() - age,
+            generation: sample.generation,
         }));
     }
 
@@ -74,11 +75,36 @@ fn sample(result: Result<Arc<Sample>, crate::Error>) -> Arc<Sample> {
 }
 
 #[tokio::test]
+async fn explicit_refreshes_share_one_flight_even_with_a_fresh_sample() {
+    let mut v1 = FakeV1::start().await;
+    let broker = Arc::clone(&v1.broker);
+    let first = tokio::join!(InventoryCache::read(&broker, false), v1.reply(200, GOOD)).0;
+    let first = sample(first);
+    let mut a = pin!(InventoryCache::read(&broker, true));
+    let mut b = pin!(InventoryCache::read(&broker, true));
+    poll_fn(|cx| {
+        assert!(a.as_mut().poll(cx).is_pending());
+        assert!(b.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let cached = sample(InventoryCache::read(&broker, false).await);
+    assert!(Arc::ptr_eq(&cached, &first));
+    v1.reply(200, STOPPED).await;
+    let refreshed = sample(a.await);
+    assert_eq!(refreshed.resources[0].state, "stopped");
+    assert!(Arc::ptr_eq(&refreshed, &sample(b.await)));
+    assert!(v1.calls.try_recv().is_err());
+    broker.inventory.invalidate();
+    assert!(!broker.inventory.is_current(&refreshed));
+}
+
+#[tokio::test]
 async fn fresh_and_stale_share_one_refresh_and_keep_the_original_observation_time() {
     let mut v1 = FakeV1::start().await;
     let broker = Arc::clone(&v1.broker);
-    let mut a = pin!(InventoryCache::read(&broker));
-    let mut b = pin!(InventoryCache::read(&broker));
+    let mut a = pin!(InventoryCache::read(&broker, false));
+    let mut b = pin!(InventoryCache::read(&broker, false));
     poll_fn(|cx| {
         assert!(a.as_mut().poll(cx).is_pending());
         assert!(b.as_mut().poll(cx).is_pending());
@@ -90,13 +116,13 @@ async fn fresh_and_stale_share_one_refresh_and_keep_the_original_observation_tim
     assert!(Arc::ptr_eq(&first, &sample(b.await)));
     assert!(Arc::ptr_eq(
         &first,
-        &sample(InventoryCache::read(&broker).await)
+        &sample(InventoryCache::read(&broker, false).await)
     ));
     assert!(v1.calls.try_recv().is_err());
 
     v1.age(FRESH);
     for _ in 0..3 {
-        let stale = sample(InventoryCache::read(&broker).await);
+        let stale = sample(InventoryCache::read(&broker, false).await);
         assert_eq!(stale.observed_at_ms, first.observed_at_ms);
         assert_eq!(stale.resources[0].state, "running");
     }
@@ -110,7 +136,7 @@ async fn fresh_and_stale_share_one_refresh_and_keep_the_original_observation_tim
         .unwrap()
         .is_ok());
     assert_eq!(
-        sample(InventoryCache::read(&broker).await).resources[0].state,
+        sample(InventoryCache::read(&broker, false).await).resources[0].state,
         "stopped"
     );
     assert!(v1.calls.try_recv().is_err());
@@ -120,11 +146,11 @@ async fn fresh_and_stale_share_one_refresh_and_keep_the_original_observation_tim
 async fn failed_refresh_cannot_renew_stale_data_or_poison_the_next_read() {
     let mut v1 = FakeV1::start().await;
     let broker = Arc::clone(&v1.broker);
-    let first = tokio::join!(InventoryCache::read(&broker), v1.reply(200, GOOD)).0;
+    let first = tokio::join!(InventoryCache::read(&broker, false), v1.reply(200, GOOD)).0;
     let first = sample(first);
     v1.age(FRESH);
     assert_eq!(
-        sample(InventoryCache::read(&broker).await).observed_at_ms,
+        sample(InventoryCache::read(&broker, false).await).observed_at_ms,
         first.observed_at_ms
     );
     let mut refresh = broker.inventory.0.lock().unwrap().refresh.clone().unwrap();
@@ -152,13 +178,13 @@ async fn failed_refresh_cannot_renew_stale_data_or_poison_the_next_read() {
 
     v1.age(MAX_AGE);
     let (a, b, ()) = tokio::join!(
-        InventoryCache::read(&broker),
-        InventoryCache::read(&broker),
+        InventoryCache::read(&broker, false),
+        InventoryCache::read(&broker, false),
         v1.reply(200, r#"{"ok":false,"sessions":[]}"#)
     );
     assert!(a.is_err() && b.is_err());
     assert!(v1.calls.try_recv().is_err());
-    let recovered = tokio::join!(InventoryCache::read(&broker), v1.reply(200, STOPPED)).0;
+    let recovered = tokio::join!(InventoryCache::read(&broker, false), v1.reply(200, STOPPED)).0;
     assert_eq!(sample(recovered).resources[0].state, "stopped");
 }
 
@@ -166,7 +192,7 @@ async fn failed_refresh_cannot_renew_stale_data_or_poison_the_next_read() {
 async fn invalidation_discards_a_refresh_already_in_flight() {
     let mut v1 = FakeV1::start().await;
     let broker = Arc::clone(&v1.broker);
-    let query = InventoryCache::read(&broker);
+    let query = InventoryCache::read(&broker, false);
     let update = async {
         let in_flight = v1.calls.recv().await.unwrap();
         drop(InvalidateOnDrop(&broker.inventory));

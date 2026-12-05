@@ -8,6 +8,7 @@ use orkestr_v2_contracts::{
     LIVE_MAP_MAX_VIEWS,
 };
 use std::{
+    future::Future,
     io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -57,8 +58,21 @@ pub(crate) async fn read(
         crate::observability::span("host_map", started);
         host
     };
+    respond(&state, &owner, &credential, host).await
+}
+
+async fn respond(
+    state: &AppState,
+    owner: &OwnerId,
+    credential: &str,
+    host: impl Future<Output = Result<HostLiveMap, Error>>,
+) -> Result<Response, Error> {
     let (host, (conversations, truncated)) =
-        tokio::try_join!(host, native::read(&state, &owner, &credential))?;
+        tokio::try_join!(host, native::read(state, owner, credential))?;
+    // The host file can finish after the authenticated Core snapshot.
+    if state.store.authenticate(credential).await?.as_ref() != Some(owner) {
+        return Err(unauthorized());
+    }
     let started = std::time::Instant::now();
     let map = merge(host, conversations, truncated, now_ms());
     if !map.is_valid() {

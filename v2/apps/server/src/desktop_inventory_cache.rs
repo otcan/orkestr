@@ -14,6 +14,7 @@ pub(crate) struct Sample {
     pub(crate) resources: Vec<DesktopResource>,
     pub(crate) observed_at_ms: i64,
     observed: Instant,
+    generation: u64,
 }
 
 type Refresh = watch::Receiver<Option<Result<Arc<Sample>, ()>>>;
@@ -35,7 +36,15 @@ impl InventoryCache {
         state.sample = None;
     }
 
-    pub(crate) async fn read(broker: &Arc<Broker>) -> Result<Arc<Sample>, crate::Error> {
+    pub(crate) fn is_current(&self, sample: &Sample) -> bool {
+        let state = self.0.lock().unwrap();
+        state.generation == sample.generation && sample.observed.elapsed() < MAX_AGE
+    }
+
+    pub(crate) async fn read(
+        broker: &Arc<Broker>,
+        refresh_now: bool,
+    ) -> Result<Arc<Sample>, crate::Error> {
         let cache = &broker.inventory;
         loop {
             let (mut refresh, generation) = {
@@ -43,7 +52,7 @@ impl InventoryCache {
                 let sample = state
                     .sample
                     .as_ref()
-                    .filter(|s| s.observed.elapsed() < MAX_AGE);
+                    .filter(|s| !refresh_now && s.observed.elapsed() < MAX_AGE);
                 if let Some(sample) = sample.filter(|s| s.observed.elapsed() < FRESH) {
                     return Ok(sample.clone());
                 }
@@ -57,7 +66,8 @@ impl InventoryCache {
                         let context = stale.is_none().then(observability::current).flatten();
                         // Own the refresh independently of any request's deadline.
                         tokio::spawn(async move {
-                            let fetched = observability::scoped(context, fetch(&broker)).await;
+                            let fetched =
+                                observability::scoped(context, fetch(&broker, generation)).await;
                             let mut state = broker.inventory.0.lock().unwrap();
                             // A read begun before a mutation cannot refill the cache.
                             let value = if state.generation == generation {
@@ -97,7 +107,7 @@ impl InventoryCache {
     }
 }
 
-async fn fetch(broker: &Broker) -> Result<Arc<Sample>, ()> {
+async fn fetch(broker: &Broker, generation: u64) -> Result<Arc<Sample>, ()> {
     let (status, value) = broker
         .read("/api/browser-sessions?inventory=owner", 1024 * 1024)
         .await
@@ -114,6 +124,7 @@ async fn fetch(broker: &Broker) -> Result<Arc<Sample>, ()> {
         resources,
         observed_at_ms,
         observed: Instant::now(),
+        generation,
     }))
 }
 
