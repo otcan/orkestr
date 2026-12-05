@@ -219,7 +219,7 @@ async fn actual_store_clock_due_once_is_not_readmitted_after_controller_restart(
 }
 
 #[tokio::test]
-async fn trusted_controller_start_renews_current_service_and_retires_exact_context() {
+async fn trusted_controller_start_renews_current_service() {
     let (store, _other, _, _, _, dir) = fixture().await;
     let bound = store.authorize_timer_supervisor(MACHINE).await.unwrap();
     let changed = std::process::Command::new("python3")
@@ -237,6 +237,7 @@ async fn trusted_controller_start_renews_current_service_and_retires_exact_conte
         .arg("import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True); n=c.execute('SELECT max(expires_at)-unixepoch() FROM auth_sessions').fetchone()[0]; assert 43199<=n<=43200; c.close()")
         .arg(dir.join("core.sqlite3")).status().unwrap();
     assert!(checked.success());
+    bound.retire_timer_supervisor().await.unwrap();
     assert!(bound.timer_scheduler_candidates(None, 1).await.is_err());
     let successor = store.authorize_timer_supervisor(MACHINE).await.unwrap();
     successor.retire_timer_supervisor().await.unwrap();

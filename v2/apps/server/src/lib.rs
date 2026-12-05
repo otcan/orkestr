@@ -387,7 +387,7 @@ impl AppState {
     /// turn and wakes the window dispatcher; otherwise only the input is admitted.
     pub fn start_timers(
         &self,
-        supervisor: Store,
+        supervisor: Option<Store>,
         bootstrap: timer_bootstrap::TimerSupervisorBootstrap,
     ) -> timer_lifecycle::TimerTask {
         let drain = self.deploy_drain.clone();

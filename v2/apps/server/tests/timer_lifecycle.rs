@@ -21,6 +21,26 @@ async fn recovering_timer_authority_cannot_fire_alongside_a_successor() {
     run_scenario("contended").await;
 }
 
+#[tokio::test]
+async fn refused_pass_after_heartbeat_keeps_serving_and_recovers_once() {
+    run_scenario("pass_refused").await;
+}
+
+#[tokio::test]
+async fn shutdown_in_recovery_releases_exact_live_lease_with_current_credential() {
+    run_scenario("shutdown_recovering").await;
+}
+
+#[tokio::test]
+async fn busy_timer_startup_serves_http_and_retries_with_replacement_credential() {
+    run_scenario("startup_busy").await;
+}
+
+#[tokio::test]
+async fn sigterm_interrupts_recovery_waiting_for_sqlite_writer() {
+    run_scenario("shutdown_acquiring").await;
+}
+
 async fn run_scenario(scenario: &str) {
     let directory = std::env::temp_dir().join(format!("v2-timer-seed-{}", Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
@@ -38,6 +58,7 @@ async fn run_scenario(scenario: &str) {
         .0;
     let machine = "a1".repeat(32);
     store.save_session(&machine, &owner).await.unwrap();
+    store.save_session(&"c3".repeat(32), &owner).await.unwrap();
     store
         .save_session(&format!("browser:{}", "b2".repeat(32)), &owner)
         .await

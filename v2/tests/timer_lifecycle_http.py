@@ -15,6 +15,7 @@ import owned_execution_http as ordinary
 class TimerCase(ordinary.Case):
     def configure(self, conversation):
         self.conversation = conversation
+        self.path = f"/api/v2/conversations/{conversation}"
         self.machine = "a1" * 32
         browser = "b2" * 32
         self.cookie = f"orkestr_v2_session={browser}"
@@ -32,39 +33,47 @@ class TimerCase(ordinary.Case):
                        "ORKESTR_V2_BIND": f"127.0.0.1:{self.port}",
                        "ORKESTR_V2_ORIGIN": self.origin,
                        "ORKESTR_V2_BOOTSTRAP_TOKEN": self.bootstrap,
-                       "ORKESTR_V2_TIMER_CONFIG": str(self.root / "timer.json")}
+                       "ORKESTR_V2_TIMER_CONFIG": str(self.root / "timer.json"),
+                       "TOKIO_WORKER_THREADS": "2"}
         self.process = subprocess.Popen([str(ordinary.binary)], env=environment,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         expected = (f"orkestr-v2-server schema=1 home={self.home} "
                     f"bind=127.0.0.1:{self.port} execution=").encode()
-        pending = bytearray()
-        def ready():
-            if self.process.poll() is not None:
-                raise AssertionError("timer startup refused: " + self.process.stderr.read(16384))
-            if not select.select([self.process.stderr], [], [], 0.05)[0]:
-                return False
-            pending.extend(os.read(self.process.stderr.fileno(), 8192))
-            assert len(pending) <= 16384
-            return any(line.startswith(expected) and line.endswith(b" connections=none")
-                       for line in pending.split(b"\n")[:-1])
-        ordinary.wait_for(ready, "exact timer child listener readiness")
+        self.logs = bytearray()
+        self.wait_log(lambda: any(line.startswith(expected) and line.endswith(b" connections=none")
+                                  for line in self.logs.split(b"\n")[:-1]),
+                      "exact timer child listener readiness")
 
-    def stop_cleanly(self):
+    def wait_log(self, predicate, description):
+        def observed():
+            if self.process.poll() is not None:
+                raise AssertionError("timer server exited: " + self.process.stderr.read(16384))
+            if select.select([self.process.stderr], [], [], 0.05)[0]:
+                self.logs.extend(os.read(self.process.stderr.fileno(), 8192))
+            return predicate()
+        ordinary.wait_for(observed, description)
+
+    def stop_server(self, *, timeout=6, retirement_refused=False):
         process = self.process
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=6)
+        process.wait(timeout=timeout)
+        self.logs.extend(process.stderr.read().encode())
         process.stderr.close()
         self.process = None
-        assert process.returncode == 0
+        if retirement_refused:
+            assert process.returncode == 1, self.logs.decode()
+            assert b"timer supervisor retirement failed: Unauthorized" in self.logs
+        else:
+            assert process.returncode == 0, self.logs.decode()
 
     @property
     def database(self):
         return self.home / "core.sqlite3"
 
-    def timer(self, namespace):
+    def timer(self, namespace, *, browser=False):
         assert self.process.poll() is None, "authority loss stopped the ordinary server"
-        code, result, _ = self.request(f"/api/v2/timers/{namespace}", browser=False,
-                                       extra={"Authorization": f"Bearer {self.machine}"})
+        auth = None if browser else {"Authorization": f"Bearer {self.machine}"}
+        code, result, _ = self.request(f"/api/v2/timers/{namespace}", browser=browser, extra=auth)
         assert code == 200
         return result
 
@@ -98,10 +107,13 @@ class TimerCase(ordinary.Case):
                          "WHERE namespace='orkestr:durable-timers'")[0][0]
 
     def wait_for_heartbeat(self):
-        sql = "SELECT lease_deadline_ms FROM production_supervisors WHERE namespace='orkestr:durable-timers'"
-        deadline = self.rows(sql)[0][0]
-        ordinary.wait_for(lambda: self.rows(sql)[0][0] > deadline,
+        deadline = self.lease_deadline()
+        ordinary.wait_for(lambda: self.lease_deadline() > deadline,
                           "controller never heartbeated before the test fence")
+
+    def lease_deadline(self):
+        return self.rows("SELECT lease_deadline_ms FROM production_supervisors "
+                         "WHERE namespace='orkestr:durable-timers'")[0][0]
 
     def make_due(self, namespace, *, suspend=False):
         self.update_row("UPDATE dormant_timers SET next_due_ms=1 "
@@ -133,7 +145,7 @@ def expired_authority(case, namespace):
     assert case.process.pid == original
     assert case.supervisor_generation() == generation + 1
     assert case.intake_count() == 1
-    case.stop_cleanly()
+    case.stop_server()
 
 
 def competing_authority(case, first, second):
@@ -166,17 +178,109 @@ def competing_authority(case, first, second):
         assert successor.timer(first)["controller_armed"]
         assert not case.timer(second)["controller_armed"]
         assert case.intake_count() == 1
-        successor.stop_cleanly()
+        successor.stop_server()
         case.make_due(second)
         ordinary.wait_for(lambda: case.timer(second)["state"] == "exhausted",
                           "old server must resume after the successor retires", seconds=12)
         assert case.supervisor_generation() == generation + 1
         assert case.intake_count() == 2
-        case.stop_cleanly()
+        case.stop_server()
     finally:
         if successor.process is not None:
             successor.process.send_signal(signal.SIGCONT)
         successor.cleanup()
+
+
+def refuse_pass_after_heartbeat(case, namespace):
+    case.start()
+    case.arm(namespace)
+    case.wait_for_heartbeat()
+    generation = case.supervisor_generation()
+    deadline = case.lease_deadline()
+    machine_hash = hashlib.sha256(case.machine.encode()).hexdigest()
+    with sqlite3.connect(case.database) as db:
+        # Heartbeat validates first. Revoke its session inside the successful
+        # heartbeat transaction, so the very next pass sees Unauthorized.
+        db.execute(f"""CREATE TRIGGER refuse_next_timer_pass
+            AFTER UPDATE OF lease_deadline_ms ON production_supervisors
+            WHEN OLD.namespace='orkestr:durable-timers'
+              AND NEW.lease_deadline_ms>OLD.lease_deadline_ms
+            BEGIN
+                UPDATE auth_sessions SET expires_at=0 WHERE token_hash='{machine_hash}';
+                UPDATE dormant_timers SET next_due_ms=1 WHERE namespace='{namespace}';
+            END""")
+    case.wait_log(lambda: b"authority lost on controller pass after 0s" in case.logs,
+                  "a successful heartbeat must be followed by the refused pass")
+    ordinary.wait_for(lambda: not case.timer(namespace, browser=True)["controller_armed"],
+                      "refused pass must disarm timers")
+    assert case.lease_deadline() > max(deadline, time.time() * 1000)
+    assert case.supervisor_generation() == generation
+    with sqlite3.connect(case.database) as db:
+        db.execute("DROP TRIGGER refuse_next_timer_pass")
+    return generation
+
+
+def pass_authority_loss(case, namespace):
+    generation = refuse_pass_after_heartbeat(case, namespace)
+    pid = case.process.pid
+    assert case.message()[0] == 202
+    case.token_file.write_text("c3" * 32)
+    time.sleep(2)  # includes the first retry with a valid replacement credential
+    assert case.process.pid == pid and case.process.poll() is None
+    assert not case.timer(namespace, browser=True)["controller_armed"]
+    assert case.supervisor_generation() == generation and case.intake_count() == 0
+    case.expire_supervisor()
+    ordinary.wait_for(lambda: case.timer(namespace, browser=True)["state"] == "exhausted",
+                      "same process must admit the due occurrence after takeover", seconds=12)
+    assert case.process.pid == pid and case.supervisor_generation() == generation + 1
+    case.wait_for_heartbeat()
+    assert case.intake_count() == 1
+    case.stop_server()
+
+
+def shutdown_recovering(case, namespace):
+    generation = refuse_pass_after_heartbeat(case, namespace)
+    case.token_file.write_text("ff" * 32)
+    machine_hash = hashlib.sha256(case.machine.encode()).hexdigest()
+    case.update_row("UPDATE auth_sessions SET expires_at=unixepoch()+3600 WHERE token_hash=?",
+                    (machine_hash,))
+    case.stop_server()
+    assert case.lease_deadline() == 0 and case.supervisor_generation() == generation
+    case.token_file.write_text(case.machine)
+    case.start()
+    ordinary.wait_for(lambda: case.intake_count() == 1, "immediate restart admits due timer")
+    assert case.supervisor_generation() == generation + 1
+    case.stop_server()
+
+
+def startup_busy(case, namespace):
+    generation = refuse_pass_after_heartbeat(case, namespace)
+    lease = case.lease_deadline()
+    case.stop_server(retirement_refused=True)
+    assert case.lease_deadline() == lease
+    case.token_file.write_text("c3" * 32)
+    case.start()
+    assert case.message()[0] == 202
+    assert not case.timer(namespace, browser=True)["controller_armed"]
+    assert case.supervisor_generation() == generation and case.intake_count() == 0
+    case.expire_supervisor()
+    ordinary.wait_for(lambda: case.intake_count() == 1, "startup retry admits due timer")
+    assert case.supervisor_generation() == generation + 1
+    case.stop_server()
+
+
+def shutdown_acquiring(case, namespace):
+    generation = refuse_pass_after_heartbeat(case, namespace)
+    case.expire_supervisor()
+    case.token_file.write_text("c3" * 32)
+    with sqlite3.connect(case.database) as db:
+        db.execute("BEGIN IMMEDIATE")
+        case.wait_log(lambda: b"timer supervisor lease acquisition retry" in case.logs,
+                      "recovery must enter acquisition while the writer is held")
+        time.sleep(0.25)  # Let the attempt reach SQLite before sending the signal.
+        case.stop_server(timeout=2.5)
+        assert case.supervisor_generation() == generation and case.lease_deadline() == 0
+    assert case.intake_count() == 0
 
 
 def migration_inventory(connection):
@@ -221,6 +325,11 @@ def main():
         if scenario == "contended":
             competing_authority(case, interval, revoked)
             return
+        recovery = {"pass_refused": pass_authority_loss, "shutdown_recovering": shutdown_recovering,
+                    "startup_busy": startup_busy, "shutdown_acquiring": shutdown_acquiring}
+        if scenario in recovery:
+            recovery[scenario](case, revoked)
+            return
         assert scenario == "lifecycle"
         case.start()
         assert case.request(path(once), browser=False)[0] == 401
@@ -255,7 +364,7 @@ def main():
         assert db_rows("SELECT count(*) FROM messages") == [(1,)]
         assert_inert_provider()
         # Clean process restart recreates trusted issuer but retains exact immutable grant.
-        case.stop_cleanly()
+        case.stop_server()
         case.start()
         resumed = detail(interval)
         assert resumed["controller_armed"] and resumed["generation"] == armed["generation"]
@@ -294,7 +403,7 @@ def main():
         actual_migrations = db_rows("SELECT version, lower(hex(checksum)), success FROM _sqlx_migrations ORDER BY version")
         assert actual_migrations == expected_migrations, "final migration inventory/checksums differ from source"
         assert db_rows("PRAGMA foreign_key_check") == []
-        case.stop_cleanly()
+        case.stop_server(retirement_refused=True)
         print(json.dumps({"result": "PASS", "binary_sha256": hashlib.sha256(ordinary.binary.read_bytes()).hexdigest(),
                           "schema": actual_migrations[-1][0], "migration_count": len(actual_migrations), "intakes": 1, "native_runs": 0,
                           "checks": ["cookie-origin-csrf", "natural-due", "creator-logout", "weekly-restart",

@@ -193,6 +193,8 @@ impl DurableTimerController {
             // Fresh issuer every time: discovery/UUID alone never grants admission.
             let issuer = match self.supervisor.authorize_timer_scheduler(namespace).await {
                 Ok(issuer) => issuer,
+                Err(RuntimeStoreError::Unavailable) => return Err(HistoryError::Unavailable),
+                Err(RuntimeStoreError::Unauthorized) => return Err(HistoryError::Unauthorized),
                 Err(_) => {
                     self.hold(namespace, now);
                     self.alert(namespace, "timer_issuer_refused");
@@ -229,6 +231,9 @@ impl DurableTimerController {
                         Err(HistoryError::Conflict)
                     }
                 },
+                Err(error @ (HistoryError::Unavailable | HistoryError::Unauthorized)) => {
+                    return Err(error);
+                }
                 Err(_) => {
                     self.alert(namespace, "timer_work_kind_refused");
                     self.hold(namespace, now);
@@ -352,6 +357,8 @@ impl DurableTimerController {
             }
             let issuer = match self.supervisor.authorize_timer_scheduler(namespace).await {
                 Ok(issuer) => issuer,
+                Err(RuntimeStoreError::Unavailable) => return Err(HistoryError::Unavailable),
+                Err(RuntimeStoreError::Unauthorized) => return Err(HistoryError::Unauthorized),
                 Err(_) => {
                     self.hold(namespace, now);
                     self.alert(namespace, "trigger_issuer_refused");
@@ -361,6 +368,9 @@ impl DurableTimerController {
             };
             match self.supervisor.timer_work_kind(&issuer, namespace).await {
                 Ok(TimerWorkKind::Instruction) => {}
+                Err(error @ (HistoryError::Unavailable | HistoryError::Unauthorized)) => {
+                    return Err(error);
+                }
                 Ok(TimerWorkKind::TrackerScan) | Err(_) => {
                     self.alert(namespace, "trigger_action_kind_refused");
                     let failures = self.backoff.get(&namespace).map_or(0, |(n, _)| *n) + 1;
@@ -400,7 +410,7 @@ impl DurableTimerController {
         }
         SUPERVISOR_GRACE
     }
-    /// No runtime registration here. Caller must join this future on shutdown.
+    /// The caller joins this future before retiring the bound supervisor.
     /// Auth/context failure ends this incarnation; trusted bootstrap can acquire a new one.
     pub async fn run(
         mut self,
@@ -436,14 +446,11 @@ impl DurableTimerController {
         let mut accepted = tokio::time::Instant::now();
         loop {
             if *shutdown.borrow() {
-                return self
-                    .supervisor
-                    .retire_timer_supervisor()
-                    .await
-                    .map_err(|_| HistoryError::Unauthorized);
+                return Ok(());
             }
             tokio::select! {
-                changed=shutdown.changed()=>{if changed.is_err() || *shutdown.borrow(){return self.supervisor.retire_timer_supervisor().await.map_err(|_| HistoryError::Unauthorized);}},
+                biased;
+                _ = shutdown.changed() => return Ok(()),
                 _=interval.tick()=>{
                     match self.supervisor.heartbeat_supervisor().await {
                         Ok(_) => accepted = tokio::time::Instant::now(),
@@ -462,6 +469,9 @@ impl DurableTimerController {
                             // Lease still valid; the next tick retries in a second.
                             eprintln!("timer supervisor heartbeat deferred: {error:?}");
                         }
+                    }
+                    if *shutdown.borrow() {
+                        return Ok(());
                     }
                     if renewal.elapsed() >= Duration::from_secs(3600) {
                         match self.supervisor.renew_timer_supervisor_credential().await {
@@ -485,6 +495,9 @@ impl DurableTimerController {
                                 eprintln!("timer supervisor credential renewal deferred: {error:?}");
                             }
                         }
+                    }
+                    if *shutdown.borrow() {
+                        return Ok(());
                     }
                     let pass_started = tokio::time::Instant::now();
                     let pass = self.tick().await;

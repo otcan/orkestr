@@ -26,40 +26,56 @@ impl Drop for Ready {
 pub struct TimerTask {
     shutdown: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
-    task: JoinHandle<Result<(), HistoryError>>,
+    task: JoinHandle<Result<(), &'static str>>,
 }
 
 impl TimerTask {
     pub(crate) fn start(
-        mut supervisor: Store,
+        mut supervisor: Option<Store>,
         bootstrap: TimerSupervisorBootstrap,
         controller: impl Fn(Store) -> DurableTimerController + Send + 'static,
         ready: Arc<AtomicBool>,
     ) -> Self {
         let (shutdown, mut requested) = watch::channel(false);
         let (finished, stopped) = watch::channel(false);
-        let mut guard = Ready::new(ready.clone());
+        let mut guard = supervisor.as_ref().map(|_| Ready::new(ready.clone()));
         Self {
             shutdown,
             stopped,
             task: tokio::spawn(async move {
                 let result = loop {
-                    let result = controller(supervisor).run(requested.clone()).await;
-                    drop(guard);
-                    match result {
-                        // The controller ended and dropped its bound Store.
-                        // An outage past its grace also ends this incarnation.
-                        Err(HistoryError::Unauthorized | HistoryError::Unavailable) => {}
-                        result => break result,
+                    if *requested.borrow() {
+                        break Ok(());
+                    }
+                    if let Some(bound) = &supervisor {
+                        let result = controller(bound.clone()).run(requested.clone()).await;
+                        drop(guard.take());
+                        match result {
+                            Err(HistoryError::Unauthorized | HistoryError::Unavailable) => {}
+                            Ok(()) => break Ok(()),
+                            Err(_) => break Err("timer controller failed"),
+                        }
                     }
                     let Some(acquired) = reacquire(&bootstrap, &mut requested).await else {
                         break Ok(());
                     };
-                    supervisor = acquired;
-                    guard = Ready::new(ready.clone());
+                    // Keep the new identity even when shutdown arrived during
+                    // commit. The controller must never run in that case.
+                    supervisor = Some(acquired);
+                    if !*requested.borrow() {
+                        guard = Some(Ready::new(ready.clone()));
+                    }
+                };
+                drop(guard);
+                let retirement = match supervisor {
+                    Some(bound) => bound.retire_timer_supervisor().await.map_err(|error| {
+                        eprintln!("timer supervisor retirement failed: {error:?}");
+                        "timer supervisor retirement failed"
+                    }),
+                    None => Ok(()),
                 };
                 let _ = finished.send(true);
-                result
+                result.and(retirement)
             }),
         }
     }
@@ -70,13 +86,17 @@ impl TimerTask {
             let _ = self.stopped.changed().await;
         }
     }
-    pub async fn shutdown(mut self) -> Result<(), &'static str> {
+    pub fn request_shutdown(&self) {
         let _ = self.shutdown.send(true);
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), &'static str> {
+        self.request_shutdown();
         // A controller pass has its own five-second deadline. Give that pass
         // time to finish, then refuse clean shutdown if it cannot be joined.
         match tokio::time::timeout(Duration::from_secs(6), &mut self.task).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(_))) | Ok(Err(_)) => Err("timer controller failed during shutdown"),
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("timer controller failed during shutdown"),
             Err(_) => {
                 self.task.abort();
                 let _ = (&mut self.task).await;
@@ -95,10 +115,14 @@ async fn reacquire(
     loop {
         tokio::select! {
             biased;
-            _ = shutdown.wait_for(|requested| *requested) => return None,
+            _ = async { let _ = shutdown.wait_for(|requested| *requested).await; } => return None,
             _ = tokio::time::sleep(delay) => {}
         }
-        if let Ok(supervisor) = bootstrap.acquire().await {
+        eprintln!("timer supervisor lease acquisition retry");
+        let attempt = bootstrap.acquire_until(async {
+            let _ = shutdown.wait_for(|requested| *requested).await;
+        });
+        if let Ok(Some(supervisor)) = attempt.await {
             eprintln!(
                 "timer supervisor lease re-acquired after {}s",
                 lost.elapsed().as_secs()

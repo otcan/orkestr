@@ -256,7 +256,11 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 home.clone(),
                 PathBuf::from(file),
             );
-            Some((bootstrap.acquire().await?, bootstrap))
+            let supervisor = bootstrap.acquire().await?;
+            if supervisor.is_none() {
+                eprintln!("timer supervisor lease busy at startup; timers disarmed");
+            }
+            Some((supervisor, bootstrap))
         }
         None => None,
     };
@@ -322,6 +326,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // An open SSE connection must not delay the owned execution fence/cleanup.
     // Stop accepting HTTP and stop the supervisor before waiting for HTTP drain.
     let _ = shutdown.send(true);
+    if let Some(timers) = &timers {
+        timers.request_shutdown();
+    }
     // Open browser live channels say goodbye now; browsers reconnect to the
     // next process instead of holding this one's drain.
     beta_state.close_live_channels();
