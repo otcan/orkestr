@@ -1,6 +1,9 @@
-//! Retire only the unconsumed input of an audited, never-dispatched Fast setup.
+//! Owner retirement of queued inputs with Fast run history.
 use super::*;
-use orkestr_v2_contracts::{OwnerInputRetirementRequest, OwnerInputRetirementState};
+use orkestr_v2_contracts::{
+    ConversationProvider, OwnerInputRetirementRequest, OwnerInputRetirementState,
+    ProviderHandoffRequest,
+};
 
 fn retirement() -> OwnerInputRetirementRequest {
     OwnerInputRetirementRequest {
@@ -250,4 +253,241 @@ async fn failed_fast_retirement_refuses_stale_lapse_authority() {
         Err(RuntimeStoreError::Conflict)
     ));
     assert_eq!(before, fixtures::snapshot(&fresh).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_fast_input_retirement_settles_a_stop_hold_and_unblocks_handoff() {
+    let w = Window::open().await;
+    let binding = w.ready_fast().await;
+    w.activate().await;
+    let mut deep = deep_dispatch(&w, "synthetic-deep-before-stop")
+        .await
+        .provider()
+        .clone();
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &deep,
+            &observation(&deep, 1, ProviderEvent::Started),
+        )
+        .await
+        .unwrap();
+    let answered = ExecutionWindowRequest {
+        expected_generation: 1,
+        window_id: Some(w.status.window_id),
+        ..input(&w.f, "synthetic-fast-answered-input").await
+    };
+    let browser = &w.browser_credential;
+    let conversation = &w.f.conversation;
+    let store = &w.f.store;
+    store
+        .enqueue_execution_window_authenticated(browser, conversation, &answered)
+        .await
+        .unwrap();
+    store
+        .admit_execution_window_authenticated(browser, conversation, &answered)
+        .await
+        .unwrap();
+    let fast = w
+        .bound
+        .admit_fast(
+            w.credential.credential(),
+            &FastAdmissionInput {
+                source_message_id: answered.input_message_id.clone(),
+                source_event_id: answered.input_event_id.clone(),
+                fast_binding_id: binding.session_id,
+                expected_binding_generation: binding.generation,
+                request_key: "synthetic-fast-answered-run".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let fast = w.consume(&fast).await;
+    let completion = propose(&w, fast.provider()).await;
+    let revision = store
+        .execution_status(&w.f.owner, conversation)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    store
+        .accept_execution_authenticated(
+            browser,
+            conversation,
+            &ExecutionAcceptanceRequest {
+                run_id: fast.provider().run.run_id.clone(),
+                completion_event_id: completion,
+                expected_revision: revision,
+                request_key: "synthetic-accept-fast-answer".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let retirement = OwnerInputRetirementRequest {
+        request_key: "synthetic-retire-fast-answered".into(),
+        reason: "Synthetic answer already received".into(),
+    };
+    let retire = |store: &Store| {
+        let store = store.clone();
+        let message = &answered.input_message_id;
+        let retirement = &retirement;
+        async move {
+            store
+                .retire_owner_input_for_browser(browser, conversation, message, retirement)
+                .await
+        }
+    };
+    assert!(matches!(
+        retire(store).await,
+        Err(RuntimeStoreError::Conflict)
+    ));
+
+    deep.run = w
+        .bound
+        .request_cancel(&w.f.owner, &deep.run.run_id, "synthetic-owner-stop")
+        .await
+        .unwrap()
+        .new_fenced_admission;
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &deep,
+            &observation(&deep, 2, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
+    let fresh = restart(&w, true).await;
+    let closed = reconcile(&fresh, &w, Decision::RetireResolved, Actor::Owner)
+        .await
+        .unwrap();
+    assert!(closed
+        .released_input_event_ids
+        .contains(&answered.input_event_id));
+    let event = answered.input_event_id.to_string();
+    let hold = || {
+        scalar(
+            &fresh,
+            "SELECT reason FROM production_held_inputs WHERE event_id=?",
+            &event,
+        )
+    };
+    assert_eq!(hold().await, "stop_boundary");
+    assert_eq!(
+        scalar(
+            &fresh,
+            "SELECT state FROM execution_window_queue WHERE event_id=?",
+            &event
+        )
+        .await,
+        "dispatched"
+    );
+
+    // Introduce each conflicting record independently into the closed history.
+    let fast_id = fast.provider().run.run_id.to_string();
+    let deep_id = deep.run.run_id.to_string();
+    let fast_state = |state| {
+        sqlx::query("UPDATE production_runs SET state=? WHERE id=?")
+            .bind(state)
+            .bind(&fast_id)
+    };
+    let deep_message = |message: &MessageId| {
+        sqlx::query("UPDATE production_runs SET message_id=? WHERE id=?")
+            .bind(message.to_string())
+            .bind(&deep_id)
+    };
+    let queue_state = |state, window: Option<Uuid>| {
+        sqlx::query("UPDATE execution_window_queue SET state=?,window_id=? WHERE event_id=?")
+            .bind(state)
+            .bind(window.map(|id| id.to_string()))
+            .bind(&event)
+    };
+    let claimant = |session: Option<&orkestr_v2_contracts::SessionId>| {
+        sqlx::query("UPDATE reasoning_inbox SET claimant_session_id=? WHERE event_id=?")
+            .bind(session.map(ToString::to_string))
+            .bind(&event)
+    };
+    for (why, change, restore) in [
+        (
+            "running Fast",
+            fast_state("running"),
+            fast_state("succeeded"),
+        ),
+        (
+            "Deep run matching only the message",
+            deep_message(&answered.input_message_id),
+            deep_message(&w.source.input_message_id),
+        ),
+        (
+            "active queue intent",
+            queue_state("queued", None),
+            queue_state("dispatched", Some(w.status.window_id)),
+        ),
+        (
+            "queued with a claimant",
+            claimant(Some(&w.roles.deep.session_id)),
+            claimant(None),
+        ),
+    ] {
+        assert_eq!(
+            change.execute(&fresh.pool).await.unwrap().rows_affected(),
+            1
+        );
+        assert!(
+            matches!(retire(&fresh).await, Err(RuntimeStoreError::Conflict)),
+            "{why}"
+        );
+        restore.execute(&fresh.pool).await.unwrap();
+    }
+    assert_eq!(
+        count(&fresh, "SELECT count(*) FROM owner_input_retirements").await,
+        0
+    );
+
+    fresh
+        .retire_owner_input_for_browser(
+            browser,
+            conversation,
+            &w.old.input_message_id,
+            &OwnerInputRetirementRequest {
+                request_key: "synthetic-retire-old-input".into(),
+                reason: "Synthetic obsolete input".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let handoff = ProviderHandoffRequest {
+        request_key: "synthetic-handoff-after-fast".into(),
+        window_id: w.status.window_id,
+        generation: w.status.generation,
+        expected_settings_revision: 0,
+        target_provider: ConversationProvider::Claude,
+        model: Some("opus".into()),
+        reasoning_effort: Some("high".into()),
+        acknowledge_new_native_session: true,
+        history_summary: "Synthetic history for the new provider".into(),
+    };
+    assert!(matches!(
+        fresh
+            .handoff_provider_authenticated(browser, conversation, &handoff)
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+    let before = evidence(&fresh).await;
+    let receipt = retire(&fresh).await.unwrap();
+    assert_eq!(receipt.state, OwnerInputRetirementState::Retired);
+    assert_eq!(receipt.message_id, answered.input_message_id);
+    assert_eq!(receipt.event_id, answered.input_event_id);
+    assert_eq!(receipt.reason, retirement.reason);
+    assert!(!receipt.duplicate);
+    assert_eq!(hold().await, "stop_boundary");
+    assert_eq!(before, evidence(&fresh).await);
+    let mut replay = retire(&fresh).await.unwrap();
+    assert!(replay.duplicate);
+    replay.duplicate = false;
+    assert_eq!(replay, receipt);
+    let switched = fresh
+        .handoff_provider_authenticated(browser, conversation, &handoff)
+        .await
+        .unwrap();
+    assert_eq!(switched.to_provider, ConversationProvider::Claude);
 }
