@@ -1,6 +1,10 @@
 //! Owner read of a conversation's native-attach hold (`orkestr attach`).
 //! Holds are Root-recorded files (`native_attach`); this route never writes.
-use crate::{browser, native_attach::Provider, AppState, Error};
+use crate::{
+    browser,
+    native_attach::{Hold, Provider},
+    AppState, Error,
+};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -9,7 +13,8 @@ use axum::{
     Json, Router,
 };
 use orkestr_v2_application::runtime::RuntimeStoreError;
-use orkestr_v2_contracts::{ConversationId, ExecutionWindowState, ExecutionWindowStatus};
+use orkestr_v2_contracts::{ConversationId, ConversationProvider};
+use orkestr_v2_store_sqlite::Store;
 use uuid::Uuid;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -48,12 +53,9 @@ struct NativeAttachStatus {
     expires_at_ms: Option<i64>,
     /// When the hold stops holding however renewed (`acquired_at_ms + 8 h`).
     max_age_deadline_ms: Option<i64>,
-    /// `true`: Core shows no unfinished execution window, so V2 holds no
-    /// native process of this conversation, and none can still be created
-    /// from a check made before the hold (read under the window controller's
-    /// `opening`). `false`: Core shows an unfinished window. `null`: unknown
-    /// (Core unavailable, or an open still in flight). A terminal attaches
-    /// only on `true` while held.
+    /// A terminal attaches only on `true` while held. Under the controller's
+    /// `opening` lock, Core must show no unfinished window and the hold must
+    /// name the current primary Deep binding. `null` means the check is unknown.
     native_idle: Option<bool>,
 }
 
@@ -83,14 +85,12 @@ async fn status(
     // reports `native_idle: null` (unknown), never `false`.
     let hold = holds.active(&conversation, crate::deploy_drain::now_ms());
     let native_idle = match &state.window_controller {
-        Some(controller) => controller.native_idle(&credential, &conversation).await,
-        None => {
-            let window = state
-                .store
-                .execution_window_status_authenticated(&credential, &conversation)
-                .await;
-            window_idle(window)
+        Some(controller) => {
+            controller
+                .native_idle(&credential, &conversation, hold.as_ref())
+                .await
         }
+        None => read_idle(&state.store, &credential, &conversation, hold.as_ref()).await,
     };
     // Never answer for an unknown or another owner's conversation.
     let native_idle = native_idle.map_err(crate::window_http::store_error)?;
@@ -108,16 +108,24 @@ async fn status(
     .into_response())
 }
 
-/// `Some(true)` without an unfinished window, `Some(false)` with one, `None`
-/// when Core is unavailable. A foreign or unknown conversation is an error.
-pub(crate) fn window_idle(
-    status: Result<Option<ExecutionWindowStatus>, RuntimeStoreError>,
+pub(crate) async fn read_idle(
+    store: &Store,
+    browser: &str,
+    conversation: &ConversationId,
+    hold: Option<&Hold>,
 ) -> Result<Option<bool>, RuntimeStoreError> {
-    match status {
-        Ok(window) => {
-            let closed = window.is_none_or(|window| window.state == ExecutionWindowState::Closed);
-            Ok(Some(closed))
-        }
+    let expected = hold.map(|hold| {
+        let provider = match hold.provider {
+            Provider::Claude => ConversationProvider::Claude,
+            Provider::Codex => ConversationProvider::Codex,
+        };
+        (hold.session_id, hold.native_session_id, provider)
+    });
+    match store
+        .native_attach_idle_authenticated(browser, conversation, expected)
+        .await
+    {
+        Ok(idle) => Ok(Some(idle)),
         Err(RuntimeStoreError::Unavailable | RuntimeStoreError::Busy) => Ok(None),
         Err(error) => Err(error),
     }

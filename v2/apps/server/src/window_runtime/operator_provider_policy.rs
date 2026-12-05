@@ -112,6 +112,7 @@ impl Controller {
         if self.live_owner(conversation).await
             || window.state != ExecutionWindowState::Closed
             || !self.manager_released(&window, true).await
+            || self.native_attach_held(conversation)
         {
             return Ok(None);
         }
@@ -156,6 +157,9 @@ impl Controller {
             acknowledge_new_native_session: true,
             history_summary: summary,
         };
+        if self.native_attach_held(conversation) {
+            return Ok(None);
+        }
         let (_, superseded) = self
             .store
             .handoff_provider_for_operator_policy(browser, conversation, &request, &proof)

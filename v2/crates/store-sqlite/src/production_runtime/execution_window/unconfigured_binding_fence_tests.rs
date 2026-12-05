@@ -292,3 +292,76 @@ async fn lost_fast_does_not_bypass_open_child_for_native_reset_or_provider_hando
         .execute(&fresh.pool).await.unwrap();
     assert_continuity_change_fenced(&fresh, w).await;
 }
+
+#[tokio::test]
+async fn a_lost_worker_allows_handoff_only_with_its_exact_settled_generation() {
+    let b = super::failures::workbench_with(super::failures::WorkerEnd::Running).await;
+    let w = &b.p.w;
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &b.worker,
+            &observation(
+                &b.worker,
+                2,
+                ProviderEvent::CompletedProposal { synthetic: false },
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        w.bound
+            .auto_accept_window_proposals(&w.f.conversation)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    let store = restart(w, true).await;
+    reconcile(&store, w, Decision::RetireResolved, Actor::Owner)
+        .await
+        .unwrap();
+    retire_old(&store, w).await;
+
+    // Ordinary terminal restart can relabel a settled Worker without
+    // changing its generation. Its historical native ID stays reserved.
+    let worker = &b.worker.binding.session_id;
+    let generation = b.worker.binding.generation as i64 + 1;
+    set_binding_state(&store, worker, "lost").await;
+    let set_generation = async |generation| {
+        sqlx::query("UPDATE session_bindings SET generation=? WHERE id=?")
+            .bind(generation)
+            .bind(worker.to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    };
+    set_generation(generation + 1).await;
+    let request = handoff(w);
+    assert!(matches!(
+        store
+            .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &request)
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+    set_generation(generation).await;
+    store
+        .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &request)
+        .await
+        .unwrap();
+    let row: (String, String, i64) = sqlx::query_as(
+        "SELECT state,native_session_id,generation FROM session_bindings WHERE id=?",
+    )
+    .bind(worker.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "lost".into(),
+            b.worker.binding.native_session_id.unwrap(),
+            generation
+        )
+    );
+}

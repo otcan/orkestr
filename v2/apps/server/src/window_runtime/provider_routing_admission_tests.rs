@@ -207,7 +207,7 @@ async fn qualified(test: impl std::future::Future<Output = ()>) {
     crate::provider_policy::TEST_SOURCE_COMMIT
         .scope(
             "0123456789abcdef0123456789abcdef01234567",
-            crate::window_runtime::controller::TEST_MANAGER_RELEASED.scope(true, test),
+            crate::window_runtime::controller::TEST_MANAGER_RELEASED.scope(Box::new(|| true), test),
         )
         .await;
 }

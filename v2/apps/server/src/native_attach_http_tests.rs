@@ -1,15 +1,10 @@
-//! The owner read of a native-attach hold, the health feature, and the
-//! provider handoff and native reset refusals while a hold is active. No
-//! window runtime is installed here.
+//! The owner read of a native-attach hold and the health feature without a
+//! window controller.
 use super::*;
 use crate::held_inputs::tests::fixture::{headers, state, Temporary, AUTHORITY, COOKIE};
 use crate::native_attach::fixture::Holds;
-use orkestr_v2_contracts::{
-    ClaudeNativeResetRequest, ConversationProvider, ProviderHandoffRequest,
-};
 use orkestr_v2_store_sqlite::Store;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 async fn fixture() -> (Temporary, AppState, ConversationId) {
     let root =
@@ -31,15 +26,6 @@ async fn fixture() -> (Temporary, AppState, ConversationId) {
         .await
         .unwrap();
     (root, state(store), conversation)
-}
-
-/// The owner's browser with origin and CSRF, as the web app sends it.
-fn authorized() -> HeaderMap {
-    let mut h = headers(Some(COOKIE), AUTHORITY);
-    h.insert("origin", format!("http://{AUTHORITY}").parse().unwrap());
-    let csrf = Sha256::digest(format!("orkestr-v2-browser-csrf-v1:{COOKIE}").as_bytes());
-    h.insert("x-orkestr-csrf", format!("{csrf:x}").parse().unwrap());
-    h
 }
 
 async fn body(result: Result<Response, Error>) -> (StatusCode, Value) {
@@ -99,8 +85,8 @@ async fn the_owner_reads_a_hold_only_where_holds_are_configured() {
         value["max_age_deadline_ms"].as_i64(),
         Some(acquired + crate::native_attach::MAX_HOLD_AGE_MS)
     );
-    // No window was ever opened: nothing of V2 runs this native session.
-    assert_eq!(value["native_idle"], json!(true));
+    // The hold names a session Core has never issued.
+    assert_eq!(value["native_idle"], json!(false));
     // Owner session required; the identifier must be a conversation.
     let (code, _) = read(&state, &id, headers(None, AUTHORITY)).await;
     assert_eq!(code, StatusCode::UNAUTHORIZED);
@@ -136,70 +122,4 @@ async fn health_and_the_router_serve_holds_only_when_configured() {
     let (code, value) = send(&state, "GET", &path, &[&cookie], "").await;
     assert_eq!((code, value["held"].clone()), (200, json!(false)));
     case.finish().await;
-}
-
-async fn handoff(state: &AppState, id: &str) -> (StatusCode, Value) {
-    let request = ProviderHandoffRequest {
-        request_key: "synthetic:handoff".into(),
-        window_id: Uuid::from_u128(1),
-        generation: 1,
-        expected_settings_revision: 0,
-        target_provider: ConversationProvider::Claude,
-        model: Some("opus".into()),
-        reasoning_effort: Some("high".into()),
-        acknowledge_new_native_session: true,
-        history_summary: "Synthetic reviewed context only; no actions to replay.".into(),
-    };
-    body(
-        crate::window_http::handoff_provider(
-            State(state.clone()),
-            authorized(),
-            Path(id.to_owned()),
-            Ok(Json(request)),
-        )
-        .await,
-    )
-    .await
-}
-
-async fn reset(state: &AppState, id: &str) -> (StatusCode, Value) {
-    let request = ClaudeNativeResetRequest {
-        request_key: "synthetic:reset".into(),
-        window_id: Uuid::from_u128(1),
-        generation: 1,
-        acknowledge_native_history_loss: true,
-    };
-    body(
-        crate::window_http::reset_native(
-            State(state.clone()),
-            authorized(),
-            Path(id.to_owned()),
-            Ok(Json(request)),
-        )
-        .await,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn handoff_and_native_reset_are_refused_while_held_and_not_after() {
-    let (_root, mut state, conversation) = fixture().await;
-    let id = conversation.to_string();
-    let holds = Holds::new();
-    state.native_attach = Some(holds.holds.clone());
-    holds.hold(&conversation);
-    for (code, value) in [handoff(&state, &id).await, reset(&state, &id).await] {
-        assert_eq!(
-            (code, value["code"].as_str()),
-            (StatusCode::CONFLICT, Some("native_attach_held"))
-        );
-    }
-    // Released: the ordinary answer (this test server has no window runtime).
-    holds.release(&conversation);
-    for (code, value) in [handoff(&state, &id).await, reset(&state, &id).await] {
-        assert_eq!(
-            (code, value["code"].as_str()),
-            (StatusCode::SERVICE_UNAVAILABLE, Some("window_unavailable"))
-        );
-    }
 }

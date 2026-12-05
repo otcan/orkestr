@@ -14,6 +14,7 @@ mod admission;
 mod bootstrap;
 mod continuity_fence;
 pub(super) mod handoff_context;
+mod native_attach;
 mod native_reset;
 pub(super) mod provider_handoff;
 #[cfg(test)]
