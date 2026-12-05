@@ -4,6 +4,7 @@ No server, broker, socket or provider runs. Fakes record which window's custody
 each manager transition touched, proving one window never closes, spends or
 retires another window's children, relay or budget.
 """
+from contextlib import redirect_stderr, redirect_stdout
 import threading
 import io
 import json
@@ -24,6 +25,7 @@ import codex_service.ownership as ownership
 from codex_service.contract import Refused, encode
 from codex_service.ledger import Ledger
 from codex_service.manager import Manager
+from codex_service.qualification import Gate
 from test_codex_service_ledger import Clock, uid
 
 
@@ -265,6 +267,43 @@ class Windows(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "unexpected_server_exit"):
             self.manager.tick()
         for request in (a, b):
+            receipt = self.ledger.status(request["conversation_id"])
+            self.assertEqual((receipt["state"], receipt["reason"]), ("reconciliation", "server_lost"))
+
+    def test_core_exit_between_identity_check_and_executable_stat(self):
+        requests = (self.admit(self.home), self.admit(uid()))
+        manager = self.manager
+        manager.identity = dict(pid=123, uid=456, ppid=os.getpid(), start=789)
+        manager.child = SimpleNamespace(poll=lambda: None)  # Not yet waitable.
+        manager.start = lambda: None
+        manager.close = lambda: not manager.failed
+        gate = Gate.__new__(Gate)
+        gate.package = SimpleNamespace(runtime={}, authority_uid=manager.identity["uid"])
+        gate.acknowledged = True
+        gate.path, gate.record_hash = Path("/synthetic/qualification"), "record-hash"
+        gate.marker_identity = 1
+        gate.hold_identity = lambda: gate.marker_identity
+        manager.qualification = gate
+        proc_exe = Path("/proc/123/exe")
+        stat = Path.stat
+
+        def stat_after_exit(path, *args, **kwargs):
+            if path == proc_exe:
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+            return stat(path, *args, **kwargs)
+
+        with patch("codex_service.qualification.process", return_value=manager.identity), \
+                patch("codex_service.qualification.read", return_value=({}, gate.record_hash)), \
+                patch.object(Path, "stat", stat_after_exit), \
+                patch.object(module, "Manager", return_value=manager), \
+                patch.object(module.os, "umask"), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main("synthetic", "expected"), 2)
+
+        self.assertIn("server process gone", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertTrue(manager.failed)
+        for request in requests:
             receipt = self.ledger.status(request["conversation_id"])
             self.assertEqual((receipt["state"], receipt["reason"]), ("reconciliation", "server_lost"))
 
