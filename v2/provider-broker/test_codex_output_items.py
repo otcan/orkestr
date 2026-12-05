@@ -64,6 +64,11 @@ class OutputItems(unittest.TestCase):
 
     def test_native_policy_error_during_remote_compaction(self):
         channel = active()
+        compaction = channel.provider({"method": "item/started", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn",
+            "item": {"type": "contextCompaction", "id": "synthetic-compaction"}}})
+        self.assertEqual(compaction["params"]["frame"], {"method": "turn/activity", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn"}})
         error = {"message": "Synthetic compaction failure.",
                  "codexErrorInfo": "misalignmentPolicyViolation", "additionalDetails": None,
                  "misalignment": None}
