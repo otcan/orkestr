@@ -247,6 +247,7 @@ impl Store {
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
         self.commit_inbox(tx, conversation).await.map_err(db)?;
         self.changes.wake_acceptance();
+        self.changes.wake_window_dispatch();
         released_resume::report(&released, p.window_id, id);
         Ok(receipt)
     }
@@ -268,7 +269,15 @@ async fn release_inputs(
         ("execution_window_released_inputs", "reconciliation_id")
     };
     for event in release {
-        sqlx::query(&format!("INSERT INTO {table}(event_id,{column},window_id,owner_id,conversation_id,request_key,semantic_digest,message_id,input_request_key,receipt_json) SELECT event_id,?,window_id,owner_id,conversation_id,request_key,semantic_digest,message_id,input_request_key,receipt_json FROM execution_window_inputs WHERE event_id=? AND window_id=?"))
+        // Turn reconciliation preserves the first archived association for
+        // an event. Failed-open audits already allow one row per window.
+        let already_archived =
+            if !failed_open && super::owner_post_intent::is_retry(tx, window, event).await? {
+                " ON CONFLICT(event_id) DO NOTHING"
+            } else {
+                ""
+            };
+        sqlx::query(&format!("INSERT INTO {table}(event_id,{column},window_id,owner_id,conversation_id,request_key,semantic_digest,message_id,input_request_key,receipt_json) SELECT event_id,?,window_id,owner_id,conversation_id,request_key,semantic_digest,message_id,input_request_key,receipt_json FROM execution_window_inputs WHERE event_id=? AND window_id=?{already_archived}"))
             .bind(reconciliation.to_string()).bind(event).bind(window.to_string())
             .execute(&mut *tx).await.map_err(db)?;
         let deleted =
@@ -282,6 +291,7 @@ async fn release_inputs(
         if deleted != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
+        super::owner_post_intent::release(tx, window, event).await?;
     }
     Ok(())
 }

@@ -126,7 +126,7 @@ mod retirement_tests;
 mod status;
 mod status_projection;
 pub use execution_window::{
-    ConversationStatusSnapshot, LiveMapConversationSnapshot, WindowQueueSnapshot,
+    ConversationStatusSnapshot, LiveMapConversationSnapshot, OwnerPostAttempt, WindowQueueSnapshot,
 };
 mod stop;
 mod stopped_metadata;

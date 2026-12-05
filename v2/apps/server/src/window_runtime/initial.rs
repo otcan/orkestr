@@ -17,7 +17,7 @@ pub(crate) struct InitialAuthority {
     capacity: u32,
     config: BetaConfig,
     state: Mutex<State>,
-    last_request: Mutex<Option<String>>,
+    last_request: Mutex<Option<ExecutionWindowRequest>>,
 }
 /// Private controller handoff: each variant retains its original typed context.
 /// Neither variant may be serialized or reconstructed from HTTP IDs.
@@ -59,7 +59,7 @@ impl InitialAuthority {
         owner: &OwnerId,
         conversation: &ConversationId,
         input: &ExecutionWindowRequest,
-    ) -> Result<ExecutionWindowAdmission, RuntimeStoreError> {
+    ) -> Result<(ExecutionWindowAdmission, Option<String>), RuntimeStoreError> {
         if owner != &self.owner || conversation != &self.conversation || !input.is_valid() {
             return Err(RuntimeStoreError::Fenced);
         }
@@ -67,7 +67,7 @@ impl InitialAuthority {
         if matches!(*state, State::Fresh)
             || (matches!(*state, State::Transferred)
                 && input.window_id.is_none()
-                && self.last_request.lock().await.as_deref() != Some(input.request_key.as_str()))
+                && self.last_request.lock().await.as_ref() != Some(input))
         {
             if input.window_id.is_some()
                 || (input.expected_generation == 0) != input.predecessor_window_id.is_none()
@@ -136,8 +136,8 @@ impl InitialAuthority {
         match &*state {
             State::Ready(_) | State::Transferred => {
                 // Core re-checks the owner-wide live-window capacity atomically.
-                let admission = store
-                    .admit_execution_window_capped_authenticated(
+                let (admission, broker_key) = store
+                    .admit_execution_window_with_broker_key_authenticated(
                         browser,
                         conversation,
                         input,
@@ -145,9 +145,9 @@ impl InitialAuthority {
                     )
                     .await?;
                 if !admission.duplicate && input.window_id.is_none() {
-                    *self.last_request.lock().await = Some(input.request_key.clone());
+                    *self.last_request.lock().await = Some(input.clone());
                 }
-                Ok(admission)
+                Ok((admission, broker_key))
             }
             _ => Err(RuntimeStoreError::Fenced),
         }
@@ -236,11 +236,11 @@ mod tests {
             .await
             .is_err());
         let initial = InitialAuthority::new(&config).unwrap();
-        let first = initial
+        let (first, _) = initial
             .admit(&store, "synthetic-browser", &owner, &conversation, &input)
             .await
             .unwrap();
-        let replay = initial
+        let (replay, _) = initial
             .admit(&store, "synthetic-browser", &owner, &conversation, &input)
             .await
             .unwrap();
@@ -256,6 +256,7 @@ mod tests {
                 .admit(&store, "synthetic-browser", &owner, &conversation, &input)
                 .await
                 .unwrap()
+                .0
                 .duplicate
         );
         assert!(store
@@ -327,7 +328,7 @@ mod tests {
                 .receipt,
         );
         let initial = InitialAuthority::new(&config).unwrap();
-        let admitted = initial
+        let (admitted, _) = initial
             .admit(&store, "synthetic-browser", &owner, &conversation, &first)
             .await
             .unwrap();
@@ -396,7 +397,7 @@ mod tests {
         next.expected_generation = 1;
         next.predecessor_window_id = Some(status.window_id);
         let initial = InitialAuthority::new(&config).unwrap();
-        let admitted = initial
+        let (admitted, _) = initial
             .admit(&fresh, "synthetic-browser", &owner, &conversation, &next)
             .await
             .unwrap();
@@ -485,7 +486,7 @@ mod tests {
         };
         let first = request("first", input("first").await);
         let initial = InitialAuthority::new(&config).unwrap();
-        let admitted = initial
+        let (admitted, _) = initial
             .admit(&store, "synthetic-browser", &owner, &conversation, &first)
             .await
             .unwrap();
@@ -557,7 +558,7 @@ mod tests {
         let mut next = request("next", input("next").await);
         next.expected_generation = 1;
         next.predecessor_window_id = Some(status.window_id);
-        let successor = initial
+        let (successor, _) = initial
             .admit(&store, "synthetic-browser", &owner, &conversation, &next)
             .await
             .expect("a refused read-only recovery must not fence the conversation");

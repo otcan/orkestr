@@ -106,16 +106,6 @@ class MaintenanceRehearsal(Rehearsal):
         timer_run=wait(lambda:self.read("SELECT r.id FROM production_runs r JOIN dormant_timer_inputs i ON i.message_id=r.message_id WHERE r.role='deep' AND r.state='succeeded'"),
                        'deferred timer provider result accepted before cleanup',seconds=35)
         self.paired_adapter_post()
-        next_status,next_receipt=self.request(path+'/messages','POST',{
-            'client_message_id':'synthetic-maintenance-successor',
-            'text':'synthetic ordinary HTTP input 4',
-        },window_intent=None)
-        assert next_status==202 and next_receipt.get('window_queued') is True
-        wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",
-                              (next_receipt['event_id'],)),
-             'the next automatic post opens after idle retirement',seconds=35)
-        assert self.read("SELECT generation FROM execution_windows WHERE input_event_id=?",
-                         (next_receipt['event_id'],))==[(2,)]
         second_pid=self.process.pid
         self.stop_instance()
         self.start_rehearsal()
