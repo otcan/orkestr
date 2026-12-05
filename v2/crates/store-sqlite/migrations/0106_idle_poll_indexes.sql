@@ -11,7 +11,11 @@ CREATE INDEX reasoning_inbox_active_sequence
 -- and lets SQLite push the event key into each indexed branch.
 DROP VIEW ordinary_input_holds;
 CREATE VIEW ordinary_input_holds AS
- SELECT event_id FROM production_held_inputs
+ -- This rowid table's TEXT PRIMARY KEY permits NULL. Keep one if present,
+ -- as the original UNION did, even though hold lookups use non-NULL keys.
+ SELECT h.event_id FROM production_held_inputs h
+ WHERE h.event_id IS NOT NULL OR h.rowid=(
+   SELECT min(z.rowid) FROM production_held_inputs z WHERE z.event_id IS NULL)
  UNION ALL
  SELECT r.event_id FROM owner_input_retirements r
  WHERE NOT EXISTS(SELECT 1 FROM production_held_inputs h WHERE h.event_id=r.event_id)

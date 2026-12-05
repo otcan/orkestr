@@ -83,6 +83,22 @@ async fn a_message_past_the_first_page_is_found_even_when_most_holds_are_retired
             .await
             .unwrap();
     assert_eq!(hold_count, 1);
+    // The historical TEXT PRIMARY KEY admits NULL. UNION returned one such
+    // row even if there were several; check the view in that legacy shape.
+    let mut tx = f.store.pool.begin().await.unwrap();
+    sqlx::query("UPDATE production_held_inputs SET event_id=NULL WHERE event_id IN (?,?)")
+        .bind(held[0].event_id.to_string())
+        .bind(held[1].event_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let null_holds: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ordinary_input_holds WHERE event_id IS NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(null_holds, 1);
+    tx.rollback().await.unwrap();
     // The old reading: one page of 50 that does not reach the later inputs.
     let page = f
         .store
