@@ -32,6 +32,13 @@ const POLL: Duration = Duration::from_secs(1);
 /// Admission errors never consume intent; retry without a busy loop.
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+
+fn retry_delay(attempt: u32) -> Duration {
+    RETRY_BASE
+        .saturating_mul(1 << attempt.saturating_sub(1).min(4))
+        .min(RETRY_MAX)
+}
+
 /// Bounded work per dispatch pass; later rows wait for the next pass.
 const MAX_ROUNDS: usize = 32;
 /// A follow-up needs this much remaining work time, else it waits for close.
@@ -136,10 +143,7 @@ impl QueueState {
             .entry(key.to_owned())
             .or_insert((0, Instant::now()));
         retry.0 = retry.0.saturating_add(1);
-        retry.1 = Instant::now()
-            + RETRY_BASE
-                .saturating_mul(1 << retry.0.saturating_sub(1).min(4))
-                .min(RETRY_MAX);
+        retry.1 = Instant::now() + retry_delay(retry.0);
         retry.0
     }
     fn settled(&self, key: &str) {
@@ -440,13 +444,15 @@ impl Controller {
                     continue;
                 }
                 Ok(PolicyRoute::Waiting) | Err(_) => {
-                    let attempts = self.queue.policy_backoff.lock().unwrap().defer(
+                    let reason = route.err();
+                    let alert = self.queue.policy_backoff.lock().unwrap().defer(
                         retry_key,
                         changes.expect("policy routes without configuration admit"),
+                        reason.is_some(),
                     );
-                    if let Err(reason) = route {
+                    if let Some(reason) = reason {
                         eprintln!("window dispatch deferred: {reason}");
-                        if attempts == 3 {
+                        if alert {
                             eprintln!("{}", deferred_alert(row, "provider_policy_refused"));
                         }
                     }

@@ -1,5 +1,5 @@
 //! Policy deferrals park the dispatcher when no FIFO head can make progress.
-use super::{RETRY_BASE, RETRY_MAX};
+use super::retry_delay;
 use orkestr_v2_contracts::{ExecutionWindowQueued, MAX_QUEUED_WINDOW_REQUESTS};
 use std::{
     collections::HashMap,
@@ -13,26 +13,34 @@ pub(super) struct PolicyBackoff(HashMap<String, Retry>);
 
 struct Retry {
     attempts: u32,
+    refusals: u32,
     deadline: Instant,
     changes: watch::Receiver<()>,
 }
 
 impl PolicyBackoff {
-    pub(super) fn defer(&mut self, event: String, changes: watch::Receiver<()>) -> u32 {
-        let old = self.0.get(&event).map_or(0, |retry| retry.attempts);
-        let attempts = old.saturating_add(1);
-        let delay = RETRY_BASE
-            .saturating_mul(1 << (attempts - 1).min(4))
-            .min(RETRY_MAX);
+    pub(super) fn defer(
+        &mut self,
+        event: String,
+        changes: watch::Receiver<()>,
+        refused: bool,
+    ) -> bool {
+        let (attempts, refusals) = self
+            .0
+            .get(&event)
+            .map_or((0, 0), |retry| (retry.attempts, retry.refusals));
+        let attempts = attempts.saturating_add(1);
+        let refusals = refusals.saturating_add(u32::from(refused));
         self.0.insert(
             event,
             Retry {
                 attempts,
-                deadline: Instant::now() + delay,
+                refusals,
+                deadline: Instant::now() + retry_delay(attempts),
                 changes,
             },
         );
-        attempts
+        refused && refusals == 3
     }
 
     fn pending(&self, event: &str) -> Option<&Retry> {
@@ -103,6 +111,23 @@ impl PolicySleep {
                     Poll::Pending
                 }
             }) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_third_refusal_alerts_even_if_policy_first_waits_for_custody() {
+        let mut policy = PolicyBackoff::default();
+        let (_send, receive) = watch::channel(());
+        for attempt in 1..=8 {
+            assert_eq!(
+                policy.defer("event".to_owned(), receive.clone(), attempt > 4),
+                attempt == 7
+            );
         }
     }
 }
