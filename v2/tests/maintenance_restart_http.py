@@ -36,8 +36,7 @@ class MaintenanceRehearsal(Rehearsal):
         self.process=None
         self.pump_stop=threading.Event()
 
-    def run_maintenance(self):
-        self.initialize_core()
+    def install_maintenance_marker(self):
         marker=self.fixture.root/'operator-maintenance'
         marker.write_text('synthetic owner publication in progress\n')
         marker.chmod(0o600)
@@ -45,6 +44,11 @@ class MaintenanceRehearsal(Rehearsal):
         value=json.loads(beta.read_text())
         value['deploy_maintenance_marker']=str(marker)
         beta.write_text(json.dumps(value))
+        return marker
+
+    def run_maintenance(self):
+        self.initialize_core()
+        marker=self.install_maintenance_marker()
         token=self.fixture.root/'timer-token'
         token.write_text(self.token)
         token.chmod(0o600)
@@ -152,10 +156,9 @@ class MaintenanceRehearsal(Rehearsal):
                          (receipt['event_id'],))==[(1,)]
         assert self.read("SELECT request_id FROM admissions WHERE event_id=?",
                          (receipt['event_id'],),manager=True)==[('owner-post:'+receipt['event_id'],)]
-        self.crash_after_broker_admit(marker)
         source=self.request('/api/v2/health')[1]['build']['source_commit']
         assert source==self.expected_source, 'exact source-stamped server required'
-        return {'passed':True,'actual_http_restart':True,'root_hold_survived_restart':True,
+        return {'actual_http_restart':True,'root_hold_survived_restart':True,
                 'queued_input_run':run[0],'adapter_input_single_admission':True,'natural_due_timer_fires':1,'timer_run':timer_run[0][0],'actual_provider':False,
                 'live_activation':False,'source':source}
 
@@ -179,23 +182,23 @@ class MaintenanceRehearsal(Rehearsal):
         assert self.read("SELECT request_id FROM admissions WHERE event_id=?",event,manager=True)==[
             ('synthetic-legacy-browser-window',)]
 
-    def crash_after_broker_admit(self, marker):
+    def crash_after_broker_admit(self):
         from codex_bounded.trust import process
         from codex_service.ownership import Adopted
 
-        status,project=self.request('/api/v2/projects','POST',{
-            'client_request_id':'synthetic-crash-project','name':'Synthetic crash recovery',
-        })
-        assert status==201,(status,project)
-        marker.touch(mode=0o600)
-        path=f"/api/v2/conversations/{project['conversation_id']}/messages"
+        # A separate fixture gives this fresh conversation its own native
+        # thread and broker ledger, without disturbing the restart above.
+        self.initialize_core()
+        marker=self.install_maintenance_marker()
+        self.refresh_manifest()
+        self.start_rehearsal()
+        path=f'/api/v2/conversations/{self.conversation}/messages'
         post={'client_message_id':'synthetic-crash-after-admit','text':'synthetic ordinary HTTP input 6'}
         status,receipt=self.request(path,'POST',post,window_intent='automatic')
         assert status==202 and receipt.get('window_queued') is True
         event=(receipt['event_id'],)
         dispatch=self.manager.dispatch
         original=self.process
-        pump_errors_before=list(self.pump_errors)
         interrupted=threading.Event()
         def kill_before_admit_reply(request,*args,**kwargs):
             result=dispatch(request,*args,**kwargs)
@@ -211,7 +214,7 @@ class MaintenanceRehearsal(Rehearsal):
         marker.unlink()
         wait(interrupted.is_set,'broker durably admitted the opener before Core received its reply',seconds=15)
         self.pump.join(timeout=3)
-        assert not self.pump.is_alive() and self.pump_errors==pump_errors_before,self.pump_errors
+        assert not self.pump.is_alive() and not self.pump_errors,self.pump_errors
         assert original.wait(timeout=3)==-9
         first=self.read("SELECT w.id,w.credential_issued FROM execution_windows w WHERE input_event_id=?",event)
         assert len(first)==1 and first[0][1]==0,first
@@ -232,6 +235,8 @@ class MaintenanceRehearsal(Rehearsal):
             ('owner-post:'+event[0],),('owner-post:'+event[0]+':retry1',)]
         assert self.read("SELECT count(*) FROM production_runs WHERE event_id=? AND role='deep'",event)==[(1,)]
         assert self.request(path,'POST',post,window_intent='automatic')==(200,receipt)
+        assert self.request('/api/v2/health')[1]['build']['source_commit']==self.expected_source
+        return {'post_admit_crash_run':True}
 
     def paired_adapter_post(self):
         # Exercise the WhatsApp adapter's real HTTP client in browser auth
@@ -268,18 +273,12 @@ class MaintenanceRehearsal(Rehearsal):
             ('synthetic-whatsapp-window',)]
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('binary');parser.add_argument('--report',required=True)
-    parser.add_argument('--source-commit',required=True)
-    args=parser.parse_args()
-    assert len(args.source_commit)==40 and all(c in "0123456789abcdef" for c in args.source_commit)
-    case=MaintenanceRehearsal(args.binary,args.source_commit)
-    report={'passed':False}
+def rehearse(case, scenario, report):
     try:
-        report=case.run_maintenance()
+        report.update(scenario(case))
     except BaseException as error:
         report['error']=type(error).__name__+': '+str(error)
+        report['manager_errors']=case.pump_errors
         for key,query in {
             'windows':'SELECT generation,state FROM execution_windows',
             'runs':'SELECT role,state,dispatch_state FROM production_runs',
@@ -305,12 +304,25 @@ def main():
             case.close()
             report['cleanup_completed']=True
         except BaseException as error:
-            report['passed']=False
             report['cleanup_error']=type(error).__name__+': '+str(error)
             raise
-        finally:
-            fd=os.open(args.report,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)
-            with os.fdopen(fd,'w') as stream:json.dump(report,stream,indent=2)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary');parser.add_argument('--report',required=True)
+    parser.add_argument('--source-commit',required=True)
+    args=parser.parse_args()
+    assert len(args.source_commit)==40 and all(c in "0123456789abcdef" for c in args.source_commit)
+    report={'passed':False}
+    try:
+        for scenario in (MaintenanceRehearsal.run_maintenance, MaintenanceRehearsal.crash_after_broker_admit):
+            report['scenario']=scenario.__name__
+            rehearse(MaintenanceRehearsal(args.binary,args.source_commit),scenario,report)
+        report['passed']=True
+    finally:
+        fd=os.open(args.report,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)
+        with os.fdopen(fd,'w') as stream:json.dump(report,stream,indent=2)
     print('synthetic maintenance restart/queued input/natural timer passed')
 
 if __name__=='__main__':main()
