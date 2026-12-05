@@ -118,7 +118,6 @@ async fn posts_during_a_window_can_dispatch_past_its_successor() {
     for _ in 0..2 {
         assert_eq!(call(&state, &c, request.clone()).await.status(), 202);
     }
-    expire(&f, &successor.window_id.to_string());
     let rows = f
         .store
         .execution_window_queue_authenticated(BROWSER, Some(&c))
@@ -133,28 +132,27 @@ async fn posts_during_a_window_can_dispatch_past_its_successor() {
         (rows[1].input_event_id.clone(), &rows[1].request_key),
         (request.input_event_id, &request.request_key)
     );
-    let Plan::Admit(next) = plan(
-        &rows[0],
-        Some(&ExecutionWindowStatus {
-            state: ExecutionWindowState::Closed,
-            ..successor.clone()
-        }),
-        now_ms(),
-        900_000,
-    ) else {
-        panic!("queued post must target the latest closed window")
-    };
-    let admitted = f
-        .store
-        .admit_execution_window_capped_authenticated(BROWSER, &c, &next, 8)
-        .await
-        .unwrap();
-    assert_eq!(admitted.status.generation, successor.generation + 1);
-    assert_eq!(
-        admitted.status.predecessor_window_id,
-        Some(successor.window_id)
-    );
-    assert_eq!(admitted.input_event_id, rows[0].input_event_id);
+    let mut latest = successor;
+    for row in rows {
+        expire(&f, &latest.window_id.to_string());
+        latest.state = ExecutionWindowState::Closed;
+        let Plan::Admit(next) = plan(&row, Some(&latest), now_ms(), 900_000) else {
+            panic!("queued post must target the latest closed window")
+        };
+        let admitted = f
+            .store
+            .admit_execution_window_capped_authenticated(BROWSER, &c, &next, 8)
+            .await
+            .unwrap();
+        assert_eq!(admitted.status.generation, latest.generation + 1);
+        assert_eq!(
+            admitted.status.predecessor_window_id,
+            Some(latest.window_id)
+        );
+        assert_eq!(admitted.input_event_id, row.input_event_id);
+        assert_eq!(admitted.request_key, row.request_key);
+        latest = admitted.status;
+    }
 }
 
 #[tokio::test]

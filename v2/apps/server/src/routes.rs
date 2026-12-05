@@ -168,7 +168,7 @@ pub async fn message(
     };
     // Own admission and wake across a disconnected HTTP caller. Replays retain
     // their first durable intent; they never gain missing continuation evidence.
-    let admitted = tokio::spawn(async move {
+    let (admitted, window_queued) = tokio::spawn(async move {
         let (admitted, window_queued) = if queue_owner_post {
             s.store
                 .admit_owner_post(
@@ -228,7 +228,6 @@ pub async fn message(
             "Admission outcome unavailable",
         )
     })??;
-    let (admitted, window_queued) = admitted;
     Ok((
         if admitted.duplicate {
             StatusCode::OK
