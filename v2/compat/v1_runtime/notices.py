@@ -151,11 +151,11 @@ TEMPLATES = {
     },
     "policy": {
         "en": "The model provider declined this message under its content policy (%(model)s), so there is "
-              "no answer to it. No other model was used.",
+              "no answer to it.",
         "tr": "Model sağlayıcısı bu mesajı içerik politikası gereği yanıtlamayı reddetti (%(model)s), bu "
-              "yüzden bir yanıt yok. Başka bir model kullanılmadı.",
+              "yüzden bir yanıt yok.",
         "de": "Der Modellanbieter hat diese Nachricht wegen seiner Inhaltsrichtlinie abgelehnt "
-              "(%(model)s), daher gibt es keine Antwort. Es wurde kein anderes Modell verwendet.",
+              "(%(model)s), daher gibt es keine Antwort.",
     },
     "activity_running": {
         "en": "Still working on it, %(minutes)d minutes so far. No new progress in the last 10 minutes.",

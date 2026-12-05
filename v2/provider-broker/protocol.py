@@ -180,6 +180,13 @@ def capacity_error(error):
     return isinstance(message, str) and any(text in message.lower() for text in CAPACITY_TEXT)
 
 
+def policy_error(error):
+    if not isinstance(error, dict):
+        return False
+    info = error.get("codexErrorInfo", error.get("codex_error_info"))
+    return info in ("misalignmentPolicyViolation", "misalignment_policy_violation")
+
+
 def side_effect(method, params):
     """Whether a provider notification is evidence of a possible side effect."""
     if method in ("item/started", "item/completed"):
@@ -767,8 +774,12 @@ class Channel:
                     # Closed evidence only: Runtime may retry a capacity failure
                     # (or its own stall interrupt) once on a fallback model,
                     # never after a side effect.
-                    if turn["status"] == "failed" and (self.capacity or capacity_error(turn.get("error"))):
-                        clean["turn"]["error"] = {"class": "capacity"}
+                    if turn["status"] == "failed":
+                        error = turn.get("error")
+                        if policy_error(error):
+                            clean["turn"]["error"] = {"class": "policy"}
+                        elif self.capacity or capacity_error(error):
+                            clean["turn"]["error"] = {"class": "capacity"}
                     clean["turn"]["sideEffects"] = self.side_effects
             require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
             if self.turn is not None:
