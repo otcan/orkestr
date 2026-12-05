@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from v2.compat.v1_runtime import outbound_text, worker as worker_module
-from v2.compat.v1_runtime.ledger import Ledger, OPERATOR_NOTE_MARKER
+from v2.compat.v1_runtime.ledger import Ledger
 from v2.compat.v1_runtime.worker import Worker
 from v2.compat.v1_runtime.tests.test_timer_relay import SCOPE, Base, TimerPeer, _Stop
 from v2.compat.v1_runtime.tests.test_worker import Peer
@@ -12,7 +12,8 @@ from v2.compat.v1_runtime.tests.test_worker import Peer
 WEB = "a1000000-0000-4000-8000-000000000001"
 WEB2 = "a1000000-0000-4000-8000-000000000002"
 LABEL = "\U0001f5a5️ (web)"
-OPERATOR_NOTE = OPERATOR_NOTE_MARKER + "), synthetic coordinator]\nSynthetic task."
+OPERATOR_NOTE_MARKER = "[Operator note (not typed by the owner)"
+OPERATOR_NOTE = OPERATOR_NOTE_MARKER + ", synthetic coordinator]\nSynthetic task."
 
 
 def row(message_id=WEB, sequence=11, text="Deploy the window change", origin="web"):
@@ -224,12 +225,13 @@ class WebMirrorTests(Base):
     def test_operator_note_no_reply_exports_one_fallback_with_run_identity(self):
         run = "a2000000-0000-4000-8000-000000000001"
         self.ledger.set_web_cursor(10)
-        self.peer.snapshot = [row(origin="api", text="Earlier instruction. " * 4 + OPERATOR_NOTE)]
+        note = OPERATOR_NOTE.replace("the owner", "Example Operator")
+        self.peer.snapshot = [row(origin="api", text="Earlier instruction. " * 4 + note)]
         self.peer.runs[WEB] = [run]
         self.scan()
         watch, = self.ledger.web_watches()
         self.assertIs(watch["operator_note"], True)
-        self.assertNotIn(OPERATOR_NOTE_MARKER, watch["excerpt"])
+        self.assertNotIn("[Operator note", watch["excerpt"])
 
         self.worker = Worker(self.peer, Ledger(Path(self.temp.name) / "ledger.sqlite3", SCOPE),
                              legacy_companions=True)
@@ -266,6 +268,18 @@ class WebMirrorTests(Base):
         self.peer.answer("deep-web", "NO_REPLY")
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
+
+    def test_incomplete_operator_note_does_not_trigger_fallback(self):
+        text = f"I saw the marker `{OPERATOR_NOTE_MARKER}` in a note."
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=text)]
+        self.peer.runs[WEB] = ["deep-note"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], False)
+        self.peer.answer("deep-note", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [text])
         self.assertEqual(self.ledger.web_watches(), [])
 
     def test_operator_note_regular_answer_and_terminal_drop_are_unchanged(self):

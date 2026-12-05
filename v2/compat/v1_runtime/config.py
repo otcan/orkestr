@@ -18,7 +18,7 @@ BINDING_FIELDS = SCOPE_FIELDS | {"enabled", "revoked", "progress_updates", "atta
 OPTIONAL_BINDING_FIELDS = {"max_input_age_seconds": 30 * 60, "participants": [], "owner_label": "Owner",
                            "instructions_path": None, "fast_reply_policy": "legacy",
                            "auto_steer": None, "owner_only_verified": False, "deep_heartbeat": True,
-                           "local_reply_mirror": True, "deep_updates": None}
+                           "local_reply_mirror": True, "connected_assistant_label": None, "deep_updates": None}
 # Group participants other than the owner. The owner is only ever the verified
 # `allowed_principals`; a participant can never hold the owner role.
 PARTICIPANT_ROLES = ("member", "none")
@@ -132,6 +132,12 @@ def binding(value, owner):
     if not isinstance(value, dict) or set(value) - set(OPTIONAL_BINDING_FIELDS) != BINDING_FIELDS:
         raise ValueError("binding_fields")
     value = dict(OPTIONAL_BINDING_FIELDS, **value)
+    assistant_label = value["connected_assistant_label"]
+    if assistant_label is not None and (
+            not isinstance(assistant_label, str) or not 1 <= len(assistant_label) <= 40
+            or assistant_label != assistant_label.strip() or not assistant_label.isprintable()
+            or any(char in assistant_label for char in "()`")):
+        raise ValueError("config_connected_assistant_label")
     if value["fast_reply_policy"] not in ("owner_only", "legacy", "disabled"):
         raise ValueError("config_fast_reply_policy")
     # None: on (question mode) for an owner-only group, off with members.
