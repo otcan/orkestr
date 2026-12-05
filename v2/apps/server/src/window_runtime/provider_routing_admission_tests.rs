@@ -234,23 +234,42 @@ async fn refused_policy_decision_backs_off_alerts_on_the_third_and_never_rewakes
     controller.queue.swept.store(true, Ordering::Release);
     let key = request.input_event_id.to_string();
     for attempt in 1..=3u32 {
-        if let Some(retry) = controller.queue.failures.lock().unwrap().get_mut(&key) {
-            retry.1 = Instant::now();
+        if attempt > 1 {
+            // A relevant inbox commit permits a new attempt before the timer.
+            f.request(&conversation, &format!("policy-changed-{attempt}"))
+                .await;
         }
         controller.queue.pending.store(false, Ordering::Release);
-        controller.drain_locked(BROWSER).await;
-        assert_eq!(controller.queue.failures.lock().unwrap()[&key].0, attempt);
-        assert!(
-            !controller.queue.retry_due(&key),
-            "attempt {attempt} backs off"
+        assert!(controller.drain_locked(BROWSER).await.is_some());
+        assert_eq!(
+            controller
+                .queue
+                .policy_backoff
+                .lock()
+                .unwrap()
+                .attempts(&key),
+            attempt
         );
+        assert!(controller
+            .queue
+            .policy_backoff
+            .lock()
+            .unwrap()
+            .is_waiting(&key));
         assert!(
             !controller.queue.pending.load(Ordering::Acquire),
             "attempt {attempt} must not wake the dispatcher again"
         );
-        // Inside its backoff the decision is not evaluated again.
-        controller.drain_locked(BROWSER).await;
-        assert_eq!(controller.queue.failures.lock().unwrap()[&key].0, attempt);
+        assert!(controller.drain_locked(BROWSER).await.is_some());
+        assert_eq!(
+            controller
+                .queue
+                .policy_backoff
+                .lock()
+                .unwrap()
+                .attempts(&key),
+            attempt
+        );
     }
     let rows = f
         .store
@@ -273,6 +292,70 @@ async fn refused_policy_decision_backs_off_alerts_on_the_third_and_never_rewakes
     assert_eq!(
         (settings.provider, settings.revision),
         (ConversationProvider::Codex, 0)
+    );
+    controller.queue.close().await;
+}
+
+#[tokio::test]
+async fn background_dispatch_parks_queries_until_a_relevant_inbox_change() {
+    let f = fixture().await;
+    let conversation = f.conversation("policy-sleep").await;
+    let unrelated = f.conversation("policy-unrelated").await;
+    let live = f.occupy(&conversation, "policy-sleep").await;
+    sql(
+        &f,
+        "UPDATE execution_windows SET state='closed' WHERE id=?1",
+        serde_json::json!([live.window_id]),
+    );
+    let request = f.request(&conversation, "policy-sleep-input").await;
+    f.store
+        .enqueue_execution_window_authenticated(BROWSER, &conversation, &request)
+        .await
+        .unwrap();
+    let mut controller = f.controller(8);
+    controller.config.provider_routing = Some(away_from_codex(false));
+    controller.queue.swept.store(true, Ordering::Release);
+    controller.remember_authenticated(BROWSER).await;
+    let controller = Arc::new(controller);
+    controller.start_dispatcher();
+    let key = request.input_event_id.to_string();
+    let wait_for = |expected| {
+        let controller = controller.clone();
+        let key = key.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if controller
+                        .queue
+                        .policy_backoff
+                        .lock()
+                        .unwrap()
+                        .attempts(&key)
+                        == expected
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    wait_for(1).await;
+    let initial_passes = controller.queue.dispatch_passes.load(Ordering::Relaxed);
+    f.request(&unrelated, "unrelated-inbox-change").await;
+    controller.remember_authenticated(BROWSER).await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        controller.queue.dispatch_passes.load(Ordering::Relaxed),
+        initial_passes
+    );
+    f.request(&conversation, "relevant-inbox-change").await;
+    wait_for(2).await;
+    assert_eq!(
+        controller.queue.dispatch_passes.load(Ordering::Relaxed),
+        initial_passes + 1
     );
     controller.queue.close().await;
 }
@@ -416,8 +499,8 @@ async fn policy_switch_waits_only_for_work_in_flight_and_admits_the_source_first
         let key = source.input_event_id.to_string();
         controller.queue.pending.store(false, Ordering::Release);
         controller.drain_locked(BROWSER).await;
-        assert_eq!(controller.queue.failures.lock().unwrap()[&key].0, 1);
-        assert!(!controller.queue.retry_due(&key), "a blocked switch backs off");
+        assert_eq!(controller.queue.policy_backoff.lock().unwrap().attempts(&key), 1);
+        assert!(controller.queue.policy_backoff.lock().unwrap().is_waiting(&key));
         assert!(
             !controller.queue.pending.load(Ordering::Acquire),
             "a blocked switch must not wake the dispatcher again"
@@ -435,7 +518,7 @@ async fn policy_switch_waits_only_for_work_in_flight_and_admits_the_source_first
             "UPDATE reasoning_inbox SET state='queued',claimant_session_id=NULL,claim_deadline_ms=NULL WHERE message_id=?1",
             serde_json::json!([in_flight.input_message_id]),
         );
-        controller.queue.failures.lock().unwrap().get_mut(&key).unwrap().1 = Instant::now();
+        f.request(&conversation, "policy-claim-release-notification").await;
         controller.drain_locked(BROWSER).await;
         let switched = f
             .store

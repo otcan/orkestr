@@ -157,7 +157,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok((receipt, Vec::new()));
         }
-        let window = sqlx::query("SELECT w.*,s.namespace,s.supervisor_key,s.provider_kind FROM execution_windows w JOIN production_supervisors s ON s.context_id=w.context_id WHERE w.owner_id=? AND w.conversation_id=? ORDER BY w.generation DESC LIMIT 1")
+        let window = sqlx::query("SELECT id,generation,state FROM execution_windows WHERE owner_id=? AND conversation_id=? ORDER BY generation DESC LIMIT 1")
             .bind(owner.to_string()).bind(conversation.to_string())
             .fetch_optional(&mut *tx).await.map_err(db)?.ok_or(RuntimeStoreError::NotFound)?;
         let before = crate::conversation_resources::settings::current(&mut tx, conversation)
@@ -170,8 +170,10 @@ impl Store {
         {
             return Err(RuntimeStoreError::Fenced);
         }
+        let physical =
+            super::handoff_cut::custody_in(&mut tx, &owner, conversation, window.get("id")).await?;
         let from_provider = if before.revision == 0 {
-            ConversationProvider::parse(window.get("provider_kind"))
+            ConversationProvider::parse(physical.get("provider_kind"))
                 .ok_or(RuntimeStoreError::Fenced)?
         } else {
             before.provider
@@ -183,15 +185,6 @@ impl Store {
                 RuntimeStoreError::InvalidInput
             });
         }
-        retired_context::all_prior_retired(
-            &mut tx,
-            &owner,
-            conversation,
-            window.get("namespace"),
-            window.get("supervisor_key"),
-            None,
-        )
-        .await?;
         let queued = if let Some(proof) = policy {
             super::operator_policy::pending_input(&mut tx, &owner, conversation, proof).await?;
             // ORK-837: only work ahead of or in flight with the source. Its
@@ -223,14 +216,37 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        if unsafe_bindings || queued + children + prior != 0 {
+        if unsafe_bindings || queued + children != 0 || (prior != 0 && policy.is_none()) {
             return Err(RuntimeStoreError::Fenced);
         }
+        retired_context::all_prior_retired(
+            &mut tx,
+            &owner,
+            conversation,
+            physical.get("namespace"),
+            physical.get("supervisor_key"),
+            None,
+        )
+        .await?;
+        let clock = now(&mut tx).await?;
+        let (window_id, generation) = if prior == 0 {
+            (request.window_id, request.generation)
+        } else {
+            super::handoff_cut::unused_cut_in(
+                &mut tx,
+                &owner,
+                conversation,
+                request,
+                &before,
+                clock,
+            )
+            .await?
+        };
         let receipt = ProviderHandoffReceipt {
             handoff_id: Uuid::new_v4(),
             conversation_id: conversation.clone(),
-            window_id: request.window_id,
-            generation: request.generation,
+            window_id,
+            generation,
             from_provider,
             to_provider: request.target_provider,
             settings_revision: before
@@ -242,7 +258,7 @@ impl Store {
                 .checked_add(1)
                 .ok_or(RuntimeStoreError::Unavailable)?,
             history_sha256: crate::digest(&request.history_summary),
-            created_at_ms: now(&mut tx).await?,
+            created_at_ms: clock,
         };
         sqlx::query("UPDATE session_bindings SET state='retired' WHERE owner_id=? AND conversation_id=? AND role IN ('fast','deep') AND state!='retired'")
             .bind(owner.to_string()).bind(conversation.to_string()).execute(&mut *tx).await.map_err(db)?;
@@ -255,7 +271,7 @@ impl Store {
         sqlx::query("INSERT INTO conversation_provider_handoffs(id,owner_id,conversation_id,request_key,semantic_digest,window_id,window_generation,from_provider,to_provider,settings_revision,provider_generation,history_summary,history_sha256,created_at_ms,receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(receipt.handoff_id.to_string()).bind(owner.to_string()).bind(conversation.to_string())
             .bind(&request.request_key).bind(crate::digest(&serde_json::to_string(request).map_err(db)?))
-            .bind(request.window_id.to_string()).bind(request.generation as i64).bind(receipt.from_provider.as_str())
+            .bind(window_id.to_string()).bind(generation as i64).bind(receipt.from_provider.as_str())
             .bind(request.target_provider.as_str()).bind(receipt.settings_revision).bind(receipt.provider_generation)
             .bind(&request.history_summary).bind(&receipt.history_sha256).bind(receipt.created_at_ms)
             .bind(serde_json::to_string(&receipt).map_err(db)?).execute(&mut *tx).await.map_err(db)?;
@@ -276,7 +292,7 @@ impl Store {
         } else {
             Vec::new()
         };
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
         Ok((receipt, superseded))
     }
 }

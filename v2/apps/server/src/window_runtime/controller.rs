@@ -271,11 +271,15 @@ impl Controller {
             self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
-        let Some(routed) = self
+        let routed = match self
             .route_operator_policy(browser, owner, conversation, input)
             .await?
-        else {
-            return self.enqueue(browser, conversation, input).await;
+        {
+            operator_provider_policy::PolicyRoute::Admit(routed) => routed,
+            operator_provider_policy::PolicyRoute::Waiting
+            | operator_provider_policy::PolicyRoute::Changed => {
+                return self.enqueue(browser, conversation, input).await;
+            }
         };
         let input = &routed;
         self.remember_authenticated(browser).await;
@@ -536,7 +540,7 @@ pub(super) fn selected_config(
 }
 
 #[path = "operator_provider_policy.rs"]
-mod operator_provider_policy;
+pub(super) mod operator_provider_policy;
 #[path = "provider_handoff.rs"]
 mod provider_handoff;
 pub(crate) use provider_handoff::HandoffError;

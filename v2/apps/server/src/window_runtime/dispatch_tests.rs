@@ -90,6 +90,17 @@ fn retry_is_bounded_and_another_event_does_not_inherit_backoff() {
     assert!(queue.retry_due("event-one"));
 }
 
+#[test]
+fn a_producer_wake_survives_an_older_empty_scan() {
+    let queue = QueueState::default();
+    queue.wake();
+    queue.start_scan();
+    assert!(!queue.pending.load(Ordering::Acquire));
+    queue.wake();
+    queue.poll_queue.store(false, Ordering::Release);
+    assert!(queue.pending.load(Ordering::Acquire));
+}
+
 struct Fixture {
     root: std::path::PathBuf,
     store: Store,

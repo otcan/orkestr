@@ -17,16 +17,23 @@ impl Controller {
         let wake = self.queue.wake.clone();
         let mut queue_changes = self.queue.changes.subscribe_window_dispatch();
         let dispatch = async move {
+            let mut sleep: Option<PolicySleep> = None;
             loop {
-                let queue_changed = tokio::select! {
-                    _ = wake.notified() => false,
-                    _ = tokio::time::sleep(POLL) => false,
+                let deferred = sleep.is_some();
+                let (maintenance_only, queue_changed) = tokio::select! {
+                    _ = wake.notified() => (false, false),
                     changed = queue_changes.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                        true
+                        if changed.is_err() { return; }
+                        (false, true)
                     }
+                    _ = async {
+                        if let Some(policy) = sleep.as_mut() {
+                            policy.until_change_or_deadline().await;
+                        } else {
+                            tokio::time::sleep(POLL).await;
+                        }
+                    } => (false, false),
+                    _ = tokio::time::sleep(POLL), if deferred => (true, false),
                     _ = stop.changed() => return,
                 };
                 let Some(controller) = weak.upgrade() else {
@@ -39,9 +46,12 @@ impl Controller {
                     controller.queue.poll_queue.store(true, Ordering::Release);
                 }
                 if controller.drain.is_draining() {
+                    sleep = None;
                     controller.drain_step().await;
+                } else if maintenance_only {
+                    controller.reconcile_while_dispatch_deferred().await;
                 } else {
-                    controller.dispatch_once().await;
+                    sleep = controller.dispatch_once().await;
                 }
             }
         };

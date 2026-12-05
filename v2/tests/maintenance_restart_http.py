@@ -106,6 +106,7 @@ class MaintenanceRehearsal(Rehearsal):
         timer_run=wait(lambda:self.read("SELECT r.id FROM production_runs r JOIN dormant_timer_inputs i ON i.message_id=r.message_id WHERE r.role='deep' AND r.state='succeeded'"),
                        'deferred timer provider result accepted before cleanup',seconds=35)
         self.paired_adapter_post()
+        self.legacy_browser_post()
         # Refuse the exact broker retirement after the server commits Core's
         # close. A replacement controller must repair that record before
         # it spends the next post's opening intent.
@@ -151,7 +152,6 @@ class MaintenanceRehearsal(Rehearsal):
                          (receipt['event_id'],))==[(1,)]
         assert self.read("SELECT request_id FROM admissions WHERE event_id=?",
                          (receipt['event_id'],),manager=True)==[('owner-post:'+receipt['event_id'],)]
-        self.legacy_browser_post()
         self.crash_after_broker_admit(marker)
         source=self.request('/api/v2/health')[1]['build']['source_commit']
         assert source==self.expected_source, 'exact source-stamped server required'
@@ -166,10 +166,10 @@ class MaintenanceRehearsal(Rehearsal):
         status,receipt=self.request(path+'/messages','POST',post,window_intent=None)
         assert status==202 and 'window_queued' not in receipt,(status,receipt)
         status,prior=self.request(path+'/window')
-        assert status==200 and prior['state']=='closed',prior
+        assert status==200 and prior['state']=='active',prior
         intent={'request_key':'synthetic-legacy-browser-window','input_message_id':receipt['message_id'],
-                'input_event_id':receipt['event_id'],'input_request_key':key,'window_id':None,
-                'expected_generation':prior['generation'],'predecessor_window_id':prior['window_id']}
+                'input_event_id':receipt['event_id'],'input_request_key':key,'window_id':prior['window_id'],
+                'expected_generation':prior['generation'],'predecessor_window_id':None}
         status,admission=self.request(path+'/window','POST',intent)
         assert status==201 and admission['input_event_id']==receipt['event_id'],(status,admission)
         event=(receipt['event_id'],)
@@ -178,22 +178,24 @@ class MaintenanceRehearsal(Rehearsal):
         assert self.request(path+'/window','POST',intent)[0]==200
         assert self.read("SELECT request_id FROM admissions WHERE event_id=?",event,manager=True)==[
             ('synthetic-legacy-browser-window',)]
-        # Start the next fault with no prior in-process custody.
-        self.stop_instance()
-        self.start_rehearsal()
 
     def crash_after_broker_admit(self, marker):
         from codex_bounded.trust import process
         from codex_service.ownership import Adopted
 
+        status,project=self.request('/api/v2/projects','POST',{
+            'client_request_id':'synthetic-crash-project','name':'Synthetic crash recovery',
+        })
+        assert status==201,(status,project)
         marker.touch(mode=0o600)
-        path=f'/api/v2/conversations/{self.conversation}/messages'
+        path=f"/api/v2/conversations/{project['conversation_id']}/messages"
         post={'client_message_id':'synthetic-crash-after-admit','text':'synthetic ordinary HTTP input 6'}
         status,receipt=self.request(path,'POST',post,window_intent='automatic')
         assert status==202 and receipt.get('window_queued') is True
         event=(receipt['event_id'],)
         dispatch=self.manager.dispatch
         original=self.process
+        pump_errors_before=list(self.pump_errors)
         interrupted=threading.Event()
         def kill_before_admit_reply(request,*args,**kwargs):
             result=dispatch(request,*args,**kwargs)
@@ -202,13 +204,14 @@ class MaintenanceRehearsal(Rehearsal):
                 assert original is self.manager.child
                 self.pump_stop.set()
                 original.kill()
+                assert original.wait(timeout=3)==-9
                 interrupted.set()
             return result
         self.manager.dispatch=kill_before_admit_reply
         marker.unlink()
         wait(interrupted.is_set,'broker durably admitted the opener before Core received its reply',seconds=15)
         self.pump.join(timeout=3)
-        assert not self.pump.is_alive() and not self.pump_errors,self.pump_errors
+        assert not self.pump.is_alive() and self.pump_errors==pump_errors_before,self.pump_errors
         assert original.wait(timeout=3)==-9
         first=self.read("SELECT w.id,w.credential_issued FROM execution_windows w WHERE input_event_id=?",event)
         assert len(first)==1 and first[0][1]==0,first

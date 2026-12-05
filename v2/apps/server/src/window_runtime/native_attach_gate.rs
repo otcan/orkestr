@@ -48,7 +48,7 @@ impl Controller {
     /// raises a rate-limited alert.
     pub(super) fn native_attach_held_rows(
         &self,
-        rows: &[(ExecutionWindowQueued, bool)],
+        rows: &[ExecutionWindowQueued],
     ) -> HashSet<ConversationId> {
         let mut held = HashSet::new();
         let Some(holds) = &self.config.native_attach else {
@@ -56,7 +56,7 @@ impl Controller {
         };
         let now = super::dispatch::now_ms();
         let mut queued: HashMap<&ConversationId, usize> = HashMap::new();
-        for (row, _) in rows {
+        for row in rows {
             *queued.entry(&row.conversation_id).or_default() += 1;
         }
         for (conversation, count) in queued {

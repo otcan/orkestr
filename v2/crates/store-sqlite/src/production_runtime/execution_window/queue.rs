@@ -5,6 +5,7 @@ use super::*;
 use orkestr_v2_contracts::{
     ExecutionWindowQueued, QueuedWindowState, QueuedWindowWithdrawal, MAX_QUEUED_WINDOW_REQUESTS,
 };
+use std::collections::HashSet;
 
 fn withdrawal_name(value: QueuedWindowWithdrawal) -> &'static str {
     match value {
@@ -197,23 +198,41 @@ impl Store {
         Ok(result)
     }
 
-    /// FIFO dispatch view, with provenance for automatic browser posts.
+    /// FIFO dispatch batch with automatic post provenance and truncation.
     pub async fn execution_window_dispatch_queue_authenticated(
         &self,
         credential: &str,
-    ) -> Result<Vec<(ExecutionWindowQueued, bool)>> {
+    ) -> Result<(Vec<ExecutionWindowQueued>, HashSet<EventId>, bool)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = browser_owner(self, &mut tx, credential).await?;
         let rows = self.queue_rows_snapshot(&mut tx, &owner, None).await?;
         let mut result = Vec::with_capacity(rows.len());
+        let mut automatic = HashSet::new();
         for row in rows {
-            let automatic = row
+            let entry = queued(&mut tx, &row).await?;
+            if row
                 .get::<&str, _>("semantic_digest")
-                .starts_with(OWNER_POST_DIGEST);
-            result.push((queued(&mut tx, &row).await?, automatic));
+                .starts_with(OWNER_POST_DIGEST)
+            {
+                automatic.insert(entry.input_event_id.clone());
+            }
+            result.push(entry);
         }
+        let truncated = if result.len() == MAX_QUEUED_WINDOW_REQUESTS as usize {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM execution_window_queue
+                  WHERE owner_id=? AND state='queued' ORDER BY position LIMIT 1 OFFSET ?)",
+            )
+            .bind(owner.to_string())
+            .bind(i64::from(MAX_QUEUED_WINDOW_REQUESTS))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        } else {
+            false
+        };
         tx.commit().await.map_err(db)?;
-        Ok(result)
+        Ok((result, automatic, truncated))
     }
 
     /// Discover a fresh automatic opening still waiting for its first run.
