@@ -220,7 +220,9 @@ impl Context {
             },
             scope,
             fast,
-        )
+        )?;
+        store.changes().wake_acceptance();
+        Ok(())
     }
     pub(crate) async fn uncertain(&self, store: &Store, token: &str) {
         self.handles.poison();

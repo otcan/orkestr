@@ -97,6 +97,40 @@ impl AutoAuthority {
 }
 
 impl Store {
+    /// Discover proposals across the owner's local windows in one pass. The
+    /// existing partial index limits this to occupied sessions and avoids
+    /// traversing the event journal or runs that already succeeded.
+    /// Discovery grants no authority; the window store still selects and
+    /// authorizes proposals in `auto_accept_window_proposals`.
+    pub async fn pending_auto_accept_conversations(
+        &self,
+        owner: &OwnerId,
+    ) -> Result<Vec<ConversationId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.conversation_id
+             FROM production_runs r INDEXED BY production_occupied_session
+             WHERE r.state NOT IN ('cancelled','succeeded')
+               AND r.state='awaiting_acceptance' AND r.owner_id=?
+               AND NOT EXISTS (
+                   SELECT 1 FROM conversation_settings s
+                   WHERE s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
+                     AND s.review_before_accepting=1
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_provider_delegations d
+                   JOIN production_runs child ON child.worker_delegation_id=d.id
+                   WHERE d.parent_run_id=r.id AND child.state NOT IN ('cancelled','succeeded')
+               )",
+        )
+        .bind(owner.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|id| id.parse().map(ConversationId).map_err(db))
+            .collect()
+    }
+
     /// Accept every pending proposal of this window's inputs on the owner's
     /// behalf, Workers first so a decided Worker never holds its Deep parent,
     /// then Fast, then Deep. Requires a Store bound by the window credential.

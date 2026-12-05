@@ -1,9 +1,10 @@
 //! Durable FIFO intake. A browser message never supplies provider authority.
+use super::inbox_wait::InboxWait;
 use super::*;
 use orkestr_v2_application::runtime::{
     AdmissionDisposition, DispatchClaimResult, RuntimeStore, RuntimeStoreError, SessionState,
 };
-use orkestr_v2_store_sqlite::{ConsumedProviderDispatch, ExecutionConsumption};
+use orkestr_v2_store_sqlite::{ConsumedProviderDispatch, ExecutionConsumption, InboxPoll};
 use std::time::Instant;
 
 impl ConfiguredExecution {
@@ -34,6 +35,8 @@ impl ConfiguredExecution {
         heartbeat: &mut Instant,
         after_turn: bool,
     ) -> Result<bool, &'static str> {
+        let mut wait = InboxWait::new(&self.store);
+        let mut retry_commit = false;
         loop {
             // An execution window accepts follow-up turns until its work
             // deadline; afterwards its owner retires it and a successor resumes.
@@ -55,9 +58,23 @@ impl ConfiguredExecution {
             if page.eligible_input_available {
                 return self.provider_input_allowed(None).await;
             }
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
-                _ = shutdown.changed() => return Ok(false),
+            let delay = if retry_commit {
+                Duration::from_millis(100)
+            } else {
+                wait.next_idle_retry()
+            };
+            match self
+                .idle_inbox_until(&mut wait, delay, shutdown, heartbeat, || {
+                    Ok(!after_turn || !self.native_attach_held())
+                })
+                .await?
+            {
+                None => return Ok(false),
+                Some(woke) => {
+                    if woke || retry_commit {
+                        retry_commit = self.store.wait_for_runtime_commit().await.is_err();
+                    }
+                }
             }
         }
     }
@@ -116,6 +133,7 @@ impl ConfiguredExecution {
         if binding.state != SessionState::Ready {
             return Err("execution binding is not ready for another run");
         }
+        let mut wait = InboxWait::new(&self.store);
         'input: loop {
             let claim = loop {
                 if *shutdown.borrow()
@@ -131,9 +149,9 @@ impl ConfiguredExecution {
                 if !self.provider_input_allowed(None).await? {
                     return Ok(None);
                 }
-                match self
+                let delay = match self
                     .store
-                    .claim_next(
+                    .poll_inbox(
                         &self.owner,
                         conversation,
                         &binding.session_id,
@@ -141,12 +159,12 @@ impl ConfiguredExecution {
                     )
                     .await
                 {
-                    Ok(Some(claim)) => break claim,
-                    // Busy means the writer was not acquired or an earlier
-                    // unconsumed claim still owns the FIFO head. Neither case
-                    // authorizes a provider turn. Wait under the same window and
-                    // supervisor checks instead of stranding an idle window.
-                    Ok(None) | Err(RuntimeStoreError::Busy) => {}
+                    Ok(InboxPoll::Claimed(claim)) => break claim,
+                    Ok(InboxPoll::Empty) => wait.next_idle_retry(),
+                    Ok(InboxPoll::Settling(delay)) => delay,
+                    Ok(InboxPoll::Leased(delay)) => delay.min(wait.next_idle_retry()),
+                    // A contended writer may have prevented a look at the head.
+                    Err(RuntimeStoreError::Busy) => Duration::from_millis(100),
                     // Core fences a claim once the window's work deadline has
                     // passed on its clock. The local deadline maps the same
                     // instant and can trail it by a moment: at that edge this
@@ -163,10 +181,16 @@ impl ConfiguredExecution {
                         eprintln!("owned execution inbox claim refused: {error:?}");
                         return Err("execution inbox claim refused");
                     }
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {},
-                    _ = shutdown.changed() => return Ok(None),
+                };
+                if self
+                    .idle_inbox_until(&mut wait, delay, shutdown, heartbeat, || {
+                        live()?;
+                        Ok(!after_turn || !self.native_attach_held())
+                    })
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
                 }
             };
             self.current().await?;
@@ -197,6 +221,7 @@ impl ConfiguredExecution {
                     // retires exactly that input; the window keeps every other
                     // input and claims the next one.
                     if self.retire_superseded(&claim).await? {
+                        wait.reset();
                         continue 'input;
                     }
                     return Err("execution admission refused");

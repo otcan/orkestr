@@ -18,6 +18,27 @@ async fn fixture() -> (Store, PathBuf, OwnerId, ConversationId) {
 }
 
 #[tokio::test]
+async fn empty_inbox_probe_seeks_active_ranges_without_reading_history() {
+    let (store, root, _, conversation) = fixture().await;
+    let steps: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {ACTIVE_INBOX}"))
+        .bind(conversation.to_string())
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    assert!(
+        steps.iter().any(|step| {
+            step.contains("COVERING INDEX inbox_lease") && step.contains("state=?")
+        }),
+        "{steps:?}"
+    );
+    store.close().await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn bindings_are_distinct_idempotent_and_durable() {
     let (store, root, owner, conversation) = fixture().await;
     let (a, b) = tokio::join!(
