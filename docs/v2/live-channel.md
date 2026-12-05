@@ -79,11 +79,12 @@ expensive read such as a 50-row conversation status runs at most every ~10 s
 however busy the store is. Answers that also depend on state outside the
 store are re-read periodically without a change: the sidebar, live map and
 V1 workers every 10 s, host metrics every 15–60 s, the conversation status
-every 30 s, quotas and sites every 60 s, everything else every 30 s. Reads
-run one at a time per channel and at most two at a time across channels,
-and a channel spends at most 5 % of wall time on reads (after a burst of
-1.5 s), so a store that is written all the time cannot make a channel
-expensive.
+every 30 s, quotas and sites every 60 s, everything else every 30 s.
+Conversation snapshots and other watched reads use separate queues. Each
+queue has one read slot across channels, so a slow sidebar or status read
+cannot hold the snapshot slot. Each channel budgets 1% of wall time for
+snapshots and 4% for the other reads, with a combined burst credit of 1.5 s.
+An expensive read uses its own queue's future credit.
 
 ## Frames
 
