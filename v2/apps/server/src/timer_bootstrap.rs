@@ -52,21 +52,40 @@ fn private_file(path: &Path, home: &Path, cap: u64) -> Result<Vec<u8>, &'static 
 fn private_file(_: &Path, _: &Path, _: u64) -> Result<Vec<u8>, &'static str> {
     Err("timer bootstrap requires Unix ownership checks")
 }
-/// No provider is launched. Core supplies a current bound scheduler identity.
-pub async fn load(store: &Store, home: &Path, path: &Path) -> Result<Store, &'static str> {
-    let config: Config = serde_json::from_slice(&private_file(path, home, 4096)?)
-        .map_err(|_| "invalid timer configuration")?;
-    if config.schema_version != 1 {
-        return Err("unsupported timer configuration");
+/// Trusted local inputs to the initial acquisition and every later acquisition.
+pub struct TimerSupervisorBootstrap {
+    store: Store,
+    home: PathBuf,
+    config_path: PathBuf,
+}
+
+impl TimerSupervisorBootstrap {
+    pub fn new(store: Store, home: PathBuf, config_path: PathBuf) -> Self {
+        Self {
+            store,
+            home,
+            config_path,
+        }
     }
-    let bytes = private_file(&config.machine_token_file, home, 128)?;
-    let token = std::str::from_utf8(&bytes)
-        .map_err(|_| "invalid timer machine credential")?
-        .trim();
-    store
-        .authorize_timer_supervisor(token)
-        .await
-        .map_err(|_| "timer supervisor bootstrap refused")
+
+    /// Core supplies a fresh bound scheduler identity. Read the private files
+    /// again so an operator can replace a revoked credential without a restart.
+    pub async fn acquire(&self) -> Result<Store, &'static str> {
+        let config: Config =
+            serde_json::from_slice(&private_file(&self.config_path, &self.home, 4096)?)
+                .map_err(|_| "invalid timer configuration")?;
+        if config.schema_version != 1 {
+            return Err("unsupported timer configuration");
+        }
+        let bytes = private_file(&config.machine_token_file, &self.home, 128)?;
+        let token = std::str::from_utf8(&bytes)
+            .map_err(|_| "invalid timer machine credential")?
+            .trim();
+        self.store
+            .authorize_timer_supervisor(token)
+            .await
+            .map_err(|_| "timer supervisor bootstrap refused")
+    }
 }
 
 #[cfg(all(test, unix))]

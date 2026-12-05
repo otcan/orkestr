@@ -14,9 +14,8 @@ const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 
 /// The supervisor lease is written 60 s ahead and the heartbeat fires every
 /// second, so a store that is briefly locked is survivable: the lease is still
-/// valid and no other supervisor can take over inside that window. Only a loss
-/// of authority ends the controller. Half the lease is spent before giving up,
-/// which keeps a wide margin against the deadline the Store itself enforces.
+/// valid and no other supervisor can take over inside that window. Give up
+/// after half the lease, keeping a margin against the Store's deadline.
 const SUPERVISOR_GRACE: Duration = Duration::from_secs(30);
 
 /// A locked or unavailable database is not a revoked credential. Everything
@@ -402,7 +401,7 @@ impl DurableTimerController {
         SUPERVISOR_GRACE
     }
     /// No runtime registration here. Caller must join this future on shutdown.
-    /// Auth/context failure terminates; trusted bootstrap must provide a fresh context.
+    /// Auth/context failure ends this incarnation; trusted bootstrap can acquire a new one.
     pub async fn run(
         mut self,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -416,7 +415,7 @@ impl DurableTimerController {
             match self.supervisor.renew_timer_supervisor_credential().await {
                 Ok(_) => break,
                 Err(error) if supervisor_authority_lost(&error) => {
-                    eprintln!("timer supervisor credential refused at startup: {error:?}");
+                    eprintln!("timer supervisor authority lost at startup: {error:?}");
                     return Err(HistoryError::Unauthorized);
                 }
                 Err(error) => {
@@ -449,7 +448,7 @@ impl DurableTimerController {
                     match self.supervisor.heartbeat_supervisor().await {
                         Ok(_) => accepted = tokio::time::Instant::now(),
                         Err(error) if supervisor_authority_lost(&error) => {
-                            eprintln!("timer supervisor heartbeat refused: {error:?}");
+                            eprintln!("timer supervisor authority lost on heartbeat: {error:?}");
                             return Err(HistoryError::Unauthorized);
                         }
                         Err(error) => {
@@ -471,7 +470,7 @@ impl DurableTimerController {
                                 accepted = tokio::time::Instant::now();
                             }
                             Err(error) if supervisor_authority_lost(&error) => {
-                                eprintln!("timer supervisor credential refused: {error:?}");
+                                eprintln!("timer supervisor authority lost on credential renewal: {error:?}");
                                 return Err(HistoryError::Unauthorized);
                             }
                             Err(error) => {
@@ -539,6 +538,13 @@ impl DurableTimerController {
                                     return Err(HistoryError::Unavailable);
                                 }
                             }
+                        }
+                        Err(HistoryError::Unauthorized) => {
+                            eprintln!(
+                                "timer supervisor authority lost on controller pass after {}s without renewal: Unauthorized",
+                                accepted.elapsed().as_secs()
+                            );
+                            return Err(HistoryError::Unauthorized);
                         }
                         Err(error) => {
                             eprintln!(

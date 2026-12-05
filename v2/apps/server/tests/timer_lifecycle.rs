@@ -8,6 +8,20 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn ordinary_durable_timer_binary_logout_restart_crash_and_revocation() {
+    run_scenario("lifecycle").await;
+}
+
+#[tokio::test]
+async fn expired_timer_authority_recovers_in_the_same_server() {
+    run_scenario("expired").await;
+}
+
+#[tokio::test]
+async fn recovering_timer_authority_cannot_fire_alongside_a_successor() {
+    run_scenario("contended").await;
+}
+
+async fn run_scenario(scenario: &str) {
     let directory = std::env::temp_dir().join(format!("v2-timer-seed-{}", Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
     let database = directory.join("seed.sqlite3");
@@ -78,6 +92,7 @@ async fn ordinary_durable_timer_binary_logout_restart_crash_and_revocation() {
             .unwrap();
     }
     store.close().await;
+    let scenario = scenario.to_owned();
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new("python3")
             .arg(concat!(
@@ -85,6 +100,7 @@ async fn ordinary_durable_timer_binary_logout_restart_crash_and_revocation() {
                 "/../../tests/timer_lifecycle_http.py"
             ))
             .arg(env!("CARGO_BIN_EXE_orkestr-v2-server"))
+            .arg(scenario)
             .arg(&database)
             .arg(conversation.to_string())
             .arg(once.to_string())

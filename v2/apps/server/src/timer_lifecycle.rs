@@ -1,42 +1,70 @@
 //! One bounded controller per ordinary server; no detached timer tasks.
+use crate::timer_bootstrap::TimerSupervisorBootstrap;
 use crate::timer_http::durable::DurableTimerController;
-use std::time::Duration;
-use tokio::{sync::watch, task::JoinHandle};
+use orkestr_v2_store_sqlite::{history_import::HistoryError, Store};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
-struct Ready(std::sync::Arc<std::sync::atomic::AtomicBool>);
+struct Ready(Arc<AtomicBool>);
+impl Ready {
+    fn new(ready: Arc<AtomicBool>) -> Self {
+        ready.store(true, Ordering::Release);
+        Self(ready)
+    }
+}
 impl Drop for Ready {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 pub struct TimerTask {
     shutdown: watch::Sender<bool>,
     stopped: watch::Receiver<bool>,
-    task: JoinHandle<Result<(), orkestr_v2_store_sqlite::history_import::HistoryError>>,
+    task: JoinHandle<Result<(), HistoryError>>,
 }
 
 impl TimerTask {
     pub(crate) fn start(
-        controller: DurableTimerController,
-        ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mut supervisor: Store,
+        bootstrap: TimerSupervisorBootstrap,
+        controller: impl Fn(Store) -> DurableTimerController + Send + 'static,
+        ready: Arc<AtomicBool>,
     ) -> Self {
-        let (shutdown, requested) = watch::channel(false);
+        let (shutdown, mut requested) = watch::channel(false);
         let (finished, stopped) = watch::channel(false);
-        ready.store(true, std::sync::atomic::Ordering::Release);
-        let guard = Ready(ready);
+        let mut guard = Ready::new(ready.clone());
         Self {
             shutdown,
             stopped,
             task: tokio::spawn(async move {
-                let _guard = guard;
-                let result = controller.run(requested).await;
+                let result = loop {
+                    let result = controller(supervisor).run(requested.clone()).await;
+                    drop(guard);
+                    match result {
+                        // The controller ended and dropped its bound Store.
+                        // An outage past its grace also ends this incarnation.
+                        Err(HistoryError::Unauthorized | HistoryError::Unavailable) => {}
+                        result => break result,
+                    }
+                    let Some(acquired) = reacquire(&bootstrap, &mut requested).await else {
+                        break Ok(());
+                    };
+                    supervisor = acquired;
+                    guard = Ready::new(ready.clone());
+                };
                 let _ = finished.send(true);
                 result
             }),
         }
     }
 
-    /// Unexpected controller exit must stop the ordinary server, not silently unarm.
+    /// An unexpected task exit still asks the server to shut down.
     pub async fn stopped(&mut self) {
         if !*self.stopped.borrow() {
             let _ = self.stopped.changed().await;
@@ -55,6 +83,29 @@ impl TimerTask {
                 Err("timer controller shutdown timed out")
             }
         }
+    }
+}
+
+async fn reacquire(
+    bootstrap: &TimerSupervisorBootstrap,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<Store> {
+    let lost = Instant::now();
+    let mut delay = Duration::from_secs(1);
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|requested| *requested) => return None,
+            _ = tokio::time::sleep(delay) => {}
+        }
+        if let Ok(supervisor) = bootstrap.acquire().await {
+            eprintln!(
+                "timer supervisor lease re-acquired after {}s",
+                lost.elapsed().as_secs()
+            );
+            return Some(supervisor);
+        }
+        delay = (delay * 2).min(Duration::from_secs(30));
     }
 }
 
