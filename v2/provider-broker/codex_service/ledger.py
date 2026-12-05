@@ -41,9 +41,8 @@ WINDOW_COLUMNS = "id,generation,request_id,input_id,fingerprint,state,boot,creat
 
 
 # Core's request keys for inputs it re-queues once after a window released
-# them unrun: a timer occurrence, an automatic result, or a browser owner post.
-OWNER_POST = "owner-post:"
-RETRIED_KEY_KINDS = ("timer-window:", "source-continuation:", OWNER_POST)
+# them unrun: a timer occurrence and an automatic result (source continuation).
+RETRIED_KEY_KINDS = ("timer-window:", "source-continuation:")
 FIRST_RETRY = ":retry1"
 
 
@@ -313,50 +312,25 @@ class Ledger:
         - held it as a joined input (not the input that opened the window)
           under its first key, and this is Core's one retry of it
           (``<kind><event>`` then ``<kind><event>:retry1``, for a timer
-          occurrence, automatic result or browser post). Core re-queues such an input
+          occurrence or an automatic result). Core re-queues such an input
           once, only when no run of that event exists and the window released
           it unrun (ORK-795, ORK-783). A run of that window belongs to another
           input, and this manager keeps no per-input run evidence, so it relies
           on Core's proof for joined inputs only; an input that opened a window
           that ran, a second retry and any other key stay refused.
-
-        Browser posts use the named retry even after a failed open. A verified
-        stale browser post can also arrive under the recovery key after a
-        legacy caller already joined it. Only one retired legacy admission
-        can be superseded, and a subsequent retry cannot supersede both rows.
         """
         earlier = self.db.execute(
             "SELECT a.conversation,a.request_id,a.input_id,a.event_id,w.input_id AS opener,w.state,w.outcome,w.run_id,w.terminal_event_id,w.attempts,w.reserved_bytes FROM admissions a JOIN windows w ON w.id=a.window_id WHERE a.input_id=? OR a.event_id=?",
             (request["input_message_id"], request["input_event_id"])).fetchall()
         first_key = first_key_of_retry(request["request_id"], request["input_event_id"])
-        owner_first = OWNER_POST + request["input_event_id"]
-        owner_recovered = OWNER_POST + "recovered:" + request["input_event_id"]
-        owner_retry = owner_first + FIRST_RETRY
-        managed = (owner_first, owner_recovered, owner_retry)
-        recovering = request["request_id"] == owner_recovered
-        retry = request["request_id"] == owner_retry
-        if recovering or retry:
-            require(len(earlier) <= 1, "input_reused")
-        if retry:
-            require(request["generation"] == request["expected_generation"] + 1,
-                    "input_reused")
-
-        def may_retry(row):
-            failed_open = (row["outcome"] == "failed" and row["run_id"] is None and
-                           row["terminal_event_id"] is None and
-                           row["attempts"] == 0 and row["reserved_bytes"] == 0)
-            joined = row["opener"] != row["input_id"]
-            if recovering:
-                return row["request_id"] not in managed and (failed_open or joined)
-            if row["request_id"] in managed or retry:
-                return retry and row["request_id"] in (owner_first, owner_recovered) and (failed_open or joined)
-            return failed_open or (row["request_id"] == first_key and joined)
-
         require(all(row["conversation"] == request["conversation_id"] and
                     row["input_id"] == request["input_message_id"] and
                     row["event_id"] == request["input_event_id"] and
                     row["state"] == "retired" and
-                    may_retry(row)
+                    ((row["outcome"] == "failed" and
+                      row["run_id"] is None and row["terminal_event_id"] is None and
+                      row["attempts"] == 0 and row["reserved_bytes"] == 0) or
+                     (row["request_id"] == first_key and row["opener"] != row["input_id"]))
                     for row in earlier), "input_reused")
 
     def _record_admission(self, request, fingerprint):

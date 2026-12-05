@@ -234,36 +234,11 @@ impl Controller {
             self.remember_authenticated(browser).await;
             return Ok(WindowOutcome::Queued(queued));
         }
-        let inspection = self
+        match self
             .store
             .inspect_execution_window_request_authenticated(browser, conversation, input)
-            .await;
-        if matches!(
-            inspection,
-            Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict)
-        ) && self
-            .store
-            .can_queue_stale_owner_post_authenticated(browser, conversation, input)
             .await
-            .map_err(unavailable)?
         {
-            // The immutable input still needs Core's normal source checks.
-            // Store the caller's original key and let dispatch rebuild the tuple.
-            let _opening = self.opening.lock().await;
-            match self
-                .store
-                .enqueue_stale_owner_post_authenticated(browser, conversation, input)
-                .await
-            {
-                Ok(queued) => {
-                    self.wake_authenticated_dispatcher(browser).await;
-                    return Ok(WindowOutcome::Queued(queued));
-                }
-                Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {}
-                Err(error) => return Err(unavailable(error)),
-            }
-        }
-        match inspection {
             Ok(Some(replay)) => return Ok(WindowOutcome::Admitted(replay)),
             Ok(None) => {}
             // This read-only boundary proves that this exact request acquired

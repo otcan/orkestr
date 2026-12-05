@@ -51,17 +51,6 @@ impl ConfiguredExecution {
 }
 
 impl WindowTask {
-    #[cfg(test)]
-    pub(crate) fn model_pending_cleanup() -> Self {
-        Self {
-            shutdown: watch::channel(false).0,
-            task: Some(tokio::spawn(std::future::pending())),
-            children: Default::default(),
-            context: None,
-            companion: None,
-        }
-    }
-
     /// Startup observation only; durable canonical terminal checks and original
     /// tree proofs are independently required before switching conversations.
     pub(crate) fn roles_ready_to_close(&self) -> bool {

@@ -460,10 +460,9 @@ impl Controller {
                 Ok(rows) => rows
                     .iter()
                     .filter(|row| {
-                        row.request_key.starts_with("timer-window:")
-                            && receipt
-                                .released_input_event_ids
-                                .contains(&row.input_event_id)
+                        receipt
+                            .released_input_event_ids
+                            .contains(&row.input_event_id)
                     })
                     .count(),
                 Err(_) => 0,

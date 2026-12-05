@@ -107,16 +107,6 @@ impl ConversationController {
     pub(super) async fn model_starting_task(&self) {
         *self.state.lock().await = State::Starting;
     }
-    #[cfg(test)]
-    pub(super) async fn model_retiring_task(&self) {
-        *self.state.lock().await = State::Running(WindowTask::model_pending_cleanup());
-    }
-
-    #[cfg(test)]
-    pub(super) async fn finish_model_retirement(&self) {
-        *self.state.lock().await = State::Idle;
-    }
-
     pub(crate) fn new(
         config: BetaConfig,
         home: PathBuf,
@@ -151,15 +141,10 @@ impl ConversationController {
     ) -> Result<ExecutionWindowAdmission, &'static str> {
         let _operation = self.operation.lock().await;
         self.refresh().await?;
-        // A task can commit Core's close before finishing its broker
-        // retirement. Keep the queue entry intact until local custody ends.
-        if input.window_id.is_none() && !matches!(*self.state.lock().await, State::Idle) {
-            return Err("window replacement requires exact retirement");
-        }
         super::integers::generation(input.expected_generation)?;
         self.apply_provider_routing(browser, owner, conversation, input)
             .await?;
-        let (admission, broker_key) = self
+        let admission = self
             .initial
             .admit(&self.store, browser, owner, conversation, input)
             .await
@@ -180,10 +165,7 @@ impl ConversationController {
         super::integers::generation(admission.status.generation)?;
         super::integers::timestamp(admission.status.opened_at_ms)?;
         super::integers::timestamp(admission.status.expires_at_ms)?;
-        if let Some(broker_key) = broker_key {
-            self.admitted(browser, input, &admission, broker_key)
-                .await?;
-        }
+        self.admitted(browser, input, &admission).await?;
         Ok(admission)
     }
     pub(crate) async fn status(
@@ -317,14 +299,15 @@ impl ConversationController {
         }
         Ok(())
     }
-    async fn admitted(
+    pub(crate) async fn admitted(
         &self,
         browser: &str,
         input: &ExecutionWindowRequest,
         admission: &ExecutionWindowAdmission,
-        broker_key: String,
     ) -> Result<(), &'static str> {
-        let request = Self::request(input, admission, broker_key);
+        if admission.duplicate {
+            return Ok(());
+        }
         let mut state = self.state.lock().await;
         if input.window_id.is_some() {
             // Core already holds this follow-up in the live window. A manager
@@ -334,7 +317,10 @@ impl ConversationController {
             let ack = if matches!(*state, State::Running(_)) {
                 join_ack(
                     self.manager
-                        .admit(&request, Instant::now() + Duration::from_secs(5))
+                        .admit(
+                            &self.request(input, admission),
+                            Instant::now() + Duration::from_secs(5),
+                        )
                         .await
                         .map(|_| ()),
                 )
@@ -371,7 +357,7 @@ impl ConversationController {
             return Err("window replacement requires exact retirement");
         }
         *state = State::Starting;
-        let result = self.open(browser, admission, &request).await;
+        let result = self.open(browser, input, admission).await;
         match result {
             Ok(task) => {
                 *state = State::Running(task);
@@ -391,13 +377,13 @@ impl ConversationController {
         }
     }
     fn request(
+        &self,
         input: &ExecutionWindowRequest,
         admission: &ExecutionWindowAdmission,
-        broker_key: String,
     ) -> Admission {
         let s = &admission.status;
         Admission {
-            request_id: broker_key,
+            request_id: input.request_key.clone(),
             window: Window {
                 window_id: s.window_id,
                 generation: s.generation,
@@ -412,12 +398,15 @@ impl ConversationController {
             expires_at_ms: s.expires_at_ms,
         }
     }
-    async fn open(
-        &self,
-        browser: &str,
-        admission: &ExecutionWindowAdmission,
-        request: &Admission,
-    ) -> Result<WindowTask, &'static str> {
+    pub(super) async fn owner_successor_ready(&self) -> bool {
+        // Core can commit its close while the old task or broker still owns
+        // the predecessor. Check both before using the fresh post's intent.
+        self.refresh().await.is_ok()
+            && matches!(*self.state.lock().await, State::Idle)
+            && self.check_broker_available().await.is_ok()
+    }
+
+    async fn check_broker_available(&self) -> Result<(), &'static str> {
         match self
             .manager
             .status(
@@ -439,9 +428,22 @@ impl ConversationController {
                     && receipt.state == super::manager_client::WindowState::Retired => {}
             _ => return Err("manager prior window is not retired"),
         }
+        Ok(())
+    }
+
+    async fn open(
+        &self,
+        browser: &str,
+        input: &ExecutionWindowRequest,
+        admission: &ExecutionWindowAdmission,
+    ) -> Result<WindowTask, &'static str> {
+        self.check_broker_available().await?;
         let ack = match self
             .manager
-            .admit_or_refused(request, Instant::now() + Duration::from_secs(5))
+            .admit_or_refused(
+                &self.request(input, admission),
+                Instant::now() + Duration::from_secs(5),
+            )
             .await
         {
             Ok(AdmitOutcome::Admitted(ack)) => *ack,

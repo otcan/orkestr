@@ -7,6 +7,8 @@
 //! session expires or logs out; queued rows then wait for the next sign-in.
 #[path = "deploy_drain_step.rs"]
 mod deploy_drain_step;
+#[path = "dispatch_owner_posts.rs"]
+mod owner_posts;
 #[path = "dispatch_task.rs"]
 mod task;
 use super::controller::Controller;
@@ -15,7 +17,6 @@ use orkestr_v2_contracts::{
     ExecutionWindowQueued, ExecutionWindowRequest, ExecutionWindowState, ExecutionWindowStatus,
     QueuedWindowWithdrawal,
 };
-use orkestr_v2_store_sqlite::OwnerPostAttempt;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -57,8 +58,6 @@ pub(crate) struct QueueState {
     wake: Arc<Notify>,
     pending: AtomicBool,
     poll_queue: AtomicBool,
-    #[cfg(test)]
-    before_inspection: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     swept: AtomicBool,
     closed: AtomicBool,
     stop: watch::Sender<bool>,
@@ -74,8 +73,6 @@ impl Default for QueueState {
             pending: AtomicBool::new(false),
             // Rows may survive a restart; the first pass discovers them.
             poll_queue: AtomicBool::new(true),
-            #[cfg(test)]
-            before_inspection: Mutex::new(None),
             swept: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             stop: watch::channel(false).0,
@@ -152,14 +149,8 @@ enum Plan {
     Withdraw(QueuedWindowWithdrawal),
 }
 
-/// Rebuild the request against the conversation's current durable window.
-fn plan(
-    row: &ExecutionWindowQueued,
-    status: Option<&ExecutionWindowStatus>,
-    now_ms: i64,
-    max_lifetime_ms: i64,
-) -> Plan {
-    let mut request = ExecutionWindowRequest {
+fn opening_request(row: &ExecutionWindowQueued) -> ExecutionWindowRequest {
+    ExecutionWindowRequest {
         request_key: row.request_key.clone(),
         input_message_id: row.input_message_id.clone(),
         input_event_id: row.input_event_id.clone(),
@@ -167,7 +158,17 @@ fn plan(
         expected_generation: 0,
         window_id: None,
         predecessor_window_id: None,
-    };
+    }
+}
+
+/// Rebuild the request against the conversation's current durable window.
+fn plan(
+    row: &ExecutionWindowQueued,
+    status: Option<&ExecutionWindowStatus>,
+    now_ms: i64,
+    max_lifetime_ms: i64,
+) -> Plan {
+    let mut request = opening_request(row);
     match status {
         None => {}
         Some(status) => {
@@ -357,10 +358,10 @@ impl Controller {
             .map(|(row, _)| row.conversation_id.clone())
             .collect();
         // Held by the owner's terminal: neither open nor join (`native_attach_gate`).
-        let held = self.native_attach_held_rows(rows.iter().map(|(row, _)| &row.conversation_id));
+        let held = self.native_attach_held_rows(&rows);
         let mut seen = HashSet::new();
         let mut progressed = false;
-        for (row, owner_post) in rows {
+        for (row, automatic) in rows {
             if !seen.insert(row.conversation_id.clone()) {
                 continue;
             }
@@ -372,16 +373,16 @@ impl Controller {
                 .store
                 .execution_window_status_authenticated(browser, conversation)
                 .await?;
-            if owner_post.is_some()
-                && status.as_ref().is_some_and(|s| {
-                    s.state == ExecutionWindowState::ReconciliationRequired
-                        || (owner_post == Some(OwnerPostAttempt::Retry)
-                            && s.state != ExecutionWindowState::Closed)
-                })
+            let lifetime = self.config.window_max_lifetime_ms_for(conversation);
+            if let Some(window) = status
+                .as_ref()
+                .filter(|s| automatic && s.state != ExecutionWindowState::Closed)
             {
+                if window.state == ExecutionWindowState::Active {
+                    progressed |= self.retire_before_owner_post(browser, &row).await?;
+                }
                 continue;
             }
-            let lifetime = self.config.window_max_lifetime_ms_for(conversation);
             let request = match plan(&row, status.as_ref(), now_ms(), lifetime) {
                 Plan::Wait => continue,
                 Plan::Withdraw(reason) => {
@@ -398,10 +399,6 @@ impl Controller {
                 }
                 live = live.saturating_sub(1);
             }
-            #[cfg(test)]
-            if let Some(before_inspection) = self.queue.before_inspection.lock().unwrap().take() {
-                before_inspection();
-            }
             // Source still eligible (not held, consumed or admitted elsewhere)?
             match self
                 .store
@@ -413,24 +410,12 @@ impl Controller {
                     return Err(RuntimeStoreError::Unauthorized)
                 }
                 Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
-                    // Closing a live window can race this pass's exact tuple.
-                    // Keep the durable intent if only its target went stale.
-                    match self
-                        .store
-                        .check_execution_window_source_authenticated(
-                            browser,
-                            conversation,
-                            &request,
-                        )
-                        .await
-                    {
-                        Ok(()) => {}
-                        Err(RuntimeStoreError::Fenced) => {
-                            self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
-                                .await?;
-                            progressed = true;
-                        }
-                        Err(error) => return Err(error),
+                    if automatic {
+                        progressed |= self.withdraw_unavailable_owner_post(browser, &row).await?;
+                    } else {
+                        self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
+                            .await?;
+                        progressed = true;
                     }
                     continue;
                 }
@@ -462,6 +447,13 @@ impl Controller {
             let Some(entry) = self.entry_unless_held(conversation) else {
                 continue;
             };
+            if automatic
+                && request.predecessor_window_id.is_some()
+                && !entry.owner_successor_ready().await
+            {
+                self.queue.failed(&retry_key);
+                continue;
+            }
             let owner = self.config.owner_id.clone();
             let result = entry.process(browser, &owner, conversation, &request).await;
             if let Err(reason) = &result {

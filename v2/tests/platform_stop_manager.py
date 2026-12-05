@@ -16,13 +16,11 @@ try:
     assert fresh and opened["state"] == "active"
     assert ledger.admit(joined) == (opened, False)
     print("joined", flush=True)
-    successor, run, terminal_event, *outcome = json.loads(sys.stdin.readline())
-    retired = ledger.retire(dict(scope, outcome=outcome[0] if outcome else "stopped",
-                                 run_id=run, terminal_event_id=terminal_event))
+    successor, run, terminal_event = json.loads(sys.stdin.readline())
+    retired = ledger.retire(dict(scope, outcome="stopped", run_id=run, terminal_event_id=terminal_event))
     assert retired["state"] == "retired"
     assert ledger.admit(joined) == (retired, False)
     admitted, fresh = ledger.admit(successor)
     assert fresh and admitted["generation"] == opening["generation"] + 1
-    assert ledger.admit(successor) == (admitted, False)
 finally:
     ledger.close()

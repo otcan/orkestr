@@ -225,8 +225,8 @@ while True:time.sleep(1)
         path.write_text(json.dumps(value));self.manifest=digest(path)
         self.package=Package(self.fixture.package,self.manifest)
 
-    def request(self,path,method='GET',body=None,headers=None):
-        explicit = {'X-Orkestr-Window-Intent':'explicit'} if method == 'POST' and path.endswith('/messages') else {}
+    def request(self,path,method='GET',body=None,headers=None,*,window_intent='explicit'):
+        explicit = {'X-Orkestr-Window-Intent':window_intent} if window_intent and method == 'POST' and path.endswith('/messages') else {}
         request=urllib.request.Request(self.origin+path,method=method,
             data=json.dumps(body).encode() if body is not None else None,
             headers={**({'Content-Type':'application/json'} if body is not None else {}),**explicit,**self.browser_headers,**(headers or {})})

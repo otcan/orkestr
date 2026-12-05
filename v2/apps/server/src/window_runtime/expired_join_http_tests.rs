@@ -49,12 +49,9 @@ fn post_headers() -> axum::http::HeaderMap {
 #[path = "owner_post_dispatch_tests.rs"]
 mod owner_post_dispatch_tests;
 fn sql(f: &Fixture, statement: &str, args: serde_json::Value) -> serde_json::Value {
-    sql_at(&f.root.join("core.sqlite3"), statement, args)
-}
-fn sql_at(path: &std::path::Path, statement: &str, args: serde_json::Value) -> serde_json::Value {
     let out=std::process::Command::new("python3").args(["-I","-S","-B","-c",
         "import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); rows=c.execute(sys.argv[2],json.loads(sys.argv[3])).fetchall(); c.commit(); print(json.dumps(rows))"])
-        .arg(path).arg(statement).arg(args.to_string()).env("PYTHONDONTWRITEBYTECODE","1").output().unwrap();
+        .arg(f.root.join("core.sqlite3")).arg(statement).arg(args.to_string()).env("PYTHONDONTWRITEBYTECODE","1").output().unwrap();
     assert!(
         out.status.success(),
         "{}",

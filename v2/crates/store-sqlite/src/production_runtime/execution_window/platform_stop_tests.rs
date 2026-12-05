@@ -27,23 +27,6 @@ async fn queued_inputs_after_stop(platform: bool) {
     let (binding, _) = slot(&w, "result-source").await;
     let source = parallel(&w, &binding).await;
     let note = join(&w, 2).await;
-    let (posted, queued) =
-        w.f.store
-            .admit_owner_post(
-                &w.browser_credential,
-                &w.f.owner,
-                &w.f.conversation,
-                &MessageInput {
-                    client_message_id: "posted-before-stop".into(),
-                    text: "Synthetic queued note".into(),
-                },
-                None,
-                Some(InputAuthor::Owner),
-            )
-            .await
-            .unwrap();
-    assert!(queued);
-    let posted = posted.receipt;
     let timer = fired(&w).await;
     let key = "automatic-host-result-other-slot";
     let result =
@@ -129,29 +112,6 @@ async fn queued_inputs_after_stop(platform: bool) {
             accept(&w, next.provider(), "Synthetic answer").await;
         }
     } else {
-        assert!(held
-            .held
-            .iter()
-            .any(|input| input.source_event_id == posted.event_id));
-        let intent = ExecutionWindowRequest {
-            request_key: format!("owner-post:{}", posted.event_id),
-            input_message_id: posted.message_id,
-            input_event_id: posted.event_id,
-            input_request_key: "posted-before-stop".into(),
-            expected_generation: w.status.generation,
-            window_id: Some(w.status.window_id),
-            predecessor_window_id: None,
-        };
-        assert!(matches!(
-            w.f.store
-                .check_execution_window_source_authenticated(
-                    &w.browser_credential,
-                    &w.f.conversation,
-                    &intent,
-                )
-                .await,
-            Err(RuntimeStoreError::Fenced)
-        ));
         for (event, _) in inputs {
             assert!(held.held.iter().any(|input| input.source_event_id == event));
         }
@@ -289,30 +249,15 @@ async fn platform_stop_retirement_dispatches_only_inputs_that_never_joined() {
         .append_provider_event(&w.f.owner, p, &observation(p, 1, ProviderEvent::Started))
         .await
         .unwrap();
-    let (posted, queued) = store
-        .admit_owner_post(
-            browser,
-            &w.f.owner,
-            conversation,
-            &MessageInput {
-                client_message_id: "pending-joined-note".into(),
-                text: "Synthetic follow-up".into(),
-            },
-            None,
-            Some(InputAuthor::Owner),
-        )
-        .await
-        .unwrap();
-    assert!(queued);
     let joined = ExecutionWindowRequest {
         window_id: Some(w.status.window_id),
         expected_generation: 1,
-        predecessor_window_id: None,
-        request_key: format!("owner-post:{}", posted.receipt.event_id),
-        input_message_id: posted.receipt.message_id,
-        input_event_id: posted.receipt.event_id,
-        input_request_key: "pending-joined-note".into(),
+        ..input(&w.f, "pending-joined-note").await
     };
+    store
+        .enqueue_execution_window_authenticated(browser, conversation, &joined)
+        .await
+        .unwrap();
     store
         .admit_execution_window_authenticated(browser, conversation, &joined)
         .await

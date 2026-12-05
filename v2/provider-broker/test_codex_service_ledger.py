@@ -367,67 +367,6 @@ class LedgerTests(unittest.TestCase):
             with self.subTest(wire=bad), self.assertRaises(contract.Refused):
                 contract.decode(contract.canonical(bad))
 
-    def test_owner_join_has_one_named_successor_attempt(self):
-        opening = self.admit()
-        event = uid()
-        key = f"owner-post:{event}"
-        source = {"input_message_id": uid(), "input_event_id": event,
-                  "input_request_key": uid()}
-        joined = {**opening, **source, "request_id": key, "expected_generation": 1}
-        self.assertFalse(self.ledger.admit(joined)[1])
-        self.ledger.reserve(opening["window_id"], 1, uid(), "attempt", 1)
-        self.ledger.retire(self.retirement(opening))
-        retry = {**self.request(2), **source, "request_id": f"{key}:retry1"}
-        with self.assertRaisesRegex(Refused, "idempotency_conflict"):
-            self.ledger.admit({**retry, "request_id": key})
-        receipt, fresh = self.ledger.admit(retry)
-        self.assertTrue(fresh)
-        self.assertEqual(self.ledger.admit(retry), (receipt, False))
-
-        self.ledger.uncertain(retry["window_id"], 2, "runtime_refused")
-        self.ledger.reconcile({**self.reconciliation(retry, "failed"),
-                               "run_id": None, "terminal_event_id": None})
-        with self.assertRaisesRegex(Refused, "input_reused"):
-            self.ledger.admit({**self.request(3), **source, "request_id": f"{key}:retry2"})
-
-    def test_recovered_browser_post_can_supersede_one_retired_legacy_join(self):
-        opening = self.admit()
-        event = uid()
-        source = {"input_message_id": uid(), "input_event_id": event,
-                  "input_request_key": uid()}
-        legacy = {**opening, **source, "request_id": "legacy-browser-window-key",
-                  "expected_generation": 1}
-        self.assertFalse(self.ledger.admit(legacy)[1])
-        recovery_key = f"owner-post:recovered:{event}"
-        successor = {**self.request(2), **source, "request_id": recovery_key}
-        with self.assertRaisesRegex(Refused, "input_reused"):
-            self.ledger.admit(successor)
-        self.ledger.retire(self.retirement(opening))
-        receipt, fresh = self.ledger.admit(successor)
-        self.assertTrue(fresh)
-        self.assertEqual(self.ledger.admit(successor), (receipt, False))
-
-        self.ledger.uncertain(successor["window_id"], 2, "runtime_refused")
-        self.ledger.reconcile({**self.reconciliation(successor, "failed"),
-                               "run_id": None, "terminal_event_id": None})
-        with self.assertRaisesRegex(Refused, "input_reused"):
-            self.ledger.admit({**self.request(3), **source, "request_id": f"owner-post:{event}:retry1"})
-
-    def test_owner_failed_open_retries_only_with_its_named_key(self):
-        first = self.request()
-        key = f"owner-post:{first['input_event_id']}"
-        first["request_id"] = key
-        self.assertTrue(self.ledger.admit(first)[1])
-        self.ledger.uncertain(first["window_id"], 1, "runtime_refused")
-        self.ledger.reconcile({**self.reconciliation(first, "failed"),
-                               "run_id": None, "terminal_event_id": None})
-        next_open = self.request(2)
-        next_open.update({name: first[name] for name in
-                          ("input_message_id", "input_event_id", "input_request_key")})
-        with self.assertRaisesRegex(Refused, "input_reused"):
-            self.ledger.admit(next_open)
-        self.assertTrue(self.ledger.admit({**next_open, "request_id": f"{key}:retry1"})[1])
-
     def test_window_with_a_lapsed_deep_turn_fails_naming_that_turn(self):
         request = self.admit()
         self.ledger.uncertain(request["window_id"], 1, "server_lost")

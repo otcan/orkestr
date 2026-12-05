@@ -19,8 +19,10 @@ class MaintenanceRehearsal(Rehearsal):
         super().__init__(binary)
         self.expected_source=expected_source
 
-    def read(self, query, parameters=()):
-        with sqlite3.connect((self.package.data/'core.sqlite3').as_uri()+'?mode=ro',uri=True) as db:
+    def read(self, query, parameters=(), *, manager=False):
+        database=(self.package.ledger_directory/'budget.sqlite3' if manager
+                  else self.package.data/'core.sqlite3')
+        with sqlite3.connect(database.as_uri()+'?mode=ro',uri=True) as db:
             db.execute('PRAGMA query_only=ON')
             return db.execute(query,parameters).fetchall()
 
@@ -59,14 +61,10 @@ class MaintenanceRehearsal(Rehearsal):
         self.start_rehearsal()
         first_pid=self.process.pid
         path=f'/api/v2/conversations/{self.conversation}'
-        status,receipt=self.request(path+'/messages','POST',{
-            'client_message_id':'synthetic-maintenance-input','text':'synthetic ordinary HTTP input 1','author':'owner'})
-        assert status==202,(status,receipt)
-        intent={'request_key':'synthetic-maintenance-window','input_message_id':receipt['message_id'],
-                'input_event_id':receipt['event_id'],'input_request_key':'synthetic-maintenance-input',
-                'expected_generation':0,'window_id':None,'predecessor_window_id':None}
-        status,queued=self.request(path+'/window','POST',intent)
-        assert status==202,(status,queued)
+        post={'client_message_id':'synthetic-maintenance-input',
+              'text':'synthetic ordinary HTTP input 1','author':'owner'}
+        status,receipt=self.request(path+'/messages','POST',post,window_intent=None)
+        assert status==202 and receipt.get('window_queued') is True,(status,receipt)
         import uuid
         namespace=str(uuid.uuid4())
         status,imported=self.request('/api/v2/timers/import','POST',{
@@ -94,23 +92,80 @@ class MaintenanceRehearsal(Rehearsal):
         self.start_rehearsal()
         assert self.process.pid!=first_pid
         assert not (self.package.data/'deploy-drain.request').exists()
-        assert self.request(path+'/window','POST',intent)[0]==202
+        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
         held()
         marker.unlink()  # Root publication point; Core cannot unlink this file.
         def accepted():
             assert not self.pump_errors,self.pump_errors
             rows=self.read("SELECT id FROM production_runs WHERE message_id=? AND role='deep' AND state='succeeded'",(receipt['message_id'],))
             return rows[0] if rows else None
-        run=wait(accepted,'held HTTP input executes only after Root publication',seconds=35)
+        run=wait(accepted,'held HTTP input dispatches without a window request',seconds=35)
+        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
         wait(lambda:self.read('SELECT count(*) FROM dormant_timer_inputs')==[(1,)],
              'due timer fires exactly once after Root publication',seconds=15)
         timer_run=wait(lambda:self.read("SELECT r.id FROM production_runs r JOIN dormant_timer_inputs i ON i.message_id=r.message_id WHERE r.role='deep' AND r.state='succeeded'"),
                        'deferred timer provider result accepted before cleanup',seconds=35)
+        self.paired_adapter_post()
+        next_status,next_receipt=self.request(path+'/messages','POST',{
+            'client_message_id':'synthetic-maintenance-successor',
+            'text':'synthetic ordinary HTTP input 4',
+        },window_intent=None)
+        assert next_status==202 and next_receipt.get('window_queued') is True
+        wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",
+                              (next_receipt['event_id'],)),
+             'the next automatic post opens after idle retirement',seconds=35)
+        assert self.read("SELECT generation FROM execution_windows WHERE input_event_id=?",
+                         (next_receipt['event_id'],))==[(2,)]
+        second_pid=self.process.pid
+        self.stop_instance()
+        self.start_rehearsal()
+        assert self.process.pid!=second_pid
+        assert self.request(path+'/messages','POST',post,window_intent=None)==(200,receipt)
+        assert self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep'",
+                         (receipt['event_id'],))==[run]
+        assert self.read("SELECT count(*) FROM execution_window_inputs WHERE event_id=?",
+                         (receipt['event_id'],))==[(1,)]
+        assert self.read("SELECT request_id FROM admissions WHERE event_id=?",
+                         (receipt['event_id'],),manager=True)==[('owner-post:'+receipt['event_id'],)]
         source=self.request('/api/v2/health')[1]['build']['source_commit']
         assert source==self.expected_source, 'exact source-stamped server required'
         return {'passed':True,'actual_http_restart':True,'root_hold_survived_restart':True,
-                'queued_input_run':run[0],'natural_due_timer_fires':1,'timer_run':timer_run[0][0],'actual_provider':False,
+                'queued_input_run':run[0],'adapter_input_single_admission':True,'natural_due_timer_fires':1,'timer_run':timer_run[0][0],'actual_provider':False,
                 'live_activation':False,'source':source}
+
+    def paired_adapter_post(self):
+        # Exercise the WhatsApp adapter's real HTTP client in browser auth
+        # mode, where the explicit-intent header is what selects this path.
+        sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+        from v2.compat.v1_runtime.rust_client import RustClient
+
+        credentials=self.fixture.root/'synthetic-adapter-credentials.json'
+        credentials.write_text(json.dumps({
+            'username':'synthetic-owner','password':'synthetic-password-split-identity',
+        }))
+        credentials.chmod(0o600)
+        client=RustClient(conversation_id=self.conversation,origin=self.origin,
+                          loopback_url=self.origin,credentials_path=credentials,
+                          expected_owner=self.owner,expected_source=self.expected_source)
+        key='synthetic-whatsapp-input'
+        post={'client_message_id':key,'text':'synthetic ordinary HTTP input 3','author':'owner'}
+        status,receipt=client.request('POST','/messages',post,allowed=(202,))
+        assert status==202 and not receipt.get('window_queued'),(status,receipt)
+        event=(receipt['event_id'],)
+        assert self.read("SELECT count(*) FROM execution_window_queue WHERE event_id=?",event)==[(0,)]
+        _,current=client.request('GET','/window',allowed=(200,204))
+        intent=client.window_request(receipt,key,'synthetic-whatsapp-window',current)
+        status,admission=client.request('POST','/window',intent,allowed=(201,202))
+        assert admission['input_event_id']==event[0],(status,admission)
+        wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",event),
+             'explicit adapter input runs once',seconds=35)
+        assert client.request('POST','/messages',post)==(200,receipt)
+        client.request('POST','/window',intent,allowed=(200,202))
+        assert self.read("SELECT request_key FROM execution_window_inputs WHERE event_id=?",event)==[
+            ('synthetic-whatsapp-window',)]
+        assert self.read("SELECT count(*) FROM production_runs WHERE event_id=? AND role='deep'",event)==[(1,)]
+        assert self.read("SELECT request_id FROM admissions WHERE event_id=?",event,manager=True)==[
+            ('synthetic-whatsapp-window',)]
 
 
 def main():
