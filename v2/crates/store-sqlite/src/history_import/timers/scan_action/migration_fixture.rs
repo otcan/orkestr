@@ -33,10 +33,12 @@ pub(crate) async fn downgrade_desk_reservations(store: &Store) {
         "historical fixture must not erase desk reservations"
     );
     let retirement = include_str!("../../../../migrations/0070_owner_input_retirement.sql");
+    let mut tx = store.pool.begin().await.unwrap();
     sqlx::raw_sql(&format!(
         "DROP VIEW ordinary_input_holds;
          {}
          DROP INDEX production_runs_pending_acceptance;
+         DROP INDEX execution_window_inputs_window_message;
          DROP INDEX reasoning_inbox_active_sequence;
          ALTER TABLE conversation_posts DROP COLUMN reasoning_effort;
          ALTER TABLE production_run_models DROP COLUMN reasoning_effort;
@@ -44,9 +46,10 @@ pub(crate) async fn downgrade_desk_reservations(store: &Store) {
          DELETE FROM _sqlx_migrations WHERE version IN (104,105,106);",
         statement(retirement, "CREATE VIEW ordinary_input_holds AS"),
     ))
-    .execute(&store.pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
 }
 
 /// Migration 103 down (after 104): the same copy-out, recreate and copy-back as 0103,

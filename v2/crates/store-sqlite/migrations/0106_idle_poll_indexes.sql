@@ -1,6 +1,8 @@
 -- Polls for automatic acceptance should only visit undecided proposals.
 CREATE INDEX production_runs_pending_acceptance
  ON production_runs(owner_id,conversation_id) WHERE state='awaiting_acceptance';
+CREATE INDEX execution_window_inputs_window_message
+ ON execution_window_inputs(window_id,message_id);
 
 -- Ordered claims and status can skip consumed and retired input history.
 CREATE INDEX reasoning_inbox_active_sequence

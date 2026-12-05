@@ -35,23 +35,34 @@ const PENDING: &str = "SELECT r.id,o.event_id FROM production_runs r
       AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance'
       AND e.kind='provider_observed' AND e.schema_version=5
       AND e.owner_id=r.owner_id AND e.conversation_id=r.conversation_id
-      AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i
-        WHERE i.window_id=?3 AND i.owner_id=?1 AND i.conversation_id=?2)
+      AND EXISTS(SELECT 1 FROM execution_window_inputs i
+        WHERE i.window_id=?3 AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id
+          AND i.message_id=r.message_id)
     ORDER BY CASE r.role WHEN 'worker' THEN 0 WHEN 'fast' THEN 1 ELSE 2 END,r.scope_sequence,r.id LIMIT ?4";
+
+const MEMBER: &str = "SELECT count(*) FROM production_runs r
+    WHERE r.id=?1 AND r.owner_id=?2 AND r.conversation_id=?3
+      AND EXISTS(SELECT 1 FROM execution_window_inputs i
+        WHERE i.window_id=?4 AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id
+          AND i.message_id=r.message_id)";
 
 #[cfg(test)]
 #[tokio::test]
 async fn auto_acceptance_seeks_pending_runs_before_history() {
-    crate::query_plan_tests::assert_indexed(
+    use crate::query_plan_tests::assert_indexed;
+    let membership = "execution_window_inputs_window_message (window_id=? AND message_id=?)";
+    assert_indexed(
         PENDING,
         4,
         &[
             "production_runs_pending_acceptance (owner_id=? AND conversation_id=?)",
             "sqlite_autoindex_production_observations_2 (run_id=?)",
             "sqlite_autoindex_events_1 (id=?)",
+            membership,
         ],
     )
     .await;
+    assert_indexed(MEMBER, 4, &[membership]).await;
 }
 
 pub(super) struct AutoAuthority {
@@ -101,9 +112,14 @@ pub(super) async fn authorize(
         Some(row) if row.get::<i64, _>("review_before_accepting") == 0 => row.get("revision"),
         Some(_) => return Err(RuntimeStoreError::Unauthorized),
     };
-    let member: i64 = sqlx::query_scalar("SELECT count(*) FROM production_runs r WHERE r.id=? AND r.owner_id=? AND r.conversation_id=? AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i WHERE i.window_id=? AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id)")
-        .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string()).bind(&window)
-        .fetch_one(&mut **tx).await.map_err(db)?;
+    let member: i64 = sqlx::query_scalar(MEMBER)
+        .bind(run.to_string())
+        .bind(owner.to_string())
+        .bind(conversation.to_string())
+        .bind(&window)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
     if member != 1 {
         return Err(RuntimeStoreError::Fenced);
     }
