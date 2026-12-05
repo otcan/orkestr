@@ -93,14 +93,8 @@ pub(crate) fn project(value: &Value) -> Result<Vec<DesktopResource>, Error> {
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
     let broker = state.desktop_broker.as_ref().ok_or_else(unavailable)?;
-    let (status, value) = broker
-        .read("/api/browser-sessions?inventory=owner", 1024 * 1024)
-        .await
-        .map_err(|_| unavailable())?;
-    if status != 200 {
-        return Err(unavailable());
-    }
-    let mut resources = project(&value)?;
+    let inventory = crate::desktop_inventory_cache::InventoryCache::read(broker).await?;
+    let mut resources = inventory.resources.clone();
     // Revalidate the original credential after the remote observation.
     let bindings = state
         .store
@@ -123,15 +117,11 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Respo
             }
         }
     }
-    let observed_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| unavailable())?
-        .as_millis() as i64;
     let mut response = Json(DesktopInventory {
         schema_version: 1,
         resources,
         bindings,
-        observed_at_ms,
+        observed_at_ms: inventory.observed_at_ms,
     })
     .into_response();
     response

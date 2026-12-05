@@ -11,6 +11,7 @@ use axum::extract::{
     Path, Query,
 };
 use orkestr_v2_contracts::runtime::RunState;
+use orkestr_v2_contracts::ExecutionWindowStatus;
 use orkestr_v2_store_sqlite::{ResourceError, SidebarConversation};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -400,12 +401,20 @@ pub(crate) fn apply_visibility(page: &mut SidebarPage, hidden: &BTreeSet<String>
 /// tiny live set, and a read per listed conversation scaled with the sidebar.
 /// A failed read leaves every row idle for this response, as a failed
 /// per-conversation read did.
-async fn open_windows(state: &AppState, credential: &str) -> HashSet<ConversationId> {
+async fn open_windows(
+    state: &AppState,
+    credential: &str,
+) -> HashMap<ConversationId, ExecutionWindowStatus> {
     state
         .store
         .unresolved_execution_windows_authenticated(credential)
         .await
-        .map(|windows| windows.into_iter().map(|w| w.conversation_id).collect())
+        .map(|windows| {
+            windows
+                .into_iter()
+                .map(|w| (w.conversation_id.clone(), w))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -415,6 +424,7 @@ async fn native_activity(
     owner: &OwnerId,
     credential: &str,
     row: &SidebarConversation,
+    window: ExecutionWindowStatus,
 ) -> SidebarActivity {
     #[cfg(test)]
     tests::LIVE_ROW_READS.with(|reads| reads.set(reads.get() + 1));
@@ -424,7 +434,41 @@ async fn native_activity(
         scope: Scope::Global,
         last_sequence: row.sequence,
     };
-    activity(&crate::live_map::conversation(state, owner, credential, summary).await)
+    let deep = state
+        .store
+        .execution_status(owner, &row.conversation_id)
+        .await;
+    activity(
+        &crate::live_map::native::conversation(
+            state,
+            owner,
+            credential,
+            summary,
+            Ok(Some(window)),
+            deep,
+        )
+        .await,
+    )
+}
+
+async fn activities(
+    state: &AppState,
+    owner: &OwnerId,
+    credential: &str,
+    rows: &[SidebarConversation],
+) -> Vec<SidebarActivity> {
+    let started = std::time::Instant::now();
+    let mut open = open_windows(state, credential).await;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let activity = match open.remove(&row.conversation_id) {
+            Some(window) => native_activity(state, owner, credential, row, window).await,
+            None => SidebarActivity::default(),
+        };
+        out.push(activity);
+    }
+    crate::observability::span("db_activity", started);
+    out
 }
 
 /// Linked V1 threads plus coordinator flags, from the registry or the map.
@@ -434,6 +478,7 @@ struct Linked {
     views: Vec<LiveView>,
 }
 async fn linked(state: &AppState) -> Linked {
+    let started = std::time::Instant::now();
     let views = match state.live_map.clone() {
         Some(path) => tokio::task::spawn_blocking(move || {
             crate::live_map::read_host_cached(&path, crate::live_map::MAX_FILE_BYTES)
@@ -451,11 +496,33 @@ async fn linked(state: &AppState) -> Linked {
         None if state.live_map.is_some() => (SidebarV1Status::MapOnly, None),
         None => (SidebarV1Status::Unconfigured, None),
     };
+    crate::observability::span("linked", started);
     Linked {
         status,
         registry,
         views,
     }
+}
+
+async fn linked_previews(
+    state: &AppState,
+    linked: &Linked,
+    rows: &[SidebarConversation],
+) -> HashMap<String, SidebarPreview> {
+    let (Some(threads), Some(broker)) = (&linked.registry, &state.desktop_broker) else {
+        return HashMap::new();
+    };
+    let started = std::time::Instant::now();
+    let delegated = delegations(threads);
+    let imported: HashSet<String> = rows
+        .iter()
+        .filter_map(|row| linked_thread(row, &delegated))
+        .collect();
+    let mut shown = sidebar_v1::listed(threads, &|id| imported.contains(id));
+    shown.sort_by_key(|t| std::cmp::Reverse(t.last_activity_ms));
+    let previews = state.sidebar_v1.previews(broker, &shown).await;
+    crate::observability::span("previews", started);
+    previews
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -473,46 +540,30 @@ pub(crate) async fn read(
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
     let Query(query) = query.map_err(|_| invalid())?;
-    let started = std::time::Instant::now();
-    let list = state
-        .store
-        .sidebar_conversations(&credential, &owner)
-        .await
-        .map_err(failure)?;
-    crate::observability::span("db_list", started);
-    let started = std::time::Instant::now();
-    let open = open_windows(&state, &credential).await;
-    let mut native = Vec::with_capacity(list.conversations.len());
-    for row in list.conversations {
-        let activity = if open.contains(&row.conversation_id) {
-            native_activity(&state, &owner, &credential, &row).await
-        } else {
-            SidebarActivity::default()
-        };
-        native.push(Native { row, activity });
-    }
-    crate::observability::span("db_activity", started);
-    let started = std::time::Instant::now();
-    let linked = linked(&state).await;
-    crate::observability::span("linked", started);
+    let list = async {
+        let started = std::time::Instant::now();
+        let list = state
+            .store
+            .sidebar_conversations(&credential, &owner)
+            .await
+            .map_err(failure);
+        crate::observability::span("db_list", started);
+        list
+    };
+    let (list, linked) = tokio::try_join!(list, async { Ok(linked(&state).await) })?;
+    let (activity, previews) = tokio::join!(
+        activities(&state, &owner, &credential, &list.conversations),
+        linked_previews(&state, &linked, &list.conversations),
+    );
+    let native = list
+        .conversations
+        .into_iter()
+        .zip(activity)
+        .map(|(row, activity)| Native { row, activity })
+        .collect();
     let coordinator = coordinators(&linked.views);
-    let mut previews = HashMap::new();
     let source = match (&linked.registry, linked.status) {
-        (Some(threads), _) => {
-            if let Some(broker) = &state.desktop_broker {
-                let delegated = delegations(threads);
-                let imported: HashSet<String> = native
-                    .iter()
-                    .filter_map(|n| linked_thread(&n.row, &delegated))
-                    .collect();
-                let mut shown = sidebar_v1::listed(threads, &|id| imported.contains(id));
-                shown.sort_by_key(|t| std::cmp::Reverse(t.last_activity_ms));
-                let started = std::time::Instant::now();
-                previews = state.sidebar_v1.previews(broker, &shown).await;
-                crate::observability::span("previews", started);
-            }
-            LinkedSource::Registry(threads)
-        }
+        (Some(threads), _) => LinkedSource::Registry(threads),
         (None, SidebarV1Status::MapOnly | SidebarV1Status::Unavailable) => {
             LinkedSource::Map(&linked.views)
         }

@@ -25,6 +25,8 @@ mod credential;
 mod fast_metadata;
 mod guard;
 mod lifecycle;
+mod live_map;
+pub use live_map::LiveMapConversationSnapshot;
 mod queue;
 mod queue_snapshot;
 pub use conversation_status::{ConversationStatusSnapshot, WindowQueueSnapshot};
