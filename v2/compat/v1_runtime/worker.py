@@ -777,7 +777,11 @@ class Worker:
             raise Refused("payload_mismatch")
         text = self.render_final(payload["text"])
         if text is None:
-            if not watch.get("operator_note", OPERATOR_NOTE_MARKER in watch.get("excerpt", "")):
+            operator_note = watch.get("operator_note")
+            if operator_note is None and not (watch.get("thread_ask") or watch.get("internal_context")):
+                # Older mirrored owner watches only have the excerpt.
+                operator_note = OPERATOR_NOTE_MARKER in watch.get("excerpt", "")
+            if not operator_note:
                 return self.web_dropped(watch, "no_reply")
             self.ledger.complete_web(watch, OPERATOR_NOTE_FALLBACK, self.provider_identity(run_id=run_id))
             print("orkestr-v2-wa-adapter web_answer_fallback conversation=%s message=%s"

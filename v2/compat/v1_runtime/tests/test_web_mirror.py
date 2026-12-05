@@ -27,6 +27,7 @@ class WebPeer(TimerPeer):
         super().__init__()
         self.snapshot, self.last_sequence = [], 10
         self.deep = {}          # run id -> phase
+        self.failures = {}      # run id -> failure
         self.runs = {}          # message id -> run ids
         self.results = []       # accepted-results rows
         self.payloads = {}
@@ -57,13 +58,18 @@ class WebPeer(TimerPeer):
         if route.startswith("/execution?run_id=") and route.split("=")[1] in self.deep:
             run = route.split("=")[1]
             self.reads.append((method, route))
-            return 200, {"run_id": run, "phase": self.deep[run], "progress": {"payload_id": "p-" + run}}
+            status = {"run_id": run, "phase": self.deep[run], "progress": {"payload_id": "p-" + run}}
+            if run in self.failures:
+                status["failure"] = self.failures[run]
+            return 200, status
         if route.startswith("/accepted-results?") and self.results:
             return 200, {"results": list(self.results), "next_after_sequence": None}
         if route.startswith("/payloads/") and route[10:] in self.payloads:
             return 200, self.payloads[route[10:]]
         if route == "/window" and method == "GET":
             return 200, {"state": self.window_state}
+        if method == "POST" and route == "/settings/render" and not body["text"].strip() and not self.render_missing:
+            return 200, {"outcome": "suppressed", "reason": "empty"}
         if route == "/messages":
             return Peer.request(self, method, route, body, allowed)
         return super().request(method, route, body, allowed)
@@ -225,11 +231,11 @@ class WebMirrorTests(Base):
         self.assertIs(watch["operator_note"], True)
         self.assertNotIn(OPERATOR_NOTE_MARKER, watch["excerpt"])
 
-        self.peer.answer(run, "NO_REPLY")
-        self.scan()
-        self.ledger.set_web_cursor(10)  # Replay the note after restarting.
         self.worker = Worker(self.peer, Ledger(Path(self.temp.name) / "ledger.sqlite3", SCOPE),
                              legacy_companions=True)
+        self.peer.answer(run, "NO_REPLY")
+        self.scan()
+        self.ledger.set_web_cursor(10)  # Replay the note after completion.
         self.scan()
         mirror, answer = self.replies()
         self.assertEqual(mirror["kind"], "notice")
@@ -244,7 +250,6 @@ class WebMirrorTests(Base):
         watch, = self.ledger.web_watches()
         del watch["operator_note"]
         self.ledger.save_web_watch(watch)
-        self.peer.render_missing = True  # Legacy render also suppresses blank text.
         self.peer.answer("deep-note", "")
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, "Noted."])
@@ -272,6 +277,22 @@ class WebMirrorTests(Base):
         self.peer.deep["deep-b"] = "cancelled"
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE, OPERATOR_NOTE, "Finished."])
+        self.assertEqual(self.ledger.web_watches(), [])
+
+    def test_operator_note_policy_notice_and_removed_payload_do_not_use_fallback(self):
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=OPERATOR_NOTE),
+                              row(message_id=WEB2, sequence=12, origin="api", text=OPERATOR_NOTE)]
+        self.peer.runs = {WEB: ["deep-a"], WEB2: ["deep-b"]}
+        self.peer.deep["deep-a"] = "failed"
+        self.peer.failures["deep-a"] = {"class": "policy"}
+        self.peer.answer("deep-b", "NO_REPLY")
+        self.peer.results[0]["payload_removed"] = True
+        self.scan()
+        first, second, notice = self.replies()
+        self.assertEqual((first["text"], second["text"]), (OPERATOR_NOTE, OPERATOR_NOTE))
+        self.assertEqual(notice["text"], worker_module.policy_notice(
+            {"run_id": "deep-a", "phase": "failed", "failure": {"class": "policy"}}, {"deep-a"})["text"])
         self.assertEqual(self.ledger.web_watches(), [])
 
     def test_message_without_run_is_dropped_once_windows_close(self):
