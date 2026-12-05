@@ -45,7 +45,7 @@ POST_SOURCE_ID = "post"
 WEB_NAMESPACE = uuid.UUID("7c2e9b14-6d3a-4f8e-a1b5-9e0d4c7f2a68")
 WEB_SOURCE_ID = "web"
 # Recognize the note format independently of the attribution in its text.
-OPERATOR_NOTE_PATTERN = re.compile(r"\[Operator note \(not typed by [^)\r\n]+\)")
+OPERATOR_NOTE_PATTERN = re.compile(r"\[Operator note \(not typed by [^)\]\r\n]+\)[^\]\r\n]*\]")
 TASK_UPDATE_SOURCE_ID = "task-update"
 # A progress note's parent names its own source, so V1's footer marks it an
 # update rather than a final answer (the note itself is exported as a final:

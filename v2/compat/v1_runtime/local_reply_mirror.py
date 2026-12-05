@@ -68,12 +68,12 @@ def file_names(message):
     return names
 
 
-def compose(lang, data, message):
+def compose(lang, data, message, assistant_label):
     """(header, text) of the group copy."""
     author = data["author"]
     if local_inputs.is_connected_assistant(author):
-        label = author.get("connected_assistant_label")
-        header = notices.render(lang, "connected_assistant_reply_header", label=f" ({label})" if label else "")
+        suffix = f" ({assistant_label})" if assistant_label else ""
+        header = notices.render(lang, "connected_assistant_reply_header", label=suffix)
     else:
         header = notices.render(lang, "local_reply_header", label=author.get("label") or "Orkestr")
     lines = [header]
@@ -93,8 +93,12 @@ def copy(ledger, db, data, message):
     Returns the copy's reply, or None when it already exists."""
     if _silent_final(message["text"]):
         message = dict(message, text=notices.SILENT_FINAL_ACKNOWLEDGEMENT)
-    header, text = compose(notices.language_for(db, data), data, message)
-    header = ledger.scrub({"text": header})["text"]
+    assistant_label = data["author"].get("connected_assistant_label")
+    # Leave out labels rewritten by the outbound filter. Decoding a filename
+    # can introduce line breaks or other characters forbidden in a label.
+    if assistant_label and ledger.scrub({"text": assistant_label})["text"] != assistant_label:
+        assistant_label = None
+    header, text = compose(notices.language_for(db, data), data, message, assistant_label)
     key = "%s:%s" % (data["remote_id"], message["id"])
     remote_id = str(uuid.uuid5(NAMESPACE, "copy:" + key))
     reply = {"id": str(uuid.uuid5(NAMESPACE, "copy-reply:" + key)), "role": "assistant", "state": "completed",

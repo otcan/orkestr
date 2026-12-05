@@ -136,7 +136,7 @@ def binding(value, owner):
     if assistant_label is not None and (
             not isinstance(assistant_label, str) or not 1 <= len(assistant_label) <= 40
             or assistant_label != assistant_label.strip() or not assistant_label.isprintable()
-            or "(" in assistant_label or ")" in assistant_label):
+            or any(char in assistant_label for char in "()`")):
         raise ValueError("config_connected_assistant_label")
     if value["fast_reply_policy"] not in ("owner_only", "legacy", "disabled"):
         raise ValueError("config_fast_reply_policy")

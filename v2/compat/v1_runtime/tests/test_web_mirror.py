@@ -268,6 +268,18 @@ class WebMirrorTests(Base):
         self.peer.answer("deep-web", "NO_REPLY")
         self.scan()
         self.assertEqual([m["text"] for m in self.replies()], [OPERATOR_NOTE])
+
+    def test_incomplete_operator_note_does_not_trigger_fallback(self):
+        text = f"I saw the marker `{OPERATOR_NOTE_MARKER}` in a note."
+        self.ledger.set_web_cursor(10)
+        self.peer.snapshot = [row(origin="api", text=text)]
+        self.peer.runs[WEB] = ["deep-note"]
+        self.scan()
+        watch, = self.ledger.web_watches()
+        self.assertIs(watch["operator_note"], False)
+        self.peer.answer("deep-note", "NO_REPLY")
+        self.scan()
+        self.assertEqual([m["text"] for m in self.replies()], [text])
         self.assertEqual(self.ledger.web_watches(), [])
 
     def test_operator_note_regular_answer_and_terminal_drop_are_unchanged(self):

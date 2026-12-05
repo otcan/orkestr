@@ -256,13 +256,31 @@ class LocalReplyMirrorTests(Harness):
             HEADER.replace("assistant,", "assistant (Example Client),"), HEADER,
         ])
 
+    def test_replaying_an_unlabeled_input_after_reload_keeps_its_neutral_header(self):
+        language = self.local(role="owner", public_id="language-1", groupReply=False,
+                              text="Bitte schicke mir das Protokoll und die Ergebnisse der Prüfung")
+        self.assertEqual(self.post(1, body=language)[0], 202)
+        self.answer()
+        body = self.local(text="OK")
+        self.assertEqual(self.post(1, body=body)[0], 202)
+        self.write(binding_doc(1, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        status, result = self.post(1, body=body)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["duplicate"])
+        self.answer(text="   ")
+        header = "↩ Antwort an einen verbundenen Assistenten, weitergeleitet, nicht vom Inhaber getippt"
+        [parent], [copy] = self.copies()
+        self.assertEqual(parent["text"], header)
+        self.assertEqual(copy["text"], header + "\n> OK\n\nNoted.")
+
     def test_a_shared_chat_never_sees_server_paths_in_the_copy(self):
-        self.write(binding_doc(1, connected_assistant_label="/home/example/client.txt"))
+        self.write(binding_doc(1, connected_assistant_label="/home/example/client%0Aname.txt"))
         self.registry.reload()
         self.post(1, body=self.local(text="Where is /home/example/plan.txt kept?"))
         self.answer(text="It is in /home/example/plan.txt on the host.")
         [parent], [copy] = self.copies()
-        self.assertNotIn("/home/example", parent["text"])
+        self.assertEqual(parent["text"], HEADER)
         self.assertNotIn("/home/example", copy["text"])
         self.assertTrue(copy["text"].startswith(parent["text"] + "\n"))
         self.assertIn("plan.txt", copy["text"])
@@ -276,7 +294,7 @@ class ConfigTests(unittest.TestCase):
                 value = config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
                 self.assertEqual(value["connected_assistant_label"], label)
         for label in (False, 42, [], {}, "", "x" * 41, " leading", "trailing ", "line\nbreak", "line\u2028break",
-                      "a\x00b", "a\u202eb", "a)b", "a(b"):
+                      "a\x00b", "a\u202eb", "a)b", "a(b", "`/home/example/client.txt"):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "config_connected_assistant_label"):
                 config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
 
