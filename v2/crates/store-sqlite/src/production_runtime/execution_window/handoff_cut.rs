@@ -92,6 +92,45 @@ pub(super) async fn unused_cut_in(
     Ok((cut, generation))
 }
 
+/// A prior rebootstrap allocated Core-only Starting bindings, then lost its
+/// capability before issuing any window credential. Check both the current
+/// handoff lineage and the exact supervisor incarnation under the writer lock.
+pub(super) async fn unissued_bootstrap_in(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    supervisor: &SqliteRow,
+) -> Result<bool> {
+    let context = supervisor.get::<String, _>("context_id");
+    let incarnation = supervisor.get::<String, _>("incarnation_id");
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM execution_windows WHERE context_id=?1 AND incarnation_id=?2)
+         AND NOT EXISTS(SELECT 1 FROM production_readiness WHERE context_id=?1 AND incarnation_id=?2)
+         AND NOT EXISTS(SELECT 1 FROM production_runs WHERE context_id=?1 AND incarnation_id=?2)
+         AND (SELECT count(*)=2 AND count(DISTINCT b.role)=2 AND coalesce(sum(
+             b.state='starting' AND b.generation=1 AND b.provider_kind='unconfigured'
+             AND b.native_session_id IS NULL AND EXISTS(
+                 SELECT 1 FROM conversation_handoff_sessions hs
+                 JOIN conversation_provider_handoffs h ON h.id=hs.handoff_id
+                 JOIN conversation_settings s ON s.owner_id=h.owner_id AND s.conversation_id=h.conversation_id
+                   AND s.provider_generation=h.provider_generation AND s.provider=h.to_provider
+                 WHERE hs.session_id=b.id AND h.owner_id=?3 AND h.conversation_id=?4
+                   AND h.to_provider=?5
+             )
+         ),0)=2 FROM session_bindings b
+            WHERE b.owner_id=?3 AND b.conversation_id=?4
+              AND b.role IN ('fast','deep') AND b.state!='retired')",
+    )
+    .bind(context)
+    .bind(incarnation)
+    .bind(owner.to_string())
+    .bind(conversation.to_string())
+    .bind(supervisor.get::<String, _>("provider_kind"))
+    .fetch_one(tx)
+    .await
+    .map_err(db)
+}
+
 impl Store {
     /// Resolve the exact manager custody behind a closed policy predecessor.
     pub async fn execution_window_handoff_custody_authenticated(

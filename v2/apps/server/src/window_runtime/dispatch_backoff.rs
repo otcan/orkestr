@@ -1,6 +1,6 @@
 //! Policy deferrals park the dispatcher when no FIFO head can make progress.
 use super::retry_delay;
-use orkestr_v2_contracts::{ExecutionWindowQueued, MAX_QUEUED_WINDOW_REQUESTS};
+use orkestr_v2_contracts::ExecutionWindowQueued;
 use std::{
     collections::HashMap,
     future::{poll_fn, Future},
@@ -62,9 +62,12 @@ impl PolicyBackoff {
         self.0.remove(event);
     }
 
-    pub(super) fn schedule(&mut self, rows: &[ExecutionWindowQueued]) -> Option<PolicySleep> {
-        let full = rows.len() >= MAX_QUEUED_WINDOW_REQUESTS as usize;
-        if !full {
+    pub(super) fn schedule(
+        &mut self,
+        rows: &[ExecutionWindowQueued],
+        truncated: bool,
+    ) -> Option<PolicySleep> {
+        if !truncated {
             let present: std::collections::HashSet<_> = rows
                 .iter()
                 .map(|row| row.input_event_id.to_string())
@@ -72,7 +75,7 @@ impl PolicyBackoff {
             self.0.retain(|event, _| present.contains(event));
         }
         // A truncated snapshot cannot establish that every head is deferred.
-        if rows.is_empty() || full {
+        if rows.is_empty() || truncated {
             return None;
         }
         let mut seen = std::collections::HashSet::new();
@@ -129,5 +132,34 @@ mod tests {
                 attempt == 7
             );
         }
+    }
+
+    #[test]
+    fn a_full_complete_batch_parks_while_a_truncated_batch_keeps_polling() {
+        use orkestr_v2_contracts::{
+            ConversationId, EventId, MessageId, QueuedWindowState, MAX_QUEUED_WINDOW_REQUESTS,
+        };
+        use uuid::Uuid;
+
+        let mut policy = PolicyBackoff::default();
+        let (_send, receive) = watch::channel(());
+        let conversation_id = ConversationId(Uuid::new_v4());
+        let rows: Vec<_> = (1..=MAX_QUEUED_WINDOW_REQUESTS)
+            .map(|position| ExecutionWindowQueued {
+                conversation_id: conversation_id.clone(),
+                request_key: format!("synthetic-window-{position}"),
+                input_message_id: MessageId(Uuid::new_v4()),
+                input_event_id: EventId(Uuid::new_v4()),
+                input_request_key: format!("synthetic-message-{position}"),
+                state: QueuedWindowState::Queued,
+                position: Some(position),
+                queued_at_ms: 1,
+                window_id: None,
+                withdrawal: None,
+            })
+            .collect();
+        policy.defer(rows[0].input_event_id.to_string(), receive, true);
+        assert!(policy.schedule(&rows, false).is_some());
+        assert!(policy.schedule(&rows, true).is_none());
     }
 }

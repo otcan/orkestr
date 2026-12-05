@@ -117,6 +117,16 @@ impl QueueState {
             }
         }
     }
+    fn begin_scan(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn keep_scanning(&self, was_pending: bool, found_pending: bool) {
+        if was_pending && found_pending {
+            self.pending.store(true, Ordering::Release);
+        }
+    }
+
     fn credential(&self) -> Option<String> {
         self.credential.lock().ok()?.clone()
     }
@@ -346,15 +356,28 @@ impl Controller {
         browser: &str,
     ) -> Result<(bool, Option<PolicySleep>), RuntimeStoreError> {
         self.recover_policy_steering(browser).await?;
-        let rows = self
+        // Consume the wake before taking the snapshot. A producer racing an
+        // empty read then leaves its newer wake armed.
+        let was_pending = self.queue.begin_scan();
+        let snapshot = self
             .store
-            .execution_window_queue_authenticated(browser, None)
-            .await?;
-        if let Some(sleep) = self.queue.policy_backoff.lock().unwrap().schedule(&rows) {
+            .execution_window_dispatch_queue_authenticated(browser)
+            .await;
+        self.queue.keep_scanning(
+            was_pending,
+            !matches!(&snapshot, Ok((rows, _)) if rows.is_empty()),
+        );
+        let (rows, truncated) = snapshot?;
+        if let Some(sleep) = self
+            .queue
+            .policy_backoff
+            .lock()
+            .unwrap()
+            .schedule(&rows, truncated)
+        {
             return Ok((false, Some(sleep)));
         }
         if rows.is_empty() {
-            self.queue.pending.store(false, Ordering::Release);
             return Ok((false, None));
         }
         let mut live = self
@@ -486,7 +509,11 @@ impl Controller {
         }
         Ok((
             progressed,
-            self.queue.policy_backoff.lock().unwrap().schedule(&rows),
+            self.queue
+                .policy_backoff
+                .lock()
+                .unwrap()
+                .schedule(&rows, truncated),
         ))
     }
 
