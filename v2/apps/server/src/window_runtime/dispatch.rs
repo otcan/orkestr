@@ -195,7 +195,7 @@ fn plan(
 /// opening failed as well (2026-11-27). Waiting keeps the intent's own key,
 /// which Core and the manager both accept once the window is reconciled.
 fn core_owned(request_key: &str) -> bool {
-    ["timer-window:", "source-continuation:"]
+    ["timer-window:", "source-continuation:", "owner-post:"]
         .iter()
         .any(|prefix| request_key.starts_with(prefix))
 }
@@ -222,9 +222,9 @@ impl Controller {
         self.queue.wake();
     }
 
-    /// A freshly authenticated source continuation already has durable intent.
+    /// A freshly authenticated input already has durable intent.
     /// Re-authentication still happens at every normal window admission.
-    pub(crate) fn wake_source_continuation(&self, credential: &str) {
+    pub(crate) fn wake_authenticated_dispatcher(&self, credential: &str) {
         self.queue.remember(credential);
         self.queue.wake();
     }
@@ -236,6 +236,7 @@ impl Controller {
         };
         let weak = Arc::downgrade(self);
         let mut stop = self.queue.stop.subscribe();
+        let mut changes = self.store.changes().subscribe();
         let task = runtime.spawn(async move {
             loop {
                 let Some(controller) = Weak::upgrade(&weak) else {
@@ -248,6 +249,12 @@ impl Controller {
                 }
                 if controller.queue.is_closed() {
                     return;
+                }
+                if changes.has_changed().unwrap_or(false) {
+                    // Bound window tasks can requeue unstarted joins when
+                    // they retire, without going through this controller.
+                    changes.mark_unchanged();
+                    controller.queue.pending.store(true, Ordering::Release);
                 }
                 if controller.drain.is_draining() {
                     controller.drain_step().await;
@@ -338,14 +345,20 @@ impl Controller {
 
     async fn drain_round(&self, browser: &str) -> Result<bool, RuntimeStoreError> {
         self.recover_policy_steering(browser).await?;
-        let rows = self
+        // Clear the hint before reading so a producer committing during the
+        // read can wake the next pass even when this snapshot is empty.
+        self.queue.pending.store(false, Ordering::Release);
+        let rows = match self
             .store
             .execution_window_queue_authenticated(browser, None)
-            .await?;
-        if rows.is_empty() {
-            self.queue.pending.store(false, Ordering::Release);
-            return Ok(false);
-        }
+            .await
+        {
+            Ok(rows) if rows.is_empty() => return Ok(false),
+            result => {
+                self.queue.pending.store(true, Ordering::Release);
+                result?
+            }
+        };
         let mut live = self
             .store
             .live_execution_windows_authenticated(browser)
@@ -395,9 +408,25 @@ impl Controller {
                     return Err(RuntimeStoreError::Unauthorized)
                 }
                 Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
-                    self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
-                        .await?;
-                    progressed = true;
+                    // Closing a live window can race this pass's exact tuple.
+                    // Keep the durable intent if only its target went stale.
+                    match self
+                        .store
+                        .check_execution_window_source_authenticated(
+                            browser,
+                            conversation,
+                            &request,
+                        )
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(RuntimeStoreError::Fenced) => {
+                            self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
+                                .await?;
+                            progressed = true;
+                        }
+                        Err(error) => return Err(error),
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),

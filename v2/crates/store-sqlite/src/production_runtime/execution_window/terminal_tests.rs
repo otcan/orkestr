@@ -1,7 +1,7 @@
 use super::tests::{browser, input};
 use super::*;
 use crate::production_runtime::{observation_tests::input as observation, tests as fixtures};
-use orkestr_v2_contracts::ExecutionAcceptanceRequest;
+use orkestr_v2_contracts::{ExecutionAcceptanceRequest, InputAuthor, MessageInput};
 use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -139,6 +139,23 @@ async fn expired_proposal_acceptance_closes_only_with_terminal_provenance_then_r
         .execution_window_switch_ready_authenticated(&browser, &f.conversation)
         .await
         .unwrap());
+    // This note arrives before close and has never joined the live window.
+    let (posted, queued) = f
+        .store
+        .admit_owner_post(
+            &browser,
+            &f.owner,
+            &f.conversation,
+            &MessageInput {
+                client_message_id: "second-window-source".into(),
+                text: "Synthetic follow-up".into(),
+            },
+            None,
+            Some(InputAuthor::Owner),
+        )
+        .await
+        .unwrap();
+    assert!(queued);
     // this Store test makes no native/process cleanup claim.
     bound
         .retire_terminal_supervisor(cap.credential(), &p.run.run_id)
@@ -195,9 +212,23 @@ async fn expired_proposal_acceptance_closes_only_with_terminal_provenance_then_r
         None
     );
 
-    let mut next = input(&f, "second-window-source").await;
-    next.expected_generation = 1;
-    next.predecessor_window_id = Some(a.status.window_id);
+    let queue = f
+        .store
+        .execution_window_queue_authenticated(&browser, Some(&f.conversation))
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1);
+    let row = &queue[0];
+    assert_eq!(row.input_event_id, posted.receipt.event_id);
+    let next = ExecutionWindowRequest {
+        request_key: row.request_key.clone(),
+        input_message_id: row.input_message_id.clone(),
+        input_event_id: row.input_event_id.clone(),
+        input_request_key: row.input_request_key.clone(),
+        expected_generation: 1,
+        predecessor_window_id: Some(a.status.window_id),
+        window_id: None,
+    };
     let b = f
         .store
         .admit_execution_window_authenticated(&browser, &f.conversation, &next)
@@ -228,6 +259,27 @@ async fn expired_proposal_acceptance_closes_only_with_terminal_provenance_then_r
     );
     new_store
         .activate_execution_window(new_cap.credential(), b.status.window_id, 2, "second-boot")
+        .await
+        .unwrap();
+    let binding = metadata.binding();
+    let claim = new_store
+        .claim_next(
+            &f.owner,
+            &f.conversation,
+            &binding.session_id,
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.event_id, posted.receipt.event_id);
+    new_store
+        .admit_run(
+            &claim,
+            &binding.session_id,
+            binding.generation,
+            "posted-successor-run",
+        )
         .await
         .unwrap();
     assert!(retired

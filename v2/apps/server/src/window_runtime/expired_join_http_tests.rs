@@ -22,6 +22,16 @@ async fn call(
     conversation: &ConversationId,
     input: ExecutionWindowRequest,
 ) -> Response {
+    crate::window_http::admit(
+        State(state.clone()),
+        post_headers(),
+        Path(conversation.to_string()),
+        Ok(Json(input)),
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response)
+}
+fn post_headers() -> axum::http::HeaderMap {
     let mut h = headers(Some(COOKIE), AUTHORITY);
     h.insert("origin", format!("http://{AUTHORITY}").parse().unwrap());
     h.insert(
@@ -33,15 +43,11 @@ async fn call(
         .parse()
         .unwrap(),
     );
-    crate::window_http::admit(
-        State(state.clone()),
-        h,
-        Path(conversation.to_string()),
-        Ok(Json(input)),
-    )
-    .await
-    .unwrap_or_else(IntoResponse::into_response)
+    h
 }
+
+#[path = "owner_post_dispatch_tests.rs"]
+mod owner_post_dispatch_tests;
 fn sql(f: &Fixture, statement: &str, args: serde_json::Value) -> serde_json::Value {
     let out=std::process::Command::new("python3").args(["-I","-S","-B","-c",
         "import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); rows=c.execute(sys.argv[2],json.loads(sys.argv[3])).fetchall(); c.commit(); print(json.dumps(rows))"])

@@ -91,7 +91,7 @@ pub(crate) async fn revise(
             .await?;
         if receipt.agent_notified {
             if let Some(controller) = &state.window_controller {
-                controller.wake_source_continuation(&credential);
+                controller.wake_authenticated_dispatcher(&credential);
             }
         }
         Ok::<_, MessageRevisionError>(receipt)

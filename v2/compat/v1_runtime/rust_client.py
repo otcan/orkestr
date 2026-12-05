@@ -191,6 +191,9 @@ class RustSession:
             headers["Cookie"] = cookie
         if method in ("POST", "PUT", "PATCH", "DELETE"):
             headers["Content-Type"] = "application/json"
+            if method == "POST" and path.endswith("/messages"):
+                # This adapter chooses Fast/Deep and submits its own window intent.
+                headers["X-Orkestr-Window-Intent"] = "explicit"
             if path != SERVICE_SESSION:
                 headers["Origin"] = self.origin
             if method != "POST" or path not in (SESSION, SERVICE_SESSION):
