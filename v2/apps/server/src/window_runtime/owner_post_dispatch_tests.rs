@@ -183,12 +183,22 @@ async fn posts_during_a_window_can_dispatch_past_its_successor() {
 }
 
 #[tokio::test]
-async fn retired_owner_post_is_withdrawn_and_post_replay_cannot_revive_it() {
+async fn replay_cannot_revive_a_withdrawn_and_retired_owner_post() {
     let f = fixture().await;
     let c = f.conversation("owner-post-retired").await;
     let state = http_state(&f).await;
     let (_, first) = post(&state, &c, "retired-post", false).await;
     let receipt: Receipt = serde_json::from_value(first.clone()).unwrap();
+    // Core permits retirement after the pending intent is withdrawn.
+    f.store
+        .withdraw_queued_execution_window_authenticated(
+            BROWSER,
+            &c,
+            &format!("owner-post:{}", receipt.event_id),
+            QueuedWindowWithdrawal::AdmissionRefused,
+        )
+        .await
+        .unwrap();
     f.store
         .retire_owner_input_for_browser(
             BROWSER,
