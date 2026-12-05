@@ -178,7 +178,7 @@ async fn retire_queued_in(
     let row = sqlx::query(&format!(
         "SELECT i.sequence,i.message_id,i.event_id,{AUTOMATIC_SOURCE} AS automatic,
                 p.event_id IS NOT NULL AND b.run_id!=f.source_run_id AS cross_run_hold,
-                b.run_id AS cut_run,c.request_revision AS cut_revision,c.request_key AS cut_key
+                c.request_key AS cut_key
          FROM reasoning_inbox i
          JOIN messages m ON m.id=i.message_id
          JOIN source_admission_fences f ON f.message_id=m.id
@@ -230,13 +230,9 @@ async fn retire_queued_in(
         return Ok(true);
     }
     if row.get::<bool, _>("cross_run_hold")
-        && !row.get::<Option<&str>, _>("cut_key").is_some_and(|key| {
-            super::stop_origin::platform_cut(
-                row.get::<Option<i64>, _>("cut_revision").is_some(),
-                key,
-                row.get("cut_run"),
-            )
-        })
+        && !row
+            .get::<Option<&str>, _>("cut_key")
+            .is_some_and(super::stop_origin::platform_cut)
     {
         return Ok(false);
     }

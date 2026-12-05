@@ -154,6 +154,21 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(false);
         }
+        // Retirement can commit while the manager's refusal is in flight.
+        // Only its boundary reaches the cancellation event's own sequence.
+        sqlx::query(
+            "DELETE FROM production_held_inputs WHERE event_id=? AND boundary_event_id IN (
+                SELECT b.event_id FROM execution_windows w
+                JOIN production_stop_boundaries b ON b.run_id=w.terminal_run_id
+                JOIN events cut ON cut.id=b.event_id
+                WHERE w.id=? AND w.state='closed' AND b.through_scope_sequence>=cut.sequence
+            )",
+        )
+        .bind(input.input_event_id.to_string())
+        .bind(window.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(true)
     }

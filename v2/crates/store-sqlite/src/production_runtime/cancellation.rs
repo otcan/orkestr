@@ -45,7 +45,7 @@ impl Store {
         key: &str,
     ) -> Result<CancelReceipt> {
         Ok(self
-            .production_cancel_guarded(owner, run, key, None, None, StopMode::PreserveQueue)
+            .production_cancel_guarded(owner, run, key, None, None, StopMode::Platform)
             .await?
             .0)
     }
@@ -207,7 +207,7 @@ impl Store {
         let event = Uuid::new_v4();
         sqlx::query("INSERT INTO events(id,owner_id,conversation_id,message_id,sequence,kind,schema_version) VALUES(?,?,?,NULL,?,'cancellation_requested',6)")
             .bind(event.to_string()).bind(owner.to_string()).bind(provider.run.conversation_id.to_string()).bind(sequence).execute(&mut *tx).await.map_err(db)?;
-        let recorded_key = stop_origin::recorded_key(key, run, guard.is_some(), mode);
+        let recorded_key = stop_origin::recorded_key(key, mode);
         let cancel = sqlx::query("INSERT INTO production_cancellations(run_id,event_id,request_key,lease_generation,dispatch_fence,lease_deadline_ms,receipt_state,inflight_status) VALUES(?,?,?,?,?,?,?,?) RETURNING *")
             .bind(run.to_string()).bind(event.to_string()).bind(recorded_key.as_ref()).bind(next).bind(fence).bind(deadline).bind(state).bind(inflight)
             .fetch_one(&mut *tx).await.map_err(db)?;

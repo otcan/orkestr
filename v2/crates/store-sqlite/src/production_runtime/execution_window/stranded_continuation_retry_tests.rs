@@ -222,16 +222,27 @@ async fn released_results_of_an_abandoned_turn_are_retired_not_stranded() {
 mod stale_settlement;
 
 #[tokio::test]
-async fn withdrawal_retires_a_result_held_by_a_later_legacy_deadline_only_after_its_fence_fails() {
-    withdraw_after_cross_run_cut(true).await;
+async fn withdrawal_retires_a_result_held_by_a_recorded_platform_cut_only_after_its_fence_fails() {
+    withdraw_after_cross_run_cut(Cut::RecordedPlatform).await;
 }
 
 #[tokio::test]
-async fn withdrawal_preserves_a_result_held_by_a_later_owner_stop() {
-    withdraw_after_cross_run_cut(false).await;
+async fn withdrawal_preserves_a_result_held_by_an_unmarked_deadline() {
+    withdraw_after_cross_run_cut(Cut::UnmarkedDeadline).await;
 }
 
-async fn withdraw_after_cross_run_cut(platform: bool) {
+#[tokio::test]
+async fn withdrawal_preserves_a_result_held_by_an_unmarked_release_shaped_owner_stop() {
+    withdraw_after_cross_run_cut(Cut::UnmarkedOwner).await;
+}
+
+enum Cut {
+    RecordedPlatform,
+    UnmarkedDeadline,
+    UnmarkedOwner,
+}
+
+async fn withdraw_after_cross_run_cut(cut: Cut) {
     let w = Window::open().await;
     w.activate().await;
     let store = &w.f.store;
@@ -278,25 +289,16 @@ async fn withdraw_after_cross_run_cut(platform: bool) {
         )
         .await
         .unwrap();
-    let cancel = if platform {
-        // Reproduce a deadline from before platform cuts stopped holding the queue.
-        w.bound
-            .request_cancel(
-                &w.f.owner,
-                &successor.run.run_id,
-                "execution-window-work-deadline",
-            )
-            .await
-            .unwrap()
-    } else {
+    let cancel = if matches!(cut, Cut::UnmarkedOwner) {
         let revision = store
             .execution_status(&w.f.owner, conversation)
             .await
             .unwrap()
             .unwrap()
             .revision;
-        // Even a release-shaped key remains an owner Stop on this route.
-        w.bound
+        let key = format!("release-0123456789ab-{}", successor.run.run_id);
+        let cancel = w
+            .bound
             .stop_execution_control_authenticated(
                 browser,
                 conversation,
@@ -304,12 +306,41 @@ async fn withdraw_after_cross_run_cut(platform: bool) {
                     run_id: successor.run.run_id.clone(),
                     expected_revision: revision,
                     expected_control_revision: None,
-                    request_key: format!("release-0123456789ab-{}", successor.run.run_id),
+                    request_key: key.clone(),
                 },
             )
             .await
             .unwrap()
-            .1
+            .1;
+        let recorded: (String, Option<i64>) = sqlx::query_as(
+            "SELECT request_key,request_revision FROM production_cancellations WHERE run_id=?",
+        )
+        .bind(successor.run.run_id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, (key, Some(revision)));
+        cancel
+    } else {
+        // Reproduce a deadline from before platform cuts stopped holding the queue.
+        let cancel = w
+            .bound
+            .request_cancel(
+                &w.f.owner,
+                &successor.run.run_id,
+                "execution-window-work-deadline",
+            )
+            .await
+            .unwrap();
+        if matches!(cut, Cut::RecordedPlatform) {
+            // Exercise a result with an existing hold and recorded cut provenance.
+            sqlx::query("UPDATE production_cancellations SET request_key='platform/' || request_key WHERE run_id=?")
+                .bind(successor.run.run_id.to_string())
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+        cancel
     };
     let withdraw = |request: &ExecutionWindowRequest| {
         let key = request.request_key.clone();
@@ -345,7 +376,7 @@ async fn withdraw_after_cross_run_cut(platform: bool) {
         (&still_current, ("queued", None)),
         (
             &superseded,
-            if platform {
+            if matches!(cut, Cut::RecordedPlatform) {
                 ("retired", Some("source_superseded"))
             } else {
                 ("queued", None)

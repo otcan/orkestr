@@ -220,22 +220,21 @@ async fn hold_joined_after_platform_stop(
     run: &RunId,
 ) -> Result<bool> {
     let run = run.to_string();
-    let cancellation: Option<(String, Option<i64>, String)> = sqlx::query_as(
-        "SELECT event_id,request_revision,request_key FROM production_cancellations WHERE run_id=?",
-    )
-    .bind(&run)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db)?;
-    let Some((cut, revision, key)) = cancellation else {
+    let cancellation: Option<(String, String)> =
+        sqlx::query_as("SELECT event_id,request_key FROM production_cancellations WHERE run_id=?")
+            .bind(&run)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+    let Some((cut, key)) = cancellation else {
         return Ok(false);
     };
-    if !(super::super::stop_origin::platform_cut(revision.is_some(), &key, &run)
-        || (revision.is_none() && key == "execution-run-budget-expired"))
-    {
+    if !super::super::stop_origin::platform_cut(&key) {
         return Ok(false);
     }
 
+    // This retirement boundary reaches at least the cancellation event itself.
+    // The refusal path uses that distinction to preserve earlier Stop holds.
     sqlx::query("INSERT INTO production_stop_boundaries(event_id,owner_id,conversation_id,run_id,through_scope_sequence)
         SELECT ?1,w.owner_id,w.conversation_id,?2,c.sequence FROM execution_windows w
         JOIN conversations c ON c.id=w.conversation_id WHERE w.id=?3

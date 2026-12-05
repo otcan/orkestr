@@ -119,6 +119,126 @@ async fn queued_inputs_after_stop(platform: bool) {
 }
 
 #[tokio::test]
+async fn refused_join_is_admitted_by_the_successor_when_withdrawn_before_retirement() {
+    refused_join_after_platform_stop(false).await;
+}
+
+#[tokio::test]
+async fn refused_join_is_admitted_by_the_successor_when_withdrawn_after_retirement() {
+    refused_join_after_platform_stop(true).await;
+}
+
+async fn refused_join_after_platform_stop(retire_first: bool) {
+    let w = Window::open().await;
+    w.activate().await;
+    let (store, browser, conversation) = (&w.f.store, &w.browser_credential, &w.f.conversation);
+    let (credential, window) = (w.credential.credential(), w.status.window_id);
+    let writing = writer(&w, "platform-cut-writer").await;
+    let p = writing.provider();
+    w.bound
+        .append_provider_event(&w.f.owner, p, &observation(p, 1, ProviderEvent::Started))
+        .await
+        .unwrap();
+    let refused = ExecutionWindowRequest {
+        window_id: Some(window),
+        expected_generation: 1,
+        ..input(&w.f, "manager-refused-note").await
+    };
+    let waiting = ExecutionWindowRequest {
+        window_id: Some(window),
+        expected_generation: 1,
+        ..input(&w.f, "manager-pending-note").await
+    };
+    for request in [&refused, &waiting] {
+        store
+            .enqueue_execution_window_authenticated(browser, conversation, request)
+            .await
+            .unwrap();
+        store
+            .admit_execution_window_authenticated(browser, conversation, request)
+            .await
+            .unwrap();
+    }
+    let cancel = w
+        .bound
+        .request_platform_cancel(&w.f.owner, &p.run.run_id, "execution-window-work-deadline")
+        .await
+        .unwrap();
+    let mut stopped = p.clone();
+    stopped.run = cancel.new_fenced_admission;
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &stopped,
+            &observation(&stopped, 2, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
+    let withdraw = || async {
+        assert!(store
+            .withdraw_unstarted_window_join_authenticated(browser, conversation, &refused)
+            .await
+            .unwrap());
+    };
+    let holds = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM production_held_inputs ORDER BY scope_sequence",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+    };
+    if !retire_first {
+        withdraw().await;
+    }
+    w.bound
+        .begin_execution_window_retirement(credential, window, 1, "role-test-boot")
+        .await
+        .unwrap();
+    w.bound
+        .retire_terminal_supervisor(credential, &p.run.run_id)
+        .await
+        .unwrap();
+    w.bound
+        .retire_execution_window(credential, window, 1, "role-test-boot", &p.run.run_id)
+        .await
+        .unwrap();
+    if retire_first {
+        assert_eq!(
+            holds().await,
+            [
+                refused.input_event_id.to_string(),
+                waiting.input_event_id.to_string()
+            ]
+        );
+        withdraw().await;
+    }
+    withdraw().await;
+    assert_eq!(holds().await, [waiting.input_event_id.to_string()]);
+    let queue = store
+        .execution_window_queue_authenticated(browser, Some(conversation))
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].request_key, refused.request_key);
+    let successor = store
+        .admit_execution_window_authenticated(
+            browser,
+            conversation,
+            &ExecutionWindowRequest {
+                window_id: None,
+                predecessor_window_id: Some(window),
+                ..refused.clone()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(successor.status.generation, 2);
+    assert_eq!(successor.input_event_id, refused.input_event_id);
+    assert_eq!(successor.request_key, refused.request_key);
+}
+
+#[tokio::test]
 async fn platform_stop_retirement_dispatches_only_inputs_that_never_joined() {
     let w = Window::open().await;
     w.activate().await;
