@@ -50,11 +50,9 @@ impl Store {
     }
 
     /// `stop_execution_control_authenticated`, where the server decides
-    /// whether the Stop holds queued inputs behind its boundary. It passes
-    /// `false` only while the owner's terminal holds this conversation's
-    /// native session (native-attach hold): the hold already queues them and
-    /// they run after release. Core reads no hold itself. A replay keeps the
-    /// first request's decision.
+    /// whether to cut a queue boundary. A release-train Stop and a Stop
+    /// during native attach both keep waiting inputs eligible. A replay
+    /// keeps the first request's decision.
     pub async fn stop_execution_control_authenticated_holding(
         &self,
         credential: &str,

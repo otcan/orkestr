@@ -74,7 +74,7 @@ pub(super) async fn withdraw_superseded(
             return Err(RuntimeStoreError::Fenced);
         }
         // The same settlement dispatch makes for a withdrawn continuation
-        // whose fence fails. A held input stays held (and unretired).
+        // whose fence fails, including legacy Stop holds that permit settlement.
         crate::production_runtime::superseded_source::retire_superseded_queued_in(
             tx,
             owner,

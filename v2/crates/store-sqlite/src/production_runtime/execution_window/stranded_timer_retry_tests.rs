@@ -11,7 +11,7 @@ use crate::history_import::timers::{
 use orkestr_v2_contracts::EventId;
 
 /// One due occurrence of a fresh timer, admitted with its queued window intent.
-async fn fired(w: &Window) -> ExecutionWindowRequest {
+pub(in super::super) async fn fired(w: &Window) -> ExecutionWindowRequest {
     let f = &w.f;
     let namespace = Uuid::new_v4();
     f.store

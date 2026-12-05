@@ -35,27 +35,22 @@ impl Store {
             .await?
             .0)
     }
-    /// `request_cancel` (a window deadline, shutdown or budget cancellation),
-    /// where the server decides whether a canonical Deep run's cancellation
-    /// holds the queued inputs. It passes `false` only while the owner's
-    /// terminal holds the native session (native-attach hold), which already
-    /// queues them. Core reads no hold itself.
-    pub async fn request_cancel_holding(
+    /// Cancel an exact run at a platform deadline or shutdown. The run's
+    /// admitted input is already consumed; other inputs keep their queue state.
+    pub async fn request_platform_cancel(
         &self,
         owner: &OwnerId,
         run: &RunId,
         key: &str,
-        hold_inputs: bool,
     ) -> Result<CancelReceipt> {
         Ok(self
-            .production_cancel_guarded(owner, run, key, None, None, hold_inputs)
+            .production_cancel_guarded(owner, run, key, None, None, false)
             .await?
             .0)
     }
     /// `hold_inputs`: a canonical Deep Stop cuts the queue at a Stop boundary
-    /// and holds every input before it. `false` only for the owner's Stop
-    /// while a native-attach hold already queues those inputs (`orkestr
-    /// attach --interrupt`): they stay ordinary queued input.
+    /// and holds waiting inputs before it. Platform cuts and the owner's
+    /// native-attach interrupt leave the queue available to a successor.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn production_cancel_guarded(
         &self,

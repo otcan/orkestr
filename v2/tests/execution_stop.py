@@ -6,12 +6,14 @@ import urllib.error
 import urllib.request
 import uuid
 
-origin, conversation, run, revision, outcome = sys.argv[1:]
+origin, conversation, run, revision, outcome, stop_origin = sys.argv[1:]
 revision = int(revision)
 token = "ad" * 32
 csrf = hashlib.sha256(("orkestr-v2-browser-csrf-v1:" + token).encode()).hexdigest()
 path = f"/api/v2/conversations/{conversation}/stop"
 body = {"run_id": run, "expected_revision": revision, "request_key": "stop:1"}
+if stop_origin == "release_train":
+    body["stop_origin"] = stop_origin
 
 
 def request(payload, changes=None, target=path):
@@ -40,7 +42,8 @@ for headers, status in [({"x-orkestr-csrf": None}, 403),
     actual = request(body, headers)
     assert actual[0] == status, (list(headers), actual[0], status, actual[1])
 for mutation in [{"expected_revision": -1}, {"request_key": ""},
-                 {"run_id": None}, {"extra": "refused"}]:
+                 {"run_id": None}, {"extra": "refused"},
+                 {"stop_origin": "internal"}, {"stop_origin": None}]:
     assert request(dict(body, **mutation))[0] == 400
 assert request(dict(body, expected_revision=revision - 1))[0] == 409
 assert request(body, target=f"/api/v2/conversations/{uuid.uuid4()}/stop")[0] == 404
@@ -53,6 +56,8 @@ assert receipt == {"schema_version": 1, "conversation_id": conversation,
                    "outcome": outcome}
 assert receipt["revision"] > revision
 assert request(body)[:2] == (200, receipt)
+other_origin = "owner" if stop_origin == "release_train" else "release_train"
+assert request(dict(body, stop_origin=other_origin))[:2] == (200, receipt)
 assert request(dict(body, expected_revision=receipt["revision"]))[0] == 409
 assert request(body)[:2] == (200, receipt)
 print("Stop HTTP auth/refusal/replay matrix PASS", outcome)

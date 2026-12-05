@@ -7,7 +7,7 @@ use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cookie_csrf_stop_replays_original_durable_receipt() {
-    for consumed in [false, true] {
+    for (consumed, origin_kind) in [(false, "owner"), (true, "owner"), (true, "release_train")] {
         let root = std::env::temp_dir().join(format!("stop-http-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let store = Store::open(&root.join("state.sqlite3")).await.unwrap();
@@ -93,6 +93,18 @@ async fn cookie_csrf_stop_replays_original_durable_receipt() {
                 orkestr_v2_store_sqlite::ExecutionConsumption::Dispatch(_)
             ));
         }
+        let waiting = store
+            .admit(
+                &owner,
+                &conversation,
+                &MessageInput {
+                    client_message_id: "input:waiting".into(),
+                    text: "Synthetic follow-up".into(),
+                },
+            )
+            .await
+            .unwrap()
+            .receipt;
         let status = store
             .execution_status(&owner, &conversation)
             .await
@@ -109,7 +121,7 @@ async fn cookie_csrf_stop_replays_original_durable_receipt() {
             origin.clone(),
         )
         .unwrap()
-        .with_execution_store(owner.clone(), conversation.clone(), bound)
+        .with_execution_store(owner.clone(), conversation.clone(), bound.clone())
         .unwrap();
         let task = tokio::spawn(async move {
             axum::serve(listener, router(state)).await.unwrap();
@@ -132,6 +144,7 @@ async fn cookie_csrf_stop_replays_original_durable_receipt() {
                 } else {
                     "not_dispatched"
                 })
+                .arg(origin_kind)
                 .output()
                 .unwrap()
         })
@@ -144,6 +157,18 @@ async fn cookie_csrf_stop_replays_original_durable_receipt() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let queue = bound
+            .held_owner_inputs_authenticated(&format!("browser:{token}"), &conversation, 0, 10)
+            .await
+            .unwrap();
+        if origin_kind == "release_train" {
+            assert!(queue.held.is_empty());
+            assert!(queue.eligible_input_available);
+        } else {
+            assert_eq!(queue.held.len(), 1);
+            assert_eq!(queue.held[0].message_id, waiting.message_id);
+            assert!(!queue.eligible_input_available);
+        }
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
