@@ -1,24 +1,12 @@
-//! Which model each role of a native chat answers with, shown in the chat
-//! heading and in chat settings, and the owner's Fast model change.
-//! Presentation and request building only: the server validates and
-//! revision-guards every update, and a change applies from that role's next
-//! turn, never to a running one.
-use orkestr_v2_contracts::{
-    valid_observed_model, ConversationProvider, ConversationSettings, FastRoleSettings,
-    FastRoleSettingsUpdate,
-};
+//! Which model a native chat answers with, shown in the chat heading and in
+//! chat settings. Presentation only: the server validates and revision-guards
+//! every update, and a change applies from the next turn, never to a running
+//! one.
+use orkestr_v2_contracts::{valid_observed_model, ConversationProvider, ConversationSettings};
 use serde_json::Value;
 
-/// Codex Fast model and effort when the owner chose none (Core sends these on
-/// every Codex Fast turn; `FAST_ROLE_SETTINGS.md`).
-pub const CODEX_FAST_DEFAULT: (&str, &str) = ("gpt-6-luna", "low");
-/// Claude Fast always answers with Sonnet at low effort.
-pub const CLAUDE_FAST_DEFAULT: (&str, &str) = ("sonnet", "low");
-/// Suggested Codex Fast models; any other valid name may be typed.
-pub const FAST_SUGGESTIONS: [&str; 3] = ["gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol"];
-
-/// Suggested Deep models for a provider; any other valid name may be typed.
-pub fn deep_suggestions(provider: ConversationProvider) -> &'static [&'static str] {
+/// Suggested models for a provider; any other valid name may be typed.
+pub fn model_suggestions(provider: ConversationProvider) -> &'static [&'static str] {
     match provider {
         ConversationProvider::Codex => &[
             "gpt-6.1-sol",
@@ -52,15 +40,14 @@ pub fn same_model(selected: &str, reported: &str) -> bool {
                 .any(|part| part == selected))
 }
 
-/// One role's selection as the owner sees it.
+/// The chat's model selection as the owner sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoleModel {
-    pub role: &'static str,
     pub provider: ConversationProvider,
     /// The owner's choice; `None` means the default applies.
     pub model: Option<String>,
-    /// What an unset model means, when Orkestr fixes it (Fast). `None`: the
-    /// installation's provider decides (Deep).
+    /// What an unset model means, when Orkestr fixes it. `None`: the
+    /// installation's provider decides.
     pub default_model: Option<&'static str>,
     pub effort: Option<String>,
     pub default_effort: Option<&'static str>,
@@ -69,42 +56,13 @@ pub struct RoleModel {
 }
 
 impl RoleModel {
-    pub fn deep(settings: &ConversationSettings, last: Option<String>) -> Self {
+    pub fn from_settings(settings: &ConversationSettings, last: Option<String>) -> Self {
         Self {
-            role: "Deep",
             provider: settings.provider,
             model: settings.model.clone(),
             default_model: None,
             effort: settings.reasoning_effort.clone(),
             default_effort: None,
-            last,
-        }
-    }
-
-    /// Fast follows the chat's provider. Codex Fast has its own model and
-    /// effort (`fast` is `None` when they could not be read); Claude Fast
-    /// always uses its fixed defaults.
-    pub fn fast(
-        deep: &ConversationSettings,
-        fast: Option<&FastRoleSettings>,
-        last: Option<String>,
-    ) -> Self {
-        let ((model, effort), defaults) = match deep.provider {
-            ConversationProvider::Codex => (
-                fast.map_or((None, None), |f| {
-                    (f.model.clone(), f.reasoning_effort.clone())
-                }),
-                CODEX_FAST_DEFAULT,
-            ),
-            ConversationProvider::Claude => ((None, None), CLAUDE_FAST_DEFAULT),
-        };
-        Self {
-            role: "Fast",
-            provider: deep.provider,
-            model,
-            default_model: Some(defaults.0),
-            effort,
-            default_effort: Some(defaults.1),
             last,
         }
     }
@@ -155,77 +113,17 @@ impl RoleModel {
     pub fn drift(&self) -> Option<String> {
         let (next, last) = (self.next_model()?, self.last.as_deref()?);
         (!same_model(next, last)).then(|| {
-            format!(
-                "{}: the last reply used {last}; the next turn asks for {next}.",
-                self.role
-            )
+            format!("The last reply used {last}; the next turn asks for {next}.")
         })
     }
 }
 
-/// Heading text, for example `Deep gpt-6.1-sol · high | Fast gpt-6-luna`.
-pub fn heading_label(deep: &RoleModel, fast: Option<&RoleModel>) -> String {
-    match fast {
-        Some(fast) => format!("Deep {} | Fast {}", deep.short(), fast.short()),
-        None => deep.short(),
-    }
-}
-
-/// Heading tooltip: provider, model and effort of each role in words.
-pub fn heading_title(deep: &RoleModel, fast: Option<&RoleModel>) -> String {
-    let describe = |label: &str, role: &RoleModel| {
-        format!(
-            "{label}: {}, model {}, effort {}.",
-            role.provider.as_str(),
-            role.model_text(),
-            role.effort_text()
-        )
-    };
-    let mut text = describe(if fast.is_some() { deep.role } else { "Agent" }, deep);
-    if let Some(fast) = fast {
-        text.push(' ');
-        text.push_str(&describe(fast.role, fast));
-    }
-    text.push_str(" Open chat settings to change.");
-    text
-}
-
-/// The Codex Fast model form: a full replacement of model and effort at the
-/// revision it was read at.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FastForm {
-    pub revision: i64,
-    pub model: String,
-    pub effort: String,
-}
-
-fn optional(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-impl FastForm {
-    pub fn from_settings(value: &FastRoleSettings) -> Self {
-        Self {
-            revision: value.revision,
-            model: value.model.clone().unwrap_or_default(),
-            effort: value.reasoning_effort.clone().unwrap_or_default(),
-        }
-    }
-
-    /// Empty fields fall back to the Fast defaults. The parallel-replies
-    /// switch is left out, so a model change never turns it back on.
-    pub fn update(&self) -> Result<FastRoleSettingsUpdate, &'static str> {
-        let update = FastRoleSettingsUpdate {
-            expected_revision: self.revision,
-            model: optional(&self.model),
-            reasoning_effort: optional(&self.effort),
-            parallel_replies: None,
-        };
-        if update.is_valid() {
-            Ok(update)
-        } else {
-            Err("Check the Fast model name and effort.")
-        }
-    }
+/// Heading tooltip: provider, model and reasoning effort in words.
+pub fn heading_title(role: &RoleModel) -> String {
+    format!(
+        "{}, model {}, reasoning effort {}. Open chat settings to change.",
+        role.provider.as_str(),
+        role.model_text(),
+        role.effort_text()
+    )
 }

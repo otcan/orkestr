@@ -76,7 +76,7 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::Conflict(code) => {
             let message = match code {
                 "agent_attachment_no_running_turn" => {
-                    "Only a running Deep turn of this conversation may attach files"
+                    "Only a running turn of this conversation may attach files"
                 }
                 "agent_attachment_conversation_unavailable" => {
                     "This conversation is restricted or archived"

@@ -72,7 +72,7 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
         .unwrap_or_default();
     format!(
         "- Never answer with a Markdown link, a sandbox: link or a path to a file on this host: the owner can open none of them, in the web app or on WhatsApp.
-- To give the owner a file, put it inside your working directory and attach it yourself during this Deep turn (never through a Root request, sudo or another user: the grant works only for you):
+- To give the owner a file, put it inside your working directory and attach it yourself during this turn (never through a Root request, sudo or another user: the grant works only for you):
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {reply_attach_tool} --v2-url {v2_url} --conversation {conversation} --workspace \"$PWD\" attach \"<file>\"
   End your reply with the [orkestr-attachment ...] lines it prints, unchanged, each on its own line, and name the files in your text without their paths.
 - If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}"
@@ -85,7 +85,7 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
 fn local_files_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &str) -> String {
     format!(
         "
-- Files on the owner's computer: only the ones he asks about, in the folder he connected for this conversation in the Orkestr web app (\"Connect folder\", Chrome or Edge). Run the local folder tool yourself in your own shell during this Deep turn, never through a Root request, host.exec, sudo or another user (its grant works only for you):
+- Files on the owner's computer: only the ones he asks about, in the folder he connected for this conversation in the Orkestr web app (\"Connect folder\", Chrome or Edge). Run the local folder tool yourself in your own shell during this turn, never through a Root request, host.exec, sudo or another user (its grant works only for you):
   ORKESTR_V2_LOCAL_FILES_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} <list [\"<dir>\"] | read \"<path>\" | hash \"<path>\" ... | package \"<path>\" ... | write \"<path>\" --from-file <file>>
   Paths are relative to his folder. While his folder is connected a write applies on its own, with no approval step, and he sees it in his Folder activity; at most 1 MiB per file, and several writes are applied in order. Keep the command running and read its output until it ends. A write is done only when the tool printed \"Wrote\"; anything else (`expired`, `permission_denied`, ...) means nothing was written. Exit 5 means no folder is connected: ask him to open this conversation in Chrome on his computer and press \"Connect folder\"."
     )
@@ -93,7 +93,7 @@ fn local_files_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &s
 
 fn note(rules: &DeepHouseRules, conversation: &str) -> String {
     format!(
-        "[House rules for this Deep turn (V2 conversation {conversation}):\n{}]",
+        "[House rules for this turn (conversation {conversation}):\n{}]",
         files_rules(rules, conversation)
     )
 }
@@ -140,7 +140,7 @@ mod tests {
         let text = deep_text(Some(&rules()), CONVERSATION, "zip the report for me");
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, "zip the report for me", "the input follows unchanged");
-        assert!(note.starts_with("[House rules for this Deep turn (V2 conversation "));
+        assert!(note.starts_with("[House rules for this turn (conversation "));
         assert!(note.ends_with(']'));
         assert!(note.contains("Never answer with a Markdown link, a sandbox: link or a path"));
         assert!(note.contains(&format!(
