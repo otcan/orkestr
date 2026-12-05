@@ -100,3 +100,53 @@ async fn uncertain_binding_state_refuses_without_retiring_it_or_changing_setting
         );
     }
 }
+
+#[tokio::test]
+async fn unset_settings_report_the_retired_claude_provider_for_an_owner_refresh() {
+    let p = pending().await;
+    let w = &p.w;
+    let store = restart(w, true).await;
+    reconcile(&store, w, Decision::AbandonUnaccepted, Actor::Owner)
+        .await
+        .unwrap();
+    retire_old(&store, w).await;
+    super::super::native_reset_tests::select_claude(&store, w).await;
+    sqlx::query("DELETE FROM conversation_settings WHERE conversation_id=?")
+        .bind(w.f.conversation.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let request = request(w);
+    assert!(matches!(
+        store
+            .handoff_provider_with_owner_policy(
+                &w.browser_credential,
+                &w.f.conversation,
+                &request,
+                false
+            )
+            .await,
+        Err(RuntimeStoreError::InvalidInput)
+    ));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM conversation_provider_handoffs"
+        )
+        .await,
+        0
+    );
+    let receipt = store
+        .handoff_provider_authenticated(&w.browser_credential, &w.f.conversation, &request)
+        .await
+        .unwrap();
+    assert_eq!(receipt.from_provider, ConversationProvider::Claude);
+    assert_eq!(receipt.to_provider, ConversationProvider::Claude);
+    assert_eq!(receipt.settings_revision, 1);
+    let audit: (String, String) =
+        sqlx::query_as("SELECT from_provider,to_provider FROM conversation_provider_handoffs")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(audit, ("claude".into(), "claude".into()));
+}

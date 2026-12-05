@@ -32,6 +32,50 @@ pub(super) async fn ready() -> (
 }
 
 #[tokio::test]
+async fn operator_policy_switches_from_retired_claude_at_revision_zero() {
+    let (p, store, _, proof, mut request) = ready().await;
+    let w = &p.w;
+    sqlx::query("DELETE FROM conversation_settings WHERE conversation_id=?")
+        .bind(w.f.conversation.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            store
+                .handoff_provider_for_operator_policy(
+                    &w.browser_credential,
+                    &w.f.conversation,
+                    &request,
+                    &proof
+                )
+                .await,
+            Err(RuntimeStoreError::Fenced)
+        ),
+        "the stale settings revision still fences"
+    );
+    request.expected_settings_revision = 0;
+    let (receipt, _) = store
+        .handoff_provider_for_operator_policy(
+            &w.browser_credential,
+            &w.f.conversation,
+            &request,
+            &proof,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.from_provider, ConversationProvider::Claude);
+    assert_eq!(receipt.to_provider, ConversationProvider::Codex);
+    assert_eq!(receipt.settings_revision, 1);
+    let audit: (String, String) =
+        sqlx::query_as("SELECT from_provider,to_provider FROM conversation_provider_handoffs")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(audit, ("claude".into(), "codex".into()));
+}
+
+#[tokio::test]
 async fn operator_policy_handoff_keeps_exact_new_input_queued_and_attests_separate_actor() {
     let (p, store, current, proof, request) = ready().await;
     let w = &p.w;

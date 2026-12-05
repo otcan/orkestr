@@ -36,7 +36,7 @@ pub(crate) const POLICY_HANDOFF_BLOCKED: &str = "provider policy handoff waits f
 tokio::task_local! {
     /// Test only: the root manager's release answer within one test task. The
     /// real manager must be root and this process's parent.
-    pub(super) static TEST_MANAGER_RELEASED: bool;
+    pub(super) static TEST_MANAGER_RELEASED: Box<dyn Fn() -> bool + Send + Sync>;
 }
 
 pub(crate) enum WindowOutcome {
@@ -534,6 +534,9 @@ mod operator_provider_policy;
 #[path = "provider_handoff.rs"]
 mod provider_handoff;
 pub(crate) use provider_handoff::HandoffError;
+#[path = "native_reset.rs"]
+mod native_reset;
+pub(crate) use native_reset::NativeResetError;
 #[path = "stranded.rs"]
 mod stranded;
 pub(crate) use stranded::ReconcileError;

@@ -1,4 +1,5 @@
 //! Explicit fresh-Claude lineage. No dispatch, replay or replacement history.
+use super::continuity_fence::{has_unsafe_bindings, ContinuityChange};
 use super::*;
 use orkestr_v2_contracts::{ClaudeNativeResetReceipt, ClaudeNativeResetRequest};
 
@@ -14,7 +15,52 @@ pub(super) async fn floor(
         .fetch_one(tx).await.map_err(db)
 }
 
+async fn existing(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    request_key: &str,
+    digest: &str,
+) -> Result<Option<ClaudeNativeResetReceipt>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT semantic_digest,receipt_json FROM conversation_native_resets WHERE owner_id=? AND conversation_id=? AND request_key=?",
+    )
+    .bind(owner.to_string())
+    .bind(conversation.to_string())
+    .bind(request_key)
+    .fetch_optional(tx)
+    .await
+    .map_err(db)?;
+    match row {
+        Some((stored, receipt)) if stored == digest => {
+            serde_json::from_str(&receipt).map(Some).map_err(db)
+        }
+        Some(_) => Err(RuntimeStoreError::Conflict),
+        None => Ok(None),
+    }
+}
+
 impl Store {
+    /// Authenticate and replay an already committed reset without taking a writer.
+    pub async fn claude_native_reset_existing_authenticated(
+        &self,
+        browser: &str,
+        conversation: &ConversationId,
+        request: &ClaudeNativeResetRequest,
+    ) -> Result<Option<ClaudeNativeResetReceipt>> {
+        if !request.is_valid() {
+            return Err(RuntimeStoreError::InvalidInput);
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let owner = browser_owner(self, &mut tx, browser).await?;
+        crate::runtime::scope(&mut tx, &owner, conversation).await?;
+        let digest = crate::digest(&serde_json::to_string(request).map_err(db)?);
+        let receipt =
+            existing(&mut tx, &owner, conversation, &request.request_key, &digest).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(receipt)
+    }
+
     /// The caller has already proved no task/manager custody. Core repeats all
     /// durable fences atomically: current owner, exact latest CLOSED window,
     /// fully retired scopes, no unfinished run or queued window intent.
@@ -31,13 +77,9 @@ impl Store {
         let owner = browser_owner(self, &mut tx, browser).await?;
         crate::runtime::scope(&mut tx, &owner, conversation).await?;
         let digest = crate::digest(&serde_json::to_string(request).map_err(db)?);
-        if let Some(row) = sqlx::query("SELECT semantic_digest,receipt_json FROM conversation_native_resets WHERE owner_id=? AND conversation_id=? AND request_key=?")
-            .bind(owner.to_string()).bind(conversation.to_string()).bind(&request.request_key)
-            .fetch_optional(&mut *tx).await.map_err(db)? {
-            if row.get::<String,_>("semantic_digest") != digest {
-                return Err(RuntimeStoreError::Conflict);
-            }
-            let receipt = serde_json::from_str(row.get("receipt_json")).map_err(db)?;
+        if let Some(receipt) =
+            existing(&mut tx, &owner, conversation, &request.request_key, &digest).await?
+        {
             tx.commit().await.map_err(db)?;
             return Ok(receipt);
         }
@@ -67,18 +109,20 @@ impl Store {
         let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND state='queued'")
             .bind(owner.to_string()).bind(conversation.to_string())
             .fetch_one(&mut *tx).await.map_err(db)?;
-        // A binding without a native session (a role never configured, such
-        // as a Claude chat's unconfigured Fast) has no process or transcript.
-        let unsafe_bindings: i64 = sqlx::query_scalar("SELECT count(*) FROM session_bindings WHERE owner_id=? AND conversation_id=? AND role IN ('fast','deep') AND state!='retired' AND native_session_id IS NOT NULL AND (state='busy' OR provider_kind!='claude')")
-            .bind(owner.to_string()).bind(conversation.to_string())
-            .fetch_one(&mut *tx).await.map_err(db)?;
+        let unsafe_bindings = has_unsafe_bindings(
+            &mut tx,
+            &owner,
+            conversation,
+            ContinuityChange::ClaudeNativeReset,
+        )
+        .await?;
         let already: i64 =
             sqlx::query_scalar("SELECT count(*) FROM conversation_native_resets WHERE window_id=?")
                 .bind(request.window_id.to_string())
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
-        if queued != 0 || unsafe_bindings != 0 || already != 0 {
+        if queued != 0 || unsafe_bindings || already != 0 {
             return Err(RuntimeStoreError::Fenced);
         }
         let receipt = ClaudeNativeResetReceipt {
