@@ -90,6 +90,39 @@ async fn future_changed_checksum_and_altered_schema_are_preserved() {
 }
 
 #[tokio::test]
+async fn newer_schema_is_reported_after_refusal_without_source_writes() {
+    let known = sqlx::migrate!("./migrations").iter().count();
+    let dir = Directory::new();
+    let store = Store::open(&dir.db()).await.unwrap();
+    store.close().await;
+    assert_eq!(
+        Store::newer_schema(&dir.db()).await,
+        None,
+        "current schema is not newer"
+    );
+    let mut conn = raw(&dir.db()).await;
+    for version in [9998, 9999] {
+        sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (?,'future',1,X'00',0)")
+            .bind(version)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    conn.close().await.unwrap();
+    refused_unchanged(&dir).await;
+    let before = dir.files();
+    assert_eq!(
+        Store::newer_schema(&dir.db()).await,
+        Some((known + 2, known))
+    );
+    assert_eq!(dir.files(), before, "probe changed database/sidecars");
+    assert_eq!(
+        Store::newer_schema(&dir.0.join("missing.sqlite3")).await,
+        None
+    );
+}
+
+#[tokio::test]
 async fn future_migration_only_in_live_wal_is_refused_without_source_writes() {
     let dir = Directory::new();
     let store = Store::open(&dir.db()).await.unwrap();

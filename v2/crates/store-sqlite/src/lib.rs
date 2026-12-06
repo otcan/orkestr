@@ -172,6 +172,12 @@ impl Store {
         let created = preflight::prepare(path).await?;
         Self::connect_validated(path, created, true).await
     }
+    /// After `open` failed: `Some((recorded, known))` when the database records
+    /// more schema migrations than this version knows, so it was written by a
+    /// newer Orkestr. Reads only an expendable copy of the database.
+    pub async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
+        preflight::newer_schema(path).await
+    }
     /// Open an existing exact-current Core without running any migration.
     /// The caller controls the stopped namespace and excludes other writers.
     pub async fn open_current(path: &Path) -> Result<Self> {

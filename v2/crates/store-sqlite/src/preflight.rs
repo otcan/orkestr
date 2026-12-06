@@ -69,6 +69,39 @@ pub(super) async fn current(path: &Path) -> Result<()> {
     inspect(path, true).await
 }
 
+/// After a refused open: `Some((recorded, known))` when an existing database
+/// records more migrations than this binary knows, i.e. a newer Orkestr wrote
+/// it. Reads an expendable copy like `inspect`; never touches the source, its
+/// sidecars or any recovery state. Any doubt answers `None`.
+pub(super) async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
+    let known = sqlx::migrate!("./migrations").iter().count();
+    if !path.try_exists().ok()? || sidecar(path, "-journal").try_exists().ok()? {
+        return None;
+    }
+    let scratch = Scratch::new(path.parent()?).ok()?;
+    let copied = scratch.0.join("probe.sqlite3");
+    fs::copy(path, &copied).ok()?;
+    match fs::copy(sidecar(path, "-wal"), sidecar(&copied, "-wal")) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let mut probe = SqliteConnection::connect_with(&crate::migration_options(
+        SqliteConnectOptions::new()
+            .filename(&copied)
+            .create_if_missing(false),
+    ))
+    .await
+    .ok()?;
+    let recorded: Option<i64> = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        .fetch_one(&mut probe)
+        .await
+        .ok();
+    let _ = probe.close().await;
+    let recorded = usize::try_from(recorded?).ok()?;
+    (recorded > known).then_some((recorded, known))
+}
+
 async fn inspect(path: &Path, current_only: bool) -> Result<()> {
     // WAL stores have no rollback journal. Never recover a foreign hot journal.
     if sidecar(path, "-journal").try_exists().map_err(db)? {
