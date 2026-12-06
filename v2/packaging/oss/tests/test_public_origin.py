@@ -140,6 +140,61 @@ class ServiceTests(unittest.TestCase):
         status, _ = local.account(Handler(), 'GET', 'synthetic-bootstrap', lambda *_: json.dumps({}))
         self.assertEqual(status, 403)
 
+    def test_configured_address_rejects_the_default_origin(self):
+        with patch.dict('os.environ', {'ORKESTR_PUBLIC_URL': 'http://127.0.0.1:8080'}):
+            local = load('local_account')
+        calls = []
+
+        class Handler:
+            headers = {'Host': '127.0.0.1:8080', 'x-orkestr-local-setup': '1',
+                       'Origin': 'http://127.0.0.1:19822', 'Content-Type': 'application/json',
+                       'Content-Length': '2'}
+
+            def reply(self, status, body):
+                return status, body
+
+        for method in ('GET', 'POST'):
+            with self.subTest(method=method):
+                status, _ = local.account(Handler(), method, 'synthetic-bootstrap',
+                                          lambda *args: calls.append(args) or {})
+                self.assertEqual(status, 403)
+        self.assertEqual(calls, [])
+
+
+class SharedRuleTests(unittest.TestCase):
+    ACCEPTED = ('http://127.0.0.1:19822', 'http://127.0.0.1:8080', 'https://orkestr.example.test',
+                'https://orkestr.example.test:8443')
+
+    def test_docker_setting_and_service_plan_use_the_same_rule(self):
+        import sys
+        sys.path.insert(0, str(HERE.parent / 'service'))
+        try:
+            import prepare
+        finally:
+            sys.path.remove(str(HERE.parent / 'service'))
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for value in self.ACCEPTED:
+                with self.subTest(value=value):
+                    accepted = origin.public_origin({'ORKESTR_PUBLIC_URL': value})
+                    plan = prepare.settings(root / 'home', accepted, 19822, 995, root / 'package')
+                    self.assertEqual(plan['environment']['ORKESTR_V2_ORIGIN'], accepted)
+
+    def test_provider_broker_trusts_every_accepted_address(self):
+        import sys
+        broker = str(HERE.parents[1] / 'provider-broker')
+        sys.path.insert(0, broker)
+        try:
+            from codex_service.package import trusted_origin
+        except ImportError as error:  # the broker's own CI job covers it then
+            self.skipTest('provider broker import unavailable: ' + type(error).__name__)
+        finally:
+            sys.path.remove(broker)
+        for value in self.ACCEPTED:
+            with self.subTest(value=value):
+                accepted = origin.public_origin({'ORKESTR_PUBLIC_URL': value})
+                self.assertEqual(trusted_origin(accepted), accepted)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -8,8 +8,11 @@ authority for rate limits, password validation and atomic first-owner creation.
 """
 import json
 import os
+from pathlib import Path
+import sys
 import urllib.error
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from public_origin import authority, public_origin
 
 ORIGIN = public_origin(os.environ)

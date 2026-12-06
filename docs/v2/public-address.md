@@ -41,7 +41,7 @@ message naming `ORKESTR_PUBLIC_URL`):
   [local account setup](local-docker-account-setup.md)) needs a `127.0.0.1`
   address. Behind a reverse proxy, use the first-time setup token instead.
 - A reverse proxy must forward the original `Host` header (in nginx,
-  `proxy_set_header Host $host;`), should pass WebSocket upgrades and should not
+  `proxy_set_header Host $http_host;`, which keeps a non-default port), should pass WebSocket upgrades and should not
   buffer streamed responses. It is
   responsible for TLS and for who can reach it. Orkestr is a single-owner
   application; do not expose it publicly without the proxy's own access

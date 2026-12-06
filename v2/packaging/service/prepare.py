@@ -9,11 +9,11 @@ import re
 import shutil
 import stat
 import sys
-from urllib.parse import urlsplit
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from closure import elf_files, pin, python_files, require
 from beta_config import MAX_BETA_CONFIG_BYTES, validate as validate_beta_config
+from browser_origin import canonical as canonical_origin
 
 
 def inventory(root):
@@ -31,11 +31,10 @@ def settings(home, origin, port, uid, package, gid=None):
     require(home.is_absolute() and package.is_absolute(),'absolute home/package required')
     require(home.resolve()==home and package.resolve()==package,'canonical home/package required')
     require(not home.is_relative_to(package) and not package.is_relative_to(home),'home/package overlap')
-    parsed=urlsplit(origin)
-    local_origin = origin == f'http://127.0.0.1:{port}'
-    require(local_origin or (parsed.scheme=='https' and parsed.hostname and parsed.hostname not in ('0.0.0.0','::','*') and
-            not parsed.username and not parsed.password and not parsed.query and not parsed.fragment and
-            not parsed.path and parsed.netloc==parsed.hostname),'exact HTTPS origin or matching loopback origin required')
+    # browser_origin.py is the one rule (also ORKESTR_PUBLIC_URL in Docker): https,
+    # or http on any 127.0.0.1 port, already in the exact form browsers send.
+    require(type(origin) is str and canonical_origin(origin)==origin,
+            'exact HTTPS origin or 127.0.0.1 loopback origin required')
     require(type(port) is int and 1024<=port<=65535,'unprivileged loopback port required')
     require(type(uid) is int and uid>0,'explicit dropped service uid required')
     gid=uid if gid is None else gid
