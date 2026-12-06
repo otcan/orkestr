@@ -34,11 +34,16 @@ JAVASCRIPT
 # can never run against a stale cached script or WebAssembly module.
 js_version=$(sha256sum "$UI_BUNDLE_DIR/orkestr_v2_ui.js" | cut -c1-16)
 wasm_version=$(sha256sum "$UI_BUNDLE_DIR/orkestr_v2_ui_bg.wasm" | cut -c1-16)
+# Installable web app: manifest, generated icons and a service worker that caches
+# only this release's two versioned files (scripts/pwa_assets.mjs).
+pwa_head=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - head)
+pwa_register=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - register)
 cat > "$UI_BUNDLE_DIR/index.html" <<HTML
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Orkestr</title></head>
-<body><div id="main"></div><script type="module">import init from './orkestr_v2_ui.js?v=$js_version'; await init({module_or_path: './orkestr_v2_ui_bg.wasm?v=$wasm_version'});</script></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Orkestr</title>$pwa_head</head>
+<body><div id="main"></div><script type="module">import init from './orkestr_v2_ui.js?v=$js_version'; await init({module_or_path: './orkestr_v2_ui_bg.wasm?v=$wasm_version'});</script><script>$pwa_register</script></body></html>
 HTML
+node "$ui_dir/scripts/pwa_assets.mjs" "$UI_BUNDLE_DIR" "$js_version" "$wasm_version"
 python3 - "$UI_BUNDLE_DIR" <<'PYTHON'
 from pathlib import Path
 import sys
