@@ -115,12 +115,15 @@ export async function sendFileToThread(input, principal, env = process.env, opti
   const stored = await runConnectorFiles(
     ["ingest", "--thread", thread.id, "--url", url, "--name", name, ...(mime ? ["--mime", mime] : [])],
     env, { timeoutMs: INGEST_TIMEOUT_MS, ...options });
+  // Delivery: a bridge input cannot carry an attachment from the vault (see
+  // the PR notes), so the message names the chat-readable inbox copy. The vault
+  // path is never sent; without a chat_path nothing is sent.
+  const chatPath = typeof stored.chat_path === "string" && stored.chat_path.startsWith("/") ? stored.chat_path : "";
+  if (!chatPath) fail("connector_files_internal_error", 502, { detail: "The file store returned no chat-readable path." });
   const sha = String(stored.sha256 || "").slice(0, 12);
-  // Delivery: a bridge input cannot carry an attachment from this store (see
-  // the PR notes), so the message names the stored file's absolute path.
   const lines = [`Connected assistant sent file ${safeName(stored.name) || name} (${humanSize(stored.size)}, sha256 ${sha})`];
   if (input.note) lines.push(String(input.note).trim());
-  if (typeof stored.path === "string" && stored.path.startsWith("/")) lines.push(`File on the Orkestr host: ${stored.path}`);
+  lines.push(`File: ${chatPath}`);
   const sent = await sendBridgeMessage(thread.id, { text: lines.join("\n"), requestId }, principal, env, options.sendOptions || {});
   return { ...sent, file: { id: stored.id, name: stored.name, mime: stored.mime, size: stored.size, sha256: stored.sha256, zip_members: stored.zip_members ?? null, av: stored.av } };
 }

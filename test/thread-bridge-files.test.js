@@ -42,7 +42,7 @@ if cmd == "ingest":
     if name == "exit2.txt": out(2, {"ok": False, "error": "type_not_allowed", "detail": "application/x-executable is not allowed"})
     if name == "garbage.txt": sys.stdout.write("not json"); sys.exit(0)
     if name == "slow.txt": time.sleep(30)
-    out(0, {"ok": True, "id": "f1", "conv": "c", "path": "/srv/orkestr-vault/connector-files/in/c/f1/blob", "name": name, "mime": "text/plain", "size": 2048, "sha256": "${SHA}", "zip_members": None, "av": "clean"})
+    out(0, {"ok": True, "id": "f1", "conv": "c", "path": "/srv/orkestr-vault/connector-files/in/c/f1/blob", "chat_path": None if name == "nochat.txt" else "/work/ws/inbox/f1-" + name, "name": name, "mime": "text/plain", "size": 2048, "sha256": "${SHA}", "zip_members": None, "av": "clean"})
 if cmd == "list":
     out(0, {"ok": True, "conv": "c", "files": [
         {"id": "txt1", "name": "a.txt", "mime": "text/plain", "size": 5, "sha256": "${SHA}", "pii": [], "inline": True},
@@ -123,7 +123,8 @@ test("send_file_to_thread ingests, sends one labelled bridge message and is idem
   assert.deepEqual(ingest, ["ingest", "--thread", "thread-a", "--url", "https://files.oaiusercontent.com/x", "--name", "report.txt", "--mime", "text/plain"]);
   const messages = (await listThreadMessages("thread-a", env)).filter((message) => message.source === "thread_bridge_message");
   assert.equal(messages.length, 1);
-  assert.match(messages[0].text, /^Connected assistant sent file report\.txt \(2\.0 KiB, sha256 0123456789ab\)\nPlease summarize\.\nFile on the Orkestr host: \/srv\/orkestr-vault\/connector-files\/in\/c\/f1\/blob$/);
+  assert.match(messages[0].text, /^Connected assistant sent file report\.txt \(2\.0 KiB, sha256 0123456789ab\)\nPlease summarize\.\nFile: \/work\/ws\/inbox\/f1-report\.txt$/);
+  assert.equal(messages[0].text.includes("orkestr-vault"), false);
   assert.equal(messages[0].commandProcessing, "disabled");
   const retry = parse(await callThreadBridgeTool("send_file_to_thread", args, principal, env));
   assert.equal(retry.duplicate, true);
@@ -175,6 +176,8 @@ test("CLI exit codes map to tool results: 0 ok, 2 refusal with code and detail, 
   assert.equal(internal.isError, true);
   assert.equal(parse(internal).error, "internal_error");
   assert.equal(parse(await send("garbage.txt")).error, "connector_files_bad_output");
+  const nochat = await send("nochat.txt");
+  assert.equal(parse(nochat).error, "connector_files_internal_error");
   const sent = (await listThreadMessages("thread-a", env)).filter((message) => message.source === "thread_bridge_message");
   assert.equal(sent.length, 1, "refused or failed ingests send nothing");
 });
