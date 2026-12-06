@@ -28,7 +28,7 @@ try{
   dir=await scratch();stage='candidate';const candidate=join(dir,'bin/server');root('/usr/bin/cp',[binary,candidate]);root('/usr/bin/chmod',['555',candidate]);
   report.binary_sha256=await shaFile(binary);report.candidate_identity=JSON.parse(execFileSync(candidate,['--version','--json'],{encoding:'utf8'}));assert.equal(report.candidate_identity.source_commit,commit);
   report.ui_files={};const paths=[''];while(paths.length){const prefix=paths.pop();for(const entry of await readdir(join(bundle,prefix),{withFileTypes:true})){const name=prefix?prefix+'/'+entry.name:entry.name;if(entry.isDirectory())paths.push(name);else if(entry.isFile())report.ui_files[name]=await shaFile(join(bundle,name));else throw Error('Bundle alias refused');}assert.ok(Object.keys(report.ui_files).length<=4096);} 
-  const wasm=await readFile(join(bundle,'orkestr_v2_ui_bg.wasm'));assert.ok(wasm.includes(Buffer.from(`ORKESTR_V2_BUILD_IDENTITY_V1|web|2.0.0-beta.6|${commit}|END`)));report.web_source_commit=commit;
+  const wasm=await readFile(join(bundle,'orkestr_v2_ui_bg.wasm'));assert.ok(wasm.includes(Buffer.from(`ORKESTR_V2_BUILD_IDENTITY_V1|web|2.0.0-beta.7|${commit}|END`)));report.web_source_commit=commit;
   proxy=await composerProxy(bundle);caddy=await caddyProxy(dir,caddyUnit,proxy.origin);
   report.proxy={kind:'isolated Caddy using live target relevant flush=-1 and no explicit body/response-timeout constraints; production listener not exercised',config_sha256:createHash('sha256').update(JSON.stringify(caddy.config)).digest('hex')};
   const probe=createServer();await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));const port=probe.address().port;await new Promise(resolve=>probe.close(resolve));proxy.setBackend(port);
