@@ -36,7 +36,9 @@ function messagesPerHour(env) {
     ? configured : DEFAULT_MESSAGES_PER_HOUR;
 }
 
-function rateLimit(agentId, env, now = Date.now()) {
+// `consume: false` only checks the budget (nothing is counted), so a caller can
+// refuse before doing expensive work that precedes the send.
+function rateLimit(agentId, env, now = Date.now(), consume = true) {
   const limit = messagesPerHour(env);
   if (limit === null) {
     // No hourly budget: nothing is counted or kept.
@@ -55,7 +57,12 @@ function rateLimit(agentId, env, now = Date.now()) {
       limitPerHour: limit,
     });
   }
-  recent.push(now);
+  if (consume) recent.push(now);
+}
+
+// Throws bridge_message_rate_limited when a send would be refused now.
+export function checkBridgeMessageBudget(agentId, env = process.env, now = Date.now()) {
+  rateLimit(agentId, env, now, false);
 }
 
 // `options.deliver` (tests) replaces the runtime delivery kick.

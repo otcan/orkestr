@@ -5,11 +5,11 @@
 // the bridge's own checks, runs the CLI with an argv array (never a shell) and
 // maps its single JSON answer. It never logs or returns file content other
 // than what `ocf read` returns on purpose.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { authorization, target } from "./thread-bridge.js";
 import { listThreadMessageCandidates } from "./threads.js";
-import { sendBridgeMessage } from "./thread-bridge-messaging.js";
+import { checkBridgeMessageBudget, sendBridgeMessage } from "./thread-bridge-messaging.js";
 
 export const DEFAULT_CONNECTOR_FILES_CLI = "/usr/local/libexec/orkestr-connector-files/ocf";
 const DEFAULT_PYTHON = "/usr/bin/python3";
@@ -34,26 +34,66 @@ export function connectorFilesAvailable(env = process.env) {
   try { return existsSync(connectorFilesCliPath(env)); } catch { return false; }
 }
 
+// execFile-shaped wrapper around spawn: execFile cannot start a child in its own
+// process group (it drops `detached`), and the group is what a timeout must kill.
+function execDetached(file, args, options, callback) {
+  const child = spawn(file, args, { env: options.env, shell: false, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const chunks = [];
+  let size = 0;
+  let failure = null;
+  let done = false;
+  const finish = (error) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    callback(error, Buffer.concat(chunks).toString("utf8"));
+  };
+  const killTree = () => { try { process.kill(-child.pid, options.killSignal); } catch { /* gone */ } };
+  const timer = setTimeout(() => { failure = Object.assign(new Error("timeout"), { killed: true, signal: options.killSignal }); killTree(); }, options.timeout);
+  child.stdout.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > options.maxBuffer) {
+      failure = Object.assign(new Error("maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+      killTree();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  child.on("error", (error) => finish(error));
+  child.on("close", (code, signal) => finish(failure || (code === 0 ? null : Object.assign(new Error(`exit ${code}`), { code, signal }))));
+  return child;
+}
+
 // Runs `python3 -I -S -B <cli> <args>` and returns the parsed JSON object.
 // Exit 0 resolves; exit 2 (policy refusal) and every other failure throw an
 // Error whose message is the CLI's error code and whose `detail` is its text.
-// `options.timeoutMs` and `options.execFileImpl` are for tests.
+// `options.input` is written to the child's stdin (secrets such as signed URLs
+// never go on argv). The child leads its own process group; on any failure or
+// timeout the whole group is killed so scanners it started do not outlive the
+// call. `options.timeoutMs` and `options.execFileImpl` are for tests.
 export function runConnectorFiles(args, env = process.env, options = {}) {
   const cli = connectorFilesCliPath(env);
   const python = String(env.ORKESTR_CONNECTOR_FILES_PYTHON || "").trim() || DEFAULT_PYTHON;
   const timeout = options.timeoutMs || DEFAULT_TIMEOUT_MS;
-  const run = options.execFileImpl || execFile;
+  const run = options.execFileImpl || execDetached;
   return new Promise((resolve, reject) => {
     if (!connectorFilesAvailable(env)) return reject(Object.assign(new Error("connector_files_unavailable"), { statusCode: 503 }));
-    run(python, ["-I", "-S", "-B", cli, ...args], {
+    let child = null;
+    const killGroup = () => {
+      if (!child?.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+    };
+    child = run(python, ["-I", "-S", "-B", cli, ...args], {
       timeout,
       killSignal: "SIGKILL",
       maxBuffer: MAX_STDOUT_BYTES,
       encoding: "utf8",
       shell: false,
+      detached: true,
       windowsHide: true,
       env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1" },
     }, (error, stdout) => {
+      if (error) killGroup();
       if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return reject(Object.assign(new Error("connector_files_output_too_large"), { statusCode: 502 }));
       if (error && (error.killed || error.signal) && !stdout) return reject(Object.assign(new Error("connector_files_timeout"), { statusCode: 504 }));
       let payload = null;
@@ -68,8 +108,31 @@ export function runConnectorFiles(args, env = process.env, options = {}) {
       const detail = typeof payload.detail === "string" ? payload.detail.slice(0, 500) : "";
       reject(Object.assign(new Error(code), { statusCode: exitCode === 2 ? 422 : 502, detail, cliExit: Number.isFinite(exitCode) ? exitCode : 1 }));
     });
+    if (child?.stdin) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(typeof options.input === "string" ? options.input : "");
+    }
   });
 }
+
+// At most one file call per (agent, thread) at a time: each one can start
+// scanners worth about 1 GB of memory.
+const inFlight = new Set();
+async function exclusive(principal, threadId, work) {
+  const key = `${principal.agentId}\n${threadId}`;
+  if (inFlight.has(key)) fail("connector_files_busy", 429, { detail: "Another file call for this thread is still running. Wait for it to finish, then retry." });
+  inFlight.add(key);
+  try { return await work(); } finally { inFlight.delete(key); }
+}
+
+function pick(object, keys) {
+  const out = {};
+  for (const key of keys) if (object && Object.prototype.hasOwnProperty.call(object, key)) out[key] = object[key];
+  return out;
+}
+const LIST_KEYS = ["id", "name", "mime", "size", "sha256", "published_at", "expires_at", "note", "pii", "inline"];
+const READ_KEYS = ["name", "mime", "text", "offset", "next_offset", "total_chars"];
+const LINK_KEYS = ["url", "expires_at"];
 
 // Optional per-thread grant field `files`: "all" | [thread ids] | absent = allowed.
 function filesAllowed(grant, threadId) {
@@ -103,52 +166,61 @@ export async function sendFileToThread(input, principal, env = process.env, opti
   if (!url) fail("file_upload_required", 422, { detail: FILE_UPLOAD_FALLBACK });
   if (!/^https:\/\/[^\s]+$/i.test(url) || url.length > 2048) fail("file_url_invalid", 422, { detail: "download_url must be an https URL." });
   const thread = await checkedThread(principal, input.thread_id, "message", env);
-  const requestId = input.request_id;
+  // File sends have their own request_id namespace so a send_message that used
+  // the same id is never mistaken for this file's message.
+  const requestId = `f.${input.request_id}`;
   // A retry with the same request_id returns the original message without
   // fetching the file again (ingest is rate-limited per conversation).
   const clientMessageId = `bridge-message:${principal.agentId}:${requestId}`;
   const existing = await listThreadMessageCandidates(thread.id, { tailLimit: 200 }, env);
   const duplicate = existing.find((message) => message.clientMessageId === clientMessageId);
   if (duplicate) return { threadId: thread.id, messageId: duplicate.id, state: duplicate.state, duplicate: true };
+  // Refuse before the expensive ingest when the send budget is used up.
+  checkBridgeMessageBudget(principal.agentId, env, options.now);
   const name = safeName(file.file_name) || "file";
   const mime = typeof file.mime_type === "string" && MIME_TYPE.test(file.mime_type.trim()) ? file.mime_type.trim() : "";
-  const stored = await runConnectorFiles(
-    ["ingest", "--thread", thread.id, "--url", url, "--name", name, ...(mime ? ["--mime", mime] : [])],
-    env, { timeoutMs: INGEST_TIMEOUT_MS, ...options });
-  // Delivery: a bridge input cannot carry an attachment from the vault (see
-  // the PR notes), so the message names the chat-readable inbox copy. The vault
-  // path is never sent; without a chat_path nothing is sent.
-  const chatPath = typeof stored.chat_path === "string" && stored.chat_path.startsWith("/") ? stored.chat_path : "";
-  if (!chatPath) fail("connector_files_internal_error", 502, { detail: "The file store returned no chat-readable path." });
-  const sha = String(stored.sha256 || "").slice(0, 12);
-  const lines = [`Connected assistant sent file ${safeName(stored.name) || name} (${humanSize(stored.size)}, sha256 ${sha})`];
-  if (input.note) lines.push(String(input.note).trim());
-  lines.push(`File: ${chatPath}`);
-  const sent = await sendBridgeMessage(thread.id, { text: lines.join("\n"), requestId }, principal, env, options.sendOptions || {});
-  return { ...sent, file: { id: stored.id, name: stored.name, mime: stored.mime, size: stored.size, sha256: stored.sha256, zip_members: stored.zip_members ?? null, av: stored.av } };
+  return exclusive(principal, thread.id, async () => {
+    const stored = await runConnectorFiles(
+      ["ingest", "--thread", thread.id, "--url-stdin", "--name", name, ...(mime ? ["--mime", mime] : [])],
+      env, { timeoutMs: INGEST_TIMEOUT_MS, ...options, input: `${url}\n` });
+    // Delivery: a bridge input cannot carry an attachment from the vault (see
+    // the PR notes), so the message names the chat-readable inbox copy. The vault
+    // path is never sent; without a safe chat_path nothing is sent.
+    const chatPath = typeof stored.chat_path === "string" ? stored.chat_path : "";
+    if (!chatPath.startsWith("/") || chatPath.startsWith("/srv/orkestr-vault/") || /[\u0000-\u001f\u007f]/.test(chatPath)) {
+      fail("connector_files_internal_error", 502, { detail: "The file store returned no usable chat-readable path." });
+    }
+    const sha = String(stored.sha256 || "").slice(0, 12);
+    const lines = [`Connected assistant sent file ${safeName(stored.name) || name} (${humanSize(stored.size)}, sha256 ${sha})`];
+    if (input.note) lines.push(String(input.note).trim());
+    lines.push(`File: ${chatPath}`);
+    const sent = await sendBridgeMessage(thread.id, { text: lines.join("\n"), requestId }, principal, env, options.sendOptions || {});
+    return { ...sent, file: { id: stored.id, name: stored.name, mime: stored.mime, size: stored.size, sha256: stored.sha256, zip_members: stored.zip_members ?? null, av: stored.av } };
+  });
 }
 
 export async function listThreadFiles(input, principal, env = process.env, options = {}) {
   const thread = await checkedThread(principal, input.thread_id, "observe", env);
-  const listed = await runConnectorFiles(["list", "--thread", thread.id], env, options);
-  return { threadId: thread.id, files: Array.isArray(listed.files) ? listed.files : [] };
+  const listed = await exclusive(principal, thread.id, () => runConnectorFiles(["list", "--thread", thread.id], env, options));
+  return { threadId: thread.id, files: (Array.isArray(listed.files) ? listed.files : []).map((entry) => pick(entry, LIST_KEYS)) };
 }
 
 export async function getThreadFile(input, principal, env = process.env, options = {}) {
   const thread = await checkedThread(principal, input.thread_id, "observe", env);
   const id = String(input.file_id || "");
   if (!FILE_ID.test(id)) fail("file_not_found", 404);
-  let mode = input.as_link === true ? "link" : "";
-  if (!mode) {
-    const listed = await runConnectorFiles(["list", "--thread", thread.id], env, options);
-    const entry = (Array.isArray(listed.files) ? listed.files : []).find((item) => item?.id === id);
-    if (!entry) fail("file_not_found", 404);
-    mode = entry.inline === true ? "read" : "link";
-  }
-  const args = [mode, "--thread", thread.id, "--id", id];
-  if (mode === "read" && Number.isInteger(input.offset) && input.offset > 0) args.push("--offset", String(input.offset));
-  if (input.confirm_pii === true) args.push("--confirm-pii");
-  const answer = await runConnectorFiles(args, env, options);
-  const { ok, ...rest } = answer;
-  return { threadId: thread.id, delivery: mode, ...rest };
+  return exclusive(principal, thread.id, async () => {
+    let mode = input.as_link === true ? "link" : "";
+    if (!mode) {
+      const listed = await runConnectorFiles(["list", "--thread", thread.id], env, options);
+      const entry = (Array.isArray(listed.files) ? listed.files : []).find((item) => item?.id === id);
+      if (!entry) fail("file_not_found", 404);
+      mode = entry.inline === true ? "read" : "link";
+    }
+    const args = [mode, "--thread", thread.id, "--id", id];
+    if (mode === "read" && Number.isInteger(input.offset) && input.offset > 0) args.push("--offset", String(input.offset));
+    if (input.confirm_pii === true) args.push("--confirm-pii");
+    const answer = await runConnectorFiles(args, env, options);
+    return { threadId: thread.id, delivery: mode, ...pick(answer, mode === "read" ? READ_KEYS : LINK_KEYS) };
+  });
 }

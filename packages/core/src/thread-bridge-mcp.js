@@ -124,7 +124,7 @@ const tools = {
         file_name: z.string().max(256).optional(),
       }).optional().describe("The uploaded file (download_url, file_id, mime_type, file_name)."),
       note: z.string().max(2000).optional(),
-      request_id: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/).optional(),
+      request_id: z.string().regex(/^[a-zA-Z0-9_.-]{1,126}$/).optional(),
     },
     meta: { "openai/fileParams": ["file"] },
     available: connectorFilesAvailable,
