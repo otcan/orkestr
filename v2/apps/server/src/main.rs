@@ -110,18 +110,26 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let bind = config.bind;
     let token = std::env::var("ORKESTR_V2_BOOTSTRAP_TOKEN")
         .map_err(|_| "ORKESTR_V2_BOOTSTRAP_TOKEN is required")?;
-    let store = Store::open(&home.join("core.sqlite3"))
-        .await
-        .map_err(|_| "store startup failed")?
-        .with_deep_burst_quiet_ms(deep_burst_quiet_ms(
-            std::env::var(DEEP_BURST_QUIET_ENV).ok().as_deref(),
-        ))
-        .with_agent_timer_daily_caps(agent_timer_daily_caps(
-            std::env::var(AGENT_TIMER_DAILY_ENV).ok().as_deref(),
-            std::env::var(AGENT_TIMER_OWNER_ONLY_DAILY_ENV)
-                .ok()
-                .as_deref(),
-        ));
+    let database = home.join("core.sqlite3");
+    let store = match Store::open(&database).await {
+        Ok(store) => store,
+        Err(_) => {
+            // Name the one refusal an owner can act on: data from a newer version.
+            if let Some((recorded, known)) = Store::newer_schema(&database).await {
+                eprintln!("{}", newer_schema_message(recorded, known));
+            }
+            return Err("store startup failed".into());
+        }
+    }
+    .with_deep_burst_quiet_ms(deep_burst_quiet_ms(
+        std::env::var(DEEP_BURST_QUIET_ENV).ok().as_deref(),
+    ))
+    .with_agent_timer_daily_caps(agent_timer_daily_caps(
+        std::env::var(AGENT_TIMER_DAILY_ENV).ok().as_deref(),
+        std::env::var(AGENT_TIMER_OWNER_ONLY_DAILY_ENV)
+            .ok()
+            .as_deref(),
+    ));
     // Import operator-supplied V1 browser recipients and seal plaintext residue.
     orkestr_v2_server::attachment_keys_http::startup(&store, &home).await;
     let origin = config.origin;
@@ -391,5 +399,26 @@ mod tests {
         for bad in ["-1", "10001", "2.5", "soon", ""] {
             assert_eq!(deep_burst_quiet_ms(Some(bad)), 2_500, "{bad}");
         }
+    }
+}
+
+/// Startup refusal for a database written by a newer Orkestr version.
+fn newer_schema_message(recorded: usize, known: usize) -> String {
+    format!(
+        "store startup failed: this database was written by a newer Orkestr version \
+         ({recorded} schema migrations; this version knows {known}). Start the newer version \
+         again, or restore the backup of the state and credentials volumes taken before \
+         upgrading. An older version cannot open upgraded data."
+    )
+}
+
+#[cfg(test)]
+mod newer_schema_message_tests {
+    #[test]
+    fn names_both_counts_and_the_restore_step() {
+        let message = super::newer_schema_message(105, 84);
+        assert!(message.starts_with("store startup failed: "));
+        assert!(message.contains("(105 schema migrations; this version knows 84)"));
+        assert!(message.contains("restore the backup"));
     }
 }
