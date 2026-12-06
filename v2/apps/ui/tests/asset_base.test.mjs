@@ -19,7 +19,7 @@ import {readFileSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join as joinPath} from 'node:path';
 import vm from 'node:vm';
-import {crc32, HEAD, icon, manifest, REGISTER, serviceWorker, THEME, writeAssets} from '../scripts/pwa_assets.mjs';
+import {crc32, HEAD, icon, manifest, REGISTER, registerScript, serviceWorker, THEME, tombstoneWorker, workerEnabled, writeAssets} from '../scripts/pwa_assets.mjs';
 import {createHash, webcrypto} from 'node:crypto';
 const version = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 const RELEASE_A = {js: Buffer.from('release A js'), wasm: Buffer.from('release A wasm')};
@@ -132,4 +132,69 @@ test('assets are written once into the bundle directory', () => {
     assert.deepEqual(readdirSync(directory).sort(), ['icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'manifest.json', 'sw.js']);
     assert.throws(() => writeAssets(directory, JS, WASM));
   } finally { rmSync(directory, {recursive: true}); }
+});
+
+// Kill switch: ORKESTR_UI_SERVICE_WORKER=off and ?nosw=1.
+test('the service worker setting accepts only on or off', () => {
+  assert.equal(workerEnabled({}), true);
+  assert.equal(workerEnabled({ORKESTR_UI_SERVICE_WORKER: 'on'}), true);
+  assert.equal(workerEnabled({ORKESTR_UI_SERVICE_WORKER: 'off'}), false);
+  for (const value of ['0', 'false', 'OFF', ' off']) assert.throws(() => workerEnabled({ORKESTR_UI_SERVICE_WORKER: value}));
+});
+test('the tombstone worker deletes the UI caches, unregisters itself and handles no requests', async () => {
+  const listeners = {}, stores = new Map([['orkestr-ui-aaaa-bbbb', 1], ['orkestr-ui-old', 1], ['other-app', 1]]);
+  let skipped = false, unregistered = false;
+  const self = {addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: () => { skipped = true; },
+    registration: {unregister: async () => { unregistered = true; return true; }}};
+  const caches = {keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
+  vm.runInNewContext(tombstoneWorker(), {self, caches, Promise});
+  listeners.install({});
+  assert.ok(skipped);
+  let pending; listeners.activate({waitUntil: p => { pending = p; }}); await pending;
+  assert.deepEqual([...stores.keys()], ['other-app']);
+  assert.ok(unregistered);
+  assert.equal(listeners.fetch, undefined);
+});
+async function page(script, {search = '', secure = true, worker = true} = {}) {
+  const calls = {register: [], unregistered: 0}, stores = new Map([['orkestr-ui-x-y', 1], ['other-app', 1]]);
+  const navigator = worker ? {serviceWorker: {
+    register: async (...args) => { calls.register.push(args); },
+    getRegistrations: async () => [{unregister: async () => { calls.unregistered++; }}, {unregister: async () => { calls.unregistered++; }}]}} : {};
+  const caches = {keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
+  const window = {isSecureContext: secure};
+  vm.runInNewContext(script, {navigator, location: {search}, window, self: {caches}, caches, URLSearchParams, Promise});
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  return {calls, caches: [...stores.keys()]};
+}
+test('the page registers the worker only in a secure context and unless ?nosw=1', async () => {
+  let result = await page(REGISTER);
+  assert.equal(JSON.stringify(result.calls.register), JSON.stringify([['/sw.js', {scope: '/'}]]));
+  assert.equal(result.calls.unregistered, 0);
+  result = await page(REGISTER, {secure: false});
+  assert.deepEqual(result.calls.register, []);
+  result = await page(REGISTER, {search: '?nosw=0'});
+  assert.equal(result.calls.register.length, 1);
+  result = await page(REGISTER, {worker: false});
+  assert.deepEqual(result.calls.register, []);
+});
+test('?nosw=1 unregisters every worker and deletes the UI caches instead of registering', async () => {
+  const result = await page(REGISTER, {search: '?x=1&nosw=1'});
+  assert.deepEqual(result.calls.register, []);
+  assert.equal(result.calls.unregistered, 2);
+  assert.deepEqual(result.caches, ['other-app']);
+});
+test('a bundle built with the worker off never registers and always cleans up', async () => {
+  for (const search of ['', '?nosw=0']) {
+    const result = await page(registerScript(false), {search});
+    assert.deepEqual(result.calls.register, []);
+    assert.equal(result.calls.unregistered, 2);
+    assert.deepEqual(result.caches, ['other-app']);
+  }
+  const directory = mkdtempSync(joinPath(tmpdir(), 'pwa-assets-off-'));
+  try {
+    writeAssets(directory, JS, WASM, false);
+    assert.equal(readFileSync(joinPath(directory, 'sw.js'), 'utf8'), tombstoneWorker());
+  } finally { rmSync(directory, {recursive: true}); }
+  assert.match(readFileSync(new URL('../scripts/bundle.sh', import.meta.url), 'utf8'), /ORKESTR_UI_SERVICE_WORKER=off/);
 });

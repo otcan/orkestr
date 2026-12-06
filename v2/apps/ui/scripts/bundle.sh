@@ -36,6 +36,8 @@ js_version=$(sha256sum "$UI_BUNDLE_DIR/orkestr_v2_ui.js" | cut -c1-16)
 wasm_version=$(sha256sum "$UI_BUNDLE_DIR/orkestr_v2_ui_bg.wasm" | cut -c1-16)
 # Installable web app: manifest, generated icons and a service worker that caches
 # only this release's two versioned files (scripts/pwa_assets.mjs).
+# Kill switch: ORKESTR_UI_SERVICE_WORKER=off builds a tombstone sw.js that clears the
+# UI caches and unregisters itself, and a page that never registers a worker.
 pwa_head=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - head)
 pwa_register=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - register)
 cat > "$UI_BUNDLE_DIR/index.html" <<HTML

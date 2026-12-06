@@ -108,15 +108,50 @@ self.addEventListener('fetch', (event) => {
 `;
 }
 
+// Kill switch: ORKESTR_UI_SERVICE_WORKER=off at bundle time ships a tombstone
+// worker and a page that never registers one. Release procedure: rebuild the UI
+// with ORKESTR_UI_SERVICE_WORKER=off and deploy; browsers fetch sw.js on their
+// next update check (it is never HTTP-cached), clear the caches and unregister.
+export function workerEnabled(environment = process.env) {
+  const value = environment.ORKESTR_UI_SERVICE_WORKER ?? '';
+  if (value === '' || value === 'on') return true;
+  if (value === 'off') return false;
+  throw new Error('ORKESTR_UI_SERVICE_WORKER must be on or off');
+}
+
+export function tombstoneWorker() {
+  return `// Orkestr UI service worker tombstone (generated): removes the UI caches and itself.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.keys()
+    .then((keys) => Promise.all(keys.filter((key) => key.startsWith('orkestr-ui-')).map((key) => caches.delete(key))))
+    .then(() => self.registration.unregister()));
+});
+`;
+}
+
 export const HEAD = `<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="${THEME}">` +
   `<link rel="apple-touch-icon" href="/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes">` +
   `<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Orkestr">`;
 // Service workers need a secure context (https or 127.0.0.1); elsewhere the page simply runs without one.
-export const REGISTER = `if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});`;
+// ?nosw=1 (or a bundle built with the worker off) unregisters every worker of this
+// site and deletes the UI caches instead of registering.
+export function registerScript(enabled = true) {
+  return `(() => {
+  if (!('serviceWorker' in navigator)) return;
+  if (${enabled ? "new URLSearchParams(location.search).get('nosw') === '1'" : 'true'}) {
+    navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).catch(() => {});
+    if (self.caches) caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('orkestr-ui-')).map((key) => caches.delete(key)))).catch(() => {});
+    return;
+  }
+  if (window.isSecureContext) navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});
+})();`;
+}
+export const REGISTER = registerScript(true);
 
-export function writeAssets(directory, jsVersion, wasmVersion) {
+export function writeAssets(directory, jsVersion, wasmVersion, enabled = workerEnabled()) {
   writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest(), null, 1) + '\n', {flag: 'wx'});
-  writeFileSync(join(directory, 'sw.js'), serviceWorker(jsVersion, wasmVersion), {flag: 'wx'});
+  writeFileSync(join(directory, 'sw.js'), enabled ? serviceWorker(jsVersion, wasmVersion) : tombstoneWorker(), {flag: 'wx'});
   writeFileSync(join(directory, 'icon-180.png'), icon(180), {flag: 'wx'});
   writeFileSync(join(directory, 'icon-192.png'), icon(192), {flag: 'wx'});
   writeFileSync(join(directory, 'icon-512.png'), icon(512), {flag: 'wx'});
@@ -126,6 +161,6 @@ export function writeAssets(directory, jsVersion, wasmVersion) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [directory, jsVersion, wasmVersion, part] = process.argv.slice(2);
   if (part === 'head') process.stdout.write(HEAD);
-  else if (part === 'register') process.stdout.write(REGISTER);
+  else if (part === 'register') process.stdout.write(registerScript(workerEnabled()));
   else writeAssets(directory, jsVersion, wasmVersion);
 }
