@@ -92,7 +92,7 @@ export async function handleModernMcpRequest({ body, headers = {}, principal = n
     case "server/discover":
       return complete(body.id, discoverResult());
     case "tools/list":
-      return complete(body.id, { tools: threadBridgeToolDefinitions(), ttlMs: 300_000, cacheScope: "private" });
+      return complete(body.id, { tools: threadBridgeToolDefinitions(env), ttlMs: 300_000, cacheScope: "private" });
     case "tools/call": {
       const result = await callThreadBridgeTool(clean(params.name), params.arguments, principal, env, { signal });
       if (!result) return rpcError(body.id, -32602, `Unknown tool: ${clean(params.name)}`, 200);
