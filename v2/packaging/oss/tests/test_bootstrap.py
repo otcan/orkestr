@@ -168,6 +168,20 @@ class LocalOriginTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 settings(base[0], origin, 19822, 10001, base[1])
 
+    def test_every_stage_using_a_build_arg_declares_it(self):
+        # The classic builder (no buildx) scopes ARG to the stage that declares
+        # it, even for FROM <earlier stage>; BuildKit is more lenient. A stage
+        # that reads $SOURCE_COMMIT without its own ARG fetched the default branch.
+        import re
+        stages = re.split(r'(?m)^FROM ', (HERE / 'Dockerfile').read_text())[1:]
+        self.assertGreater(len(stages), 3)
+        for stage in stages:
+            name = stage.split('\n', 1)[0]
+            declared = set(re.findall(r'(?m)^ARG ([A-Z_]+)', stage))
+            used = set(re.findall(r'\$\{?(SOURCE_COMMIT|BUILD_JOBS)\b', stage))
+            with self.subTest(stage=name):
+                self.assertLessEqual(used, declared)
+
     def test_compose_needs_commit_only_for_builds(self):
         compose = (HERE / 'compose.yaml').read_text()
         self.assertIn('SOURCE_COMMIT: ${ORKESTR_SOURCE_COMMIT:-}', compose)
