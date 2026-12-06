@@ -116,6 +116,80 @@ class RuntimeTests(unittest.TestCase):
                 self.runtime.initialize()
 
 
+class CreateOwnerTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = load('runtime')
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.state = Path(scratch.name)
+        (self.state / 'bootstrap.token').write_text('synthetic-bootstrap-value')
+        for target, value in (('STATE', self.state),):
+            patcher = patch.object(self.runtime, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_creates_the_owner_with_the_private_token_and_exact_origin(self):
+        calls = []
+        with patch.dict(self.runtime.os.environ, {'ORKESTR_PUBLIC_URL': 'http://127.0.0.1:8080'}), \
+                patch.object(self.runtime, 'request', side_effect=lambda *a: calls.append(a) or {}), \
+                patch('sys.stdin', new=io.StringIO('synthetic-password-123\n')), \
+                patch('sys.stdout', new=io.StringIO()) as output:
+            self.runtime.create_owner('owner', password_stdin=True)
+        self.assertEqual(calls, [('/api/v2/setup', {'username': 'owner', 'password': 'synthetic-password-123'},
+                                  {'Origin': 'http://127.0.0.1:8080', 'x-orkestr-bootstrap': 'synthetic-bootstrap-value'})])
+        self.assertIn('Owner account created. Open http://127.0.0.1:8080', output.getvalue())
+        self.assertNotIn('synthetic-bootstrap-value', output.getvalue())
+        self.assertNotIn('synthetic-password-123', output.getvalue())
+
+    def test_interactive_password_must_be_repeated(self):
+        with patch('getpass.getpass', side_effect=['synthetic-password-123', 'different-password-456']), \
+                patch('builtins.input', return_value='owner'), \
+                patch.object(self.runtime, 'request') as request:
+            with self.assertRaisesRegex(RuntimeError, '^passwords do not match; nothing was created$'):
+                self.runtime.create_owner()
+            request.assert_not_called()
+
+    def test_server_refusals_become_fixed_messages_without_secrets(self):
+        import urllib.error
+        for status, message in ((400, '^choose a username'), (409, '^an owner account already exists'),
+                                (429, '^too many attempts'), (500, r'^account creation refused \(HTTP 500\)$')):
+            error = urllib.error.HTTPError('http://127.0.0.1:19822/api/v2/setup', status, 'synthetic', {},
+                                           io.BytesIO(b'{"message": "synthetic-server-detail"}'))
+            with self.subTest(status=status), \
+                    patch.object(self.runtime, 'request', side_effect=error), \
+                    patch('sys.stdin', new=io.StringIO('synthetic-password-123\n')):
+                with self.assertRaisesRegex(RuntimeError, message) as caught:
+                    self.runtime.create_owner('owner', password_stdin=True)
+                self.assertNotIn('synthetic', str(caught.exception))
+
+    def test_missing_token_is_refused_before_any_prompt(self):
+        (self.state / 'bootstrap.token').unlink()
+        with patch('builtins.input') as prompt, patch.object(self.runtime, 'request') as request:
+            with self.assertRaisesRegex(RuntimeError, '^setup token missing'):
+                self.runtime.create_owner()
+            prompt.assert_not_called()
+            request.assert_not_called()
+
+    def test_cli_flags_belong_to_create_owner_only(self):
+        for argv in (['runtime.py', 'health', '--username', 'owner'], ['runtime.py', 'configure', '--password-stdin'],
+                     ['runtime.py', 'create-owner', 'codex']):
+            with self.subTest(argv=argv), patch('sys.argv', argv), \
+                    patch.object(self.runtime, 'set_no_new_privileges'), \
+                    patch.object(self.runtime, 'request') as request, \
+                    patch.object(self.runtime, 'configure') as configure, \
+                    patch.object(self.runtime, 'create_owner') as create:
+                with self.assertRaises(RuntimeError):
+                    self.runtime.main()
+                request.assert_not_called()
+                configure.assert_not_called()
+                create.assert_not_called()
+        with patch('sys.argv', ['runtime.py', 'create-owner', '--username', 'owner', '--password-stdin']), \
+                patch.object(self.runtime, 'set_no_new_privileges'), \
+                patch.object(self.runtime, 'create_owner') as create:
+            self.assertEqual(self.runtime.main(), 0)
+            create.assert_called_once_with('owner', True)
+
+
 class ServiceTests(unittest.TestCase):
     def test_setup_service_and_local_account_follow_the_address(self):
         with patch.dict('os.environ', {'ORKESTR_PUBLIC_URL': 'http://127.0.0.1:8080/'}):

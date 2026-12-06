@@ -174,6 +174,36 @@ def record_configuration(owner_id, conversation_id, machine_token, claude):
                   'conversation_id': conversation_id, 'claude': claude}), 0)
 
 
+def create_owner(username=None, password_stdin=False):
+    """Create the first owner account from a terminal, without the browser form.
+
+    For headless installs and automation (some automated browsers refuse to
+    type passwords into plain-http pages). Uses the same server setup request
+    as the page, with the private setup token read inside the container."""
+    import getpass
+    import urllib.error
+    token = STATE / 'bootstrap.token'
+    require(token.is_file() and not token.is_symlink(), 'setup token missing; start the container first')
+    if username is None:
+        username = input('Orkestr owner username: ')
+    if password_stdin:
+        password = sys.stdin.readline().rstrip('\n')
+    else:
+        password = getpass.getpass('Orkestr owner password (at least 12 characters): ')
+        require(getpass.getpass('Repeat the password: ') == password, 'passwords do not match; nothing was created')
+    messages = {400: 'choose a username and a password of at least 12 characters; nothing was created',
+                409: 'an owner account already exists; sign in instead',
+                429: 'too many attempts; wait a minute and try again'}
+    try:
+        request('/api/v2/setup', {'username': username, 'password': password},
+                {'Origin': browser_origin(), 'x-orkestr-bootstrap': token.read_text()})
+    except urllib.error.HTTPError as error:
+        status = error.code
+        error.close()
+        raise RuntimeError(messages.get(status, 'account creation refused (HTTP %d)' % status)) from None
+    print('Owner account created. Open ' + browser_origin() + ', sign in, then choose Connect models.')
+
+
 def configure():
     import getpass
     initialize()
@@ -379,9 +409,14 @@ def serve():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('serve', 'login', 'configure', 'health'), nargs='?', default='serve')
+    p.add_argument('action', choices=('serve', 'login', 'configure', 'health', 'create-owner'), nargs='?', default='serve')
     p.add_argument('provider', choices=('codex', 'claude'), nargs='?')
+    p.add_argument('--username', help='create-owner: the owner username (asked when omitted)')
+    p.add_argument('--password-stdin', action='store_true',
+                   help='create-owner: read the password from the first line of standard input')
     a = p.parse_args()
+    require(a.action == 'create-owner' or (a.username is None and not a.password_stdin),
+            '--username and --password-stdin belong to create-owner')
     set_no_new_privileges()
     if a.action == 'health':
         require(request('/api/v2/health')['status'] == 'ok', 'health refused')
@@ -390,6 +425,9 @@ def main():
         return login(a.provider)
     elif a.action == 'configure':
         configure()
+    elif a.action == 'create-owner':
+        require(a.provider is None, 'create-owner takes no provider')
+        create_owner(a.username, a.password_stdin)
     else:
         serve()
     return 0

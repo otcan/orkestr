@@ -130,7 +130,22 @@ docker compose -f v2/packaging/oss/compose.yaml exec --user 10001:10001 orkestr 
 ```
 
 This is a local Orkestr account, separate from your provider accounts. Sign in
-after creating it. Until provider setup completes, the UI and saved conversations
+after creating it.
+
+**Unreleased source change:** without the browser form (a headless server, or
+automation whose browser will not type passwords into a plain-http page),
+create the account from a terminal. The command reads the token inside the
+container and asks for the password twice:
+
+```sh
+docker compose -f v2/packaging/oss/compose.yaml exec orkestr orkestr-beta create-owner
+# or, for the one-command docker run install:
+docker exec -it orkestr orkestr-beta create-owner
+```
+
+For scripts, `--username <name> --password-stdin` reads the password from the
+first line of standard input (use `exec -T` with Compose or `docker exec -i`
+without `-t`). It refuses once an owner exists. Until provider setup completes, the UI and saved conversations
 work and container logs report `provider_login_required`.
 
 ### Connect your own providers
