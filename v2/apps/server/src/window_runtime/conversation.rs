@@ -31,6 +31,7 @@ pub(super) struct ConversationController {
     initial: Arc<InitialAuthority>,
     manager: ManagerClient,
     handles: Handles,
+    stall_dispatch: Arc<std::sync::atomic::AtomicBool>,
     state: Mutex<State>,
     operation: Mutex<()>,
     /// Last immediate reconciliation attempt of a released window (spacing).
@@ -114,6 +115,7 @@ impl ConversationController {
         initial: Arc<InitialAuthority>,
         handles: Handles,
         manager: ManagerClient,
+        stall_dispatch: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
             config,
@@ -122,6 +124,7 @@ impl ConversationController {
             initial,
             handles,
             manager,
+            stall_dispatch,
             state: Mutex::new(State::Idle),
             operation: Mutex::new(()),
             released_attempt: std::sync::Mutex::new(None),
@@ -618,7 +621,7 @@ impl ConversationController {
             context,
         )
         .await?
-        .start_window()
+        .start_window(self.stall_dispatch.clone())
     }
 
     fn native_workspaces(&self) -> impl Iterator<Item = PathBuf> + '_ {

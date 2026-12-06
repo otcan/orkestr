@@ -449,7 +449,7 @@ impl ManagerClient {
         }
         let mut frame = (raw.len() as u32).to_be_bytes().to_vec();
         frame.extend(raw);
-        let result = tokio::time::timeout_at(deadline.into(), async {
+        let result = transport_until(deadline, async {
             self.parent()?;
             let stream = UnixStream::connect(&self.socket)
                 .await
@@ -501,9 +501,8 @@ impl ManagerClient {
             }
             Ok(Answer::Accepted(value, raw))
         })
-        .await
-        .map_err(|_| ManagerError::Deadline)?;
-        if Instant::now() >= deadline {
+        .await;
+        if result.is_ok() && Instant::now() >= deadline {
             return Err(ManagerError::Deadline);
         }
         result

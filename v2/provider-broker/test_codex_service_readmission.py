@@ -121,6 +121,24 @@ class Readmission(unittest.TestCase):
         self.ledger.reconcile({**{k: window[k] for k in ("owner_id", "conversation_id", "window_id", "generation")},
                                "outcome": "failed", "run_id": uid(), "terminal_event_id": uid()})
 
+    def test_joined_stall_continuation_can_retry_once_under_its_immutable_first_key(self):
+        ledger = self.open()
+        opener = self.request()
+        self.assertTrue(ledger.admit(opener)[1])
+        source = (uid(), uid())
+        first = "stall-resume:" + uid()
+        self.join(opener, source, first)
+        self.ran_and_failed(opener)
+        retry = self.request(2, opener["window_id"], "source-continuation:" + source[1] + ":retry1", source)
+        with self.assertRaisesRegex(Refused, "input_reused"):
+            ledger.admit({**retry, "input_request_key": "stall-resume:" + uid()})
+        retry["input_request_key"] = first
+        self.assertTrue(ledger.admit(retry)[1])
+        self.ran_and_failed(retry)
+        with self.assertRaisesRegex(Refused, "input_reused"):
+            ledger.admit({**self.request(3, retry["window_id"], retry["request_id"][:-1] + "2", source),
+                          "input_request_key": first})
+
     def test_a_joined_input_released_unrun_is_admitted_once_under_cores_retry_key(self):
         # ORK-795/ORK-783: Core re-queues a timer occurrence or automatic result
         # that joined a window which then failed with another input's run.

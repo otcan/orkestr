@@ -38,6 +38,7 @@ mod policy_successors;
 mod provider_choice;
 pub use operator_policy::OperatorProviderPolicy;
 mod refused_input;
+pub(crate) mod stall_resume;
 mod switching;
 pub use credential::{ExecutionWindowCredential, ExecutionWindowRetirement};
 use provider_choice::window_provider;

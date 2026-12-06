@@ -2,6 +2,40 @@
 use super::*;
 use crate::execution_registry::ExecutionScope;
 
+/// Sample recovery separately from the execution revision. Only an
+/// authenticated exact-run watch wakes reconciliation after a restart.
+pub(crate) async fn project_stall_recovery(
+    state: &AppState,
+    credential: &str,
+    mut status: Option<ExecutionStatus>,
+    current: bool,
+) -> Result<Option<ExecutionStatus>, Error> {
+    if let Some(value) = status.as_mut() {
+        if let Some(run) = &value.run_id {
+            let recovery = state
+                .store
+                .deep_stall_resume_authenticated(credential, &value.conversation_id, run, current)
+                .await
+                .map_err(|_| {
+                    Error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "store_unavailable",
+                        "Execution status unavailable",
+                    )
+                })?;
+            if let Some((recovery, maintenance_pending)) = recovery {
+                if !current && (maintenance_pending || recovery.pending) {
+                    if let Some(controller) = &state.window_controller {
+                        controller.wake_stall_dispatch(credential);
+                    }
+                }
+                value.stall_resume = Some(recovery);
+            }
+        }
+    }
+    Ok(status)
+}
+
 pub(crate) fn current_status(
     owner: &OwnerId,
     conversation: &ConversationId,

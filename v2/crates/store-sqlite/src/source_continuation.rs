@@ -61,12 +61,22 @@ pub(crate) async fn validate(
     conversation: &ConversationId,
     message: &MessageId,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT f.source_run_id,f.expected_provider_generation,f.source_native_session_id,f.source_provider,f.source_binding_generation,r.native_session_id,r.provider_kind,r.binding_generation,COALESCE(s.provider_generation,0) AS current_provider_generation FROM source_admission_fences f JOIN messages m ON m.id=f.message_id JOIN production_runs r ON r.id=f.source_run_id AND r.owner_id=m.owner_id AND r.conversation_id=m.conversation_id LEFT JOIN conversation_settings s ON s.owner_id=m.owner_id AND s.conversation_id=m.conversation_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=?")
+    let row = sqlx::query("SELECT m.request_key,f.source_run_id,f.expected_provider_generation,f.source_native_session_id,f.source_provider,f.source_binding_generation,r.native_session_id,r.provider_kind,r.binding_generation,COALESCE(s.provider_generation,0) AS current_provider_generation FROM source_admission_fences f JOIN messages m ON m.id=f.message_id JOIN production_runs r ON r.id=f.source_run_id AND r.owner_id=m.owner_id AND r.conversation_id=m.conversation_id LEFT JOIN conversation_settings s ON s.owner_id=m.owner_id AND s.conversation_id=m.conversation_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=?")
         .bind(message.to_string()).bind(owner.to_string()).bind(conversation.to_string())
         .fetch_optional(&mut *tx).await.map_err(db)?;
     let Some(row) = row else {
         return Ok(());
     };
+    if crate::production_runtime::stall_resume::is_request_key(row.get("request_key")) {
+        crate::production_runtime::stall_resume::validate_input(tx, message)
+            .await
+            .map_err(|error| match error {
+                orkestr_v2_application::runtime::RuntimeStoreError::Fenced => {
+                    StoreError::ProviderGenerationMismatch
+                }
+                _ => StoreError::Unavailable,
+            })?;
+    }
     let run = RunId(parse(row.get("source_run_id"))?);
     if row.get::<i64, _>("expected_provider_generation")
         != row.get::<i64, _>("current_provider_generation")

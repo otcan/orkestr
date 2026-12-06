@@ -5,6 +5,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // The existing control/setup allowance includes queueing behind other windows.
 const CONTROL_ALLOWANCE: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+pub(super) struct ControlAttempt {
+    pub(super) until: Instant,
+    local_until: Instant,
+}
+
+impl ControlAttempt {
+    pub(super) fn local_open(self) -> bool {
+        Instant::now() < self.local_until
+    }
+}
+
+pub(super) fn attempt(work: Instant, lease_ms: i64) -> Result<ControlAttempt, ManagerError> {
+    let (now, wall) = clocks()?;
+    attempt_at(now, wall, work, lease_ms, CONTROL_ALLOWANCE)
+}
+
 pub(super) fn deadline(work: Instant, lease_ms: i64) -> Result<Instant, ManagerError> {
     within(work, lease_ms, CONTROL_ALLOWANCE)
 }
@@ -17,13 +34,18 @@ pub(super) fn within(
     lease_ms: i64,
     allowance: Duration,
 ) -> Result<Instant, ManagerError> {
-    // Sample monotonic first: translating the later wall sample onto this
-    // earlier Instant rounds toward an earlier lease deadline, never later.
+    let (now, wall) = clocks()?;
+    deadline_at(now, wall, work, lease_ms, allowance)
+}
+
+fn clocks() -> Result<(Instant, Duration), ManagerError> {
+    // Translating the later wall sample onto the earlier monotonic sample
+    // rounds toward an earlier lease deadline.
     let now = Instant::now();
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ManagerError::Deadline)?;
-    deadline_at(now, wall, work, lease_ms, allowance)
+    Ok((now, wall))
 }
 
 /// One control attempt's own allowance, queueing behind other windows included.
@@ -38,6 +60,16 @@ fn deadline_at(
     lease_ms: i64,
     allowance: Duration,
 ) -> Result<Instant, ManagerError> {
+    Ok(attempt_at(now, wall, work, lease_ms, allowance)?.until)
+}
+
+fn attempt_at(
+    now: Instant,
+    wall: Duration,
+    work: Instant,
+    lease_ms: i64,
+    allowance: Duration,
+) -> Result<ControlAttempt, ManagerError> {
     let lease = u64::try_from(lease_ms)
         .ok()
         .and_then(|ms| Duration::from_millis(ms).checked_sub(wall))
@@ -45,11 +77,12 @@ fn deadline_at(
         .and_then(|remaining| now.checked_add(remaining))
         .ok_or(ManagerError::Deadline)?;
     let control = now.checked_add(allowance).ok_or(ManagerError::Deadline)?;
-    let deadline = control.min(work).min(lease);
-    if deadline <= now {
+    let local_until = work.min(lease);
+    let until = control.min(local_until);
+    if until <= now {
         return Err(ManagerError::Deadline);
     }
-    Ok(deadline)
+    Ok(ControlAttempt { until, local_until })
 }
 
 #[cfg(test)]
@@ -94,6 +127,30 @@ mod tests {
                 Err(ManagerError::Deadline)
             );
         }
+    }
+
+    #[test]
+    fn in_flight_control_keeps_its_original_local_cutoff_after_an_extension() {
+        let now = Instant::now();
+        let past = now - Duration::from_secs(2);
+        let expired = attempt_at(
+            past,
+            Duration::ZERO,
+            past + Duration::from_secs(1),
+            60_000,
+            CONTROL_ALLOWANCE,
+        )
+        .unwrap();
+        let extended = attempt_at(
+            now,
+            Duration::ZERO,
+            now + Duration::from_secs(60),
+            60_000,
+            CONTROL_ALLOWANCE,
+        )
+        .unwrap();
+        assert!(!expired.local_open());
+        assert!(extended.local_open());
     }
 
     #[tokio::test]

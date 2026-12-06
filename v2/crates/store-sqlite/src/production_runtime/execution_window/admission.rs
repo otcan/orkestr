@@ -46,7 +46,7 @@ impl Store {
             .bind(owner.to_string()).bind(conversation.to_string()).bind(&input.request_key)
             .fetch_optional(&mut *tx).await.map_err(db)? {
             if row.get::<String,_>("semantic_digest")!=digest { return Err(RuntimeStoreError::Conflict); }
-            let mut receipt:ExecutionWindowAdmission=serde_json::from_str(row.get("receipt_json")).map_err(db)?;
+            let mut receipt:ExecutionWindowAdmission=super::stall_resume::admission_receipt(row.get("receipt_json"))?;
             receipt.duplicate=true; tx.commit().await.map_err(db)?; return Ok(receipt);
         }
         source_in(&mut tx, &owner, conversation, input).await?;

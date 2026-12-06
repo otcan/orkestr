@@ -202,6 +202,7 @@ impl Store {
         };
         let status = ExecutionStatus {
             models,
+            stall_resume: None,
             failure,
             schema_version: 1,
             conversation_id: conversation.clone(),

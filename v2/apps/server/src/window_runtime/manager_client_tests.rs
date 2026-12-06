@@ -525,7 +525,7 @@ fn transport_child() {
         | "reconcile_failed" | "refused_admit" => {
             assert_eq!(result, Ok(()))
         }
-        "deadline" | "partial_deadline" => assert_eq!(result, Err(ManagerError::Deadline)),
+        "deadline" | "partial_deadline" => assert_eq!(result, Err(ManagerError::TransportTimeout)),
         "refused" | "unavailable" => assert_eq!(result, Err(ManagerError::Refused)),
         "wrong_peer" => assert_eq!(result, Err(ManagerError::Peer)),
         _ => assert_eq!(result, Err(ManagerError::Protocol)),

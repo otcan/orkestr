@@ -27,7 +27,7 @@ impl ConfiguredExecution {
         &self,
         consumed: &ConsumedProviderDispatch,
     ) -> Result<Option<DeskTools>, &'static str> {
-        if !self.desk_enabled() {
+        if !self.desk_enabled() || consumed.is_stall_resume() {
             return Ok(None);
         }
         let source = self

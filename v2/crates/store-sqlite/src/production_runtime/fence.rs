@@ -65,6 +65,16 @@ impl Store {
                         {
                             return Err(RuntimeStoreError::Fenced);
                         }
+                        if purpose == AdmissionPurpose::Execution
+                            && admission.run.role == Role::Deep
+                        {
+                            super::stall_resume::validate_provider_write(
+                                &mut tx,
+                                row.get("message_id"),
+                                store.external_release_publication,
+                            )
+                            .await?;
+                        }
                         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                         if purpose == AdmissionPurpose::Execution {
                             store.workspace_effect_once()?;

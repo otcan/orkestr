@@ -46,12 +46,22 @@ RETRIED_KEY_KINDS = ("timer-window:", "source-continuation:")
 FIRST_RETRY = ":retry1"
 
 
-def first_key_of_retry(request_id, event_id):
+def first_key_of_retry(request_id, event_id, input_request_key):
     """The first key of `event_id` when `request_id` is Core's first retry of
-    it (``<kind><event>:retry1``), else None."""
+    it (``<kind><event>:retry1``). Stall recovery's first key instead names
+    the original run and is retained as the immutable input request key."""
     for kind in RETRIED_KEY_KINDS:
-        if request_id == kind + event_id + FIRST_RETRY:
-            return kind + event_id
+        first = kind + event_id
+        if request_id == first + FIRST_RETRY:
+            if kind == "source-continuation:" and input_request_key.startswith("stall-resume:"):
+                source = input_request_key.removeprefix("stall-resume:")
+                try:
+                    identifier(source)
+                except Refused:
+                    pass
+                else:
+                    return input_request_key
+            return first
     return None
 
 
@@ -322,7 +332,8 @@ class Ledger:
         earlier = self.db.execute(
             "SELECT a.conversation,a.request_id,a.input_id,a.event_id,w.input_id AS opener,w.state,w.outcome,w.run_id,w.terminal_event_id,w.attempts,w.reserved_bytes FROM admissions a JOIN windows w ON w.id=a.window_id WHERE a.input_id=? OR a.event_id=?",
             (request["input_message_id"], request["input_event_id"])).fetchall()
-        first_key = first_key_of_retry(request["request_id"], request["input_event_id"])
+        first_key = first_key_of_retry(request["request_id"], request["input_event_id"],
+                                       request.get("input_request_key", ""))
         require(all(row["conversation"] == request["conversation_id"] and
                     row["input_id"] == request["input_message_id"] and
                     row["event_id"] == request["input_event_id"] and

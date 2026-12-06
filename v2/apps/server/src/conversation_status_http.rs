@@ -106,28 +106,32 @@ pub(crate) async fn read(
     let mut rows = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
         let conversation = snapshot.conversation_id;
-        let execution = snapshot
-            .execution
-            .map_err(|error| match error {
-                RuntimeStoreError::NotFound | RuntimeStoreError::Unauthorized => {
-                    Error(StatusCode::NOT_FOUND, "not_found", "Conversation not found")
-                }
-                _ => Error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "store_unavailable",
-                    "Execution status unavailable",
-                ),
-            })
-            .and_then(|status| {
-                execution::current_status(
-                    &owner,
-                    &conversation,
-                    state
-                        .registered_execution_scope(&owner, &conversation)
-                        .as_ref(),
-                    status,
-                )
-            });
+        let execution = snapshot.execution.map_err(|error| match error {
+            RuntimeStoreError::NotFound | RuntimeStoreError::Unauthorized => {
+                Error(StatusCode::NOT_FOUND, "not_found", "Conversation not found")
+            }
+            _ => Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_unavailable",
+                "Execution status unavailable",
+            ),
+        });
+        let execution = match execution {
+            Ok(status) => {
+                execution::project_stall_recovery(&state, &credential, status, true).await
+            }
+            Err(error) => Err(error),
+        }
+        .and_then(|status| {
+            execution::current_status(
+                &owner,
+                &conversation,
+                state
+                    .registered_execution_scope(&owner, &conversation)
+                    .as_ref(),
+                status,
+            )
+        });
         let queue = match (snapshot.queue, capacity) {
             (Some(result), Some(capacity)) => {
                 result.map_err(window_http::store_error).map(|queue| {
