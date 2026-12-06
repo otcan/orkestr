@@ -136,6 +136,9 @@ impl Burst {
     /// Returns once the scheduler began a poll after this call: every poll
     /// in flight at the call, with its gate reads, has finished by then.
     async fn next_poll(&self) {
+        // Pairs with the fence in `observe`: a poll this load does not count
+        // reads the lineage state stored before this call.
+        std::sync::atomic::fence(Ordering::SeqCst);
         let seen = self.polls.load(Ordering::Acquire);
         let begin = Instant::now();
         while self.polls.load(Ordering::Acquire) <= seen {
@@ -160,6 +163,7 @@ impl SlotHost for Burst {
     }
     fn observe(&self) {
         self.polls.fetch_add(1, Ordering::AcqRel);
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
     async fn extra_slots_enabled(&self) -> bool {
         self.parallel.load(Ordering::Acquire)
