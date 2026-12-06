@@ -40,6 +40,7 @@ mod host_metrics_panel;
 mod host_metrics_poll;
 mod host_metrics_view;
 mod host_overview;
+mod install_hint_view;
 mod intelligence_view;
 mod live;
 mod live_map_view;
