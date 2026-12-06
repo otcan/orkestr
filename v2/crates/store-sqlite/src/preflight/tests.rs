@@ -120,6 +120,27 @@ async fn newer_schema_is_reported_after_refusal_without_source_writes() {
         Store::newer_schema(&dir.0.join("missing.sqlite3")).await,
         None
     );
+    // Aliases and FIFOs are never followed or read (a FIFO copy would block).
+    #[cfg(unix)]
+    {
+        let alias = dir.0.join("alias.sqlite3");
+        std::os::unix::fs::symlink(dir.db(), &alias).unwrap();
+        assert_eq!(Store::newer_schema(&alias).await, None);
+        fs::remove_file(&alias).unwrap();
+        let fifo = dir.0.join("fifo.sqlite3");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            Store::newer_schema(&fifo),
+        )
+        .await;
+        assert_eq!(probe.expect("FIFO probe must not block"), None);
+        fs::remove_file(&fifo).unwrap();
+    }
 }
 
 #[tokio::test]

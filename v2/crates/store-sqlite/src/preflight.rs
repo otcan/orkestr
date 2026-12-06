@@ -75,13 +75,22 @@ pub(super) async fn current(path: &Path) -> Result<()> {
 /// sidecars or any recovery state. Any doubt answers `None`.
 pub(super) async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
     let known = sqlx::migrate!("./migrations").iter().count();
-    if !path.try_exists().ok()? || sidecar(path, "-journal").try_exists().ok()? {
+    // Only plain files: never follow an alias or open a FIFO/device (a copy
+    // from a FIFO would block startup).
+    let regular = |p: &Path| fs::symlink_metadata(p).map(|m| m.file_type().is_file());
+    if !regular(path).ok()? || sidecar(path, "-journal").try_exists().ok()? {
         return None;
+    }
+    let wal = sidecar(path, "-wal");
+    match regular(&wal) {
+        Ok(true) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        _ => return None,
     }
     let scratch = Scratch::new(path.parent()?).ok()?;
     let copied = scratch.0.join("probe.sqlite3");
     fs::copy(path, &copied).ok()?;
-    match fs::copy(sidecar(path, "-wal"), sidecar(&copied, "-wal")) {
+    match fs::copy(&wal, sidecar(&copied, "-wal")) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(_) => return None,
