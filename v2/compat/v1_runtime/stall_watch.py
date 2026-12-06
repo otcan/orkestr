@@ -50,8 +50,11 @@ def settle_declined(worker, data, deep):
         return False
     reason = decision.get("reason")
     if reason not in (
-            "effect_or_reply", "input_unavailable", "native_profile_unverified", "owner_stopped"):
+            "effect_or_reply", "input_unavailable", "native_profile_unverified", "owner_stopped",
+            "platform_release", "release_publication_unserialized"):
         return False
+    if reason == "input_unavailable" and data.get("origin") == "timer":
+        return False  # Keep the existing missed-occurrence notice.
 
     # An unverified native might already have replied outside the adapter.
     # Core already exposes the decline to the owner. Silently settle the adapter input.

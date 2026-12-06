@@ -260,6 +260,21 @@ class ForegroundFinalTests(fixture.IntakeBase):
         self.assertEqual(len(self.mutations("/messages")), 1)
         self.assertFalse(self.mutations("/accept"))
 
+    def test_stall_release_declines_do_not_export_a_cancellation_notice(self):
+        for reason in ("platform_release", "release_publication_unserialized"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.enqueue()
+                self.worker.run_once(fixture.Stop())
+                self.peer.runs[0, "deep"].update(
+                    phase="cancelled",
+                    stall_resume={"pending": False, "run_id": None, "state": "blocked", "reason": reason},
+                )
+                self.worker.run_once(fixture.Stop())
+                self.assertEqual(self.row("first")["settled"]["outcome"], "suppressed")
+                self.assertFalse([message for message in self.ledger.messages() if message["role"] == "assistant"])
+                self.assertEqual(len(self.mutations("/messages")), 1)
+
     def test_adapter_accepts_the_exact_successor_in_either_uuid_order(self):
         for original_run, sorts_before in (("00000000-0000-0000-0000-000000000001", True),
                                            ("ffffffff-ffff-4fff-8fff-ffffffffffff", False)):
