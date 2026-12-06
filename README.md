@@ -12,7 +12,16 @@ changes newer than the published image.
 
 ## Start V2
 
-With Docker Engine on Linux x86_64/arm64 or Docker Desktop on Apple Silicon:
+You need:
+
+- [Docker Engine](https://docs.docker.com/engine/install/) on Linux x86_64 or
+  arm64, or [Docker Desktop](https://docs.docker.com/desktop/) on an Apple
+  Silicon Mac, with about 2 GB of memory free for the container. Intel Mac and
+  Windows Docker Desktop are untested.
+- A ChatGPT account for the Codex sign-in. An OpenAI API key does not work.
+  A Claude account is optional.
+
+Start the container:
 
 ```sh
 docker run -d --name orkestr --cap-add SYS_PTRACE -p 127.0.0.1:19822:19823 \
@@ -20,10 +29,25 @@ docker run -d --name orkestr --cap-add SYS_PTRACE -p 127.0.0.1:19822:19823 \
   ghcr.io/otcan/orkestr:v2.0.0-beta.6
 ```
 
-Open **http://127.0.0.1:19822** and follow the [V2 quick start](v2/README.md)
-for account setup and provider login. The named volumes preserve application
-state and credentials across container replacement. Remote servers should use
-an SSH port forward; keep the API bound to loopback.
+Then set it up in your browser:
+
+1. Print the one-time setup token and keep it private:
+   `docker logs orkestr 2>&1 | grep 'First-time setup token'`
+2. Open **http://127.0.0.1:19822** (use `127.0.0.1`, not `localhost`), choose
+   **First-time setup**, paste the token and create a username and a password
+   of at least 12 characters.
+3. Choose **Connect models** and **Sign in to Codex**. Open the link shown,
+   sign in with your ChatGPT account and enter the one-time code.
+4. Enter your Orkestr username and password again and choose **Activate
+   models**. After about a minute the page opens your conversation; send a
+   message and wait for the reply.
+
+The named volumes keep your account, conversations and model logins across
+`docker stop orkestr` / `docker start orkestr` and container replacement. Do not
+run `docker run` again to reopen an existing install; use `docker start orkestr`.
+On a remote server, use an SSH port forward and keep the port on loopback.
+The [V2 quick start](v2/README.md) covers Claude sign-in, removal and the
+security model.
 
 For current source builds, use the [V2 Compose instructions](v2/README.md#build-from-source-with-docker-compose).
 See the [release notes](docs/releases/v2.0.0-beta.6.md),
