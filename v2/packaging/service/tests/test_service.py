@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -83,6 +84,22 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(origin=origin):
                 with self.assertRaisesRegex(RuntimeError,'exact HTTPS origin or 127.0.0.1 loopback origin required'):
                     prepare.settings(self.root/'home',origin,19822,995,self.out)
+
+    def test_shipped_tools_import_on_their_own(self):
+        # prepare() ships exactly these files to <package>/tools: each must import
+        # from a directory that holds nothing else, isolated (-I -S).
+        source=(Path(prepare.__file__)).read_text()
+        shipped=re.search(r"for name in \(([^)]*)\):shutil\.copyfile",source)
+        names=re.findall(r"'([a-z_]+\.py)'",shipped.group(1))
+        self.assertIn('prepare.py',names)
+        with tempfile.TemporaryDirectory() as scratch:
+            tools=Path(scratch)/'tools';tools.mkdir()
+            for name in names:(tools/name).write_bytes((Path(prepare.__file__).parent/name).read_bytes())
+            self.assertEqual(sorted(p.name for p in tools.iterdir()),sorted(names))
+            code='import sys;sys.path.insert(0,sys.argv[1]);import prepare,start;print(prepare.canonical_origin("http://127.0.0.1:8080"))'
+            result=subprocess.run([sys.executable,'-I','-S','-B','-c',code,str(tools)],capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stderr[-2000:])
+            self.assertEqual(result.stdout.strip(),'http://127.0.0.1:8080')
 
     def test_nonisolated_python_capture_refused(self):
         with patch.object(closure.sys,'flags',SimpleNamespace(isolated=0,no_site=0,dont_write_bytecode=1)):

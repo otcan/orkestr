@@ -13,7 +13,40 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from closure import elf_files, pin, python_files, require
 from beta_config import MAX_BETA_CONFIG_BYTES, validate as validate_beta_config
-from browser_origin import canonical as canonical_origin
+
+
+# The browser origin the server trusts (ORKESTR_V2_ORIGIN). The same rule is
+# copied in v2/packaging/oss/public_origin.py (ORKESTR_PUBLIC_URL); a parity
+# test keeps the two identical. It lives here because prepare.py ships alone
+# in <package>/tools with start.py, closure.py and beta_config.py.
+# Accepted, in the exact form browsers send as Origin: http on 127.0.0.1 with
+# any port except 80 (omitted by browsers), or https://<host>[:<port>] with a
+# lower-case DNS name or IPv4 address and no :443. Never a path, user name,
+# query or fragment.
+_LOOPBACK = re.compile(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})')
+_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_HTTPS = re.compile(r'https://(' + _LABEL + r'(?:\.' + _LABEL + r')*)(?::([1-9][0-9]{0,4}))?')
+
+
+def canonical_origin(value):
+    """Return the canonical origin for value, or None when it is not allowed.
+
+    Normalizes only what browsers normalize: scheme and host case, a single
+    trailing slash and an explicit :443 on https."""
+    if type(value) is not str or not value.isascii() or len(value) > 255:
+        return None
+    if value.endswith('/'):
+        value = value[:-1]
+    loopback = _LOOPBACK.fullmatch(value)
+    if loopback:
+        port = int(loopback.group(1))
+        return value if port <= 65535 and port != 80 else None
+    lowered = value.lower()
+    secure = _HTTPS.fullmatch(lowered)
+    if (not secure or (secure.group(2) and int(secure.group(2)) > 65535)
+            or secure.group(1) == '0.0.0.0'):
+        return None
+    return lowered[:-len(':443')] if secure.group(2) == '443' else lowered
 
 
 def inventory(root):
@@ -31,7 +64,7 @@ def settings(home, origin, port, uid, package, gid=None):
     require(home.is_absolute() and package.is_absolute(),'absolute home/package required')
     require(home.resolve()==home and package.resolve()==package,'canonical home/package required')
     require(not home.is_relative_to(package) and not package.is_relative_to(home),'home/package overlap')
-    # browser_origin.py is the one rule (also ORKESTR_PUBLIC_URL in Docker): https,
+    # canonical_origin() above is the one rule (copied for ORKESTR_PUBLIC_URL in Docker): https,
     # or http on any 127.0.0.1 port, already in the exact form browsers send.
     require(type(origin) is str and canonical_origin(origin)==origin,
             'exact HTTPS origin or 127.0.0.1 loopback origin required')

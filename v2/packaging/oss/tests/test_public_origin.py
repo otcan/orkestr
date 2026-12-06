@@ -165,6 +165,39 @@ class SharedRuleTests(unittest.TestCase):
     ACCEPTED = ('http://127.0.0.1:19822', 'http://127.0.0.1:8080', 'https://orkestr.example.test',
                 'https://orkestr.example.test:8443')
 
+    def test_the_two_copies_of_the_rule_are_identical(self):
+        import re as regex
+        prepare_source = (HERE.parent / 'service' / 'prepare.py').read_text()
+        docker_source = (HERE / 'public_origin.py').read_text()
+        rule = regex.compile(r"_LOOPBACK = re\.compile.*?\n    return lowered\[:-len\(':443'\)\] if secure\.group\(2\) == '443' else lowered\n",
+                             regex.S)
+        copies = [rule.search(source) for source in (prepare_source, docker_source)]
+        self.assertTrue(all(copies))
+        self.assertEqual(copies[0].group(0), copies[1].group(0))
+
+    def test_both_copies_accept_and_refuse_the_same_values(self):
+        import sys
+        sys.path.insert(0, str(HERE.parent / 'service'))
+        try:
+            import prepare
+        finally:
+            sys.path.remove(str(HERE.parent / 'service'))
+        values = self.ACCEPTED + (
+            'http://127.0.0.1:8080/', 'https://Orkestr.Example.TEST/', 'https://orkestr.example.test:443',
+            'https://localhost:9443', 'https://10.0.0.5', 'http://orkestr.example.test', 'http://localhost:19822',
+            'http://192.168.1.20:19822', 'http://[::1]:19822', 'http://0.0.0.0:19822', 'https://0.0.0.0',
+            'http://127.0.0.1', 'http://127.0.0.1:80', 'http://127.0.0.1:0', 'http://127.0.0.1:080',
+            'http://127.0.0.1:65536', 'https://orkestr.example.test:0', 'https://orkestr.example.test:99999',
+            'https://orkestr.example.test/app', 'https://orkestr.example.test?x=1', 'https://orkestr.example.test#f',
+            'https://user@orkestr.example.test', 'https://orkestr.example.test//', 'https://-bad.example.test',
+            'https://*.example.test', 'https://ex\u00e4mple.test', 'ftp://orkestr.example.test', 'HTTP://127.0.0.1:8080',
+            'https://orkestr.example.test\n', ' https://orkestr.example.test', 'https://' + 'a' * 300, '', None, 19822)
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(origin.canonical_origin(value), prepare.canonical_origin(value))
+        refused = [value for value in values if prepare.canonical_origin(value) is None]
+        self.assertGreater(len(refused), 25)
+
     def test_docker_setting_and_service_plan_use_the_same_rule(self):
         import sys
         sys.path.insert(0, str(HERE.parent / 'service'))
