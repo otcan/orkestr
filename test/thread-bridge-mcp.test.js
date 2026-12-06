@@ -16,7 +16,7 @@ const REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
 const envKeys = ["ORKESTR_HOME", "ORKESTR_ADMIN_USER_ID", "ORKESTR_AUTH_REQUIRED", "ORKESTR_HOST_BOUNDARIES", "ORKESTR_AUTO_RUN_THREAD_INPUT",
   "ORKESTR_RECOVER_RUNNING_ON_START", "ORKESTR_WHATSAPP_AUTOSTART", "WHATSAPP_LOCAL_AUTOSTART", "ORKESTR_THREAD_BRIDGE_ENABLED",
   "ORKESTR_THREAD_STORE", "ORKESTR_THREAD_MESSAGE_STORE", "ORKESTR_MCP_PUBLIC_URL", "ORKESTR_PROVIDER_QUOTA_PROJECTION_CONFIG", "ORKESTR_PROVIDER_QUOTA_CACHE_MS",
-  "ORKESTR_WHATSAPP_INCOMING_SOURCES"];
+  "ORKESTR_WHATSAPP_INCOMING_SOURCES", "ORKESTR_CONNECTOR_FILES_CLI"];
 
 test("messageActor never presents machine input as the owner's instruction", () => {
   assert.deepEqual(messageActor({ role: "user", source: "whatsapp_inbound" }), { kind: "human" });
@@ -36,6 +36,8 @@ async function startBridgeServer(t, enabled = "1") {
     ORKESTR_HOME: home, ORKESTR_ADMIN_USER_ID: "admin", ORKESTR_AUTH_REQUIRED: "0", ORKESTR_HOST_BOUNDARIES: "0",
     ORKESTR_AUTO_RUN_THREAD_INPUT: "0", ORKESTR_RECOVER_RUNNING_ON_START: "0", ORKESTR_WHATSAPP_AUTOSTART: "0", WHATSAPP_LOCAL_AUTOSTART: "0",
     ORKESTR_THREAD_BRIDGE_ENABLED: enabled, ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite",
+    // Hermetic: the file tools appear only where the host CLI exists.
+    ORKESTR_CONNECTOR_FILES_CLI: path.join(home, "no-such-ocf"),
   });
   const server = await startServer({ port: 0, host: "127.0.0.1" });
   const base = `http://127.0.0.1:${server.address().port}`;

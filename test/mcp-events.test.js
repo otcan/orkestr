@@ -22,7 +22,7 @@ const principal = { kind: "delegated-agent", ownerUserId: "owner-a", agentId: "a
 
 async function fixture(t) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-mcp-events-"));
-  const env = { ORKESTR_HOME: home, ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite", ORKESTR_THREAD_BRIDGE_ENABLED: "1" };
+  const env = { ORKESTR_HOME: home, ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite", ORKESTR_THREAD_BRIDGE_ENABLED: "1", ORKESTR_CONNECTOR_FILES_CLI: path.join(home, "no-such-ocf") };
   const grant = { id: "grant-a", ownerUserId: "owner-a", agentId: "agent-a", issuer: "orkestr", authMethod: "orkestr-oauth", enabled: true, expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all" };
   const writeGrants = (grants) => fs.writeFile(path.join(home, "thread-bridge-grants.json"), JSON.stringify(grants));
   await writeGrants([grant]);

@@ -10,6 +10,7 @@ import { getThread } from "./threads.js";
 import { bridgeThreadStatus, sendBridgeMessage, waitForBridgeReply } from "./thread-bridge-messaging.js";
 import { bridgeProviderQuotas } from "./thread-bridge-quota.js";
 import { bridgeWhatsAppIncoming, WHATSAPP_MAX_LIMIT } from "./thread-bridge-whatsapp.js";
+import { connectorFilesAvailable, getThreadFile, listThreadFiles, sendFileToThread } from "./thread-bridge-files.js";
 
 function result(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -22,6 +23,7 @@ function failure(error) {
     detail.retry_after_seconds = error.retryAfterSeconds;
     detail.limit_per_hour = error.limitPerHour;
   }
+  if (typeof error?.detail === "string" && error.detail) detail.detail = error.detail;
   return { isError: true, content: [{ type: "text", text: JSON.stringify(detail) }] };
 }
 
@@ -110,6 +112,48 @@ const tools = {
       deliverToWhatsApp: input.deliver_to_whatsapp,
     }, principal, env),
   },
+  send_file_to_thread: {
+    title: "Send a file to an Orkestr thread",
+    description: "Hand a file you were given (an uploaded file, not text) to a thread's agent. The file is fetched by Orkestr, checked (type, archive contents, malware) and stored on the host; the agent is told its name, size, checksum and where it is, then works on it like a message from send_message (same labelling, budget and request_id retry rules). Pass the file parameter as provided by the file upload; add an optional note saying what to do with it. Max 16 MiB; text, PDF, Office/ODF, images and zip only. If you have no downloadable file, ask the owner to upload it through the chat's Orkestr V2 web UI.",
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file: z.object({
+        download_url: z.string().max(2048).optional(),
+        file_id: z.string().max(256).optional(),
+        mime_type: z.string().max(128).optional(),
+        file_name: z.string().max(256).optional(),
+      }).optional().describe("The uploaded file (download_url, file_id, mime_type, file_name)."),
+      note: z.string().max(2000).optional(),
+      request_id: z.string().regex(/^[a-zA-Z0-9_.-]{1,126}$/).optional(),
+    },
+    meta: { "openai/fileParams": ["file"] },
+    available: connectorFilesAvailable,
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => sendFileToThread({ ...input, request_id: input.request_id || randomUUID().replace(/-/g, "") }, principal, env),
+  },
+  list_thread_files: {
+    title: "List files an Orkestr thread published",
+    description: "List the files the agent of a thread has published for you (name, type, size, sha256, expiry, note, personal-data kinds found, and whether get_thread_file can return it as text). Only unexpired files are listed.",
+    inputSchema: { thread_id: z.string().min(1).max(128) },
+    available: connectorFilesAvailable,
+    readOnly: true,
+    run: (input, principal, env) => listThreadFiles(input, principal, env),
+  },
+  get_thread_file: {
+    title: "Get a file an Orkestr thread published",
+    description: "Get a file listed by list_thread_files. Text-like files and PDFs with text come back as text (page through with offset and next_offset); other files, or as_link=true, give a one-time download link that expires in 10 minutes and works for the owner only. Files with personal data (see pii in the listing) are refused until you pass confirm_pii=true, which you should do only after the owner agreed. Every read or link is shown in the thread.",
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file_id: z.string().min(1).max(128),
+      offset: z.number().int().min(0).optional(),
+      confirm_pii: z.boolean().optional(),
+      as_link: z.boolean().optional(),
+    },
+    available: connectorFilesAvailable,
+    readOnly: false,
+    run: (input, principal, env) => getThreadFile(input, principal, env),
+  },
   get_thread_status: {
     title: "Get an Orkestr thread's status",
     description: "Whether a thread's agent is working, has queued messages, or is idle, plus its runtime/model and the start of its last answer. For a thread delegated to Orkestr V2 the state comes from the native execution (`execution`): it is unknown, never idle, when that cannot be read, and taskOutcome stays unknown because a finished run is not proof the task succeeded.",
@@ -153,15 +197,20 @@ const tools = {
 
 export const threadBridgeMcpToolNames = Object.freeze(Object.keys(tools));
 
+// Tools that depend on a host component are listed only when it is installed.
+function toolsFor(env) {
+  return Object.entries(tools).filter(([, tool]) => typeof tool.available !== "function" || tool.available(env));
+}
+
 function annotations(tool) {
   return { title: tool.title, readOnlyHint: tool.readOnly, destructiveHint: false, idempotentHint: tool.readOnly, openWorldHint: false };
 }
 
 // JSON Schema tool list for the stateless (2026-07-28) protocol path.
-export function threadBridgeToolDefinitions() {
-  return Object.entries(tools).map(([name, tool]) => {
+export function threadBridgeToolDefinitions(env = process.env) {
+  return toolsFor(env).map(([name, tool]) => {
     const { $schema, ...inputSchema } = z.toJSONSchema(z.object(tool.inputSchema));
-    return { name, title: tool.title, description: tool.description, inputSchema, annotations: annotations(tool) };
+    return { name, title: tool.title, description: tool.description, inputSchema, annotations: annotations(tool), ...(tool.meta ? { _meta: tool.meta } : {}) };
   });
 }
 
@@ -174,7 +223,7 @@ export function threadBridgeToolIsLongRunning(name) {
 // `context.signal` aborts long-running tools when the client disconnects.
 export async function callThreadBridgeTool(name, args, principal, env = process.env, context = {}) {
   const tool = Object.prototype.hasOwnProperty.call(tools, name) ? tools[name] : null;
-  if (!tool) return null;
+  if (!tool || (typeof tool.available === "function" && !tool.available(env))) return null;
   const parsed = z.object(tool.inputSchema).safeParse(args || {});
   if (!parsed.success) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "invalid_arguments", issues: parsed.error.issues.map((issue) => issue.message) }) }] };
   try {
@@ -188,12 +237,13 @@ export async function callThreadBridgeTool(name, args, principal, env = process.
 export function createThreadBridgeMcpServer({ principal, env = process.env }) {
   const server = new McpServer({ name: "orkestr-threads", version: "1.0.0", websiteUrl: "https://orkestr.de" },
     { maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
-  for (const [name, tool] of Object.entries(tools)) {
+  for (const [name, tool] of toolsFor(env)) {
     server.registerTool(name, {
       title: tool.title,
       description: tool.description,
       inputSchema: tool.inputSchema,
       annotations: annotations(tool),
+      ...(tool.meta ? { _meta: tool.meta } : {}),
     }, async (input, extra) => callThreadBridgeTool(name, input, principal, env, { signal: extra?.signal || null }));
   }
   return server;
