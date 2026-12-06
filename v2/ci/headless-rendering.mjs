@@ -62,6 +62,35 @@ try {
   await page.type('#password', 'synthetic-password-000000');
   await page.type('#bootstrap', bootstrap);
   await submitLogin(page, origin, clickText, true);
+  // Installable web app on the real server and bundle: the worker registers in
+  // this secure context and caches exactly the two versioned bundle files.
+  stage = 'installable';
+  const installable = await page.evaluate(async () => {
+    const kind = async path => { const r = await fetch(path, { cache: 'no-store' }); return [r.status, r.headers.get('content-type')]; };
+    const registration = await Promise.race([navigator.serviceWorker.ready,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('service worker not ready')), 15000))]);
+    const keys = await caches.keys();
+    const cached = [];
+    for (const key of keys) for (const request of await (await caches.open(key)).keys()) { const url = new URL(request.url); cached.push(url.pathname + url.search); }
+    const manifest = await (await fetch('/manifest.json', { cache: 'no-store' })).json();
+    return { secure: window.isSecureContext, scope: registration.scope, keys, cached: cached.sort(), name: manifest.name,
+      link: !!document.querySelector('link[rel="manifest"][href="/manifest.json"]'),
+      types: [await kind('/manifest.json'), await kind('/sw.js'), await kind('/icon-180.png'), await kind('/icon-192.png'), await kind('/icon-maskable-512.png')] };
+  });
+  assert.equal(installable.secure, true, 'loopback page is not a secure context');
+  assert.equal(installable.scope, origin + '/');
+  assert.ok(installable.link, 'manifest link missing');
+  assert.equal(installable.name, 'Orkestr');
+  assert.deepEqual(installable.types.map(([status]) => status), [200, 200, 200, 200, 200]);
+  assert.match(installable.types[0][1], /^application\/json/);
+  assert.match(installable.types[1][1], /^text\/javascript/);
+  for (const [, type] of installable.types.slice(2)) assert.equal(type, 'image/png');
+  assert.equal(installable.keys.length, 1, 'one release cache expected');
+  assert.match(installable.keys[0], /^orkestr-ui-[0-9a-f]{16}-[0-9a-f]{16}$/);
+  assert.equal(installable.cached.length, 2, 'only the two versioned bundle files may be cached');
+  assert.match(installable.cached[0], /^\/orkestr_v2_ui\.js\?v=[0-9a-f]{16}$/);
+  assert.match(installable.cached[1], /^\/orkestr_v2_ui_bg\.wasm\?v=[0-9a-f]{16}$/);
+  stage = 'surface';
   const checkSurface = async expected => {
     const reply = await page.evaluate(async () => {
       const response = await fetch('/api/v2/beta', { redirect: 'error', cache: 'no-store' });

@@ -20,7 +20,11 @@ import {tmpdir} from 'node:os';
 import {join as joinPath} from 'node:path';
 import vm from 'node:vm';
 import {crc32, HEAD, icon, manifest, REGISTER, serviceWorker, THEME, writeAssets} from '../scripts/pwa_assets.mjs';
-const JS = '0123456789abcdef', WASM = 'fedcba9876543210';
+import {createHash, webcrypto} from 'node:crypto';
+const version = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+const RELEASE_A = {js: Buffer.from('release A js'), wasm: Buffer.from('release A wasm')};
+const RELEASE_B = {js: Buffer.from('release B js'), wasm: Buffer.from('release B wasm')};
+const JS = version(RELEASE_A.js), WASM = version(RELEASE_A.wasm);
 test('manifest makes the UI installable as one standalone app at the root', () => {
   const value = manifest();
   assert.deepEqual([value.name, value.start_url, value.scope, value.id, value.display, value.theme_color], ['Orkestr', '/', '/', '/', 'standalone', THEME]);
@@ -40,34 +44,77 @@ test('icons are valid PNGs of the stated size', () => {
   assert.notDeepEqual(icon(512, true), icon(512));
   assert.throws(() => icon(4096));
 });
-function worker(cached = []) {
-  const listeners = {}, stores = new Map([['orkestr-ui-old', []], ['other-app', []], ...cached]);
+// Like static_ui.rs: any ?v= is answered with the release the server currently holds.
+function server(release, calls = []) {
+  return async (request, init) => {
+    const url = typeof request === 'string' ? new URL(request, 'https://example.test/sw.js').href : request.url;
+    calls.push([url, init?.cache]);
+    if (release === 'down') throw new TypeError('network down');
+    const path = new URL(url).pathname;
+    const body = path === '/orkestr_v2_ui.js' ? release.js : path === '/orkestr_v2_ui_bg.wasm' ? release.wasm : Buffer.from('other');
+    return new Response(body, {headers: {'Content-Type': path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript'}});
+  };
+}
+function worker(release, jsVersion = JS, wasmVersion = WASM, stores = new Map([['orkestr-ui-old', new Map()], ['other-app', new Map()]])) {
+  const listeners = {}, calls = [];
   const self = {location: {href: 'https://example.test/sw.js'}, addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: async () => {}, clients: {claim: async () => {}}};
   const caches = {
-    open: async key => { if (!stores.has(key)) stores.set(key, []); const list = stores.get(key);
-      return {addAll: async files => { list.push(...files.map(f => new URL(f, self.location.href).href)); }, match: async r => list.includes(r.url) ? 'cached:' + r.url : undefined}; },
+    open: async key => { if (!stores.has(key)) stores.set(key, new Map()); const map = stores.get(key);
+      return {put: async (url, response) => { map.set(url, response); }, match: async url => map.get(url)}; },
     keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
-  vm.runInNewContext(serviceWorker(JS, WASM), {self, caches, URL, Promise, Set, fetch: async r => 'network:' + r.url});
-  return {listeners, stores};
+  vm.runInNewContext(serviceWorker(jsVersion, wasmVersion), {self, caches, crypto: webcrypto, Response, URL, Promise, Set, Uint8Array, fetch: server(release, calls)});
+  return {listeners, stores, calls, key: `orkestr-ui-${jsVersion}-${wasmVersion}`};
 }
-async function fire(listener, request) {
-  let response; listener({request, respondWith: value => { response = value; }});
-  return response && await response;
+async function lifecycle(w, type) { let pending; w.listeners[type]({waitUntil: p => { pending = p; }}); await pending; }
+async function fire(w, request) {
+  let response; w.listeners.fetch({request, respondWith: value => { response = value; }});
+  return response && Buffer.from(await (await response).arrayBuffer()).toString();
 }
-test('service worker caches only this release and never handles API, live or page requests', async () => {
-  const {listeners, stores} = worker();
-  let pending; listeners.install({waitUntil: p => { pending = p; }}); await pending;
-  const key = `orkestr-ui-${JS}-${WASM}`;
-  assert.deepEqual(stores.get(key), [`https://example.test/orkestr_v2_ui.js?v=${JS}`, `https://example.test/orkestr_v2_ui_bg.wasm?v=${WASM}`]);
-  listeners.activate({waitUntil: p => { pending = p; }}); await pending;
-  assert.deepEqual([...stores.keys()].sort(), [key, 'other-app'].sort());
-  assert.equal(await fire(listeners.fetch, {method: 'GET', url: `https://example.test/orkestr_v2_ui_bg.wasm?v=${WASM}`}), `cached:https://example.test/orkestr_v2_ui_bg.wasm?v=${WASM}`);
-  for (const request of [{method: 'GET', url: 'https://example.test/api/v2/health'}, {method: 'GET', url: 'https://example.test/api/v2/conversations/x/events'},
-    {method: 'GET', url: 'https://example.test/'}, {method: 'GET', url: 'https://example.test/encrypted_upload.js'},
-    {method: 'GET', url: 'https://example.test/orkestr_v2_ui_bg.wasm?v=0000000000000000'}, {method: 'POST', url: `https://example.test/orkestr_v2_ui.js?v=${JS}`},
+const at = path => `https://example.test/${path}`;
+test('service worker caches this release only after checking its bytes, and leaves everything else alone', async () => {
+  const w = worker(RELEASE_A);
+  await lifecycle(w, 'install');
+  assert.deepEqual([...w.stores.get(w.key).keys()], [at(`orkestr_v2_ui.js?v=${JS}`), at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)]);
+  assert.ok(w.calls.every(([, cache]) => cache === 'no-store'));
+  assert.equal(w.stores.get(w.key).get(at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)).headers.get('Content-Type'), 'application/wasm');
+  await lifecycle(w, 'activate');
+  assert.deepEqual([...w.stores.keys()].sort(), [w.key, 'other-app'].sort());
+  assert.equal(await fire(w, {method: 'GET', url: at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)}), 'release A wasm');
+  for (const request of [{method: 'GET', url: at('api/v2/health')}, {method: 'GET', url: at('api/v2/conversations/x/events')}, {method: 'GET', url: at('')},
+    {method: 'GET', url: at('index.html')}, {method: 'GET', url: at('encrypted_upload.js')}, {method: 'GET', url: at('manifest.json')},
+    {method: 'GET', url: at('orkestr_v2_ui_bg.wasm?v=0000000000000000')}, {method: 'POST', url: at(`orkestr_v2_ui.js?v=${JS}`)},
     {method: 'GET', url: `https://other.test/orkestr_v2_ui.js?v=${JS}`}])
-    assert.equal(await fire(listeners.fetch, request), undefined, request.url);
+    assert.equal(await fire(w, request), undefined, request.url);
   assert.throws(() => serviceWorker('x', WASM));
+});
+test('an upgrade racing installation never stores the other release under this version', async () => {
+  // Worker A installs while the server already holds release B (A -> B upgrade).
+  const w = worker(RELEASE_B);
+  await lifecycle(w, 'install');
+  assert.equal(w.stores.get(w.key).size, 0, 'mismatched bytes were cached');
+  // Requests for A's files then go to the network instead of a poisoned cache.
+  assert.equal(await fire(w, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), 'release B js');
+  assert.equal(w.stores.get(w.key).size, 0);
+});
+test('after a rollback the old worker never serves its release for the restored one', async () => {
+  // Worker B is installed and controlling; the server is rolled back to release A.
+  const stores = new Map();
+  const b = worker(RELEASE_B, version(RELEASE_B.js), version(RELEASE_B.wasm), stores);
+  await lifecycle(b, 'install');
+  assert.equal(stores.get(b.key).size, 2);
+  // A page of release A asks for A's versioned files: B's worker does not handle them.
+  assert.equal(await fire(b, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), undefined);
+  // The next worker (A) installs against the rolled-back server and replaces B's cache.
+  const a = worker(RELEASE_A, JS, WASM, stores);
+  await lifecycle(a, 'install');
+  await lifecycle(a, 'activate');
+  assert.deepEqual([...stores.keys()], [a.key]);
+  assert.equal(await fire(a, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), 'release A js');
+});
+test('an unreachable server during installation caches nothing', async () => {
+  const w = worker('down');
+  await lifecycle(w, 'install');
+  assert.equal(w.stores.get(w.key).size, 0);
 });
 test('bundle head links the manifest and registers the worker only in a secure context', () => {
   assert.match(HEAD, /<link rel="manifest" href="\/manifest.json">/);

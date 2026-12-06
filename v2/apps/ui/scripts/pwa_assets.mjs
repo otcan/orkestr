@@ -1,7 +1,8 @@
 // Installable web app assets for the V2 UI bundle: manifest, icons, service worker.
 // Generated at bundle time (no binary files in Git). The service worker only
-// serves the two content-versioned bundle files from its cache; it never
-// handles /api, the live channel, navigations or other origins.
+// serves the two content-versioned bundle files from its cache, stores them only
+// after checking their SHA-256 against the version, and never handles /api, the
+// live channel, navigations or other origins.
 import {writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -70,11 +71,29 @@ export function icon(size, maskable = false) {
 export function serviceWorker(jsVersion, wasmVersion) {
   if (!VERSION.test(jsVersion) || !VERSION.test(wasmVersion)) throw new Error('bundle versions required');
   return `// Orkestr UI service worker (generated). Caches only this release's versioned bundle files.
+// The server answers any ?v= with its current bytes, so each file is cached only
+// when its SHA-256 starts with the version in its URL: another release's bytes
+// (an upgrade or rollback racing installation) are never stored under this name.
 const CACHE = 'orkestr-ui-${jsVersion}-${wasmVersion}';
-const FILES = ['./orkestr_v2_ui.js?v=${jsVersion}', './orkestr_v2_ui_bg.wasm?v=${wasmVersion}'];
-const URLS = new Set(FILES.map((file) => new URL(file, self.location.href).href));
+const FILES = [['./orkestr_v2_ui.js?v=${jsVersion}', '${jsVersion}'], ['./orkestr_v2_ui_bg.wasm?v=${wasmVersion}', '${wasmVersion}']];
+const URLS = new Set(FILES.map(([file]) => new URL(file, self.location.href).href));
+async function verified(file, version) {
+  const response = await fetch(file, {cache: 'no-store', credentials: 'same-origin'});
+  if (!response.ok) return null;
+  const bytes = await response.arrayBuffer();
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (!digest.startsWith(version)) return null;
+  return new Response(bytes, {headers: {'Content-Type': response.headers.get('Content-Type') || 'application/octet-stream'}});
+}
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    for (const [file, version] of FILES) {
+      const response = await verified(file, version).catch(() => null);
+      if (response) await cache.put(new URL(file, self.location.href).href, response);
+    }
+    await self.skipWaiting();
+  })());
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys()
@@ -84,7 +103,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || !URLS.has(request.url)) return;
-  event.respondWith(caches.open(CACHE).then((cache) => cache.match(request).then((hit) => hit || fetch(request))));
+  event.respondWith(caches.open(CACHE).then((cache) => cache.match(request.url)).then((hit) => hit || fetch(request)));
 });
 `;
 }
