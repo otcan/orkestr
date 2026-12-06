@@ -312,17 +312,19 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary');parser.add_argument('--report',required=True)
     parser.add_argument('--source-commit',required=True)
+    parser.add_argument('--post-admit-crash',action='store_true')
     args=parser.parse_args()
     assert len(args.source_commit)==40 and all(c in "0123456789abcdef" for c in args.source_commit)
-    report={'passed':False}
+    # Each invocation is its own Linux subreaper for the managed service.
+    scenario=(MaintenanceRehearsal.crash_after_broker_admit if args.post_admit_crash
+              else MaintenanceRehearsal.run_maintenance)
+    report={'passed':False,'scenario':scenario.__name__}
     try:
-        for scenario in (MaintenanceRehearsal.run_maintenance, MaintenanceRehearsal.crash_after_broker_admit):
-            report['scenario']=scenario.__name__
-            rehearse(MaintenanceRehearsal(args.binary,args.source_commit),scenario,report)
+        rehearse(MaintenanceRehearsal(args.binary,args.source_commit),scenario,report)
         report['passed']=True
     finally:
         fd=os.open(args.report,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)
         with os.fdopen(fd,'w') as stream:json.dump(report,stream,indent=2)
-    print('synthetic maintenance restart/queued input/natural timer passed')
+    print(f'synthetic {scenario.__name__} passed')
 
 if __name__=='__main__':main()
