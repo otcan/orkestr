@@ -206,7 +206,9 @@ impl Store {
         .await?;
         let row = ask_row(&mut tx, &ask.to_string()).await?;
         let ask = view(&mut tx, &row, None).await?;
-        tx.commit().await.map_err(unavailable)?;
+        self.commit_inbox(tx, &request.target_conversation_id)
+            .await
+            .map_err(unavailable)?;
         Ok(ThreadAskReceipt { created: true, ask })
     }
 

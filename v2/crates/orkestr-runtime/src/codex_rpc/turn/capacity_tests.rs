@@ -90,6 +90,7 @@ fn other_failures_are_unchanged_and_unknown_error_shapes_refuse() {
         json!({"class":"quota"}),
         json!("capacity"),
         json!({"class":"capacity","text":"x"}),
+        json!({"class":"policy","text":"x"}),
     ] {
         let mut stream = active(4);
         assert!(fail(
@@ -243,4 +244,75 @@ fn a_late_refused_stall_interrupt_is_harmless_when_a_terminal_follows() {
         vec![ProviderEvent::CompletedProposal { synthetic: false }]
     );
     assert!(stream.completed_continuation().is_ok());
+}
+
+#[test]
+fn a_moderation_withheld_answer_fails_with_the_policy_class_and_is_never_held() {
+    let mut stream = active(4);
+    stream
+        .receive(&json!({"method":"model/rerouted","params":{"threadId":"thread-owned","turnId":"turn-owned","toModel":"gpt-6.1-sol"}}).to_string())
+        .unwrap();
+    fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"failed","error":{"class":"policy"},"sideEffects":false}),
+    )
+    .unwrap();
+    assert_eq!(stream.capacity_held(), None);
+    assert_eq!(
+        drain(&mut stream),
+        vec![
+            ProviderEvent::Started,
+            ProviderEvent::FailedWith(ExecutionFailureClass::Policy)
+        ]
+    );
+    // The notice names the model whose answer was withheld (after the reroute).
+    let refused: Vec<_> = std::iter::from_fn(|| stream.take_model_observation()).collect();
+    assert!(refused.iter().any(|o| o.source
+        == orkestr_v2_contracts::ExecutionModelSource::Refused
+        && o.model == "gpt-6.1-sol"));
+    // Only a failed turn carries a class.
+    let mut stream = active(4);
+    assert!(fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"completed","error":{"class":"policy"}})
+    )
+    .is_ok());
+    assert!(!drain(&mut stream).contains(&ProviderEvent::FailedWith(ExecutionFailureClass::Policy)));
+}
+
+#[test]
+fn a_stall_interrupt_that_raced_a_withheld_answer_is_a_policy_failure_never_a_retry() {
+    let mut stream = active(4);
+    drain(&mut stream);
+    assert!(stream.stalled_candidate());
+    stream.claim_stall_interrupt(9).unwrap();
+    stream
+        .receive(&json!({"id":9,"result":{}}).to_string())
+        .unwrap();
+    fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"interrupted","error":{"class":"policy"},"sideEffects":false}),
+    )
+    .unwrap();
+    assert_eq!(stream.capacity_held(), None);
+    assert_eq!(
+        drain(&mut stream),
+        vec![ProviderEvent::FailedWith(ExecutionFailureClass::Policy)]
+    );
+    let mut stream = active(4);
+    assert!(fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"interrupted","error":{"class":"capacity"}})
+    )
+    .is_err());
+    // An owner stop (no stall interrupt) that ended a withheld turn stays a stop.
+    let mut stream = active(4);
+    stream.claim_interrupt(9).unwrap();
+    fail(
+        &mut stream,
+        json!({"id":"turn-owned","status":"interrupted","error":{"class":"policy"},"sideEffects":false}),
+    )
+    .unwrap();
+    assert!(!drain(&mut stream).contains(&ProviderEvent::FailedWith(ExecutionFailureClass::Policy)));
+    assert_eq!(stream.terminal(), Some(&ProviderEvent::Stopped));
 }

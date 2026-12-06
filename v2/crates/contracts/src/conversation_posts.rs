@@ -56,6 +56,8 @@ pub struct ConversationPostRequest {
     pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// A bounded token for the WhatsApp debug footer (`[A-Za-z0-9._:-]{1,64}`).
@@ -64,6 +66,17 @@ pub fn valid_post_token(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+pub fn valid_post_reasoning_effort(
+    provider: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> bool {
+    effort.is_none_or(|value| {
+        provider.is_some_and(valid_post_token)
+            && model.is_some_and(valid_post_token)
+            && matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
+    })
 }
 pub fn valid_post_key(value: &str) -> bool {
     (1..=CONVERSATION_POST_KEY_MAX).contains(&value.len())
@@ -99,6 +112,8 @@ pub struct ConversationPost {
     pub label: String,
     pub provider: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub text: String,
     /// The conversation's latest event sequence when the post was written:
     /// the post is shown after that event.
@@ -114,6 +129,11 @@ impl ConversationPost {
             && valid_post_text(&self.text)
             && self.provider.as_deref().is_none_or(valid_post_token)
             && self.model.as_deref().is_none_or(valid_post_token)
+            && valid_post_reasoning_effort(
+                self.provider.as_deref(),
+                self.model.as_deref(),
+                self.reasoning_effort.as_deref(),
+            )
             && self.after_sequence >= 0
             && self.created_ms > 0
     }

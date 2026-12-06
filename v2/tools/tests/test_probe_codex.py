@@ -17,17 +17,19 @@ SPEC.loader.exec_module(PROBE)
 
 
 class MetadataProbeTests(unittest.TestCase):
-    def run_probe(self, version="codex-cli 0.163.0", reply=None, timeout=False):
+    def run_probe(self, version="codex-cli 0.173.0", reply=None, timeout=False, early_eofs=0, first=None,
+                  returncode=0):
         process = MagicMock()
-        process.returncode = 0
+        process.returncode = returncode
         if timeout:
             process.communicate.side_effect = [subprocess.TimeoutExpired("fixture", 10), ("", None)]
         else:
-            process.communicate.return_value = (
+            # An early EOF exit: the child exits 0 without any output.
+            process.communicate.side_effect = [("", None)] * early_eofs + ([(first, None)] if first else []) + [(
                 json.dumps(reply if reply is not None else {
                     "id": 1, "result": {"codexHome": "PRIVATE_PATH", "userAgent": "PRIVATE_HOST"}
                 }) + "\n", None
-            )
+            )]
         output = io.StringIO()
         with tempfile.TemporaryDirectory(prefix="orkestr-offline-probe-test-") as parent:
             with patch.object(PROBE.shutil, "which", return_value="/fixture/codex"), \
@@ -76,7 +78,37 @@ class MetadataProbeTests(unittest.TestCase):
         error, process, _, _, output = self.run_probe(timeout=True)
         self.assertIn("timed out", str(error))
         process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()  # reaped even if a descendant keeps the pipe
         self.assertEqual(process.communicate.call_count, 2)
+        self.assertEqual(process.communicate.call_args.kwargs["timeout"], 5)  # cleanup is bounded too
+        self.assertEqual(output, "")
+
+    def test_an_unanswered_initialize_is_retried_in_a_fresh_child(self):
+        error, process, launch, _, output = self.run_probe(early_eofs=2)
+        self.assertIsNone(error)
+        self.assertEqual(launch.call_count, 3)
+        for call in process.communicate.call_args_list:
+            frames = call.args[0].splitlines()
+            self.assertEqual([json.loads(f)["method"] for f in frames], ["initialize"])
+            self.assertEqual(call.kwargs["timeout"], 10)
+        self.assertEqual(json.loads(output)["initialize"], "ok")
+
+    def test_any_output_failure_exit_or_oversize_is_never_retried(self):
+        for first in (json.dumps({"id": 2, "error": {}}) + "\n", "\n"):
+            error, _, launch, _, output = self.run_probe(first=first)
+            self.assertIn("no initialize result", str(error))
+            self.assertEqual((launch.call_count, output), (1, ""))
+        error, _, launch, _, _ = self.run_probe(returncode=1)
+        self.assertIn("metadata process failed", str(error))
+        self.assertEqual(launch.call_count, 1)
+        error, _, launch, _, _ = self.run_probe(first=json.dumps({"id": 3, "pad": "x" * 70000}) + "\n")
+        self.assertIn("oversized", str(error))
+        self.assertEqual(launch.call_count, 1)
+
+    def test_retries_are_bounded(self):
+        error, _, launch, _, output = self.run_probe(early_eofs=3)
+        self.assertIn("no initialize result", str(error))
+        self.assertEqual(launch.call_count, 3)
         self.assertEqual(output, "")
 
     def test_rpc_error_does_not_emit_raw_provider_metadata(self):

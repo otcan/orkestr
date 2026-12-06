@@ -333,6 +333,8 @@ impl CodexOutput {
         // From here every refusal leaves the channel unusable for this run;
         // the caller delivers the original provider failure instead.
         self.capacity.attempted = true;
+        // A continuation keeps its Core run ID, but must earn its own effort.
+        self.models.clear_answer_effort()?;
         let (bytes, lineage) = match self.broker.as_mut() {
             Some(channel) => {
                 let envelope = channel.reserve_continuation(request)?;

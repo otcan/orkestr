@@ -163,27 +163,30 @@ def unknown_shutdown():
         first = case.live(1)
         queued = case.message(2)
         assert queued[0] == 202
+        event = queued[1]["event_id"]
         case.stop()
         assert case.peer_gone()
         assert case.rows("SELECT state FROM production_runs") == [("cancel_requested",)]
         assert case.rows("SELECT count(*) FROM production_observations WHERE kind='stopped'") == [(0,)]
-        held_query = ("SELECT h.message_id,h.event_id,h.scope_sequence,h.reason,"
-                      "b.run_id,h.boundary_event_id,b.through_scope_sequence "
-                      "FROM production_held_inputs h JOIN production_stop_boundaries b "
-                      "ON b.event_id=h.boundary_event_id ORDER BY h.scope_sequence")
-        held = case.rows(held_query)
-        assert len(held) == 1
-        assert held[0][:3] == tuple(queued[1][key] for key in ("message_id", "event_id", "sequence"))
-        assert held[0][3:5] == ("stop_boundary", first["run_id"])
+
+        def assert_pending_input():
+            assert case.rows(
+                "SELECT c.request_key,i.state,i.admitted_run_id FROM reasoning_inbox i "
+                "JOIN production_cancellations c ON c.run_id=? JOIN events e ON e.id=c.event_id "
+                "WHERE i.event_id=? AND i.sequence<e.sequence",
+                (first["run_id"], event),
+            ) == [("platform/isolated-runtime-shutdown", "queued", None)]
+            assert not case.rows("SELECT 1 FROM execution_window_inputs WHERE event_id=?", (event,))
+            assert not case.rows("SELECT 1 FROM production_held_inputs")
+
+        assert_pending_input()
         case.start()
         code, page, _ = case.request(case.path + "/held-inputs")
-        # Durable owner evidence survives restart without creating a supervisor.
+        # The queued input stays eligible across a read-only restart.
         assert code == 200 and page["schema_version"] == 1
         assert page["conversation_id"] == case.conversation
-        keys = ("message_id", "source_event_id", "scope_sequence", "reason",
-                "boundary_run_id", "boundary_event_id", "through_scope_sequence")
-        assert page["held"] == [dict(zip(keys, held[0]))]
-        assert page["next_after_sequence"] is None and not page["eligible_input_available"]
+        assert page["held"] == [] and page["next_after_sequence"] is None
+        assert page["eligible_input_available"]
         status = case.request(case.path + "/execution")[1]
         assert status["run_id"] == first["run_id"] and status["phase"] == "cancel_requested"
         assert status["capabilities"] == {"stop": False, "steer": False}
@@ -204,7 +207,7 @@ def unknown_shutdown():
                                  stderr=subprocess.PIPE, timeout=6)
         assert refused.returncode != 0
         assert len([r for r in case.trace() if r["kind"] == "turn"]) == 1
-        assert case.rows(held_query) == held
+        assert_pending_input()
     finally:
         case.cleanup()
 

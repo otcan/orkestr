@@ -124,10 +124,13 @@ function baseContext(f, overrides = {}) {
 test("the Claude launch enters V2's mount namespace as the executor and resumes the native session", () => {
   const launch = buildNativeLaunch({ plan, native, conversationId, settings: { model: "opus", reasoning_effort: "high" }, namespacePid: 4242, env: { TERM: "xterm" } });
   assert.equal(launch.command, "nsenter");
-  assert.deepEqual(launch.args.slice(0, 12), ["--target", "4242", "--mount", "--wd=/fixture/claude-workspace", "--", "setpriv", "--reuid=986", "--regid=980", "--init-groups", "--no-new-privs", "--", "env"]);
+  assert.deepEqual(launch.args.slice(0, 12), ["--target", "4242", "--mount", "--wdns=/fixture/claude-workspace", "--", "setpriv", "--reuid=986", "--regid=980", "--init-groups", "--no-new-privs", "--", "env"]);
   assert.equal(launch.args[12], "-i");
-  assert.deepEqual(launch.args.slice(-4), ["/fixture/claude", "--resume", nativeId, "--dangerously-skip-permissions"]);
-  for (const pair of ["CLAUDE_CONFIG_DIR=/fixture/account", "HOME=/fixture/home", "TMPDIR=/fixture/tmp", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ANTHROPIC_MODEL=opus", "CLAUDE_CODE_EFFORT_LEVEL=high", "TERM=xterm"]) {
+  assert.deepEqual(launch.args.slice(-6, -2), ["/fixture/claude", "--resume", nativeId, "--dangerously-skip-permissions"]);
+  assert.equal(launch.args.at(-2), "--settings");
+  assert.deepEqual(JSON.parse(launch.args.at(-1)), { theme: "dark", skipDangerousModePermissionPrompt: true, env: { DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1" } });
+  for (const pair of ["CLAUDE_CONFIG_DIR=/fixture/account", "HOME=/fixture/home", "TMPDIR=/fixture/tmp", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ANTHROPIC_MODEL=opus", "CLAUDE_CODE_EFFORT_LEVEL=high", "TERM=xterm",
+    "DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1"]) {
     assert.ok(launch.args.includes(pair), pair);
   }
 });
@@ -136,7 +139,7 @@ test("the Codex launch uses V2's CODEX_HOME, the chat's workspace and the enviro
   const files = { "/fixture/business.env": "# comment\nexport GOG_ACCOUNT=acct\nQUOTED=\"a b\"\n" };
   const codexPlan = { ...plan, managed_host: { ...plan.managed_host, environment_files: ["/fixture/business.env"] } };
   const launch = buildNativeLaunch({ plan: codexPlan, native: { ...native, provider: "codex" }, conversationId, namespacePid: 4242, env: {}, readFile: (file) => files[file] });
-  assert.ok(launch.args.includes("--wd=/fixture/chat-workspace"));
+  assert.ok(launch.args.includes("--wdns=/fixture/chat-workspace"));
   assert.ok(launch.args.includes("CODEX_HOME=/fixture/codex-home"));
   assert.ok(launch.args.includes("GOG_ACCOUNT=acct"));
   assert.deepEqual(launch.args.slice(-4), ["/fixture/release/package/native", "--dangerously-bypass-approvals-and-sandbox", "resume", nativeId]);

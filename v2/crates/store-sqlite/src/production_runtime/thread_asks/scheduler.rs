@@ -233,7 +233,7 @@ impl Store {
             )
             .await?;
         }
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &source).await.map_err(db)?;
         Ok(true)
     }
 }

@@ -1,6 +1,7 @@
 //! Poll only the Root-observed channel, then issue through the current Deep run.
 use super::*;
 use crate::window_runtime::manager_client::{ManagedProof, ManagerError};
+use crate::window_runtime::manager_stall::{across_stall, RETRY_PAUSE, STALL_GRACE};
 use orkestr_v2_store_sqlite::{
     ConsumedManagedOperation, ConsumedProviderDispatch, ManagedOperationConsumption,
     ManagedOperationParent, ManagedOperationSetup,
@@ -53,6 +54,9 @@ pub(super) struct ManagedTools {
     workers: workers::NativeWorkers,
     /// Spacing of `managed_pending` checks while no managed call waits.
     pending_pace: pace::PendingPace,
+    /// Grace for idle checks and result polls the shared Root queue did not
+    /// answer in time (both read-only).
+    root_outage: pace::PendingOutage,
 }
 impl ConfiguredExecution {
     fn managed_enabled(&self) -> bool {
@@ -131,6 +135,7 @@ impl ConfiguredExecution {
             operation: None,
             run_closed: false,
             pending_pace: pace::PendingPace::new(Instant::now()),
+            root_outage: pace::PendingOutage::default(),
             workers: workers::NativeWorkers::new(
                 self.tasks.clone(),
                 consumed.provider().run.clone(),
@@ -197,20 +202,38 @@ impl ManagedTools {
                 return Ok(());
             }
             let started = Instant::now();
-            let result = async {
-                let deadline = super::managed_observation::deadline(
+            // A passed work or lease bound still pauses the window at once.
+            let deadline = observed_rpc(
+                ManagedRpc::Pending,
+                started,
+                super::managed_observation::deadline(
                     self.context.work_deadline(),
                     self.parent.lease_deadline_ms(),
-                )?;
-                self.context
-                    .manager
-                    .pending_managed(&self.context.window, deadline)
-                    .await
-            }
-            .await;
-            let Some(request) = observed_rpc(ManagedRpc::Pending, started, result)
-                .map_err(|_| "managed Root source unavailable")?
-            else {
+                ),
+            )
+            .map_err(|_| "managed Root source unavailable")?;
+            let result = self
+                .context
+                .manager
+                .pending_managed(&self.context.window, deadline)
+                .await;
+            let found = match observed_rpc(ManagedRpc::Pending, started, result) {
+                Ok(found) => {
+                    self.root_outage.answered();
+                    found
+                }
+                // Root's shared queue did not answer this read-only check in
+                // time; nothing changed there. Retry at the idle pace, unless
+                // the work or lease bound itself has passed meanwhile.
+                Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
+                    self.control_deadline()
+                        .map_err(|_| "managed Root source unavailable")?;
+                    self.pending_pace.idle(Instant::now());
+                    return Ok(());
+                }
+                Err(_) => return Err("managed Root source unavailable"),
+            };
+            let Some(request) = found else {
                 self.pending_pace.idle(Instant::now());
                 return Ok(());
             };
@@ -275,8 +298,26 @@ impl ManagedTools {
                 self.control_deadline()?,
             )
             .await;
-        let receipt = observed_rpc(ManagedRpc::Query, started, result)
-            .map_err(|_| "managed Root result unknown")?;
+        let receipt = match observed_rpc(ManagedRpc::Query, started, result) {
+            Ok(receipt) => {
+                self.root_outage.answered();
+                receipt
+            }
+            // A read-only poll: the claim keeps running in Root and the next
+            // pass asks again, within the same grace as the idle checks. A
+            // passed work or lease bound stays fatal, before and after the
+            // pause, so nothing continues past it.
+            Err(error) if self.root_outage.tolerates(error, Instant::now()) => {
+                let bound = self
+                    .control_deadline()
+                    .map_err(|_| "managed Root result unknown")?;
+                tokio::time::sleep_until((Instant::now() + RETRY_PAUSE).min(bound).into()).await;
+                self.control_deadline()
+                    .map_err(|_| "managed Root result unknown")?;
+                return Ok(());
+            }
+            Err(_) => return Err("managed Root result unknown"),
+        };
         if let Some(outcome) = receipt.terminal {
             let result = self
                 .store
@@ -301,6 +342,12 @@ impl ManagedTools {
                 .await;
             // A definite refusal fails only this delivery (managed_result.rs).
             let release = observed_rpc(ManagedRpc::Result, started, release);
+            if let Err(error) = &release {
+                if crate::window_runtime::manager_stall::transient(error) {
+                    self.settle_unanswered_release(*error, &result).await;
+                    return Ok(());
+                }
+            }
             if let result_release::Released::Undeliverable(refused) =
                 result_release::released(release)?
             {
@@ -334,16 +381,23 @@ impl ManagedTools {
         }
         // One control allowance for the proof (and the cancel), inside the
         // window's work and the run's lease.
-        let until = self.control_deadline().map_err(|_| UNKNOWN)?;
+        // The proof and the cancel only read or settle Root's own record of the
+        // claim, so a Root that is still stalled is asked again for up to
+        // STALL_GRACE, inside the window's work and the run's lease, before the
+        // window pauses. Nothing is delivered twice: an applied claim's result
+        // follows, an unapplied one is cancelled at Root before Core withdraws it.
+        let until = super::managed_observation::within(
+            self.context.work_deadline(),
+            self.parent.lease_deadline_ms(),
+            STALL_GRACE,
+        )
+        .map_err(|_| UNKNOWN)?;
+        let per_attempt = super::managed_observation::control_allowance();
         let (manager, window) = (&self.context.manager, &self.context.window);
         let operation = self.operation.as_ref().ok_or("managed operation lost")?;
-        let unavailable = |error: &ManagerError| matches!(error, ManagerError::Unavailable);
-        let proof = close::bounded(
-            until,
-            &close::UNAVAILABLE_BACKOFF,
-            unavailable,
-            move |deadline| manager.prove_managed(window, operation, false, deadline),
-        )
+        let proof = across_stall(until, per_attempt, move |deadline| {
+            manager.prove_managed(window, operation, false, deadline)
+        })
         .await
         .map_err(|_| UNKNOWN)?;
         match unanswered_consume_next(proof) {
@@ -353,12 +407,9 @@ impl ManagedTools {
             }
             ConsumeNext::Withdraw { cancel } => {
                 if cancel {
-                    let cancelled = close::bounded(
-                        until,
-                        &close::UNAVAILABLE_BACKOFF,
-                        unavailable,
-                        move |deadline| manager.prove_managed(window, operation, true, deadline),
-                    )
+                    let cancelled = across_stall(until, per_attempt, move |deadline| {
+                        manager.prove_managed(window, operation, true, deadline)
+                    })
                     .await
                     .map_err(|_| UNKNOWN)?;
                     if cancelled == ManagedProof::Applied {

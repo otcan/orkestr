@@ -1,9 +1,13 @@
 """Closed Codex-only owned-session protocol. Wire identity is NOT Core authority."""
 import json
 import math
+import os
+import re
 import secrets
+import stat
 import uuid
 from enum import IntEnum
+from pathlib import Path
 
 PROTOCOL = "orkestr-v2-provider-broker-v1"
 # One frame from the parent (Runtime), and from a contained provider.
@@ -48,6 +52,89 @@ class Refused(Exception):
 
 
 CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+ROLLOUT_READ_LIMIT = 1024 * 1024
+
+
+def owned_rollout(sessions, native, value):
+    if sessions is None or not isinstance(value, str):
+        return None
+    path = Path(value)
+    if not path.is_relative_to(sessions):
+        return None
+    relative = path.relative_to(sessions)
+    if not re.fullmatch(r"[0-9]{4}/[0-9]{2}/[0-9]{2}/rollout-[0-9T:-]+-"
+                        + re.escape(native) + r"\.jsonl", relative.as_posix()):
+        return None
+    return path
+
+
+def open_rollout(path):
+    """Follow neither directory aliases nor a symlink supplied in metadata."""
+    root = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in path.parts[1:-1]:
+            next_root = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+            os.close(root)
+            root = next_root
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+    finally:
+        os.close(root)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError("untrusted native rollout")
+        return os.fdopen(fd, "rb"), (info.st_dev, info.st_ino), info.st_size
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def rollout_position(path):
+    if path is None:
+        return None
+    try:
+        stream, identity, size = open_rollout(path)
+        stream.close()
+        return identity, size
+    except FileNotFoundError:
+        return None, 0  # A fresh native rollout may be created by the first turn.
+    except (OSError, ValueError):
+        return None
+
+
+def rollout_effort(path, position, turn):
+    if position is None:
+        return None
+    expected, offset = position
+    try:
+        stream, identity, size = open_rollout(path)
+        with stream:
+            if expected not in (None, identity) or size <= offset:
+                return None
+            stream.seek(offset)
+            data = stream.read(ROLLOUT_READ_LIMIT)
+        # A partial final line is not evidence. Read the beginning of this
+        # turn's append, where native records its context before tool output.
+        evidence = None
+        for raw in data.rpartition(b"\n")[0].split(b"\n"):
+            if b'"turn_context"' not in raw or len(raw) > MAX_FRAME:
+                continue
+            record = json.loads(raw)
+            if not isinstance(record, dict) or record.get("type") != "turn_context":
+                continue
+            fields = record.get("payload")
+            if not isinstance(fields, dict) or fields.get("turn_id") != turn:
+                continue
+            model, effort = fields.get("model"), fields.get("effort")
+            if not reported_model(model) or effort not in CODEX_EFFORTS:
+                return None
+            observed = {"model": model, "reasoningEffort": effort}
+            if evidence is not None and evidence != observed:
+                return None
+            evidence = observed
+        return evidence
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def launch_model(value):
@@ -91,6 +178,13 @@ def capacity_error(error):
                 return True
     message = error.get("message")
     return isinstance(message, str) and any(text in message.lower() for text in CAPACITY_TEXT)
+
+
+def policy_error(error):
+    if not isinstance(error, dict):
+        return False
+    info = error.get("codexErrorInfo", error.get("codex_error_info"))
+    return info in ("misalignmentPolicyViolation", "misalignment_policy_violation")
 
 
 def side_effect(method, params):
@@ -152,6 +246,37 @@ def clip_with_note(text, limit=MAX_REPLY_BYTES):
     return clip_utf8(text, limit - len(CLIPPED_NOTE.encode()))[0] + CLIPPED_NOTE
 
 
+def withheld(item):
+    """Codex 0.173 attaches the provider's answer moderation to a completed final
+    answer: display mode "hide" or "block" means the text must not be shown. A
+    malformed, unknown or unversioned instruction counts as withheld, and so does
+    moderated=true without an instruction. No moderation, moderated=false without
+    an instruction, or a valid "show" of version 1, is a normal answer.
+
+    A withheld item is never forwarded (nor its copy in the turn summary), and
+    the turn ends `failed` with the closed class `policy`: the owner gets the
+    provider-policy notice and may resend. Text streamed before completion
+    (item/started, deltas) carries no instruction yet; Runtime delivers a Codex
+    answer only from its completed item."""
+    moderation = item.get("moderation")
+    if moderation is None:
+        return False
+    if not isinstance(moderation, dict) or type(moderation.get("moderated")) is not bool:
+        return True
+    display = moderation.get("display")
+    if display is None:
+        # Codex sends moderated=true with no display when it cannot decode the
+        # instruction (for example an unsupported version): withheld.
+        return moderation["moderated"]
+    annotation = display.get("annotation") if isinstance(display, dict) else None
+    shown = (isinstance(display, dict) and display.get("mode") == "show"
+             and type(display.get("version")) is int and display["version"] == 1
+             and display.get("trustedContacts") in ("check", "skip")
+             and (annotation is None or (isinstance(annotation, dict) and annotation.get("kind") == "wellbeingHelpline"
+                                         and annotation.get("subject") in ("answer", "prompt"))))
+    return not shown
+
+
 def agent_item(item):
     require(isinstance(item, dict) and item.get("type") == "agentMessage"
             and identifier(item.get("id")) and isinstance(item.get("text"), str)
@@ -207,7 +332,7 @@ FAST_SANDBOX = ("read-only", "readOnly")
 class Channel:
     def __init__(self, workspace, *, expected_native=None, offline_python=False, workspace_exec=False,
                  workspace_trusted=False, host_full_access=False, conversation_workspaces=(),
-                 fast_only=False, quota_observer=None,desk_login=False):
+                 fast_only=False, quota_observer=None,desk_login=False, rollout_sessions=None):
         # Operator instance opt-in only: Codex danger-full-access on the host.
         require(type(host_full_access) is bool)
         # Optional passive quota cache (codex_quota.QuotaSink.observe). Never
@@ -258,10 +383,19 @@ class Channel:
         self.retired_turns = set()
         self.last_turn_inner = 0
         self.requested_model = None
+        self.requested_effort = None
+        self.reported_model = None
+        self.reported_effort = None
         self.model_observed = False
-        # Current turn: any possible side effect, and a closed capacity error.
+        self.rollout_sessions = rollout_sessions
+        self.rollout_path = None
+        self.rollout_position = None
+        self.model_rerouted = False
+        # Current turn: any possible side effect, a closed capacity error, and
+        # an answer the provider's moderation withheld.
         self.side_effects = False
         self.capacity = False
+        self.withheld = False
         self.activity = False
         self.native = None
         self.committed = False
@@ -378,10 +512,14 @@ class Channel:
             require(frame["id"] > self.last_turn_inner)
             self.last_turn_inner = frame["id"]
             self.requested_model = frame["params"].get("model")
+            self.requested_effort = frame["params"].get("effort")
             self.model_observed = False
             self.side_effects = False
             self.capacity = False
+            self.withheld = False
             self.activity = False
+            self.rollout_position = rollout_position(self.rollout_path)
+            self.model_rerouted = False
             message = frame["params"]["clientUserMessageId"]
             require(message not in self.messages and len(self.messages) < 256)
             self.messages.add(message)
@@ -469,20 +607,26 @@ class Channel:
         require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
 
     def observed_model(self, params):
-        # Settings lack a turnId. Bind only a native-confirmed explicit override
-        # to this channel's current committed request; never forward settings.
+        # Settings lack a turnId. Bind matching native evidence to the current
+        # committed request on this owned channel; never forward the settings.
         if not self.committed or self.terminal or self.cancelled or self.model_observed \
                 or not isinstance(params, dict) or params.get("threadId") != self.native:
             return None
         settings = params.get("threadSettings")
         model = settings.get("model") if isinstance(settings, dict) else None
-        if not reported_model(model) or model != self.requested_model \
+        expected = self.requested_model or self.reported_model
+        if not reported_model(model) or model != expected \
                 or settings.get("modelProvider") != "openai":
             return None
+        effort = settings.get("effort")
+        self.reported_model = model
+        self.reported_effort = effort if effort in CODEX_EFFORTS else None
         self.model_observed = True
+        observation = {"threadId": self.native, "requestId": self.last_turn_inner, "model": model}
+        if self.reported_effort is not None and self.requested_effort in (None, self.reported_effort):
+            observation["reasoningEffort"] = self.reported_effort
         return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": {
-            "method": "model/observed", "params": {"threadId": self.native,
-                "requestId": self.last_turn_inner, "model": model}}}}
+            "method": "model/observed", "params": observation}}}
 
     def activity_marker(self, params):
         """One `turn/activity` per turn: the model produced its first item."""
@@ -587,12 +731,18 @@ class Channel:
                 require(identifier(params.get("turnId")) and reported_model(params.get("toModel")), Failure.TURN_SCHEMA)
                 turn_id = params["turnId"]
                 clean = {k: params[k] for k in ("threadId", "turnId", "toModel")}
+                self.model_rerouted = True
             elif item_event:
                 item = params["item"]
                 require(identifier(params.get("turnId")), Failure.TURN_SCHEMA)
                 turn_id = params["turnId"]
                 clean = {"threadId": self.native, "turnId": turn_id,
                          "item": agent_item(item)}
+                if withheld(item):
+                    require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
+                    require(self.turn is None or turn_id == self.turn, Failure.TURN_MISMATCH)
+                    self.withheld = True
+                    return None
             else:
                 turn = params.get("turn")
                 require(isinstance(turn, dict), Failure.TURN_SCHEMA)
@@ -605,17 +755,31 @@ class Channel:
                             and all(isinstance(item, dict) for item in turn["items"])
                             and turn.get("itemsView", "full") in ("full", "summary", "notLoaded"),
                             Failure.TURN_SCHEMA)
-                    clean["turn"]["items"] = [agent_item(item) for item in turn["items"]
-                                              if item.get("type") == "agentMessage"]
+                    answers = [item for item in turn["items"] if item.get("type") == "agentMessage"]
+                    clean["turn"]["items"] = [agent_item(item) for item in answers if not withheld(item)]
+                    self.withheld = self.withheld or len(clean["turn"]["items"]) < len(answers)
                     clean["turn"]["itemsView"] = turn.get("itemsView", "full")
                     if any(item.get("type") not in BENIGN_ITEMS for item in turn["items"]):
                         self.side_effects = True
-                if frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
+                if frame["method"] == "turn/completed" and self.withheld:
+                    # A withheld answer: closed `policy` evidence instead of
+                    # the answer; never a capacity retry on another model. An
+                    # interrupted turn stays interrupted (Runtime keeps an owner
+                    # stop a stop) but carries the class, so a stall interrupt
+                    # that raced the withheld answer is never retried.
+                    status = "interrupted" if turn["status"] == "interrupted" else "failed"
+                    clean["turn"].update(status=status, error={"class": "policy"},
+                                         sideEffects=self.side_effects)
+                elif frame["method"] == "turn/completed" and turn["status"] in ("failed", "interrupted"):
                     # Closed evidence only: Runtime may retry a capacity failure
                     # (or its own stall interrupt) once on a fallback model,
                     # never after a side effect.
-                    if turn["status"] == "failed" and (self.capacity or capacity_error(turn.get("error"))):
-                        clean["turn"]["error"] = {"class": "capacity"}
+                    if turn["status"] == "failed":
+                        error = turn.get("error")
+                        if policy_error(error):
+                            clean["turn"]["error"] = {"class": "policy"}
+                        elif self.capacity or capacity_error(error):
+                            clean["turn"]["error"] = {"class": "capacity"}
                     clean["turn"]["sideEffects"] = self.side_effects
             require(turn_id not in self.retired_turns, Failure.RETIRED_TURN)
             if self.turn is not None:
@@ -627,6 +791,10 @@ class Channel:
                 if self.cancelled_tool:
                     require(self.cancelled and clean["turn"]["status"] == "interrupted")
                 require(clean["turn"]["status"] in ("completed", "failed", "interrupted"))
+                if clean["turn"]["status"] == "completed" and not self.model_rerouted:
+                    evidence = rollout_effort(self.rollout_path, self.rollout_position, turn_id)
+                    if evidence is not None:
+                        clean["answerModelEvidence"] = evidence
                 self.terminal = True
             frame = {"method": frame["method"], "params": clean}
             return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": frame}}
@@ -677,13 +845,17 @@ class Channel:
             require(sandbox.get("type") == self.sandbox[1] and (
                 self.sandbox[1] == "dangerFullAccess" or sandbox.get("networkAccess", False) is False))
             self.native = thread["id"]
+            self.rollout_path = owned_rollout(self.rollout_sessions, self.native, thread.get("path"))
             self.stage = "ready"
             frame = {"id": inner, "result": {"thread": {k: thread[k] for k in ("id", "cwd", "ephemeral", "modelProvider")},
                      "cwd": self.workspace, "approvalPolicy": "never", "modelProvider": "openai",
                      "sandbox": {"type": "readOnly", "networkAccess": False}
                      if self.sandbox[1] == "readOnly" else {"type": "dangerFullAccess"}}}
             if reported_model(result.get("model")):
+                self.reported_model = result["model"]
                 frame["result"]["model"] = result["model"]
+                effort = result.get("reasoningEffort")
+                self.reported_effort = effort if effort in CODEX_EFFORTS else None
         elif kind == "turn/start":
             require(isinstance(result.get("turn"), dict))
             require(identifier(result["turn"].get("id")))
@@ -691,6 +863,11 @@ class Channel:
             require(self.turn is None or self.turn == result["turn"]["id"])
             self.turn = result["turn"]["id"]
             frame = {"id": inner, "result": {"turn": {"id": self.turn, "status": "inProgress"}}}
+            if (self.reported_model is not None and self.reported_effort is not None
+                    and self.requested_model in (None, self.reported_model)
+                    and self.requested_effort in (None, self.reported_effort)):
+                frame["result"]["model"] = self.reported_model
+                frame["result"]["reasoningEffort"] = self.reported_effort
         elif kind == "turn/steer":
             require(not self.terminal and not self.cancelled)
             exact(result, ("turnId",))

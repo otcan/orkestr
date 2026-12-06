@@ -53,7 +53,7 @@ test('provider handoff and receipt keep scoped cookie paths and mutation CSRF', 
 
 test('chat model reads and the Fast model change keep fixed conversation paths and CSRF', async () => {
     const root='/api/v2/conversations/00000000-0000-4000-8000-000000000001';
-    for(const [method,path] of [['GET',root+'/settings'],['GET',root+'/fast/settings'],['PUT',root+'/fast/settings'],['GET',root+'/execution']]) {
+    for(const [method,path] of [['GET',root+'/settings'],['GET',root+'/fast/settings'],['PUT',root+'/fast/settings'],['GET',root+'/execution'],['GET',root+'/intelligence']]) {
         await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf',body:method==='PUT'?{expected_revision:0,model:'synthetic-model',reasoning_effort:'low'}:null})},async(actual,options)=>{
             assert.equal(actual,path);assert.equal(options.credentials,'same-origin');
             assert.equal(options.headers['x-orkestr-csrf'],method==='PUT'?'synthetic-csrf':undefined);
@@ -62,6 +62,7 @@ test('chat model reads and the Fast model change keep fixed conversation paths a
     }
     for(const path of [root+'/fast/settings/..',root+'/fast/%2e%2e',root+'/fast/stop',root+'/execution?run_id=synthetic',root+'/fast/execution','/api/v2/conversations/not-a-uuid/fast/settings'])
         await assert.rejects(execute({recv:async()=>({...base,method:'GET',path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
+    await assert.rejects(execute({recv:async()=>({...base,method:'PUT',path:root+'/intelligence'})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
 test('provider sign-in uses fixed paths with CSRF on every action', async () => {
@@ -310,14 +311,14 @@ test('owner desktop open uses a scoped cookie mutation and refuses unbound paths
 
 test('global desk discovery and scoped lease actions use fixed cookie and CSRF paths',async()=>{
     const root='/api/v2/conversations/00000000-0000-4000-8000-000000000001/desktops/desk-a';
-    for(const [method,path] of [['GET','/api/v2/desktops'],...['acquire','release','reset'].map(a=>['POST',root+'/'+a])]) {
+    for(const [method,path] of [['GET','/api/v2/desktops'],['GET','/api/v2/desktops?refresh=true'],...['acquire','release','reset'].map(a=>['POST',root+'/'+a])]) {
         await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf',body:method==='GET'?null:{confirm:true}})},async(actual,options)=>{
             assert.equal(actual,path);assert.equal(options.credentials,'same-origin');
             assert.equal(options.headers['x-orkestr-csrf'],method==='POST'?'synthetic-csrf':undefined);
             assert.equal(options.headers.Authorization,undefined);return Response.json({ok:true});
         });
     }
-    for(const [method,path] of [['POST','/api/v2/desktops'],['GET',root+'/reset'],['POST',root+'/cleanup'],['POST',root+'/../reset'],['GET','/api/v2/desktops?owner=other'],['POST',root+'/reset?force=true']])
+    for(const [method,path] of [['POST','/api/v2/desktops'],['POST','/api/v2/desktops?refresh=true'],['GET',root+'/reset'],['POST',root+'/cleanup'],['POST',root+'/../reset'],['GET','/api/v2/desktops?owner=other'],['GET','/api/v2/desktops?refresh=true&owner=other'],['POST',root+'/reset?force=true']])
         await assert.rejects(execute({recv:async()=>({...base,method,path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 

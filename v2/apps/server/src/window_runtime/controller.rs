@@ -36,7 +36,7 @@ pub(crate) const POLICY_HANDOFF_BLOCKED: &str = "provider policy handoff waits f
 tokio::task_local! {
     /// Test only: the root manager's release answer within one test task. The
     /// real manager must be root and this process's parent.
-    pub(super) static TEST_MANAGER_RELEASED: bool;
+    pub(super) static TEST_MANAGER_RELEASED: Box<dyn Fn() -> bool + Send + Sync>;
 }
 
 pub(crate) enum WindowOutcome {
@@ -79,6 +79,7 @@ impl Controller {
         ));
         let mut conversations = HashMap::new();
         conversations.insert(config.conversation_id.clone(), configured);
+        let queue = QueueState::with_changes(store.changes().clone());
         Ok(Self {
             capacity: config.active_windows(),
             config,
@@ -87,7 +88,7 @@ impl Controller {
             manager,
             conversations: Mutex::new(conversations),
             opening: tokio::sync::Mutex::new(()),
-            queue: QueueState::default(),
+            queue,
             drain: Arc::default(),
             reconcile_backoff: Default::default(),
         })
@@ -265,11 +266,15 @@ impl Controller {
             self.queue.remember(browser);
             return self.enqueue(browser, conversation, input).await;
         }
-        let Some(routed) = self
+        let routed = match self
             .route_operator_policy(browser, owner, conversation, input)
             .await?
-        else {
-            return self.enqueue(browser, conversation, input).await;
+        {
+            operator_provider_policy::PolicyRoute::Admit(routed) => routed,
+            operator_provider_policy::PolicyRoute::Waiting
+            | operator_provider_policy::PolicyRoute::Changed => {
+                return self.enqueue(browser, conversation, input).await;
+            }
         };
         let input = &routed;
         self.queue.remember(browser);
@@ -530,10 +535,13 @@ pub(super) fn selected_config(
 }
 
 #[path = "operator_provider_policy.rs"]
-mod operator_provider_policy;
+pub(super) mod operator_provider_policy;
 #[path = "provider_handoff.rs"]
 mod provider_handoff;
 pub(crate) use provider_handoff::HandoffError;
+#[path = "native_reset.rs"]
+mod native_reset;
+pub(crate) use native_reset::NativeResetError;
 #[path = "stranded.rs"]
 mod stranded;
 pub(crate) use stranded::ReconcileError;

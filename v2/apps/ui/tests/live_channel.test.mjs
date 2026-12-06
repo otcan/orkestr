@@ -106,6 +106,19 @@ test('pushed changes end waits; an ETag the page already holds needs no refetch'
     assert.equal((await again).reason, 'retry');
 });
 
+test('a healthy conversation can bound the time to its next catch-up', async () => {
+    const p = page({tuning: {stallMs: 2000}});
+    await install(null, p.g);
+    const live = p.g.orkestrLive;
+    live.start();
+    p.sockets[0].push(p.hello('websocket'));
+    const path = '/api/v2/conversations/00000000-0000-4000-8000-000000000001?after=10&limit=100';
+    const catchUp = live.wait(path, null, 4000, undefined, 100);
+    const wake = await Promise.race([catchUp, sleep(750).then(() => null)]);
+    assert.equal(wake?.reason, 'timeout');
+    assert.equal(live.status().state, 'live');
+});
+
 test('a first fingerprint that differs from the page read, or a recent change, refetches once', async () => {
     const p = page();
     await install(null, p.g);

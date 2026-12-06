@@ -114,7 +114,8 @@ impl Store {
             .bind(&input.input_request_key).bind(serde_json::to_string(&receipt).map_err(db)?)
             .execute(&mut *tx).await.map_err(db)?;
         super::queue::mark_dispatched(&mut tx, &owner, input, receipt.status.window_id).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
+        self.changes.wake_acceptance();
         Ok(receipt)
     }
 }
@@ -154,7 +155,22 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(false);
         }
-        tx.commit().await.map_err(db)?;
+        // Retirement can commit while the manager's refusal is in flight.
+        // Only its boundary reaches the cancellation event's own sequence.
+        sqlx::query(
+            "DELETE FROM production_held_inputs WHERE event_id=? AND boundary_event_id IN (
+                SELECT b.event_id FROM execution_windows w
+                JOIN production_stop_boundaries b ON b.run_id=w.terminal_run_id
+                JOIN events cut ON cut.id=b.event_id
+                WHERE w.id=? AND w.state='closed' AND b.through_scope_sequence>=cut.sequence
+            )",
+        )
+        .bind(input.input_event_id.to_string())
+        .bind(window.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
         Ok(true)
     }
 }

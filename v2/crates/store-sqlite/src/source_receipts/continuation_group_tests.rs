@@ -363,14 +363,17 @@ async fn a_result_the_window_queue_drops_as_superseded_is_retired_not_stranded()
     close(f).await;
 }
 
-// A Stop of a busy Deep run (here a release cut) holds every input queued
-// before it, including that run's own host results waiting for its turn to
-// end. The same Stop cancelled their source run, so their fence fails for
-// good. Withdrawn from the window queue, such a result is retired once
-// instead of staying queued and held forever. A person's follow-up held by
-// the same Stop is not a source continuation and keeps its hold.
 #[tokio::test]
-async fn a_result_held_by_the_stop_of_its_own_source_run_is_retired_when_withdrawn() {
+async fn withdrawal_retires_a_result_whose_source_was_stopped() {
+    for (origin, recorded_key, holds_queue) in [
+        (SourceStop::Owner, "stop-source", true),
+        (SourceStop::ReleaseTrain, "release_train/stop-source", false),
+    ] {
+        assert_withdrawal_after_stop(origin, recorded_key, holds_queue).await;
+    }
+}
+
+async fn assert_withdrawal_after_stop(origin: SourceStop, recorded_key: &str, holds_queue: bool) {
     let (f, source, _, query) = fixture().await;
     let stale = hand_back(&f, &query, &result(1)).await;
     let follow_up = f
@@ -386,15 +389,30 @@ async fn a_result_held_by_the_stop_of_its_own_source_run_is_retired_when_withdra
         .await
         .unwrap()
         .receipt;
-    stopped_for_release(&f, &source).await;
-    let held = |receipt: &Receipt| {
-        format!(
-            "SELECT count(*) FROM production_held_inputs WHERE event_id='{}'",
-            receipt.event_id.0
-        )
-    };
-    assert_eq!(count(&f, &held(&stale)).await, 1);
-    assert_eq!(count(&f, &held(&follow_up)).await, 1);
+    stop_source(&f, &source, "stop-source", origin).await;
+    let key: String =
+        sqlx::query_scalar("SELECT request_key FROM production_cancellations WHERE run_id=?")
+            .bind(source.run.run_id.to_string())
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(key, recorded_key);
+    let held_events: Vec<String> =
+        sqlx::query_scalar("SELECT event_id FROM production_held_inputs ORDER BY scope_sequence")
+            .fetch_all(&f.store.pool)
+            .await
+            .unwrap();
+    if holds_queue {
+        assert_eq!(
+            held_events,
+            [stale.event_id.to_string(), follow_up.event_id.to_string()]
+        );
+    } else {
+        assert!(held_events.is_empty());
+        assert_eq!(inbox(&f, &stale).await, ("queued".into(), None, None));
+    }
+    // Both cuts invalidate the host result's source fence. Its withdrawal
+    // records one retirement while the owner's follow-up keeps its queue state.
     let request = window_request(&stale, &result(1));
     assert!(matches!(
         f.store
@@ -418,7 +436,18 @@ async fn a_result_held_by_the_stop_of_its_own_source_run_is_retired_when_withdra
         ("retired".into(), None, Some("source_superseded".into()))
     );
     assert_eq!(inbox(&f, &follow_up).await, ("queued".into(), None, None));
-    assert_eq!(count(&f, &held(&follow_up)).await, 1);
+    let page = f
+        .handle
+        .held_owner_inputs_authenticated(&f.token, &f.conversation, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.held
+            .iter()
+            .any(|row| row.message_id == follow_up.message_id),
+        holds_queue
+    );
+    assert_eq!(page.eligible_input_available, !holds_queue);
     assert_eq!(
         count(&f, "SELECT count(*) FROM owner_input_retirements").await,
         1

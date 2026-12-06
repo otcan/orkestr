@@ -131,6 +131,27 @@ pub(super) async fn all_prior_retired(
     key: &str,
     opening: Option<&str>,
 ) -> Result<()> {
+    all_prior_retired_except_unissued_bootstrap(
+        tx,
+        owner,
+        conversation,
+        namespace,
+        key,
+        opening,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn all_prior_retired_except_unissued_bootstrap(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    namespace: &str,
+    key: &str,
+    opening: Option<&str>,
+    unissued_bootstrap: Option<&str>,
+) -> Result<()> {
     // Require every window, supervisor and run of THIS conversation to be
     // closed/genuinely retired. Never repair a lost active slot. Other
     // conversations are independent: the owner-wide live-window capacity and
@@ -140,9 +161,9 @@ pub(super) async fn all_prior_retired(
     let windows: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_windows WHERE owner_id=? AND conversation_id=? AND state!='closed' AND (? IS NULL OR id!=?)")
         .bind(&owner).bind(&conversation).bind(opening).bind(opening)
         .fetch_one(&mut *tx).await.map_err(db)?;
-    let supervisors: i64 = sqlx::query_scalar(&format!("SELECT count(*) {CONVERSATION_SUPERVISORS} AND (s.lease_deadline_ms!=0 OR NOT EXISTS(SELECT 1 FROM production_retirement_provenance g WHERE g.context_id=s.context_id AND g.incarnation_id=s.incarnation_id AND g.supervisor_generation=s.generation))"))
+    let supervisors: i64 = sqlx::query_scalar(&format!("SELECT count(*) {CONVERSATION_SUPERVISORS} AND (?6 IS NULL OR s.context_id!=?6) AND (s.lease_deadline_ms!=0 OR NOT EXISTS(SELECT 1 FROM production_retirement_provenance g WHERE g.context_id=s.context_id AND g.incarnation_id=s.incarnation_id AND g.supervisor_generation=s.generation))"))
         .bind(&owner).bind(namespace).bind(key).bind(&conversation).bind(&conversation)
-        .fetch_one(&mut *tx).await.map_err(db)?;
+        .bind(unissued_bootstrap).fetch_one(&mut *tx).await.map_err(db)?;
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM production_runs r WHERE r.owner_id=? AND r.conversation_id=? AND NOT EXISTS(SELECT 1 FROM production_terminal_evidence t WHERE t.run_id=r.id)")
         .bind(&owner).bind(&conversation)
         .fetch_one(&mut *tx).await.map_err(db)?;

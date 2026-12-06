@@ -79,7 +79,9 @@ impl Store {
     ) -> Result<TimerInputReceipt> {
         let mut tx = self.history_transaction(credential, owner, true).await?;
         let result = admit_in_transaction(&mut tx, owner, request, now_ms).await?;
-        tx.commit().await.map_err(unavailable)?;
+        self.commit_inbox(tx, &result.claim.conversation_id)
+            .await
+            .map_err(unavailable)?;
         Ok(result)
     }
 }

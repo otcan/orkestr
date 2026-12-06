@@ -410,3 +410,86 @@ fn the_oldest_channel_is_replaced_beyond_the_limit() {
     drop(newest);
     assert_eq!(hub.open(), 0);
 }
+
+#[tokio::test]
+async fn a_slow_global_read_cannot_hold_up_a_message_watch() {
+    use super::protocol::{ClientFrame, Frame};
+    use axum::{routing::get, Json};
+    use tokio::sync::Notify;
+
+    let case = case().await;
+    let sidebar = "/api/v2/sidebar";
+    let messages = case.path("?after=0&limit=100");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let router = Router::new()
+        .route(
+            sidebar,
+            get({
+                let started = started.clone();
+                let release = release.clone();
+                move || async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Json(json!({"sidebar": []}))
+                }
+            }),
+        )
+        .route(
+            "/api/v2/conversations/{id}",
+            get(|| async { Json(json!({"messages": [], "last_sequence": 0})) }),
+        );
+    let hub = Arc::new(Hub::default());
+    let (_registration, closing) = hub.register();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HOST.parse().unwrap());
+    headers.insert(
+        header::COOKIE,
+        format!("orkestr_v2_session={}", case.cookie)
+            .parse()
+            .unwrap(),
+    );
+    let opening = Opening {
+        headers,
+        channel: "synthetic".into(),
+        transport: "websocket",
+        paths: vec![sidebar.into()],
+        lifetime: PATIENCE,
+        resumed: false,
+    };
+    let (inbound, client) = mpsc::channel(8);
+    let (out, mut frames) = mpsc::channel(8);
+    let task = tokio::spawn(
+        Session::new(case.state.clone(), hub, opening)
+            .with_router(router)
+            .run(client, out, closing),
+    );
+    tokio::time::timeout(PATIENCE, started.notified())
+        .await
+        .unwrap();
+    inbound
+        .send(ClientFrame::Watch {
+            add: vec![messages.clone()],
+            remove: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(frame) = frames.recv().await {
+            if let Frame::Watching { paths, .. } = frame {
+                return paths;
+            }
+        }
+        panic!("channel closed before a watch was read");
+    })
+    .await;
+    release.notify_one();
+    assert_eq!(
+        first.expect("the message watch must be read while the sidebar is blocked")[0].path,
+        messages
+    );
+    drop(inbound);
+    assert_eq!(task.await.unwrap(), "client");
+    case.finish().await;
+}

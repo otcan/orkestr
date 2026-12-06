@@ -77,6 +77,10 @@ impl Window {
     }
 
     async fn ready_fast(&self) -> Binding {
+        self.ready_fast_named("synthetic-window-fast").await
+    }
+
+    async fn ready_fast_named(&self, native_session_id: &str) -> Binding {
         let grant = self
             .bound
             .authorize_session_metadata(&self.roles.fast)
@@ -88,7 +92,7 @@ impl Window {
                 NativeSessionConfirmation {
                     session_id: self.roles.fast.session_id.clone(),
                     expected_generation: self.roles.fast.generation,
-                    native_session_id: "synthetic-window-fast".into(),
+                    native_session_id: native_session_id.into(),
                     protocol_version: "codex-rpc-1".into(),
                     source_event_key: "window-fast-ready".into(),
                 },

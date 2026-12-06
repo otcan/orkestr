@@ -1,5 +1,6 @@
 //! Timer occurrences that become Deep turns: admission of the due ordinary input
 //! and, when a window dispatcher runs, its durable window intent commit together.
+use super::timer_issuer::timer_context_error;
 use super::*;
 use crate::history_import::{
     timers::{authority, input::TimerInputReceipt},
@@ -27,7 +28,7 @@ impl Store {
         context
             .validate(&mut tx)
             .await
-            .map_err(|_| HistoryError::Unauthorized)?;
+            .map_err(timer_context_error)?;
         let now = authority::store_clock(&mut tx).await?;
         let namespaces: Vec<String> = sqlx::query_scalar(
             "SELECT t.namespace FROM dormant_timers t WHERE t.owner_id=? AND (EXISTS(SELECT 1 FROM durable_timer_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation) OR EXISTS(SELECT 1 FROM tracker_scan_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation)) AND t.state='enabled' AND t.next_due_ms<=? AND t.namespace>? AND NOT EXISTS(SELECT 1 FROM timer_policies p WHERE p.owner_id=t.owner_id AND p.namespace=t.namespace AND p.pause_until_ms>?) AND NOT EXISTS(SELECT 1 FROM conversation_timer_pauses c WHERE c.owner_id=t.owner_id AND c.conversation_id=t.conversation_id AND c.pause_until_ms>?) ORDER BY t.namespace LIMIT ?",
@@ -77,7 +78,9 @@ impl Store {
                 _ => HistoryError::Conflict,
             })?;
         }
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        self.commit_inbox(tx, &result.claim.conversation_id)
+            .await
+            .map_err(|_| HistoryError::Unavailable)?;
         Ok(result)
     }
 }

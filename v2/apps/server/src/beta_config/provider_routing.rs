@@ -32,6 +32,24 @@ pub(crate) struct Term {
 }
 
 impl ProviderRouting {
+    /// With no successor input yet, consider possible text matches as well as
+    /// explicit or inherited matches. Only configured targets can switch.
+    pub(crate) fn can_exclude(
+        &self,
+        conversation: &ConversationId,
+        provider: ConversationProvider,
+        inherited: &[String],
+        target_configured: impl Fn(ConversationProvider) -> bool,
+    ) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.excluded == provider
+                && target_configured(rule.preferred)
+                && (rule.conversations.contains(conversation)
+                    || inherited.contains(&rule.id)
+                    || rule.terms.iter().map(|term| term.weight).sum::<u32>() >= rule.threshold)
+        })
+    }
+
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.rules.is_empty() || self.rules.len() > 32 {
             return Err("invalid provider routing policy");
@@ -194,6 +212,26 @@ mod tests {
                 .unwrap(),
             ConversationProvider::Codex
         );
+    }
+    #[test]
+    fn same_provider_refresh_guard_covers_future_text_and_standing_scope() {
+        let mut p = policy();
+        let chat = ConversationId(uuid::Uuid::new_v4());
+        let other = ConversationId(uuid::Uuid::new_v4());
+        let configured = |_| true;
+        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[], configured));
+        assert!(!p.can_exclude(&chat, ConversationProvider::Codex, &[], configured));
+
+        p.rules[0].terms.clear();
+        p.rules[0].conversations.push(chat.clone());
+        assert!(p.can_exclude(&chat, ConversationProvider::Claude, &[], configured));
+        assert!(!p.can_exclude(&other, ConversationProvider::Claude, &[], configured));
+        assert!(p.can_exclude(
+            &other,
+            ConversationProvider::Claude,
+            &["synthetic-category".into()],
+            configured,
+        ));
     }
     #[test]
     fn conflicting_rules_cannot_route_back_to_an_excluded_provider() {

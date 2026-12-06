@@ -109,6 +109,7 @@ pub fn Conversation(
 ) -> Element {
     let generation = session_scope.read().generation();
     let mut projection = use_signal(Projection::default);
+    let mut opened = use_signal(|| false);
     let mut status = use_signal(|| "Loading history…".to_string());
     let mut accepted_revision = use_signal(|| 0_i64);
     // Default auto-accept (V1): no Accept prompt unless the owner asked to review.
@@ -190,6 +191,7 @@ pub fn Conversation(
                                 advanced(cursor, previous);
                             }
                             if resync {
+                                opened.set(true);
                                 status.set("History synchronized.".into());
                             }
                             resync = false;
@@ -213,14 +215,14 @@ pub fn Conversation(
                 }
                 if failed.is_none() {
                     // Wait until the history after the cursor changes (the
-                    // live channel says so), the channel falls back to its
-                    // slow poll, or Retry; then catch up from the cursor.
+                    // live channel says so), the catch-up interval elapses,
+                    // or Retry; then catch up from the cursor.
                     let path = format!("/api/v2/conversations/{id}?after={cursor}&limit=100");
                     let since = watched
                         .as_ref()
                         .filter(|(watched, _)| *watched == path)
                         .map(|(_, version)| *version);
-                    let wake = crate::live::wait_or_recovered(&path, since, CATCH_UP_MS).await;
+                    let wake = crate::live::wait_conversation(&path, since, CATCH_UP_MS).await;
                     if !session_scope.read().is_current(generation) {
                         projection.set(Projection::default());
                         return;
@@ -279,12 +281,14 @@ pub fn Conversation(
         session_scope,
         onexpired,
     );
-    let messages = projection
-        .read()
-        .messages
-        .values()
-        .map(orkestr_v2_ui::chat_timeline::Input::from)
-        .collect::<Vec<_>>();
+    let messages = use_memo(move || {
+        projection
+            .read()
+            .messages
+            .values()
+            .map(orkestr_v2_ui::chat_timeline::Input::from)
+            .collect::<Vec<_>>()
+    });
     let live_status = execution
         .read()
         .control_status()
@@ -300,7 +304,7 @@ pub fn Conversation(
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
                 crate::archived_history_view::ArchivedHistory { key: "archived-{id}-{generation}", id: id.clone(), session_scope, onexpired }
                 crate::intelligence_view::IntelligencePanel { key:"intelligence-{id}-{generation}", id:id.clone(), csrf:csrf.clone(), session_scope, execution, onexpired }
-                crate::accepted_results_view::AcceptedReplies { key: "accepted-{id}-{generation}", id: id.clone(), session_scope, messages, posts: posts(), updates: updates.read().values().cloned().collect::<Vec<_>>(), update: Some(accepted_revision), inline: true, files: Some(chat_files), onexpired,
+                crate::accepted_results_view::AcceptedReplies { key: "accepted-{id}-{generation}", id: id.clone(), session_scope, messages: messages(), posts: posts(), updates: updates.read().values().cloned().collect::<Vec<_>>(), update: Some(accepted_revision), inline: true, opening: !opened(), files: files_open.then_some(chat_files), onexpired,
                     live: Some(crate::accepted_results_view::LiveContext { status: live_status.clone(), csrf: csrf.clone(), execution }) }
                 if let Some(notice) = failure {
                     article { class: "assistant-proposal run-failed", role: "alert",
@@ -334,7 +338,7 @@ pub fn Conversation(
                 section { class: "files-section files-in-chat", "aria-labelledby": "files-in-chat-{id}",
                     h3 { id: "files-in-chat-{id}", "In this chat" }
                     if files_open {
-                        crate::chat_files_view::ChatFiles { conversation: id.clone(), files: chat_files(), session_scope }
+                        if files_open { crate::chat_files_view::ChatFiles { conversation: id.clone(), files: chat_files(), session_scope } }
                     }
                 }
                 // 3. More, collapsed: the folder this chat's agent works in on

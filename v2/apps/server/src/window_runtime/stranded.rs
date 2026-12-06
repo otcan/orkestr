@@ -483,7 +483,7 @@ impl Controller {
     ) -> bool {
         // A unit test process has no root manager parent to answer.
         #[cfg(test)]
-        if let Ok(released) = super::TEST_MANAGER_RELEASED.try_with(|released| *released) {
+        if let Ok(released) = super::TEST_MANAGER_RELEASED.try_with(|released| released()) {
             return released;
         }
         let Ok(manager) = self
@@ -512,42 +512,6 @@ impl Controller {
             }
             _ => false,
         }
-    }
-
-    /// An explicit owner reset is allowed only after ordinary reconciliation
-    /// has closed Core and the exact manager window has retired/reaped.
-    pub(crate) async fn reset_claude_native(
-        &self,
-        browser: &str,
-        conversation: &ConversationId,
-        request: &orkestr_v2_contracts::ClaudeNativeResetRequest,
-    ) -> Result<orkestr_v2_contracts::ClaudeNativeResetReceipt, ReconcileError> {
-        let _opening = self.opening.lock().await;
-        if self.live_owner(conversation).await {
-            return Err(ReconcileError::LiveOwner);
-        }
-        let window = self
-            .store
-            .execution_window_status_authenticated(browser, conversation)
-            .await
-            .map_err(|_| ReconcileError::Refused)?
-            .ok_or(ReconcileError::NotFound)?;
-        if window.window_id != request.window_id || window.generation != request.generation {
-            return Err(ReconcileError::NotFound);
-        }
-        if window.state != ExecutionWindowState::Closed
-            || !self.manager_released(&window, true).await
-        {
-            return Err(ReconcileError::Refused);
-        }
-        let receipt = self
-            .store
-            .reset_claude_native_authenticated(browser, conversation, request)
-            .await
-            .map_err(|_| ReconcileError::Refused)?;
-        self.forget(conversation)
-            .map_err(|_| ReconcileError::Refused)?;
-        Ok(receipt)
     }
 
     /// This conversation's local controller may be poisoned/released from

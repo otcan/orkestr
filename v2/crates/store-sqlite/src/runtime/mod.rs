@@ -10,6 +10,42 @@ mod claims;
 pub(crate) mod envelope;
 pub(crate) mod ledger;
 
+/// The canonical claim's result, including when a time-gated head can next
+/// become claimable without a store write.
+pub enum InboxPoll {
+    Claimed(InboxClaim),
+    Empty,
+    Leased(Duration),
+    Settling(Duration),
+}
+
+impl Store {
+    pub async fn poll_inbox(
+        &self,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        consumer: &SessionId,
+        duration: Duration,
+    ) -> Result<InboxPoll> {
+        claims::next(self, owner, conversation, consumer, duration).await
+    }
+}
+
+const ACTIVE_INBOX: &str = "SELECT EXISTS(SELECT 1 FROM reasoning_inbox WHERE conversation_id=? AND state IN ('queued','claimed'))";
+
+/// Cheap covering-index probe for an empty queue. A positive result still
+/// needs the caller's full hold, claim and window membership checks.
+pub(crate) async fn has_active_inbox(
+    conn: &mut SqliteConnection,
+    conversation: &ConversationId,
+) -> Result<bool> {
+    sqlx::query_scalar(ACTIVE_INBOX)
+        .bind(conversation.to_string())
+        .fetch_one(conn)
+        .await
+        .map_err(db)
+}
+
 fn db(_: impl std::fmt::Display) -> RuntimeStoreError {
     RuntimeStoreError::Unavailable
 }
@@ -102,7 +138,14 @@ impl RuntimeStore for Store {
         consumer: &SessionId,
         lease_duration: Duration,
     ) -> Result<Option<InboxClaim>> {
-        claims::next(self, owner, conversation, consumer, lease_duration).await
+        match self
+            .poll_inbox(owner, conversation, consumer, lease_duration)
+            .await?
+        {
+            InboxPoll::Claimed(claim) => Ok(Some(claim)),
+            InboxPoll::Empty | InboxPoll::Settling(_) => Ok(None),
+            InboxPoll::Leased(_) => Err(RuntimeStoreError::Busy),
+        }
     }
     async fn admit_run(
         &self,

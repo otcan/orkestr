@@ -257,7 +257,12 @@ impl Store {
         sqlx::query("INSERT INTO production_parallel_deep_deferrals(event_id,run_id,deferred_at_ms) VALUES(?,?,?)")
             .bind(row.get::<String, _>("event_id")).bind(run.to_string()).bind(clock)
             .execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        let conversation = ConversationId(
+            row.get::<String, _>("conversation_id")
+                .parse()
+                .map_err(db)?,
+        );
+        self.commit_inbox(tx, &conversation).await.map_err(db)?;
         Ok(())
     }
 
@@ -317,7 +322,12 @@ impl Store {
         sqlx::query("INSERT INTO production_parallel_deep_deferrals(event_id,run_id,deferred_at_ms) VALUES(?,?,?)")
             .bind(row.get::<String, _>("event_id")).bind(run.to_string()).bind(now(&mut tx).await?)
             .execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        let conversation = ConversationId(
+            row.get::<String, _>("conversation_id")
+                .parse()
+                .map_err(db)?,
+        );
+        self.commit_inbox(tx, &conversation).await.map_err(db)?;
         Ok(true)
     }
 

@@ -270,12 +270,15 @@ async fn historical_reads_do_not_enable_worker_creation_or_stop() {
         State(f.state.clone()),
         h,
         Path(id.clone()),
-        Ok(Json(ExecutionControlRequest {
-            run_id: run.clone(),
-            expected_revision: status.revision,
-            expected_control_revision: status.control_revision,
-            request_key: "no-history-stop".into(),
-        })),
+        Ok(Json(
+            serde_json::from_value(serde_json::json!({
+                "run_id": run,
+                "expected_revision": status.revision,
+                "expected_control_revision": status.control_revision,
+                "request_key": "no-history-stop",
+            }))
+            .unwrap(),
+        )),
     )
     .await
     .unwrap_or_else(IntoResponse::into_response);

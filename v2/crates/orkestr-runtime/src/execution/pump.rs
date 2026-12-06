@@ -26,7 +26,7 @@ pub(super) struct CodexOutput {
     pub(super) desk_write: Option<super::desk_result::DeskResultWrite>,
     pub(super) writing: Option<super::provider_write::PendingWrite>,
     pub(super) native_model: Option<String>,
-    models: super::model_evidence::ModelEvidence,
+    pub(super) models: super::model_evidence::ModelEvidence,
     pub(super) capacity: super::capacity::CapacityRetry,
 }
 impl Provider for CodexOutput {

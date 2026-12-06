@@ -126,7 +126,9 @@ impl Store {
         let (mut tx, owner) = self.timer_scheduler_transaction(issuer, namespace).await?;
         let now_ms = store_clock(&mut tx).await?;
         let result = admit_in_transaction(&mut tx, &owner, namespace, now_ms).await?;
-        tx.commit().await.map_err(unavailable)?;
+        self.commit_inbox(tx, &result.claim.conversation_id)
+            .await
+            .map_err(unavailable)?;
         Ok(result)
     }
 }

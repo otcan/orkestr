@@ -8,6 +8,9 @@ package and private endpoint before selecting this mode.
 
 The native 0.163.0 sources at commit
 `83086188ae0614bd882818ff1aa23f3194962012` support that feature override.
+The pinned 0.173.0 native (commit `fcff6f6317b59220fa4a928b10c8f75cc706960d`)
+still lists `plugins` as a stable feature and accepts `--disable plugins`; the
+effects below were reviewed on the 0.163.0 sources.
 Disabling plugins also disables plugin loading, associated skills and hooks,
 recommendations and plugin/catalog warmups. It does not remove account checks
 or model catalog refreshes. This candidate does not infer that all startup

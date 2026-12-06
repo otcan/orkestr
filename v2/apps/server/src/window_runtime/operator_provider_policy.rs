@@ -2,6 +2,12 @@
 //! canonical input stays queued; prior input/run identities are never replayed.
 use super::*;
 use orkestr_v2_contracts::{ConversationProvider, ProviderHandoffRequest};
+pub(in crate::window_runtime) enum PolicyRoute {
+    Admit(ExecutionWindowRequest),
+    Waiting,
+    Changed,
+}
+
 impl Controller {
     pub(in crate::window_runtime) async fn route_operator_policy(
         &self,
@@ -9,9 +15,9 @@ impl Controller {
         owner: &OwnerId,
         conversation: &ConversationId,
         input: &ExecutionWindowRequest,
-    ) -> Result<Option<ExecutionWindowRequest>, &'static str> {
+    ) -> Result<PolicyRoute, &'static str> {
         let Some(policy) = &self.config.provider_routing else {
-            return Ok(Some(input.clone()));
+            return Ok(PolicyRoute::Admit(input.clone()));
         };
         let text = self
             .store
@@ -41,7 +47,7 @@ impl Controller {
         )
         .await?;
         if rules.is_empty() {
-            return Ok(Some(input.clone()));
+            return Ok(PolicyRoute::Admit(input.clone()));
         }
         let proof = crate::provider_policy::proof(policy, input.input_message_id.clone(), rules)?;
         self.store
@@ -49,7 +55,7 @@ impl Controller {
             .await
             .map_err(|_| "provider policy scope recording refused")?;
         if target == selected {
-            return Ok(Some(input.clone()));
+            return Ok(PolicyRoute::Admit(input.clone()));
         }
         let Some(mut window) = self
             .store
@@ -57,7 +63,7 @@ impl Controller {
             .await
             .map_err(|_| "provider policy predecessor unavailable")?
         else {
-            return Ok(Some(input.clone()));
+            return Ok(PolicyRoute::Admit(input.clone()));
         };
         if !policy.allow_native_handoff {
             return Err("provider routing requires an explicit provider handoff");
@@ -111,9 +117,17 @@ impl Controller {
         }
         if self.live_owner(conversation).await
             || window.state != ExecutionWindowState::Closed
-            || !self.manager_released(&window, true).await
+            || self.native_attach_held(conversation)
         {
-            return Ok(None);
+            return Ok(PolicyRoute::Waiting);
+        }
+        let custody = self
+            .store
+            .execution_window_handoff_custody_authenticated(browser, conversation, window.window_id)
+            .await
+            .map_err(|_| "provider policy predecessor unavailable")?;
+        if !self.manager_released(&custody, true).await {
+            return Ok(PolicyRoute::Waiting);
         }
         // A result handed back to a Deep turn of the current provider can
         // never be this switch's source (Core refuses it), and the policy no
@@ -134,7 +148,7 @@ impl Controller {
             eprintln!("ALERT orkestr-v2-server window_queue_withdrawn conversation={conversation} event={event} cause=provider_policy_superseded");
             self.queue.remember(browser);
             self.queue.wake();
-            return Ok(None);
+            return Ok(PolicyRoute::Changed);
         }
         let summary = self
             .store
@@ -156,6 +170,9 @@ impl Controller {
             acknowledge_new_native_session: true,
             history_summary: summary,
         };
+        if self.native_attach_held(conversation) {
+            return Ok(PolicyRoute::Waiting);
+        }
         let (_, superseded) = self
             .store
             .handoff_provider_for_operator_policy(browser, conversation, &request, &proof)
@@ -174,7 +191,7 @@ impl Controller {
         self.forget(conversation)?;
         self.queue.remember(browser);
         self.queue.wake();
-        Ok(None)
+        Ok(PolicyRoute::Changed)
     }
 }
 

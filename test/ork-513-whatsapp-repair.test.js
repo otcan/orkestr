@@ -41,6 +41,8 @@ function stubRuntime({ ready = false, statusFails = false, startDelay = null } =
       if (startDelay) await startDelay;
       qrReady = true;
     },
+    listHostNativeGmailAccounts: async () => [],
+    sendHostNativeGmailMessage: async () => { throw new Error("test must not use the host-native sender"); },
     sendGmailMessage: async (message) => {
       calls.mails.push({ to: message.to, attachments: (message.attachments || []).length });
       return { ok: true, message: { id: "fake-sent" } };
@@ -54,6 +56,8 @@ async function notificationToken(accountId = "wa-one") {
   const sent = [];
   await resetLocalWhatsAppBridgeForTest(process.env);
   await notifyLocalWhatsAppPairingRequired({ accountId, reason: "qr_required" }, process.env, {
+    listHostNativeGmailAccounts: async () => [],
+    sendHostNativeGmailMessage: async () => { throw new Error("test must not use the host-native sender"); },
     sendGmailMessage: async (message) => { sent.push(message); return { ok: true }; },
   });
   assert.equal(sent.length, 1);

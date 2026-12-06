@@ -5,6 +5,7 @@
 clean   - turn 1 is overloaded before any tool call; later turns answer.
 tool    - turn 1 runs a command, then is overloaded; later turns answer.
 tool-persist - every turn runs a command, then is overloaded.
+tool-policy - as tool, but the continuation is refused during compaction.
 persist - every turn is overloaded.
 stall   - turn 1 stays silent (as in a long 429 Retry-After sleep) until
           Runtime interrupts it; later turns answer.
@@ -21,6 +22,8 @@ import time
 NATIVE = "synthetic-capacity-native"
 OVERLOADED = {"message": "Selected model is at capacity. Please try a different model.",
               "codexErrorInfo": "serverOverloaded", "additionalDetails": None}
+POLICY = {"message": "Synthetic compaction failure.", "codexErrorInfo": "misalignmentPolicyViolation",
+          "additionalDetails": "Synthetic provider details."}
 trace = Path.cwd() / "synthetic-peer.jsonl"
 mode = (Path.cwd() / "capacity-mode").read_text().strip()
 turn = 0
@@ -68,7 +71,7 @@ for line in sys.stdin:
         notify("item/started", turnId=tid, item={"type": "userMessage", "id": f"u{turn}"})
         if mode not in ("stall", "stall-stop", "busy") or turn > 1:
             notify("item/started", turnId=tid, item={"type": "reasoning", "id": f"r{turn}"})
-        overloaded = mode in ("clean", "tool", "persist", "tool-persist") and (
+        overloaded = mode in ("clean", "tool", "persist", "tool-persist", "tool-policy") and (
             mode in ("persist", "tool-persist") or turn == 1)
         if mode in ("stall", "stall-stop") and turn == 1:
             interrupt = json.loads(sys.stdin.readline())
@@ -89,11 +92,16 @@ for line in sys.stdin:
                 "phase": "final_answer"})
             notify("turn/completed", turn={"id": tid, "status": "completed"})
         elif overloaded:
-            if mode in ("tool", "tool-persist"):
+            if mode in ("tool", "tool-persist", "tool-policy"):
                 notify("item/started", turnId=tid, item={"type": "commandExecution", "id": "c1"})
                 notify("item/completed", turnId=tid, item={"type": "commandExecution", "id": "c1"})
             notify("error", turnId=tid, willRetry=False, error=OVERLOADED)
             notify("turn/completed", turn={"id": tid, "status": "failed", "error": OVERLOADED})
+        elif mode == "tool-policy":
+            notify("item/started", turnId=tid, item={"type": "contextCompaction", "id": "synthetic-compaction"})
+            notify("error", turnId=tid, willRetry=False, error=POLICY)
+            notify("turn/completed", turn={"id": tid, "status": "failed", "error": POLICY,
+                                          "items": [], "itemsView": "notLoaded"})
         else:
             notify("item/completed", turnId=tid, item={
                 "type": "agentMessage", "id": f"a{turn}", "text": "synthetic fallback answer",

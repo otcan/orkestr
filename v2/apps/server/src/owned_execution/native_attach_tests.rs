@@ -267,8 +267,12 @@ async fn only_the_first_deep_run_after_an_ended_attach_carries_the_note() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_writers_own_cancellation_holds_no_input_while_held() {
-    for held in [true, false] {
+async fn the_writers_own_cancellation_leaves_queued_input_with_or_without_native_attach() {
+    for (held, key) in [
+        (true, "execution-window-work-deadline"),
+        (false, "execution-window-work-deadline"),
+        (false, "isolated-runtime-shutdown"),
+    ] {
         let holds = Holds::new();
         let (execution, store, root) = execution(&holds).await;
         let conversation = execution.config.conversation_id.clone();
@@ -280,14 +284,15 @@ async fn the_writers_own_cancellation_holds_no_input_while_held() {
             .await
             .unwrap()
             .unwrap();
-        let follow_up = owner_input(&store, &execution, "behind-the-turn").await;
+        owner_input(&store, &execution, "behind-the-turn").await;
         if held {
             holds.hold(&conversation);
         }
         // A window deadline (or shutdown, or budget) cancels the running turn.
         let run = turn.provider().run.run_id.clone();
         execution
-            .request_cancel_for(&run, "execution-window-work-deadline")
+            .store
+            .request_platform_cancel(&execution.owner, &run, key)
             .await
             .unwrap();
         let page = execution
@@ -295,11 +300,8 @@ async fn the_writers_own_cancellation_holds_no_input_while_held() {
             .held_owner_inputs_authenticated(TOKEN, &conversation, 0, 10)
             .await
             .unwrap();
-        let follow_up_held = page
-            .held
-            .iter()
-            .any(|input| input.message_id == follow_up.message_id);
-        assert_eq!(follow_up_held, !held, "held={held}");
+        assert!(page.held.is_empty(), "held={held}");
+        assert!(page.eligible_input_available);
         execution.store.close().await;
         drop(execution);
         std::fs::remove_dir_all(root).unwrap();

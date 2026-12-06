@@ -6,13 +6,29 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CONTROL_ALLOWANCE: Duration = Duration::from_secs(5);
 
 pub(super) fn deadline(work: Instant, lease_ms: i64) -> Result<Instant, ManagerError> {
+    within(work, lease_ms, CONTROL_ALLOWANCE)
+}
+
+/// The earliest of `now + allowance`, the window's work deadline and the run
+/// lease; `Deadline` once either bound has passed. A longer allowance spans
+/// several control attempts across a Root stall (`manager_stall`).
+pub(super) fn within(
+    work: Instant,
+    lease_ms: i64,
+    allowance: Duration,
+) -> Result<Instant, ManagerError> {
     // Sample monotonic first: translating the later wall sample onto this
     // earlier Instant rounds toward an earlier lease deadline, never later.
     let now = Instant::now();
     let wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ManagerError::Deadline)?;
-    deadline_at(now, wall, work, lease_ms)
+    deadline_at(now, wall, work, lease_ms, allowance)
+}
+
+/// One control attempt's own allowance, queueing behind other windows included.
+pub(super) const fn control_allowance() -> Duration {
+    CONTROL_ALLOWANCE
 }
 
 fn deadline_at(
@@ -20,6 +36,7 @@ fn deadline_at(
     wall: Duration,
     work: Instant,
     lease_ms: i64,
+    allowance: Duration,
 ) -> Result<Instant, ManagerError> {
     let lease = u64::try_from(lease_ms)
         .ok()
@@ -27,9 +44,7 @@ fn deadline_at(
         .filter(|remaining| !remaining.is_zero())
         .and_then(|remaining| now.checked_add(remaining))
         .ok_or(ManagerError::Deadline)?;
-    let control = now
-        .checked_add(CONTROL_ALLOWANCE)
-        .ok_or(ManagerError::Deadline)?;
+    let control = now.checked_add(allowance).ok_or(ManagerError::Deadline)?;
     let deadline = control.min(work).min(lease);
     if deadline <= now {
         return Err(ManagerError::Deadline);
@@ -51,19 +66,31 @@ mod tests {
             (10_000, 2_000, 999_500),
         ] {
             assert_eq!(
-                deadline_at(now, wall, now + Duration::from_millis(work_ms), lease_ms),
+                deadline_at(
+                    now,
+                    wall,
+                    now + Duration::from_millis(work_ms),
+                    lease_ms,
+                    CONTROL_ALLOWANCE
+                ),
                 Ok(now + Duration::from_micros(expected_us))
             );
         }
         for work in [now, now - Duration::from_millis(1)] {
             assert_eq!(
-                deadline_at(now, wall, work, 20_000),
+                deadline_at(now, wall, work, 20_000, CONTROL_ALLOWANCE),
                 Err(ManagerError::Deadline)
             );
         }
         for lease_ms in [-1, 0, 999, 1_000] {
             assert_eq!(
-                deadline_at(now, wall, now + CONTROL_ALLOWANCE, lease_ms),
+                deadline_at(
+                    now,
+                    wall,
+                    now + CONTROL_ALLOWANCE,
+                    lease_ms,
+                    CONTROL_ALLOWANCE
+                ),
                 Err(ManagerError::Deadline)
             );
         }
@@ -77,6 +104,7 @@ mod tests {
             Duration::from_secs(1),
             now + Duration::from_secs(2),
             4_000,
+            CONTROL_ALLOWANCE,
         )
         .unwrap();
         let result = tokio::time::timeout_at(bound.into(), async {
@@ -97,6 +125,7 @@ mod tests {
                 Duration::from_secs(1),
                 now + Duration::from_millis(work_ms),
                 lease_ms,
+                CONTROL_ALLOWANCE,
             )
             .unwrap();
             assert!(tokio::time::timeout_at(bound.into(), async {
@@ -105,5 +134,30 @@ mod tests {
             .await
             .is_err());
         }
+    }
+
+    #[test]
+    fn a_stall_allowance_still_ends_at_the_work_and_lease_bounds() {
+        let now = Instant::now();
+        let wall = Duration::from_secs(1);
+        let grace = Duration::from_secs(30);
+        // Plenty of work and lease: the full grace.
+        assert_eq!(
+            deadline_at(now, wall, now + Duration::from_secs(600), 600_000, grace),
+            Ok(now + grace)
+        );
+        // The work deadline and the run lease stay the hard ends.
+        assert_eq!(
+            deadline_at(now, wall, now + Duration::from_secs(12), 600_000, grace),
+            Ok(now + Duration::from_secs(12))
+        );
+        assert_eq!(
+            deadline_at(now, wall, now + Duration::from_secs(600), 9_000, grace),
+            Ok(now + Duration::from_secs(8))
+        );
+        assert_eq!(
+            deadline_at(now, wall, now, 600_000, grace),
+            Err(ManagerError::Deadline)
+        );
     }
 }

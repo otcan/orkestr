@@ -56,6 +56,12 @@ impl Store {
                 request_key,
             ],
         );
+        // Keep replay identities for pre-effort rows. Attributed rows also bind
+        // the effort, so the same observation cannot change its evidence.
+        let digest = match observation.reasoning_effort.as_deref() {
+            Some(effort) => hash("production-model-effort-evidence-v1", &[&digest, effort]),
+            None => digest,
+        };
         if let Some(prior) = sqlx::query_scalar::<_, String>(
             "SELECT semantic_digest FROM production_run_models WHERE run_id=? AND request_key=?",
         )
@@ -86,9 +92,10 @@ impl Store {
             return Err(RuntimeStoreError::InvalidInput);
         }
         let observed_at = now(&mut tx).await?;
-        sqlx::query("INSERT INTO production_run_models(id,run_id,source,model,request_key,semantic_digest,sequence,observed_at_ms) VALUES(?,?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO production_run_models(id,run_id,source,model,request_key,semantic_digest,sequence,observed_at_ms,reasoning_effort) VALUES(?,?,?,?,?,?,?,?,?)")
             .bind(Uuid::new_v4().to_string()).bind(provider.run.run_id.to_string()).bind(observation.source_name())
             .bind(&observation.model).bind(request_key).bind(digest).bind(count+1).bind(observed_at)
+            .bind(&observation.reasoning_effort)
             .execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(())
