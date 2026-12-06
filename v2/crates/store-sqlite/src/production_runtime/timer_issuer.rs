@@ -1,4 +1,12 @@
 use super::*;
+use crate::history_import::HistoryError;
+
+pub(super) fn timer_context_error(error: RuntimeStoreError) -> HistoryError {
+    match error {
+        RuntimeStoreError::Unavailable => HistoryError::Unavailable,
+        _ => HistoryError::Unauthorized,
+    }
+}
 
 /// Local trusted scheduler identity, not a timer grant or provider capability.
 /// Recreated from authenticated supervisor bootstrap after process restart.
@@ -31,7 +39,6 @@ impl Store {
         after: Option<Uuid>,
         limit: u16,
     ) -> crate::history_import::Result<Vec<Uuid>> {
-        use crate::history_import::HistoryError;
         if !(1..=32).contains(&limit) || after.is_some_and(|id| id.is_nil()) {
             return Err(HistoryError::Invalid);
         }
@@ -44,7 +51,7 @@ impl Store {
         context
             .validate(&mut tx)
             .await
-            .map_err(|_| HistoryError::Unauthorized)?;
+            .map_err(timer_context_error)?;
         let namespaces: Vec<String> = sqlx::query_scalar(
             "SELECT t.namespace FROM dormant_timers t WHERE t.owner_id=? AND (EXISTS(SELECT 1 FROM durable_timer_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation) OR EXISTS(SELECT 1 FROM tracker_scan_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation)) AND t.state='enabled' AND t.namespace>? ORDER BY t.namespace LIMIT ?",
         )
@@ -74,7 +81,10 @@ impl Store {
         let (tx, _) = self
             .timer_scheduler_transaction(&issuer, namespace)
             .await
-            .map_err(|_| RuntimeStoreError::Unauthorized)?;
+            .map_err(|error| match error {
+                HistoryError::Unavailable => RuntimeStoreError::Unavailable,
+                _ => RuntimeStoreError::Unauthorized,
+            })?;
         tx.commit().await.map_err(db)?;
         Ok(issuer)
     }
@@ -84,9 +94,7 @@ impl Store {
         issuer: &TimerSchedulerIssuer,
         namespace: Uuid,
     ) -> crate::history_import::Result<(sqlx::Transaction<'_, sqlx::Sqlite>, OwnerId)> {
-        use crate::history_import::HistoryError;
-        let fail = |_| HistoryError::Unauthorized;
-        let current = self.context().map_err(fail)?;
+        let current = self.context().map_err(|_| HistoryError::Unauthorized)?;
         if namespace != issuer.namespace
             || current.id != issuer.context.id
             || current.incarnation != issuer.context.incarnation
@@ -101,7 +109,11 @@ impl Store {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|_| HistoryError::Unavailable)?;
-        issuer.context.validate(&mut tx).await.map_err(fail)?;
+        issuer
+            .context
+            .validate(&mut tx)
+            .await
+            .map_err(timer_context_error)?;
         Ok((tx, issuer.context.owner.clone()))
     }
 }

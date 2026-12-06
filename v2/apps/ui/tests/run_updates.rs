@@ -44,7 +44,7 @@ fn every_update_is_its_own_message_in_event_order_and_the_answer_once() {
     // accepted reply at 7; a second input arrived at 6 while the run worked.
     let updates = [update(3, 1, false), update(4, 2, false), update(5, 3, true)];
     let replies = [reply(7, 3)];
-    let visible = shown(&updates, &replies, 1);
+    let visible = shown(&updates, &replies, Some(1));
     assert_eq!(
         visible.iter().map(|u| u.sequence).collect::<Vec<_>>(),
         [3, 4],
@@ -69,15 +69,24 @@ fn every_update_is_its_own_message_in_event_order_and_the_answer_once() {
 fn an_answer_accepted_after_the_list_was_read_is_still_shown_once() {
     // The list still says "not final", but the accepted reply names it.
     let updates = [update(3, 1, false), update(5, 3, false)];
-    let visible = shown(&updates, &[reply(7, 3)], 1);
+    let visible = shown(&updates, &[reply(7, 3)], Some(1));
     assert_eq!(visible.iter().map(|u| u.sequence).collect::<Vec<_>>(), [3]);
     // While the run works, every update shows, its newest included.
-    assert_eq!(shown(&updates, &[], 0).len(), 2);
+    assert_eq!(shown(&updates, &[], Some(0)).len(), 2);
     // Removed texts and updates older than the oldest message on screen do not show.
     let mut removed = update(4, 2, false);
     removed.payload_removed = true;
-    assert!(shown(&[removed], &[], 1).is_empty());
-    assert!(shown(&[update(3, 1, false)], &[], 10).is_empty());
+    assert!(shown(&[removed], &[], Some(1)).is_empty());
+    assert!(shown(&[update(3, 1, false)], &[], Some(10)).is_empty());
+}
+
+#[test]
+fn an_opening_chat_waits_for_the_input_window_before_showing_updates() {
+    let updates = [update(3, 1, false), update(50, 2, false)];
+    assert!(shown(&updates, &[], None).is_empty());
+    assert_eq!(shown(&updates, &[], Some(10)), updates[1..]);
+    // A verified, empty input page still allows updates in the transcript.
+    assert_eq!(shown(&updates, &[], Some(0)), updates);
 }
 
 #[test]

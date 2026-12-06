@@ -395,7 +395,7 @@ impl Store {
             .bind(&hash).bind(&session_kind).bind(clock)
             .bind(serde_json::to_string(&receipt).map_err(db)?)
             .execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
         Ok(receipt)
     }
 

@@ -22,7 +22,7 @@
 //! a timer may control timers and create one-shot timers, never a recurring
 //! one (no self-perpetuating chains); a
 //! one-shot run at least 2 minutes ahead; a recurring rule never more often
-//! than every 30 minutes; pauses of at most 60 days. Stop and rollback stay
+//! than every 10 minutes; pauses of at most 60 days. Stop and rollback stay
 //! owner-only, and an agent cancel is an ordinary disable the owner can undo.
 //! Every authenticated attempt is audited (refusals throttled).
 use super::thread_asks::{name, running_deep, unavailable_conversation};
@@ -636,7 +636,7 @@ impl Store {
             accepted,
         )
         .await?;
-        finish(
+        let receipt = finish(
             tx,
             settled,
             &caller,
@@ -646,7 +646,9 @@ impl Store {
             namespace,
             &request.request_key,
         )
-        .await
+        .await?;
+        self.changes.wake_inbox(conversation);
+        Ok(receipt)
     }
 
     /// Cancel, pause, resume or skip the next run of one timer of the grant's
@@ -710,7 +712,7 @@ impl Store {
             "accepted",
         )
         .await?;
-        finish(
+        let receipt = finish(
             tx,
             settled,
             &caller,
@@ -720,7 +722,9 @@ impl Store {
             namespace,
             &request.request_key,
         )
-        .await
+        .await?;
+        self.changes.wake_inbox(conversation);
+        Ok(receipt)
     }
 
     /// Owner diagnostics: the audit rows of one conversation, newest first.

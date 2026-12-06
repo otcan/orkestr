@@ -12,24 +12,24 @@ from types import MappingProxyType
 import urllib.error
 import urllib.request
 
-CODEX = 'https://github.com/openai/codex/releases/download/rust-v0.163.0/'
+CODEX = 'https://github.com/openai/codex/releases/download/rust-v0.173.0/'
 CLAUDE = 'https://registry.npmjs.org/@anthropic-ai/'
 # Pins per Linux machine (uname -m inside the build container). Each entry is the
 # official release asset for that architecture with its published digest.
 ASSETS = {
     'x86_64': (
         ('codex', CODEX + 'codex-x86_64-unknown-linux-musl.tar.gz',
-         'sha256', 'beb339e8ecd9ba057a6bb2dc81ad8ca474812edfbf0fc5056ca818797648dde4'),
+         'sha256', '9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619'),
         ('codex-code-mode-host', CODEX + 'codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz',
-         'sha256', '314263128ba6592e7e807c265deeaf928a692b72dcbfeb5e0b20c9423b703529'),
+         'sha256', '637c7ff464ad1fc2bc5f21cafb4ceef4a638f9d247f762b754d295bb10faa61d'),
         ('claude', CLAUDE + 'claude-code-linux-x64/-/claude-code-linux-x64-2.1.295.tgz',
          'sha512', base64.b64decode('nC9RZ6ZArEavyAiFdEtGK6/XPhjfE79tP2tCh+PjmRUxSO/6W3IuXv/rmo8c6u2UzHyvgKodRj1z6UcBGlbnyA==').hex()),
     ),
     'aarch64': (
         ('codex', CODEX + 'codex-aarch64-unknown-linux-musl.tar.gz',
-         'sha256', 'a7261e65f4a96d8f4ca65a069c6cf2dc2c33defc341e48078acefda9461fffe4'),
+         'sha256', 'a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc'),
         ('codex-code-mode-host', CODEX + 'codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz',
-         'sha256', '284356aefb197f00b76b912efdfdbae8ccf3ea1f89b976dde064b7ccb43214ef'),
+         'sha256', '7cfb7a5aa5d80639a0986cb1b4efc12c73468aaf5cf8dbf381c4c1badb60305b'),
         ('claude', CLAUDE + 'claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.295.tgz',
          'sha512', base64.b64decode('JgQigCZCbsTnJQMLBjzeIpx001jlw+QlSR08SsAW7p0hjUR73DczX4NpO2lq/+RPm8w48KhM8DxJqhUmAMV5+Q==').hex()),
     ),
@@ -40,10 +40,10 @@ ELF_MACHINE = {'x86_64': b'\x3e\x00', 'aarch64': b'\xb7\x00'}
 # route is tried first; if it fails, download() falls back to the same canonical
 # URL. Both are anonymous; no token or runtime lookup is used.
 GITHUB_ASSET_IDS = MappingProxyType({
-    CODEX + 'codex-x86_64-unknown-linux-musl.tar.gz': 645227929,
-    CODEX + 'codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz': 645227482,
-    CODEX + 'codex-aarch64-unknown-linux-musl.tar.gz': 645213549,
-    CODEX + 'codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz': 645213791,
+    CODEX + 'codex-x86_64-unknown-linux-musl.tar.gz': 820223384,
+    CODEX + 'codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz': 820222930,
+    CODEX + 'codex-aarch64-unknown-linux-musl.tar.gz': 820217549,
+    CODEX + 'codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz': 820217610,
 })
 
 

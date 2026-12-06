@@ -291,7 +291,7 @@ async fn caps_refuse_bad_schedules_and_floods() {
         (once("past", now - DAY), "agent_timer_too_soon"),
         (once("far", now + 500 * DAY), "agent_timer_too_far"),
         (
-            daily("quarter", vec![0, 15, 30, 45], 480, 1080),
+            daily("nine", vec![0, 9], 480, 1080),
             "agent_timer_too_frequent",
         ),
     ] {
@@ -300,10 +300,14 @@ async fn caps_refuse_bad_schedules_and_floods() {
             refused(code)
         );
     }
-    // Every 30 minutes is the floor; a daily rule is fine.
+    // Every 10 minutes is the floor (owner decision 2026-12-03).
     assert!(
         f.store
-            .create_agent_timer(&g, &c, &daily("half", vec![0, 30], 480, 1080))
+            .create_agent_timer(
+                &g,
+                &c,
+                &daily("ten", vec![0, 10, 20, 30, 40, 50], 480, 1080)
+            )
             .await
             .unwrap()
             .changed
@@ -1297,5 +1301,7 @@ async fn a_timer_turn_re_arms_its_own_watcher_without_fencing_itself() {
     super::super::thread_asks::tests::finish(&f, &c, &p, "Checked.", "timer-turn").await;
 }
 
+#[path = "interval_tests.rs"]
+mod interval_tests;
 #[path = "upsert_text_tests.rs"]
 mod upsert_text_tests;

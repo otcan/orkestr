@@ -3,6 +3,84 @@ use crate::history_import::timers::{authority::DurableTimerEnable, *};
 use crate::production_runtime::tests::{config, ready, setup, Case};
 use orkestr_v2_contracts::{ConversationId, ExecutionWindowRequest};
 
+#[tokio::test]
+async fn timer_context_validation_preserves_store_outage_and_auth_fence() {
+    let f = setup().await;
+    let scheduler = f.store.authorize_timer_supervisor(&f.token).await.unwrap();
+    let namespace = Uuid::new_v4();
+    let issuer = scheduler
+        .authorize_timer_scheduler(namespace)
+        .await
+        .unwrap();
+    // Break the context query after the transactions themselves can open.
+    sqlx::query("ALTER TABLE auth_sessions RENAME TO unavailable_sessions")
+        .execute(&f.store.pool)
+        .await
+        .unwrap();
+    for (path, error) in [
+        (
+            "due timer",
+            scheduler
+                .due_timer_scheduler_candidates(None, 1)
+                .await
+                .err(),
+        ),
+        (
+            "timer discovery",
+            scheduler.timer_scheduler_candidates(None, 1).await.err(),
+        ),
+        (
+            "trigger discovery",
+            scheduler.pending_timer_trigger_namespaces(1).await.err(),
+        ),
+        ("digest", scheduler.generate_timer_digests().await.err()),
+        (
+            "timer admission",
+            scheduler
+                .admit_authorized_timer_turn(&issuer, namespace, false)
+                .await
+                .err(),
+        ),
+        (
+            "trigger admission",
+            scheduler
+                .admit_authorized_trigger_turn(&issuer, namespace, false)
+                .await
+                .err(),
+        ),
+    ] {
+        assert!(
+            matches!(error, Some(HistoryError::Unavailable)),
+            "{path}: {error:?}"
+        );
+    }
+    assert!(matches!(
+        scheduler.authorize_timer_scheduler(namespace).await,
+        Err(RuntimeStoreError::Unavailable)
+    ));
+    sqlx::query("ALTER TABLE unavailable_sessions RENAME TO auth_sessions")
+        .execute(&f.store.pool)
+        .await
+        .unwrap();
+    assert!(scheduler
+        .due_timer_scheduler_candidates(None, 1)
+        .await
+        .is_ok());
+    f.store.revoke_session(&f.token).await.unwrap();
+    assert!(matches!(
+        scheduler.due_timer_scheduler_candidates(None, 1).await,
+        Err(HistoryError::Unauthorized)
+    ));
+    assert!(matches!(
+        scheduler
+            .admit_authorized_timer_turn(&issuer, namespace, false)
+            .await,
+        Err(HistoryError::Unauthorized)
+    ));
+    f.store.close().await;
+    std::fs::remove_dir_all(f.root).unwrap();
+}
+
 async fn enabled(f: &Case, schedule: TimerSchedule, key: &str) -> Uuid {
     let namespace = Uuid::new_v4();
     f.store

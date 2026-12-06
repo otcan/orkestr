@@ -7,14 +7,14 @@
 //!    with the owner's numbers (`POST /api/connectors/whatsapp/thread-groups`);
 //! 3. an enabled adapter binding (`PUT /bindings/<route>` on the loopback
 //!    adapter) that routes the V1 thread to the conversation, with the full
-//!    onboarding template: Fast answers the owner only, 24 outstanding inputs,
+//!    onboarding template: only the owner is answered, 24 outstanding inputs,
 //!    no extra participants, `owner_only_verified: false` (an operator sets it
 //!    after a membership check) and, with `rules_dir`, a generated chat rules
 //!    file as `instructions_path`;
 //!    with `agent_timers`, the conversation's agent-timer grant (TASK-52) is
 //!    issued once first and installed as `<grant_dir>/<conversation>.grant`
 //!    (0600), and the rules carry this chat's `agent_timer.py` command, so the
-//!    chat's Deep can list, pause, resume, skip and cancel its own timers from
+//!    chat's agent can list, pause, resume, skip and cancel its own timers from
 //!    the first message (the group holds only the owner's numbers, so the
 //!    chat is owner-only when the grant is issued);
 //! 4. the V1 delegated binding (`PUT /api/threads/:id/binding` with
@@ -372,20 +372,20 @@ pub(crate) fn rules_text(
     let timers = match timers {
         Some(timers) => timer_rules(conversation, timers),
         None => "Timers\n\
-- This chat runs on V2. Do not create, pause, change or delete timers through\n\
-  the V1 API or CLI; ask Root for any timer change.\n"
+- Do not create, pause, change or delete timers through the older timer API\n\
+  or CLI; ask Root for any timer change.\n"
             .to_owned(),
     };
     format!(
         "Chat rules: {name}\n\
 \n\
 Generated when this WhatsApp chat was created (\"New WhatsApp chat\").\n\
-V2 conversation {conversation}, V1 thread {thread_id}, WhatsApp group {chat_id}.\n\
+Conversation {conversation}, thread {thread_id}, WhatsApp group {chat_id}.\n\
 Existing workspace AGENTS.md and business rules stay in force; report any\n\
 conflict to Root before acting.\n\
 \n\
 Group and replies\n\
-- Only the owner instructs this chat. Fast answers the owner only; other\n\
+- Only the owner instructs this chat. Only the owner is answered; other\n\
   members are not authorized until Root lists them as participants.\n\
 - Never send test or probe messages into this or any other real chat.\n\
 - Never print secrets, tokens, grant files or server paths into the chat.\n\
@@ -394,7 +394,7 @@ Desktop and logins\n\
 - No managed desktop is granted to this chat yet. Never create desktops,\n\
   aliases, shares or grants yourself and never use another chat's desktop or\n\
   grant. If the owner asks for a desktop, tell them Root sets it up and report\n\
-  it to Root. Root then adds the managed desktop, its V1 grant, the V2\n\
+  it to Root. Root then adds the managed desktop, its grant, the\n\
   desktop binding with a grant env file, and a desktop section to this file.\n\
 - Login pages: use desk-login only after Root has added it to this file for a\n\
   granted desktop. Never type, print or ask for passwords.\n\
@@ -417,14 +417,14 @@ pub(crate) fn timer_rules(conversation: &str, timers: &AgentTimers) -> String {
     format!(
         r#"Timers of this chat (agent timer tool)
 
-A Deep turn of this chat may list, create, cancel, pause, resume and
-skip-next THIS chat's own timers (V2 conversation {conversation}) with the
+A turn of this chat may list, create, cancel, pause, resume and
+skip-next THIS chat's own timers (conversation {conversation}) with the
 agent timer tool below, when the owner asks for it or this file says so. It
 reaches only this chat's timers: never name, read or use another chat's
 conversation or grant. Stop, rollback and deleting timers stay with the
-owner. Fast never runs this tool (Fast says Deep handles it). Never use the
-V1 timer API or CLI (/api/threads/.../timers, api-client.js, `orkestr
-timers`, deltimers.mjs): V1 refuses changes to V2 timers.
+owner. Never use the older timer API or CLI (/api/threads/.../timers,
+api-client.js, `orkestr timers`, deltimers.mjs): it refuses changes to this
+chat's timers.
 
 Timer command (put the subcommand on the `set --` line):
 
@@ -433,6 +433,7 @@ Timer command (put the subcommand on the `set --` line):
   set -e
   set -- list   # or: create --label "<label>" --at <ISO with offset> --text "<what the run must do>"
                 # or: create --label "<label>" --daily HH:MM --timezone Europe/Berlin --text "..."
+                # or: create --label "<label>" --every 10 --from 08:00 --to 20:00 --timezone Europe/Berlin --text "..."
                 # or: upsert --label "<same label>" --at <ISO with offset> --text "..."   (moves that timer)
                 # or: cancel "<label or id>" | pause "<label>" --until <ISO> | resume "<label>" | skip-next "<label>"
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} \
@@ -444,30 +445,32 @@ Timer command (put the subcommand on the `set --` line):
 )
 ```
 
-The tool works only during a running Deep turn of this chat. The grant file
+The tool works only during a running turn of this chat. The grant file
 is private: never print, copy or cat it, never list its directory, enable
 shell tracing or dump the environment. The tool prints JSON on stdout and one
 summary line on stderr; relay the summary line. Times need an explicit
 offset (`+01:00`, or `Z`).
 
 Turns started by a timer may list, cancel, pause, resume and skip timers and
-create one-shot timers (`--at`), never a recurring one (`--daily`; refused
-with `agent_timer_timer_turn`).
+create one-shot timers (`--at`), never a recurring one (`--daily`, `--every`;
+refused with `agent_timer_timer_turn`).
 
 For recurring checks, keep ONE watcher: use `upsert --label <same label>` to
 move it instead of creating a new one-shot each time. An upsert moves this
 chat's enabled (or already fired) timer with that label and is not a new
-create; only without one does it create a timer.
+create; only without one does it create a timer. A check at a fixed pace
+(every N minutes) is one `--every` timer.
 
 Retries: every change prints its request_key (stderr) before it is sent. After
 a failure or a lost answer, rerun the SAME command with `--request-key <that
 key>`, never with a new key (for skip-next a new key would skip a second run).
 
-Limits: one-shot at least 2 minutes ahead, recurring at most every 30
-minutes, pauses at most 60 days, 12 creates or upserts per hour, a daily
-create cap the owner sets (24 per 24 hours by default, 200 in an owner-only
-chat), 32 live agent-created timers. If the tool refuses, tell the owner the code in
-one line, do not retry in a loop, and never fall back to V1.
+Limits: one-shot at least 2 minutes ahead, recurring at most every 10
+minutes (`--every N`: N is 10, 12, 15, 20, 30 or 60), pauses at most 60
+days, 12 creates or upserts per hour, a daily create cap the owner sets (24
+per 24 hours by default, 200 in an owner-only chat), 32 live agent-created
+timers. If the tool refuses, tell the owner the code in one line, do not
+retry in a loop, and never fall back to the older timer API.
 
 If the tool reports `grant_file_missing`, this chat's timer access is not set
 up. Tell the owner in one plain line that the timer was not set. Do not file a

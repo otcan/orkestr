@@ -114,12 +114,22 @@ def consume(ingress,cap,deadline_ms=None):
 
 def renew(ingress,cap):
     cap=capability(cap);path=ingress.directory/(cap['operation_id']+'.json');record=metadata(protected(path),32768)
-    require(record['state'] in ('consumed','completed') and record['request']['operation']=='desk_login','managed_renewal_not_active')
+    # A completed claim of any operation still follows its run's lease: Core
+    # renews every in-flight call, and authorize_result checks the result
+    # against the latest capability. Only a running desk login holds an effect.
+    require(record['state']=='completed' or (record['state']=='consumed' and record['request']['operation']=='desk_login'),
+            'managed_renewal_not_active')
     previous=record.get('latest_capability',record['capability'])
     fixed=set(cap)-{'lease_generation','expires_at_ms'}
     require(all(cap[field]==previous[field] for field in fixed) and cap['lease_generation']==previous['lease_generation']+1
             and cap['expires_at_ms']>previous['expires_at_ms'],'managed_renewal_scope')
-    if record['state']=='completed':return record  # A terminal receipt is not a renewed effect.
+    if record['state']=='completed':
+        # A terminal receipt is not a renewed effect: record the lease only, so
+        # the result is still released after a renewal (2026-12-01: a stall
+        # delayed a Root request's result poll past a lease renewal, the refused
+        # renewal paused the window and cancelled the run).
+        record['latest_capability']=cap;atomic(path,record)
+        return record
     source=record['source'];manager=ingress.manager
     require(manager._desk_window_active(source['window_id'],source['window_generation'])
             and any(peer.request==record['request_id'] and not peer.proof.exited() for peer in ingress.peers),
@@ -175,11 +185,15 @@ def tick(ingress):
 def receipt(record):
     """`consumed`: whether Core's consumption was ever applied to this claim. Only a
     consumption writes `capability_sha256`, so false proves that nothing of it ran,
-    whatever the claim's state now (a caller that went away leaves it `unknown`)."""
+    whatever the claim's state now (a caller that went away leaves it `unknown`).
+    `result_authorized`: whether Core's result release was applied
+    (`authorize_result` is its only write), so Core can read after an unanswered
+    release whether the caller is served."""
     source=record['source']
     return {'operation_id':record['request_id'],'run_id':record.get('run_id'),
         'window_id':source['window_id'],'generation':source['window_generation'],
-        'state':record['state'],'result':record.get('result'),'consumed':'capability_sha256' in record}
+        'state':record['state'],'result':record.get('result'),'consumed':'capability_sha256' in record,
+        'result_authorized':bool(record.get('result_authorization'))}
 
 
 def dispatch(manager,request,window):

@@ -1,11 +1,19 @@
 //! Restart-safe controller with authenticated supervisor lifecycle.
 //! No browser credentials, instruction cache, caller clock or HTTP dispatch port.
+use crate::observability::try_log_line;
 use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_store_sqlite::history_import::timers::scan_action::TimerWorkKind;
 use orkestr_v2_store_sqlite::{history_import::HistoryError, Store};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
+
+mod pass_deferrals;
+use pass_deferrals::PassDeferrals;
+
+#[cfg(test)]
+type TestPass = Box<dyn FnMut() -> Result<DurableTick, HistoryError> + Send>;
+
 const PAGE: u16 = 32;
 /// Retry spacing for a due occurrence that could not be admitted (for example a
 /// changed Stop boundary, a removed conversation or a full window queue).
@@ -14,9 +22,8 @@ const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 
 /// The supervisor lease is written 60 s ahead and the heartbeat fires every
 /// second, so a store that is briefly locked is survivable: the lease is still
-/// valid and no other supervisor can take over inside that window. Only a loss
-/// of authority ends the controller. Half the lease is spent before giving up,
-/// which keeps a wide margin against the deadline the Store itself enforces.
+/// valid and no other supervisor can take over inside that window. Give up
+/// after half the lease, keeping a margin against the Store's deadline.
 const SUPERVISOR_GRACE: Duration = Duration::from_secs(30);
 
 /// A locked or unavailable database is not a revoked credential. Everything
@@ -82,6 +89,10 @@ pub struct DurableTimerController {
     /// into a store call whose own deadline had lapsed meanwhile.
     #[cfg(test)]
     pub(crate) test_unscheduled_pass: Option<Duration>,
+    #[cfg(test)]
+    test_pass: Option<TestPass>,
+    #[cfg(test)]
+    test_deferral_log: Option<Box<dyn FnMut(String) -> bool + Send>>,
 }
 const DIGEST_CHECK: Duration = Duration::from_secs(30);
 impl DurableTimerController {
@@ -108,6 +119,10 @@ impl DurableTimerController {
             test_grace: None,
             #[cfg(test)]
             test_unscheduled_pass: None,
+            #[cfg(test)]
+            test_pass: None,
+            #[cfg(test)]
+            test_deferral_log: None,
         }
     }
     pub(crate) fn with_tracker_mail(
@@ -136,14 +151,21 @@ impl DurableTimerController {
     }
     /// One bounded page; cursor is process-local fairness metadata, never authority.
     pub async fn tick(&mut self) -> Result<DurableTick, HistoryError> {
+        self.tick_with_completion().await.map(|(tick, _)| tick)
+    }
+    // Only a completed pass confirms recovery from a store outage.
+    async fn tick_with_completion(&mut self) -> Result<(DurableTick, bool), HistoryError> {
         if self.paused.as_ref().is_some_and(|paused| paused()) {
-            return Ok(DurableTick::default());
+            return Ok((DurableTick::default(), false));
         }
         if self.timeout_retry.is_some_and(|at| at > Instant::now()) {
-            return Ok(DurableTick {
-                deferred: 1,
-                ..Default::default()
-            });
+            return Ok((
+                DurableTick {
+                    deferred: 1,
+                    ..Default::default()
+                },
+                false,
+            ));
         }
         #[cfg(test)]
         if let Some(unscheduled) = self.test_unscheduled_pass.take() {
@@ -151,7 +173,7 @@ impl DurableTimerController {
             return Err(HistoryError::Unavailable);
         }
         match tokio::time::timeout(Duration::from_secs(5), self.pass()).await {
-            Ok(result) => result,
+            Ok(result) => result.map(|tick| (tick, true)),
             Err(_) => {
                 self.timeout_retry = Some(Instant::now() + RETRY_BASE);
                 if let Some(namespace) = self.scan_in_progress.take() {
@@ -166,14 +188,21 @@ impl DurableTimerController {
                         serde_json::json!({"event":"timer_controller_pass_timeout","retry_after_ms":5000,"receipts_remain_authoritative":true})
                     );
                 }
-                Ok(DurableTick {
-                    deferred: 1,
-                    ..Default::default()
-                })
+                Ok((
+                    DurableTick {
+                        deferred: 1,
+                        ..Default::default()
+                    },
+                    false,
+                ))
             }
         }
     }
     async fn pass(&mut self) -> Result<DurableTick, HistoryError> {
+        #[cfg(test)]
+        if let Some(pass) = &mut self.test_pass {
+            return pass();
+        }
         // Only occurrences that are due by the Store clock are scanned.
         let candidates = self
             .supervisor
@@ -194,6 +223,8 @@ impl DurableTimerController {
             // Fresh issuer every time: discovery/UUID alone never grants admission.
             let issuer = match self.supervisor.authorize_timer_scheduler(namespace).await {
                 Ok(issuer) => issuer,
+                Err(RuntimeStoreError::Unavailable) => return Err(HistoryError::Unavailable),
+                Err(RuntimeStoreError::Unauthorized) => return Err(HistoryError::Unauthorized),
                 Err(_) => {
                     self.hold(namespace, now);
                     self.alert(namespace, "timer_issuer_refused");
@@ -230,6 +261,9 @@ impl DurableTimerController {
                         Err(HistoryError::Conflict)
                     }
                 },
+                Err(error @ (HistoryError::Unavailable | HistoryError::Unauthorized)) => {
+                    return Err(error);
+                }
                 Err(_) => {
                     self.alert(namespace, "timer_work_kind_refused");
                     self.hold(namespace, now);
@@ -353,6 +387,8 @@ impl DurableTimerController {
             }
             let issuer = match self.supervisor.authorize_timer_scheduler(namespace).await {
                 Ok(issuer) => issuer,
+                Err(RuntimeStoreError::Unavailable) => return Err(HistoryError::Unavailable),
+                Err(RuntimeStoreError::Unauthorized) => return Err(HistoryError::Unauthorized),
                 Err(_) => {
                     self.hold(namespace, now);
                     self.alert(namespace, "trigger_issuer_refused");
@@ -362,6 +398,9 @@ impl DurableTimerController {
             };
             match self.supervisor.timer_work_kind(&issuer, namespace).await {
                 Ok(TimerWorkKind::Instruction) => {}
+                Err(error @ (HistoryError::Unavailable | HistoryError::Unauthorized)) => {
+                    return Err(error);
+                }
                 Ok(TimerWorkKind::TrackerScan) | Err(_) => {
                     self.alert(namespace, "trigger_action_kind_refused");
                     let failures = self.backoff.get(&namespace).map_or(0, |(n, _)| *n) + 1;
@@ -401,8 +440,8 @@ impl DurableTimerController {
         }
         SUPERVISOR_GRACE
     }
-    /// No runtime registration here. Caller must join this future on shutdown.
-    /// Auth/context failure terminates; trusted bootstrap must provide a fresh context.
+    /// The caller joins this future before retiring the bound supervisor.
+    /// Auth/context failure ends this incarnation; trusted bootstrap can acquire a new one.
     pub async fn run(
         mut self,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -416,7 +455,9 @@ impl DurableTimerController {
             match self.supervisor.renew_timer_supervisor_credential().await {
                 Ok(_) => break,
                 Err(error) if supervisor_authority_lost(&error) => {
-                    eprintln!("timer supervisor credential refused at startup: {error:?}");
+                    try_log_line(format!(
+                        "timer supervisor authority lost at startup: {error:?}"
+                    ));
                     return Err(HistoryError::Unauthorized);
                 }
                 Err(error) => {
@@ -435,21 +476,30 @@ impl DurableTimerController {
         let mut renewal = tokio::time::Instant::now();
         // Last call the Store accepted. The lease is good for 60 s beyond it.
         let mut accepted = tokio::time::Instant::now();
+        #[cfg(test)]
+        let mut test_log = self.test_deferral_log.take();
+        let mut deferrals = PassDeferrals::new(move |line| {
+            #[cfg(test)]
+            if let Some(log) = &mut test_log {
+                return log(line);
+            }
+            try_log_line(line)
+        });
         loop {
             if *shutdown.borrow() {
-                return self
-                    .supervisor
-                    .retire_timer_supervisor()
-                    .await
-                    .map_err(|_| HistoryError::Unauthorized);
+                return Ok(());
             }
             tokio::select! {
-                changed=shutdown.changed()=>{if changed.is_err() || *shutdown.borrow(){return self.supervisor.retire_timer_supervisor().await.map_err(|_| HistoryError::Unauthorized);}},
+                biased;
+                _ = shutdown.changed() => return Ok(()),
                 _=interval.tick()=>{
-                    match self.supervisor.heartbeat_supervisor().await {
-                        Ok(_) => accepted = tokio::time::Instant::now(),
+                    let heartbeat_healthy = match self.supervisor.heartbeat_supervisor().await {
+                        Ok(_) => {
+                            accepted = tokio::time::Instant::now();
+                            true
+                        }
                         Err(error) if supervisor_authority_lost(&error) => {
-                            eprintln!("timer supervisor heartbeat refused: {error:?}");
+                            try_log_line(format!("timer supervisor authority lost on heartbeat: {error:?}"));
                             return Err(HistoryError::Unauthorized);
                         }
                         Err(error) => {
@@ -462,7 +512,11 @@ impl DurableTimerController {
                             }
                             // Lease still valid; the next tick retries in a second.
                             eprintln!("timer supervisor heartbeat deferred: {error:?}");
+                            false
                         }
+                    };
+                    if *shutdown.borrow() {
+                        return Ok(());
                     }
                     if renewal.elapsed() >= Duration::from_secs(3600) {
                         match self.supervisor.renew_timer_supervisor_credential().await {
@@ -471,7 +525,7 @@ impl DurableTimerController {
                                 accepted = tokio::time::Instant::now();
                             }
                             Err(error) if supervisor_authority_lost(&error) => {
-                                eprintln!("timer supervisor credential refused: {error:?}");
+                                try_log_line(format!("timer supervisor authority lost on credential renewal: {error:?}"));
                                 return Err(HistoryError::Unauthorized);
                             }
                             Err(error) => {
@@ -487,8 +541,11 @@ impl DurableTimerController {
                             }
                         }
                     }
+                    if *shutdown.borrow() {
+                        return Ok(());
+                    }
                     let pass_started = tokio::time::Instant::now();
-                    let pass = self.tick().await;
+                    let pass = self.tick_with_completion().await;
                     // A pass ends within its five-second deadline. Longer means it was
                     // delayed (not polled, or blocked inside a poll), which no store
                     // error below can show.
@@ -505,13 +562,14 @@ impl DurableTimerController {
                         // controller outlive its real lease without ever renewing.
                         // Only heartbeat_supervisor and renew_timer_supervisor_credential
                         // extend lease_deadline_ms, so only they may move `accepted`.
-                        Ok(_) => {}
+                        Ok((_, true)) => deferrals.recover(Instant::now()),
+                        Ok((_, false)) => {},
                         // Only an unavailable store is transient here: `fn db()` and
                         // `unavailable()` collapse every sqlx failure to this variant,
                         // so a locked database arrives as Unavailable and nothing else
                         // does. Authority errors keep terminating the controller.
                         Err(HistoryError::Unavailable) if accepted.elapsed() < self.grace() => {
-                            eprintln!("timer controller pass deferred: store unavailable");
+                            deferrals.record(Instant::now(), heartbeat_healthy);
                         }
                         // The window can also lapse because this task was delayed
                         // while the store answered everyone else. The
@@ -525,6 +583,7 @@ impl DurableTimerController {
                                         "timer controller pass deferred after {unrenewed}s without a heartbeat: lease renewed"
                                     );
                                     accepted = tokio::time::Instant::now();
+                                    deferrals.record(accepted, true);
                                 }
                                 Err(error) if supervisor_authority_lost(&error) => {
                                     eprintln!(
@@ -539,6 +598,13 @@ impl DurableTimerController {
                                     return Err(HistoryError::Unavailable);
                                 }
                             }
+                        }
+                        Err(HistoryError::Unauthorized) => {
+                            try_log_line(format!(
+                                "timer supervisor authority lost on controller pass after {}s without renewal: Unauthorized",
+                                accepted.elapsed().as_secs()
+                            ));
+                            return Err(HistoryError::Unauthorized);
                         }
                         Err(error) => {
                             eprintln!(

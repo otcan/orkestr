@@ -363,31 +363,75 @@ async fn a_held_timer_intent_and_adapter_input_wait_unwithdrawn_then_dispatch_in
 }
 
 #[tokio::test]
-async fn native_idle_is_never_true_while_a_pre_hold_open_can_still_create_its_window() {
+async fn native_idle_waits_for_opening_and_requires_the_exact_current_deep_binding() {
     let f = fixture().await;
     let holds = Holds::new();
     let chat = f.conversation("in-flight").await;
     let controller = held(&f, &holds, 8);
-    let idle = || controller.native_idle(BROWSER, &chat);
-    assert_eq!(idle().await.unwrap(), Some(true));
+    assert_eq!(
+        controller.native_idle(BROWSER, &chat, None).await.unwrap(),
+        Some(true)
+    );
     // An admission or dispatch that passed its hold check before the hold
     // existed holds `opening` until its window row exists. The hold appears.
     let opening = controller.opening.lock().await;
     holds.hold(&chat);
+    let hold = holds
+        .holds
+        .active(&chat, crate::deploy_drain::now_ms())
+        .unwrap();
+    let idle = || controller.native_idle(BROWSER, &chat, Some(&hold));
     assert_eq!(idle().await.unwrap(), None, "unknown while it is in flight");
     // That open creates its window, then releases `opening`.
     let live = f.occupy(&chat, "in-flight").await;
     drop(opening);
     assert_eq!(idle().await.unwrap(), Some(false));
-    // Only once that window ran its turn and closed does an attach see idle.
+    // The window closed, but the hold still needs the exact primary binding.
     sql(
         &f,
         "UPDATE execution_windows SET state='closed' WHERE id=?",
         serde_json::json!([live.window_id.to_string()]),
     );
+    assert_eq!(idle().await.unwrap(), Some(false));
+    sql(
+        &f,
+        "UPDATE session_bindings SET id=?,native_session_id=?,provider_kind='codex',provider_namespace='synthetic',state='ready' WHERE conversation_id=? AND role='deep'",
+        serde_json::json!([hold.session_id, hold.native_session_id.to_string().to_uppercase(), chat]),
+    );
     assert_eq!(idle().await.unwrap(), Some(true));
+    use crate::native_attach::Hold;
+    for stale in [
+        Hold {
+            session_id: Uuid::new_v4(),
+            ..hold.clone()
+        },
+        Hold {
+            native_session_id: Uuid::new_v4(),
+            ..hold.clone()
+        },
+    ] {
+        assert_eq!(
+            controller
+                .native_idle(BROWSER, &chat, Some(&stale))
+                .await
+                .unwrap(),
+            Some(false)
+        );
+    }
+    // A hold arriving during a continuity write sees retirement after the lock.
+    let opening = controller.opening.lock().await;
+    sql(
+        &f,
+        "UPDATE session_bindings SET state='retired' WHERE id=?",
+        serde_json::json!([hold.session_id]),
+    );
+    drop(opening);
+    assert_eq!(idle().await.unwrap(), Some(false));
     controller.queue.close().await;
 }
+
+#[path = "native_attach_continuity_tests.rs"]
+mod continuity_tests;
 
 #[tokio::test]
 async fn an_open_or_dispatch_that_checked_before_the_hold_rechecks_before_its_window() {

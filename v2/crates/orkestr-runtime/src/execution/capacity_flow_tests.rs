@@ -337,6 +337,52 @@ async fn a_continuation_that_is_also_at_capacity_fails_after_exactly_one_attempt
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_compaction_refusal_after_capacity_continuation_settles_once() {
+    let (case, status) = Case::run("tool-policy", "tool-policy", CapacityFallback::default()).await;
+    let turns = case.turns();
+    case.cleanup();
+    assert_eq!(turns.len(), 2);
+    assert_ne!(turns[0]["model"], turns[1]["model"]);
+    assert_eq!(turns[0]["text"], INPUT);
+    assert!(turns[1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("[Orkestr continuation on gpt-6-sol"));
+    assert_eq!(status.phase, ExecutionPhase::Failed);
+    assert_eq!(
+        status.failure.as_ref().map(|failure| failure.class),
+        Some(ExecutionFailureClass::Policy)
+    );
+    assert_eq!(
+        status.models.as_ref().unwrap().refused_model.as_deref(),
+        turns[1]["model"].as_str()
+    );
+    let serialized = serde_json::to_string(&status).unwrap();
+    assert!(!serialized.contains("Synthetic compaction failure"));
+    assert!(!serialized.contains("Synthetic provider details"));
+    let adapter = std::process::Command::new("python3")
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .args([
+            "-B",
+            "-c",
+            concat!(
+                "import json, sys\n",
+                "from v2.compat.v1_runtime.tests.test_policy_refusal import check_continuation_notice\n",
+                "check_continuation_notice(json.loads(sys.argv[1]))",
+            ),
+            &serialized,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        adapter.status.success(),
+        "{}",
+        String::from_utf8_lossy(&adapter.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fallback_that_is_also_at_capacity_fails_after_exactly_one_retry() {
     let (case, status) = Case::run("persist", "persist", CapacityFallback::default()).await;
     assert_eq!(status.phase, ExecutionPhase::Failed);

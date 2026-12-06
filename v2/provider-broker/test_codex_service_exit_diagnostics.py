@@ -9,6 +9,7 @@ import sys
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from protocol import Channel, Failure, PROTOCOL, Refused, decode
@@ -175,6 +176,9 @@ class ExitDiagnostics(unittest.TestCase):
         class SyntheticPump:
             def __init__(self, config, channel, **kwargs):
                 self.diagnostics = kwargs["diagnostics"]
+                expected_sessions = Path("/synthetic/home/.codex/sessions") if host is not None else None
+                if channel.rollout_sessions != expected_sessions:
+                    raise AssertionError("broker passed the wrong rollout scope")
                 self.failure_exit = failure
                 self.parent_eof, self.reaped = parent_eof, reaped
                 self.child = object()
@@ -190,6 +194,7 @@ class ExitDiagnostics(unittest.TestCase):
             config = types.SimpleNamespace(workspace="/synthetic/workspace")
             if host is not None:
                 config.host_full_access, config.host_resume = True, host
+                config.host_environment = {"HOME": "/synthetic/home"}
             configuration = stack.enter_context(patch.object(broker, "Configuration", return_value=config))
             stack.enter_context(patch.object(broker, "modules", return_value=(
                 Channel, PROTOCOL, Refused, lambda: None, 73, object)))

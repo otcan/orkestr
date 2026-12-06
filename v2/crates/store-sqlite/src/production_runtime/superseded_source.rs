@@ -17,8 +17,26 @@ use orkestr_v2_contracts::{
 
 pub(crate) const SUPERSEDED_SOURCE_REASON: &str = "source_superseded";
 
+// Ordinary intake uses actor_kind='owner' even for host results. Keep inputs
+// attributed to the owner, including unattributed input from the owner's browser.
+const AUTOMATIC_SOURCE: &str =
+    "COALESCE(a.author,s.session_kind,'') NOT IN ('owner','v1_owner','browser')";
+
+// Deep and fixture runs copy the inbox's unique conversation sequence.
+// Fast validates the exact message-accepted event for its message, and each
+// Worker uses its Deep parent's source, which the first probe already covers.
+const NO_PRIOR_RUN: &str = "
+    NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.role='deep'
+      AND r.conversation_id=i.conversation_id AND r.scope_sequence=i.sequence
+      AND (r.event_id=i.event_id OR r.message_id=i.message_id))
+    AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.role='fast'
+      AND r.owner_id=m.owner_id AND r.event_id=i.event_id)
+    AND NOT EXISTS(SELECT 1 FROM fixture_runs r
+      WHERE r.conversation_id=i.conversation_id AND r.scope_sequence=i.sequence
+      AND (r.event_id=i.event_id OR r.message_id=i.message_id))";
+
 impl Store {
-    /// Retire the exact live claim `claim` when, and only when, its source
+    /// Retire the exact live claim for an automatic result when its source
     /// continuation fence no longer holds. `Ok(true)`: retired now, and the
     /// caller may claim the next input. `Ok(false)`: the input has no fence,
     /// its fence still holds, or the claim is no longer exactly this one; the
@@ -34,7 +52,7 @@ impl Store {
         crate::runtime::scope(&mut tx, &c.owner, &claim.conversation_id).await?;
         // This claim, still held by the same consumer and claim generation,
         // never admitted, with no run of any kind, and fenced to a source run.
-        let claimed: i64 = sqlx::query_scalar("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id JOIN source_admission_fences f ON f.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=i.event_id OR r.message_id=i.message_id) AND NOT EXISTS(SELECT 1 FROM fixture_runs r WHERE r.event_id=i.event_id OR r.message_id=i.message_id)")
+        let claimed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id JOIN source_admission_fences f ON f.message_id=m.id LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND {AUTOMATIC_SOURCE} AND {NO_PRIOR_RUN}"))
             .bind(claim.conversation_id.to_string()).bind(claim.scope_sequence)
             .bind(claim.message_id.to_string()).bind(claim.event_id.to_string())
             .bind(claim.consumer_session_id.to_string()).bind(claim_generation)
@@ -74,7 +92,9 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &claim.conversation_id)
+            .await
+            .map_err(db)?;
         Ok(true)
     }
 }
@@ -120,15 +140,10 @@ async fn receipt_in(
 /// input that is still queued, unclaimed, outside every window and without
 /// any run, whose fence really fails.
 ///
-/// It must also be unheld, with one exception: a Stop boundary cut on its
-/// own source run. Stopping a busy Deep run (an owner Stop, a release cut, a
-/// window deadline or a shutdown) holds every input queued before it,
-/// including the run's own host results that were waiting for its turn to
-/// end. The same Stop cancelled their source run, so their fence fails for
-/// good and the hold can never be released into a run: they used to stay
-/// queued and held forever (a release cut of one busy chat left more than a
-/// hundred). Any other hold (another run's Stop, a retirement, a timer)
-/// still refuses. `Ok(false)` changes nothing.
+/// A Stop hold can be bypassed for the cut run's own results or for a result
+/// whose source was already terminal at a proven platform cut. In either case
+/// the current source fence must fail. Owner retirements and timer inputs
+/// remain excluded.
 pub(crate) async fn retire_superseded_queued_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -142,9 +157,9 @@ pub(crate) async fn retire_superseded_queued_in(
 /// (`withdraw_policy_superseded_result_authenticated`). Its fence still
 /// holds; the policy no longer lets that provider run, and no session of the
 /// target provider issued its call. The same shape checks and the same
-/// receipt as above, without the fence-failure check. `Ok(false)` changes
-/// nothing.
-pub(crate) async fn retire_policy_superseded_queued_in(
+/// receipt as above, without the fence-failure check. An owner-authored input
+/// keeps its inbox row and can be reviewed after its intent is withdrawn.
+pub(crate) async fn settle_policy_superseded_queued_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
     conversation: &ConversationId,
@@ -160,12 +175,69 @@ async fn retire_queued_in(
     event: &str,
     require_fence_failure: bool,
 ) -> Result<bool> {
-    let row = sqlx::query("SELECT i.sequence,i.message_id,i.event_id FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id JOIN source_admission_fences f ON f.message_id=m.id WHERE i.conversation_id=? AND i.event_id=? AND i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND (NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) OR (EXISTS(SELECT 1 FROM production_held_inputs p JOIN production_stop_boundaries b ON b.event_id=p.boundary_event_id WHERE p.event_id=i.event_id AND p.conversation_id=i.conversation_id AND b.run_id=f.source_run_id) AND NOT EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=i.event_id) AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=i.event_id))) AND NOT EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.event_id=i.event_id) AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.event_id=i.event_id OR r.message_id=i.message_id) AND NOT EXISTS(SELECT 1 FROM fixture_runs r WHERE r.event_id=i.event_id OR r.message_id=i.message_id)")
-        .bind(conversation.to_string()).bind(event).bind(owner.to_string())
-        .fetch_optional(&mut *tx).await.map_err(db)?;
+    // Abandonment and lapse evidence can point at an earlier proposal or
+    // observation. Compare the decision time as well as the evidence sequence.
+    let row = sqlx::query(&format!(
+        "SELECT i.sequence,i.message_id,i.event_id,{AUTOMATIC_SOURCE} AS automatic,
+                p.event_id IS NOT NULL AND b.run_id!=f.source_run_id AS cross_run_hold,
+                c.request_key AS cut_key
+         FROM reasoning_inbox i
+         JOIN messages m ON m.id=i.message_id
+         JOIN source_admission_fences f ON f.message_id=m.id
+         LEFT JOIN message_authors a ON a.message_id=m.id
+         LEFT JOIN message_request_sources s ON s.message_id=m.id
+         LEFT JOIN production_held_inputs p ON p.event_id=i.event_id
+         LEFT JOIN production_stop_boundaries b ON b.event_id=p.boundary_event_id
+         LEFT JOIN production_cancellations c ON c.run_id=b.run_id AND c.event_id=b.event_id
+         WHERE i.conversation_id=?1 AND i.event_id=?2 AND i.state='queued'
+           AND i.claimant_session_id IS NULL
+           AND m.owner_id=?3 AND m.conversation_id=i.conversation_id
+           AND ((NOT ?4 AND NOT ({AUTOMATIC_SOURCE})) OR (
+             {AUTOMATIC_SOURCE}
+             AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
+             AND (p.event_id IS NULL OR (p.conversation_id=i.conversation_id
+               AND b.owner_id=m.owner_id AND b.conversation_id=i.conversation_id
+               AND (b.run_id=f.source_run_id OR (?4 AND EXISTS(
+                 SELECT 1 FROM production_terminal_evidence t
+                 JOIN events e ON e.id=t.event_id
+                 JOIN events cut ON cut.id=b.event_id
+                 LEFT JOIN production_run_abandonments ab ON ab.run_id=t.run_id
+                 LEFT JOIN production_run_lapses l ON l.run_id=t.run_id
+                 LEFT JOIN production_parallel_deep_withdrawals w ON w.run_id=t.run_id
+                 WHERE t.run_id=f.source_run_id
+                   AND e.owner_id=b.owner_id AND e.conversation_id=b.conversation_id
+                   AND e.sequence<=b.through_scope_sequence
+                   AND e.sequence<cut.sequence
+                   AND (t.terminal_kind IN ('accepted','stopped')
+                     OR COALESCE(ab.abandoned_at_ms,l.failed_at_ms,w.withdrawn_at_ms)
+                        < ROUND(unixepoch(cut.occurred_at,'subsec')*1000))
+               )))))
+             AND NOT EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=i.event_id)
+             AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs d WHERE d.event_id=i.event_id)
+             AND NOT EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.event_id=i.event_id)
+             AND {NO_PRIOR_RUN}
+           ))"
+    ))
+    .bind(conversation.to_string())
+    .bind(event)
+    .bind(owner.to_string())
+    .bind(require_fence_failure)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
     let Some(row) = row else {
         return Ok(false);
     };
+    if !row.get::<bool, _>("automatic") {
+        return Ok(true);
+    }
+    if row.get::<bool, _>("cross_run_hold")
+        && !row
+            .get::<Option<&str>, _>("cut_key")
+            .is_some_and(super::stop_origin::platform_cut)
+    {
+        return Ok(false);
+    }
     let message = MessageId(Uuid::parse_str(row.get("message_id")).map_err(db)?);
     let event = EventId(Uuid::parse_str(row.get("event_id")).map_err(db)?);
     let sequence: i64 = row.get("sequence");
@@ -184,4 +256,49 @@ async fn retire_queued_in(
         return Err(RuntimeStoreError::Fenced);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_migrated_schema_seeks_each_run_history_by_its_index() {
+        let f = super::super::tests::setup().await;
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM reasoning_inbox i
+             JOIN messages m ON m.id=i.message_id
+             WHERE i.conversation_id=? AND i.event_id=? AND {NO_PRIOR_RUN}"
+        ))
+        .bind(f.conversation.to_string())
+        .bind(Uuid::new_v4().to_string())
+        .fetch_all(&f.store.pool)
+        .await
+        .unwrap();
+        let details: Vec<_> = plan
+            .iter()
+            .map(|(_, _, _, detail)| detail.as_str())
+            .collect();
+        let searches: Vec<_> = details
+            .iter()
+            .filter(|detail| detail.starts_with("SEARCH r "))
+            .collect();
+        assert_eq!(searches.len(), 3, "{details:?}");
+        for expected in [
+            "production_deep_claim (conversation_id=? AND scope_sequence=?)",
+            "production_fast_source (owner_id=? AND event_id=?)",
+            "(conversation_id=? AND scope_sequence=?)",
+        ] {
+            assert!(
+                searches.iter().any(|detail| detail.contains(expected)),
+                "{details:?}"
+            );
+        }
+        assert!(
+            searches
+                .iter()
+                .any(|detail| detail.contains("fixture_runs")),
+            "{details:?}"
+        );
+    }
 }

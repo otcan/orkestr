@@ -10,10 +10,20 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
     &sql[from..from + sql[from..].find(";\n").unwrap() + 1]
 }
 
-/// Migration 104 down: only empty desk reservations; a historical fixture
-/// never reserves a desk, so dropping the table loses no reservation. It heads
-/// the historical downgrade chain.
+/// Undo the two latest additive migrations after checking the historical
+/// fixture has neither attributed post effort nor desktop reservations.
 pub(crate) async fn downgrade_desk_reservations(store: &Store) {
+    let attributed_posts: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM conversation_posts WHERE reasoning_effort IS NOT NULL)
+              + (SELECT count(*) FROM production_run_models WHERE reasoning_effort IS NOT NULL)",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        attributed_posts, 0,
+        "historical fixture must not erase recorded reasoning effort"
+    );
     let reservations: i64 = sqlx::query_scalar("SELECT count(*) FROM desktop_reservations")
         .fetch_one(&store.pool)
         .await
@@ -23,8 +33,10 @@ pub(crate) async fn downgrade_desk_reservations(store: &Store) {
         "historical fixture must not erase desk reservations"
     );
     sqlx::raw_sql(
-        "DROP TABLE desktop_reservations;
-         DELETE FROM _sqlx_migrations WHERE version=104;",
+        "ALTER TABLE conversation_posts DROP COLUMN reasoning_effort;
+         ALTER TABLE production_run_models DROP COLUMN reasoning_effort;
+         DROP TABLE desktop_reservations;
+         DELETE FROM _sqlx_migrations WHERE version IN (104,105);",
     )
     .execute(&store.pool)
     .await

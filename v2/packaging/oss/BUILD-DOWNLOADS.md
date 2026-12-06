@@ -34,14 +34,15 @@ official asset over its public release link,
 | gitleaks 8.30.1 linux x64 | `.github/workflows/ci.yml` secret scan | 378332058 | `gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz` |
 | cloudflared 2026.10.7 amd64 | root `Dockerfile` | 692817008 | `cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-amd64` |
 | cloudflared 2026.10.7 arm64 | root `Dockerfile` | 692818763 | `cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-arm64` |
-| Codex 0.163.0 x86_64 | `fetch_providers.py` | 645227929 | `openai/codex/releases/download/rust-v0.163.0/codex-x86_64-unknown-linux-musl.tar.gz` |
-| Codex code-mode host x86_64 | `fetch_providers.py` | 645227482 | `openai/codex/releases/download/rust-v0.163.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz` |
-| Codex 0.163.0 aarch64 | `fetch_providers.py` | 645213549 | `openai/codex/releases/download/rust-v0.163.0/codex-aarch64-unknown-linux-musl.tar.gz` |
-| Codex code-mode host aarch64 | `fetch_providers.py` | 645213791 | `openai/codex/releases/download/rust-v0.163.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz` |
+| Codex 0.173.0 x86_64 | `fetch_providers.py` | 820223384 | `openai/codex/releases/download/rust-v0.173.0/codex-x86_64-unknown-linux-musl.tar.gz` |
+| Codex code-mode host x86_64 | `fetch_providers.py` | 820222930 | `openai/codex/releases/download/rust-v0.173.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz` |
+| Codex 0.173.0 aarch64 | `fetch_providers.py` | 820217549 | `openai/codex/releases/download/rust-v0.173.0/codex-aarch64-unknown-linux-musl.tar.gz` |
+| Codex code-mode host aarch64 | `fetch_providers.py` | 820217610 | `openai/codex/releases/download/rust-v0.173.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz` |
 
-On 2026-11-18 each public link was downloaded anonymously and its SHA-256
-matched the pinned digest; the release metadata of each tag maps the asset IDs
-above to the same file names and digests.
+On 2026-11-18 each public link listed then was downloaded anonymously and its
+SHA-256 matched the pinned digest; the release metadata of each tag maps the
+asset IDs to the same file names and digests. The four Codex rows were
+re-pinned to 0.173.0 on 2026-12-02 and checked the same way.
 
 ## Per-asset notes
 

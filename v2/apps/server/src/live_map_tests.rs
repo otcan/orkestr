@@ -1,5 +1,6 @@
 use super::*;
 use axum::body::to_bytes;
+use orkestr_v2_application::IntakeStore;
 use sha2::{Digest, Sha256};
 
 /// Synthetic generator output, including transcript paths that must never leave the server.
@@ -266,6 +267,45 @@ async fn endpoint_is_off_until_configured_and_owner_only() {
 }
 
 #[tokio::test]
+async fn response_rechecks_the_session_after_waiting_for_host_data() {
+    let (root, state, headers) = fixture().await;
+    let owner = browser::owner(&state, &headers)
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let credential = browser::credential(&headers).unwrap_or_else(|e| panic!("{}", e.1));
+    let context = Arc::new(observability::RequestContext::new("live-map-test".into()));
+    let (unblock, blocked) = tokio::sync::oneshot::channel();
+    let response = observability::scoped(
+        Some(context.clone()),
+        respond(&state, &owner, &credential, async move {
+            blocked.await.unwrap();
+            Ok(host(HostLiveMapStatus::Missing, None))
+        }),
+    );
+    let revoke = async {
+        // The native read has already passed authentication while the host
+        // future is still blocked.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !context
+                .spans()
+                .iter()
+                .any(|(name, _)| *name == "native_scopes")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        state.store.revoke_session(&credential).await.unwrap();
+        unblock.send(()).unwrap();
+    };
+    let (response, ()) = tokio::join!(response, revoke);
+    assert_eq!(response.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    state.store.close().await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn endpoint_links_delegated_view_and_never_serves_transcripts() {
     let (root, state, headers) = fixture().await;
     let created = state
@@ -310,6 +350,7 @@ async fn endpoint_links_delegated_view_and_never_serves_transcripts() {
         .unwrap();
     assert_eq!(native.name, "Synthetic delegated");
     assert!(native.window.is_none() && native.workers.is_empty());
+    assert!(!native.partial);
     let encoded = map.to_string();
     assert!(!encoded.contains("transcript") && !encoded.contains("/synthetic/secret"));
     // A remote thread that is not this owner's conversation is never linked.
@@ -321,6 +362,79 @@ async fn endpoint_links_delegated_view_and_never_serves_transcripts() {
     )
     .await;
     assert!(map["host"]["views"][0]["delegated_to_v2"]["conversation_id"].is_null());
+    state.store.close().await;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_reads_the_durable_window_and_deep_status_after_admission() {
+    let (root, state, headers) = fixture().await;
+    let owner = browser::owner(&state, &headers)
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let credential = browser::credential(&headers).unwrap_or_else(|e| panic!("{}", e.1));
+    let conversation = state
+        .store
+        .create_conversation_authenticated(
+            &credential,
+            &ConversationInput {
+                client_request_id: "live-window".into(),
+                name: "Synthetic live".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .0
+        .conversation_id;
+    let receipt = state
+        .store
+        .admit(
+            &owner,
+            &conversation,
+            &MessageInput {
+                client_message_id: "live-map-input".into(),
+                text: "Synthetic input".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .receipt;
+    let window = state
+        .store
+        .admit_execution_window_authenticated(
+            &credential,
+            &conversation,
+            &ExecutionWindowRequest {
+                request_key: "live-map-window".into(),
+                input_message_id: receipt.message_id,
+                input_event_id: receipt.event_id,
+                input_request_key: "live-map-input".into(),
+                expected_generation: 0,
+                window_id: None,
+                predecessor_window_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .status;
+    let state = state.with_live_map_file(&root.join("map.json")).unwrap();
+    let (_, page) = body(
+        read(State(state.clone()), headers)
+            .await
+            .unwrap_or_else(|e| panic!("{}", e.1)),
+    )
+    .await;
+    let map: LiveMap = serde_json::from_value(page).unwrap();
+    let row = map
+        .conversations
+        .iter()
+        .find(|row| row.conversation_id == conversation)
+        .unwrap();
+    assert!(map.is_valid() && !map.conversations_truncated);
+    assert_eq!(row.window.as_ref().unwrap().window_id, window.window_id);
+    assert_eq!(row.window.as_ref().unwrap().state, window.state);
+    assert_eq!(row.deep.as_ref().unwrap().phase, ExecutionPhase::Queued);
+    assert!(row.fast.is_none() && row.workers.is_empty() && !row.partial);
     state.store.close().await;
     std::fs::remove_dir_all(root).unwrap();
 }

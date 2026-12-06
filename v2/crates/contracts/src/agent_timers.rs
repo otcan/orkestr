@@ -33,8 +33,9 @@ pub const AGENT_TIMER_DAILY_CREATES_LIMIT: i64 = 10_000;
 pub const AGENT_TIMER_MIN_LEAD_MS: i64 = 2 * 60_000;
 /// ... and at most this far (400 days).
 pub const AGENT_TIMER_MAX_HORIZON_MS: i64 = 400 * 86_400_000;
-/// A recurring timer never runs more often than this.
-pub const AGENT_TIMER_MIN_INTERVAL_MS: i64 = 30 * 60_000;
+/// A recurring timer never runs more often than this (owner decision
+/// 2026-12-03: every 10 minutes; it was 30).
+pub const AGENT_TIMER_MIN_INTERVAL_MS: i64 = 10 * 60_000;
 /// An agent pause lasts at most this long (60 days); the owner can pause longer.
 pub const AGENT_TIMER_MAX_PAUSE_MS: i64 = 60 * 86_400_000;
 /// Refused attempts per conversation per 10 minutes that are audited;

@@ -1,5 +1,8 @@
+import { agentLine, singleAgentFooter } from "./whatsapp-agent-footer.js";
+
 // Only identities reported by the remote message/run describe remote replies.
-// Counterpart layers require the same explicit original input and runtime scope.
+// The imported layer metadata decides notices, coordinator posts and quoting;
+// the footer shows only the reply's own identity.
 const layers = new Set(["fast", "deep", "coordinator", "notice"]);
 const efforts = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 const token = (value) => typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value) ? value : "";
@@ -45,62 +48,16 @@ export function remoteLayerMetadata(remote = {}, parent = {}) {
   };
 }
 
-// Observed facts only. An unknown model or effort is never rendered as
-// "unknown" and never filled from settings; a provider whose model was not
-// reported reads "codex ?" so the slot keeps its shape.
-function identityOf(providerValue, modelValue, effortValue) {
-  const provider = known(providerValue);
-  const model = known(modelValue);
-  const effort = efforts.has(effortValue) ? effortValue : "";
-  const modelEffort = model && effort ? `${model}/${effort}` : model || effort;
-  if (!provider) return modelEffort;
-  return `${provider} ${modelEffort || "?"}`;
+// The one model line (see whatsapp-agent-footer.js):
+//   🤖 <provider> <model>/<effort> · <Coordinator|Agent>
+// Only the reply's own observed identity fills it; no other layer's run is
+// correlated or shown.
+export function remoteLayerFooter(message = {}) {
+  return singleAgentFooter(message);
 }
 
-function identity(message = {}) {
-  if (message.remoteLayer === "coordinator" && message.remoteIdentitySource !== "post") return "";
-  return identityOf(message.remoteProvider, message.remoteModel, message.remoteObservedReasoningEffort);
-}
-
-function counterpart(message, messages, role) {
-  if (!Array.isArray(messages) || !token(message.remoteOriginalInputId) || !message.remoteBackend || !message.remoteThreadId) return {};
-  const peers = messages.filter((peer) => peer && peer.role === "assistant" && peer.remoteLayer === role &&
-    peer.remoteOriginalInputId === message.remoteOriginalInputId && peer.remoteBackend === message.remoteBackend &&
-    peer.remoteThreadId === message.remoteThreadId && peer.id !== message.id);
-  // Multiple exports may agree; conflicting run identities remain unknown.
-  return peers.length && new Set(peers.map(identity)).size === 1 ? peers[0] : {};
-}
-
-// The one layer line every model reply carries, in a fixed shape:
-//   ⚡ Quick: <provider model | —> · 🧠 Deep: <provider model | pending | —> · ▶ <writer>
-// The main slot reads "Coordinator" for a coordinator post. "—" means the
-// layer did not run for this input or its identity was not observed; "pending"
-// means the Quick reply went out before its Deep final.
-export const NOT_OBSERVED = "—";
-
-function quickIdentity(message, messages, layer) {
-  if (layer === "fast") return identity(message);
-  if (message.remoteQuickState === "none") return "";
-  const reported = identityOf(message.remoteQuickProvider, message.remoteQuickModel, message.remoteQuickEffort);
-  return reported || identity(counterpart(message, messages, "fast"));
-}
-
-export function remoteLayerFooter(message = {}, messages = []) {
-  const layer = layers.has(message.remoteLayer) || message.remoteLayer === "post" ? message.remoteLayer : "";
-  const coordinator = layer === "coordinator" ? message : counterpart(message, messages, "coordinator");
-  const isCoordinator = layer === "coordinator" || coordinator.remoteLayer === "coordinator";
-  const main = isCoordinator ? coordinator
-    : layer === "deep" || layer === "post" || layer === "" ? message
-      : counterpart(message, messages, "deep");
-  const quick = quickIdentity(message, messages, layer);
-  const mainIdentity = identity(main);
-  const writer = { fast: "Quick", deep: "Deep", coordinator: "Coordinator", post: "Post" }[layer] || "Deep";
-  const mainText = mainIdentity || (layer === "fast" && !main.remoteLayer ? "pending" : NOT_OBSERVED);
-  return `⚡ Quick: ${quick || NOT_OBSERVED} · 🧠 ${isCoordinator ? "Coordinator" : "Deep"}: ${mainText} · ▶ ${writer}`;
-}
-
-// The same layer line for a reply produced by V1 itself (no remote runtime):
-// V1 has one layer, so Quick reads "—" and the thread's own model fills Deep.
-export function localLayerFooter(identityText = "", extras = []) {
-  return [`⚡ Quick: ${NOT_OBSERVED}`, `🧠 Deep: ${identityText || NOT_OBSERVED}`, "▶ Deep", ...extras].join(" · ");
+// The same line for a reply produced by V1 itself (no remote runtime): the
+// thread's own provider and model fill it.
+export function localLayerFooter(identityText = "") {
+  return agentLine(identityText, "Agent");
 }

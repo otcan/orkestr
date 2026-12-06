@@ -76,7 +76,13 @@ pub fn merge(
 /// The updates the chat shows, oldest first: not removed, not a run's final
 /// answer (its accepted reply shows it, including one accepted after this
 /// list was read), and not older than `from`, the oldest input on screen.
-pub fn shown(updates: &[RunUpdate], replies: &[AcceptedResult], from: i64) -> Vec<RunUpdate> {
+/// With no verified input page yet, the visible history window is unknown.
+pub fn shown(
+    updates: &[RunUpdate],
+    replies: &[AcceptedResult],
+    from: Option<i64>,
+) -> Vec<RunUpdate> {
+    let Some(from) = from else { return Vec::new() };
     let answers: BTreeSet<String> = replies
         .iter()
         .filter_map(|reply| reply.payload_id.as_ref().map(ToString::to_string))

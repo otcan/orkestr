@@ -42,6 +42,28 @@ async fn owner(tx: &mut SqliteConnection, credential: &str) -> Result<String> {
     .ok_or(Error::Unauthorized)
 }
 
+pub(crate) async fn page_in(
+    tx: &mut SqliteConnection,
+    owner: &str,
+    after: i64,
+    limit: u32,
+) -> Result<ConversationPage> {
+    let mut rows = sqlx::query("SELECT d.conversation_id,d.name,d.row_sequence,c.project_id,c.sequence FROM conversation_directory d JOIN conversations c ON c.id=d.conversation_id AND c.owner_id=d.owner_id WHERE d.owner_id=? AND d.row_sequence>? ORDER BY d.row_sequence LIMIT ?")
+        .bind(owner).bind(after).bind(limit+1).fetch_all(tx).await.map_err(db)?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next_cursor = if more {
+        rows.last().map(|r| r.get("row_sequence"))
+    } else {
+        None
+    };
+    let conversations = rows.iter().map(summary).collect::<Result<_>>()?;
+    Ok(ConversationPage {
+        conversations,
+        next_cursor,
+    })
+}
+
 impl Store {
     fn conversation_directory_authority(&self, credential: &str) -> Result<()> {
         if self.authority.is_some() || credential.is_empty() || credential.len() > 1024 {
@@ -62,21 +84,9 @@ impl Store {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = owner(&mut tx, credential).await?;
-        let mut rows = sqlx::query("SELECT d.conversation_id,d.name,d.row_sequence,c.project_id,c.sequence FROM conversation_directory d JOIN conversations c ON c.id=d.conversation_id AND c.owner_id=d.owner_id WHERE d.owner_id=? AND d.row_sequence>? ORDER BY d.row_sequence LIMIT ?")
-            .bind(owner).bind(after).bind(limit+1).fetch_all(&mut *tx).await.map_err(db)?;
-        let more = rows.len() > limit as usize;
-        rows.truncate(limit as usize);
-        let next_cursor = if more {
-            rows.last().map(|r| r.get("row_sequence"))
-        } else {
-            None
-        };
-        let conversations = rows.iter().map(summary).collect::<Result<_>>()?;
+        let page = page_in(&mut tx, &owner, after, limit).await?;
         tx.commit().await.map_err(db)?;
-        Ok(ConversationPage {
-            conversations,
-            next_cursor,
-        })
+        Ok(page)
     }
 
     /// Returns whether an identical, previously committed creation was replayed.

@@ -240,7 +240,7 @@ test("a mirrored reply keeps the remote provider and model for the debug footer"
   assert.equal(reply.remoteRunId, "example-run");
   const footer = whatsappDebugFooter({ message: reply, thread: {}, messages: [], deliveryType: "final", env: {} });
   assert.equal(reply.remoteBackend, "example");
-  assert.match(footer, /^🤖 codex example-model-1 low · msg:\*final\*/);
+  assert.match(footer, /^🤖 codex example-model-1\/low · Agent · msg:\*final\*/);
 });
 
 // Counts full reads of one thread's message list (listThreadMessageRows).

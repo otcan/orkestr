@@ -23,6 +23,7 @@ pub use conversation_resources::{
 };
 mod change_feed;
 pub use change_feed::ChangeFeed;
+pub use runtime::InboxPoll;
 mod conversation_export;
 pub mod conversation_posts;
 pub use conversation_posts::{PostListing, PostReceipt};
@@ -335,7 +336,9 @@ impl Store {
     }
 }
 
-pub use production_runtime::{ConversationStatusSnapshot, WindowQueueSnapshot};
+pub use production_runtime::{
+    ConversationStatusSnapshot, LiveMapConversationSnapshot, WindowQueueSnapshot,
+};
 
 pub use production_runtime::{
     CodexSteeringAuthority, ConsumedSteering, SteeringConsumption, SteeringReservation,

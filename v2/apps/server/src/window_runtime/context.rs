@@ -89,8 +89,7 @@ impl Context {
         if current - now >= EXTEND_BELOW_MS {
             return false;
         }
-        let ceiling = self.clock.opened_at_ms() + self.max_lifetime_ms
-            - orkestr_v2_store_sqlite::EXECUTION_WINDOW_CLEANUP_MS;
+        let ceiling = self.ceiling_ms();
         let target = (current + EXTEND_STEP_MS)
             .max(now + EXTEND_BELOW_MS)
             .min(ceiling);
@@ -126,6 +125,24 @@ impl Context {
             self.extension_closed.store(true, Ordering::Release);
         }
         extended
+    }
+    /// Latest work deadline extension may give this window: its lifetime
+    /// ceiling less the cleanup margin.
+    fn ceiling_ms(&self) -> i64 {
+        self.clock.opened_at_ms() + self.max_lifetime_ms
+            - orkestr_v2_store_sqlite::EXECUTION_WINDOW_CLEANUP_MS
+    }
+    /// How far this writer can still extend the work deadline while a Deep
+    /// turn works (`extend_while_working`): the lifetime ceiling, or `None`
+    /// once extension has stopped (refused or at the ceiling). A later refusal
+    /// (for example the manager draining) still leaves the current deadline.
+    pub(crate) fn extension_ceiling_ms(&self) -> Option<i64> {
+        extension_ceiling(
+            self.clock.work_deadline_ms(),
+            self.ceiling_ms(),
+            self.extension_closed
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
     }
     /// The share of this window's egress budget (attempts and bytes, the
     /// tighter of the two) still unused, from the manager's own receipt.
@@ -203,7 +220,9 @@ impl Context {
             },
             scope,
             fast,
-        )
+        )?;
+        store.changes().wake_acceptance();
+        Ok(())
     }
     pub(crate) async fn uncertain(&self, store: &Store, token: &str) {
         self.handles.poison();
@@ -249,14 +268,17 @@ impl Context {
             )
             .await
             .map_err(|_| "window retirement transition refused")?;
-        self.manager
-            .drain(
-                &format!("drain:{}", uuid::Uuid::new_v4()),
-                &self.window,
-                Instant::now() + std::time::Duration::from_secs(2),
-            )
-            .await
-            .map_err(|_| "manager drain uncertain")?;
+        // Drain only moves the window to draining (a replay is accepted), so a
+        // late answer from a stalled Root is retried, not taken as uncertainty.
+        let request_id = format!("drain:{}", uuid::Uuid::new_v4());
+        super::manager_stall::across_stall(
+            (Instant::now() + super::manager_stall::STALL_GRACE)
+                .min(self.cleanup_deadline().into_std()),
+            std::time::Duration::from_secs(2),
+            |deadline| self.manager.drain(&request_id, &self.window, deadline),
+        )
+        .await
+        .map_err(|_| "manager drain uncertain")?;
         self.retiring
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
@@ -301,5 +323,27 @@ impl Context {
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
+    }
+}
+
+fn extension_ceiling(current: i64, ceiling: i64, extension_closed: bool) -> Option<i64> {
+    (!extension_closed && ceiling > current).then_some(ceiling)
+}
+
+#[cfg(test)]
+mod extension_ceiling_tests {
+    use super::extension_ceiling;
+
+    #[test]
+    fn a_turn_joining_an_idle_window_learns_how_far_extension_reaches() {
+        // 2026-12-03: an input joined at 11:30:01 a window whose current
+        // deadline was 11:30:13 and whose ceiling was 12:00:13. The writer
+        // extended at once; the turn, told only "11:30", gave up.
+        let (current, ceiling) = (1_000_013_000, 1_000_013_000 + 1_800_000);
+        assert_eq!(extension_ceiling(current, ceiling, false), Some(ceiling));
+        // Once extension stopped, only the current deadline holds.
+        assert_eq!(extension_ceiling(current, ceiling, true), None);
+        // At the ceiling there is nothing left to extend.
+        assert_eq!(extension_ceiling(ceiling, ceiling, false), None);
     }
 }

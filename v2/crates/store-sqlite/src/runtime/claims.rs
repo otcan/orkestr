@@ -7,7 +7,7 @@ pub(super) async fn next(
     conversation: &ConversationId,
     consumer: &SessionId,
     duration: Duration,
-) -> Result<Option<InboxClaim>> {
+) -> Result<InboxPoll> {
     if duration < Duration::from_secs(1) || duration > Duration::from_secs(60) {
         return Err(RuntimeStoreError::InvalidInput);
     }
@@ -43,6 +43,7 @@ pub(super) async fn next(
     } else {
         String::new()
     };
+    let sampled = std::time::Instant::now();
     let now: i64 =
         sqlx::query_scalar("SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)")
             .fetch_one(&mut *tx)
@@ -51,6 +52,11 @@ pub(super) async fn next(
     let window = store
         .execution_window_input_in(&mut tx, conversation, None)
         .await?;
+    if !has_active_inbox(&mut tx, conversation).await? {
+        tx.rollback().await.map_err(db)?;
+        return Ok(InboxPoll::Empty);
+    }
+
     // Do not skip an outstanding earlier admitted claim to take a later follow-up.
     let sql = format!("SELECT * FROM reasoning_inbox WHERE conversation_id=? AND state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=reasoning_inbox.event_id) AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.window_id=? AND wi.event_id=reasoning_inbox.event_id)){skip} ORDER BY sequence LIMIT 1");
     let mut select = sqlx::query(&sql)
@@ -63,23 +69,25 @@ pub(super) async fn next(
     let row = select.fetch_optional(&mut *tx).await.map_err(db)?;
     let Some(row) = row else {
         tx.rollback().await.map_err(db)?;
-        return Ok(None);
+        return Ok(InboxPoll::Empty);
     };
-    if row.get::<&str, _>("state") == "claimed"
-        && row
-            .get::<Option<i64>, _>("claim_deadline_ms")
-            .is_some_and(|deadline| deadline > now)
+    if let Some(deadline) = row
+        .get::<Option<i64>, _>("claim_deadline_ms")
+        .filter(|deadline| row.get::<&str, _>("state") == "claimed" && *deadline > now)
     {
         tx.rollback().await.map_err(db)?;
-        return Err(RuntimeStoreError::Busy);
+        let remaining = Duration::from_millis(deadline.saturating_sub(now) as u64);
+        return Ok(InboxPoll::Leased(
+            remaining.saturating_sub(sampled.elapsed()),
+        ));
     }
     let sequence: i64 = row.get("sequence");
     // A fresh owner message may be the first part of one thought WhatsApp
     // split into several: its Deep turn waits until the burst is quiet, then
     // takes all of it (deep_groups). Nothing is claimed meanwhile; the
-    // session polls again. Fast never reads the inbox and is not delayed.
-    if row.get::<&str, _>("state") == "queued"
-        && crate::production_runtime::deep_groups::settling(
+    // session retries at the quiet deadline. Fast never reads the inbox.
+    if row.get::<&str, _>("state") == "queued" {
+        let settlement = crate::production_runtime::deep_groups::settling_for(
             &mut tx,
             conversation,
             sequence,
@@ -87,10 +95,13 @@ pub(super) async fn next(
             store.deep_burst_quiet_ms,
             now,
         )
-        .await?
-    {
-        tx.rollback().await.map_err(db)?;
-        return Ok(None);
+        .await?;
+        if !settlement.is_zero() {
+            tx.rollback().await.map_err(db)?;
+            return Ok(InboxPoll::Settling(
+                settlement.saturating_sub(sampled.elapsed()),
+            ));
+        }
     }
     let generation = row
         .get::<i64, _>("claim_generation")
@@ -113,7 +124,7 @@ pub(super) async fn next(
         lease_deadline_ms: deadline,
     };
     tx.commit().await.map_err(db)?;
-    Ok(Some(result))
+    Ok(InboxPoll::Claimed(result))
 }
 
 fn begin_error(error: sqlx::Error) -> RuntimeStoreError {

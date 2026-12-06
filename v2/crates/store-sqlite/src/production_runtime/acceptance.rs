@@ -169,6 +169,7 @@ impl Store {
         self.production_checkpoint("acceptance-before-commit")
             .await?;
         tx.commit().await.map_err(db)?;
+        self.changes.wake_acceptance();
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("acceptance-after-commit");
         #[cfg(feature = "fixture-test-controls")]

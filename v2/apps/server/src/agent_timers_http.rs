@@ -69,7 +69,7 @@ pub(crate) fn failure(error: ResourceError) -> Error {
                 ),
                 "agent_timer_no_running_turn" => (
                     StatusCode::CONFLICT,
-                    "Only a running Deep turn of this conversation may use its timers",
+                    "Only a running turn of this conversation may use its timers",
                 ),
                 "agent_timer_rate_limited" => (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -101,7 +101,7 @@ pub(crate) fn failure(error: ResourceError) -> Error {
                 ),
                 "agent_timer_too_frequent" => (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "A recurring timer may run at most every 30 minutes",
+                    "A recurring timer may run at most every 10 minutes",
                 ),
                 "agent_timer_invalid_schedule" => {
                     (StatusCode::UNPROCESSABLE_ENTITY, "Invalid timer schedule")

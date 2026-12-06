@@ -21,9 +21,9 @@
 //! `source_admission_fences`) can never run after the switch: no session of
 //! the new provider issued that call, and its fence no longer matches the
 //! conversation's provider generation. Dispatch would withdraw it on its next
-//! pass (ORK-783). Here it is withdrawn (`input_unavailable`) and its input
-//! retired with the ordinary `source_superseded` receipt in the handoff
-//! transaction itself, and the caller gets each event to alert on.
+//! pass (ORK-783). The handoff withdraws the intent (`input_unavailable`) and
+//! retires superseded automatic results with the ordinary receipt. The
+//! caller gets each withdrawn event to alert on.
 //!
 //! An inbox row without a queued intent and outside every unclosed window
 //! (for example an input whose window admission was never requested) is
@@ -53,7 +53,7 @@ pub(super) async fn blocking(
 
 /// Called after the switch's settings write, in its transaction: withdraw
 /// every queued successor fenced to an earlier provider generation than
-/// `provider_generation` and retire its input. Returns the withdrawn events
+/// `provider_generation` and settle its input. Returns the withdrawn events
 /// in queue order.
 pub(super) async fn withdraw_superseded(
     tx: &mut SqliteConnection,
@@ -74,7 +74,7 @@ pub(super) async fn withdraw_superseded(
             return Err(RuntimeStoreError::Fenced);
         }
         // The same settlement dispatch makes for a withdrawn continuation
-        // whose fence fails. A held input stays held (and unretired).
+        // whose fence fails, including legacy Stop holds that permit settlement.
         crate::production_runtime::superseded_source::retire_superseded_queued_in(
             tx,
             owner,
@@ -102,9 +102,9 @@ impl Store {
     /// input behind it waited for it. The switch withdraws exactly these
     /// results when they queue behind its source (`withdraw_superseded`).
     /// This settles one queued ahead of it the same way: withdrawn as
-    /// `input_unavailable`, its input retired with the ordinary
-    /// `source_superseded` receipt, in one transaction. Its fence still
-    /// holds here, so the retirement does not require it to fail.
+    /// `input_unavailable` in one transaction. Automatic results get the
+    /// ordinary `source_superseded` receipt, even with a still-valid fence.
+    /// Owner-authored inputs remain in the inbox for review.
     ///
     /// Returns the withdrawn event, or None when the intent is not exactly
     /// such a queued, fenced result of a policy-matched conversation
@@ -134,9 +134,9 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
-        // Withdrawn and retired together, or neither: a claimed, held or
-        // already run input keeps its queue intent (the transaction drops).
-        if !crate::production_runtime::superseded_source::retire_policy_superseded_queued_in(
+        // Settle the input and its intent together. A claimed or already
+        // run input keeps its queue intent (the transaction drops).
+        if !crate::production_runtime::superseded_source::settle_policy_superseded_queued_in(
             &mut tx,
             &owner,
             conversation,

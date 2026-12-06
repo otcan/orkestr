@@ -266,6 +266,14 @@ impl TurnStream {
         self.events.push_back(event);
         Ok(())
     }
+    fn observe_model(&mut self, value: &Value) {
+        if let Some(model) = value.get("model").and_then(Value::as_str) {
+            self.models.confirm(Some(model));
+            if let Some(effort) = value.get("reasoningEffort").and_then(Value::as_str) {
+                self.models.confirm_effort(model, effort);
+            }
+        }
+    }
     fn decode(&mut self, line: &str) -> Result<(), Blocker> {
         if line.len() > crate::broker::MAX_OUTPUT_FRAME_BYTES {
             return Err(Blocker::Protocol);
@@ -322,6 +330,7 @@ impl TurnStream {
                 return Err(Blocker::Protocol);
             }
             self.acknowledged = true;
+            self.observe_model(&value["result"]);
             return Ok(());
         }
         let method = text(&value, "method")?;
@@ -335,8 +344,7 @@ impl TurnStream {
                     && params.get("threadId").and_then(Value::as_str) == Some(self.thread.as_str())
                     && params.get("requestId").and_then(Value::as_u64) == Some(self.request)
                 {
-                    self.models
-                        .confirm(params.get("model").and_then(Value::as_str));
+                    self.observe_model(params);
                 }
             }
             return Ok(());
@@ -406,11 +414,33 @@ impl TurnStream {
             }
             return Ok(());
         }
+        let class = match status {
+            "failed" => error_class(turn)?,
+            // Only the policy class rides on an interrupted turn.
+            "interrupted" => match error_class(turn)? {
+                TurnErrorClass::Capacity => return Err(Blocker::Protocol),
+                class => class,
+            },
+            _ => TurnErrorClass::None,
+        };
+        let policy = class == TurnErrorClass::Policy;
         // Runtime's own stall interrupt ends a silent, overloaded turn.
-        let capacity = (status == "failed" && capacity_error(turn)?)
-            || (status == "interrupted" && self.watchdog.is_some() && !self.stop_adopted);
+        let capacity = class == TurnErrorClass::Capacity
+            || (status == "interrupted"
+                && !policy
+                && self.watchdog.is_some()
+                && !self.stop_adopted);
         let event = match status {
             "completed" => ProviderEvent::CompletedProposal { synthetic: false },
+            // The broker's closed policy class becomes an owner policy notice.
+            // Only Runtime's own stall interrupt turns into the policy
+            // failure; an owner stop that ended the same turn stays a stop.
+            "failed" if policy => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
+            "interrupted" if policy && self.watchdog.is_some() && !self.stop_adopted => {
+                ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
+            }
             // Capacity/overload is the provider's closed `provider` class.
             "failed" | "interrupted" if capacity => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Provider)
@@ -426,11 +456,20 @@ impl TurnStream {
                 Err(Blocker::Protocol)
             };
         }
+        if event == ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy) {
+            self.models.refused();
+        }
         if matches!(event, ProviderEvent::CompletedProposal { .. }) {
+            if let Some(evidence) = params.get("answerModelEvidence") {
+                self.observe_model(evidence);
+            }
             if let Some(snapshot) = self.text.finish(turn)? {
                 self.models.answered();
                 self.queue(ProviderEvent::Progress(snapshot))?;
             }
+            // Some providers acknowledge after the last text delta. Finalize
+            // the prior answer's evidence before making completion visible.
+            self.models.finish_answer();
         }
         if capacity && !self.stop_adopted {
             // Withheld: Runtime retries once on the fallback model or delivers
@@ -450,15 +489,23 @@ impl TurnStream {
         self.queue(event)
     }
 }
-/// The broker's closed failure evidence: absent, or exactly `capacity`.
-fn capacity_error(turn: &Value) -> Result<bool, Blocker> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnErrorClass {
+    None,
+    Capacity,
+    Policy,
+}
+
+/// The broker's closed failure evidence: absent, `capacity`, or `policy`.
+fn error_class(turn: &Value) -> Result<TurnErrorClass, Blocker> {
     match turn.get("error") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Object(error))
-            if error.len() == 1
-                && error.get("class").and_then(Value::as_str) == Some("capacity") =>
-        {
-            Ok(true)
+        None | Some(Value::Null) => Ok(TurnErrorClass::None),
+        Some(Value::Object(error)) if error.len() == 1 => {
+            match error.get("class").and_then(Value::as_str) {
+                Some("capacity") => Ok(TurnErrorClass::Capacity),
+                Some("policy") => Ok(TurnErrorClass::Policy),
+                _ => Err(Blocker::Protocol),
+            }
         }
         Some(_) => Err(Blocker::Protocol),
     }

@@ -3,7 +3,7 @@
 The default conversation has **one primary Codex or Claude agent**. It receives
 the conversation input, owns execution, reports useful progress and supplies the
 canonical final answer. Configured Codex agents can delegate explicit, bounded
-Worker tasks. There is no automatic Fast answer or Fast-to-Deep handoff.
+Worker tasks. There is no separate quick-answer role and no handoff between roles; the owner sees one model and one reasoning effort per chat. Retired Fast fields remain only for compatibility.
 
 This map describes the public source in
 [PR501, commit `2d7fdea4`](https://github.com/otcan/orkestr/tree/2d7fdea4144ff3890a93c264cc34f78ff2707866).
