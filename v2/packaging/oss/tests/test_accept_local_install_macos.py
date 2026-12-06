@@ -107,6 +107,62 @@ class Guards(unittest.TestCase):
                 runner.run(True)
             install.assert_not_called()
 
+    def test_non_native_default_platform_is_refused_before_engine_access(self):
+        for value in ('linux/amd64', 'linux/arm/v7', 'synthetic'):
+            with self.subTest(value=value), \
+                    patch.dict(os.environ, {'DOCKER_DEFAULT_PLATFORM': value}), \
+                    patch.object(runner, 'docker') as docker, \
+                    patch.object(runner, 'installer') as install:
+                with self.assertRaisesRegex(runner.Refusal, '^non_native_default_platform$'):
+                    runner.run(True)
+                docker.assert_not_called()
+                install.assert_not_called()
+
+    def test_native_default_platform_values_are_allowed(self):
+        for value in ('linux/arm64', 'linux/arm64/v8'):
+            with self.subTest(value=value), \
+                    patch.dict(os.environ, {'DOCKER_DEFAULT_PLATFORM': value}), \
+                    patch.object(runner, 'docker', side_effect=['linux|arm64', '', '']), \
+                    patch.object(runner, 'port_free', return_value=True):
+                self.assertEqual(runner.run(True, check_only=True)['state'], 'eligible_not_run')
+
+    def test_emulated_amd64_image_is_refused_before_health_marker_or_cleanup(self):
+        mounts = [
+            {'Name': 'orkestr-state', 'Type': 'volume', 'Destination': '/state', 'RW': True},
+            {'Name': 'orkestr-credentials', 'Type': 'volume', 'Destination': '/credentials', 'RW': True},
+        ]
+        for image_id, platform_value, reason in (
+                ('sha256:' + 'b' * 64, 'linux|amd64', 'native_arm64_image_required'),
+                ('sha256:' + 'b' * 64, 'linux|arm', 'native_arm64_image_required'),
+                ('synthetic-image', 'linux|arm64', 'unexpected_image_identity')):
+            with self.subTest(platform=platform_value, image=image_id):
+                calls = []
+
+                def docker(*args):
+                    calls.append(args)
+                    if args[:2] == ('container', 'inspect'):
+                        return {'{{.Id}}': 'a' * 64, '{{.Config.Image}}': runner.IMAGE,
+                                '{{.Image}}': image_id,
+                                '{{json .Mounts}}': json.dumps(mounts),
+                                '{{json .NetworkSettings.Ports}}': json.dumps(
+                                    {'19823/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '19822'}]})}[args[3]]
+                    if args[:4] == ('image', 'inspect', '--format', '{{.Os}}|{{.Architecture}}'):
+                        self.assertEqual(args[4], image_id)
+                        return platform_value
+                    raise runner.Refusal('synthetic_mutation_was_reached')
+
+                from unittest.mock import Mock
+                with patch.object(runner, 'preflight'), \
+                        patch.object(runner, 'installer', return_value=Mock(returncode=0)) as install, \
+                        patch.object(runner, 'docker', side_effect=docker), \
+                        patch.object(runner, 'health') as health:
+                    with self.assertRaisesRegex(runner.Refusal, '^' + reason + '$'):
+                        runner.run(True)
+                    install.assert_called_once()
+                    health.assert_not_called()
+                    self.assertTrue(all(call[:2] in (('container', 'inspect'), ('image', 'inspect'))
+                                        for call in calls))
+
     def test_installer_uses_apple_system_bash(self):
         source = runner.Path('synthetic-install-local.sh')
         with patch.object(runner.subprocess, 'run') as process:

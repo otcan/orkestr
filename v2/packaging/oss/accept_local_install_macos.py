@@ -87,6 +87,10 @@ def preflight(approved):
     bash_version = command(['/bin/bash', '--noprofile', '--norc', '--version'])
     if not re.search(r'version 3\.2\.', bash_version):
         raise Refusal('system_bash_32_required')
+    # DOCKER_DEFAULT_PLATFORM silently makes the installer's pull and run use
+    # another architecture; the engine would still report arm64.
+    if os.environ.get('DOCKER_DEFAULT_PLATFORM', '') not in ('', 'linux/arm64', 'linux/arm64/v8'):
+        raise Refusal('non_native_default_platform')
     pin_local_engine()
     if docker('info', '--format', '{{.OSType}}|{{.Architecture}}') not in (
             'linux|arm64', 'linux|aarch64'):
@@ -172,6 +176,14 @@ def run(approved=False, check_only=False):
     ports = json.loads(docker('container', 'inspect', '--format', '{{json .NetworkSettings.Ports}}', cid))
     if ports.get('19823/tcp') != [{'HostIp': '127.0.0.1', 'HostPort': '19822'}]:
         raise Refusal('unexpected_port_binding')
+    # The tag is multi-arch and the health check cannot tell the architectures
+    # apart: require that the container really runs the native arm64 image.
+    image_id = docker('container', 'inspect', '--format', '{{.Image}}', cid)
+    if not re.fullmatch('sha256:[a-f0-9]{64}', image_id):
+        raise Refusal('unexpected_image_identity')
+    if docker('image', 'inspect', '--format', '{{.Os}}|{{.Architecture}}', image_id) != 'linux|arm64':
+        raise Refusal('native_arm64_image_required')
+    report['image_platform'] = 'linux/arm64'
     health()
     report['checks'].append('first_install_exact_release_health_and_isolated_mounts')
     report['image_digests'] = json.loads(docker('image', 'inspect', '--format', '{{json .RepoDigests}}', IMAGE))
