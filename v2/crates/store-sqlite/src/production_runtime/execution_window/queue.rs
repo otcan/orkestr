@@ -205,7 +205,10 @@ impl Store {
     ) -> Result<(Vec<ExecutionWindowQueued>, HashSet<EventId>, bool)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = browser_owner(self, &mut tx, credential).await?;
-        let rows = self.queue_rows_snapshot(&mut tx, &owner, None).await?;
+        let automatic_only = self.window_dispatch_owner(credential).is_some();
+        let rows = self
+            .queue_rows_snapshot(&mut tx, &owner, None, automatic_only)
+            .await?;
         let mut result = Vec::with_capacity(rows.len());
         let mut automatic = HashSet::new();
         for row in rows {
@@ -221,9 +224,12 @@ impl Store {
         let truncated = if result.len() == MAX_QUEUED_WINDOW_REQUESTS as usize {
             sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM execution_window_queue
-                  WHERE owner_id=? AND state='queued' ORDER BY position LIMIT 1 OFFSET ?)",
+                  WHERE owner_id=? AND state='queued' AND (? IS NULL OR semantic_digest GLOB ?)
+                  ORDER BY position LIMIT 1 OFFSET ?)",
             )
             .bind(owner.to_string())
+            .bind(automatic_only.then_some(OWNER_POST_PATTERN))
+            .bind(OWNER_POST_PATTERN)
             .bind(i64::from(MAX_QUEUED_WINDOW_REQUESTS))
             .fetch_one(&mut *tx)
             .await

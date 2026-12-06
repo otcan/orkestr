@@ -96,7 +96,6 @@ class MaintenanceRehearsal(Rehearsal):
         self.start_rehearsal()
         assert self.process.pid!=first_pid
         assert not (self.package.data/'deploy-drain.request').exists()
-        assert self.request(path+'/messages','POST',post,window_intent='automatic')==(200,receipt)
         held()
         marker.unlink()  # Root publication point; Core cannot unlink this file.
         def accepted():
@@ -226,9 +225,8 @@ class MaintenanceRehearsal(Rehearsal):
         assert not Adopted.children(process(os.getpid())), 'the crashed fixture left an owned child'
         self.pump_stop=threading.Event()
         self.start_rehearsal()
-        assert self.request(path,'POST',post,window_intent='automatic')==(200,receipt)
         wait(lambda:self.read("SELECT id FROM production_runs WHERE event_id=? AND role='deep' AND state='succeeded'",event),
-             'acknowledged, unused opening is retired and retried after Core restart',seconds=85)
+             'acknowledged, unused opening is retired and retried without a new request',seconds=85)
         assert self.read("SELECT state,outcome,attempts,reserved_bytes,run_id,terminal_event_id FROM windows WHERE id=?",
                          (first[0][0],),manager=True)==[('retired','failed',0,0,None,None)]
         assert self.read("SELECT request_id FROM admissions WHERE event_id=? ORDER BY rowid",event,manager=True)==[

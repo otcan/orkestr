@@ -54,6 +54,7 @@ async fn populated_schema44_copy_first_upgrade_preserves_every_old_row_and_has_n
             .connect_with(options)
             .await
             .unwrap(),
+        window_dispatch: None,
         authority: None,
         workspace_handles: Default::default(),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

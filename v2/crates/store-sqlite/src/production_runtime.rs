@@ -279,6 +279,7 @@ impl Store {
             workspace_handles: self.workspace_handles.clone(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_check: None,
+            window_dispatch: None,
             authority: Some(Context {
                 owner: OwnerId(Uuid::parse_str(&owner).map_err(db)?),
                 provider: config.provider,
@@ -307,6 +308,7 @@ impl Store {
             workspace_handles: store.workspace_handles.clone(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_check: None,
+            window_dispatch: None,
             authority: Some(self.context()?.clone()),
         };
         let mut tx = result.pool.begin().await.map_err(db)?;

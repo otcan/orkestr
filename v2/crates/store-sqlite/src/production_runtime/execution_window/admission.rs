@@ -50,6 +50,23 @@ impl Store {
             receipt.duplicate=true; tx.commit().await.map_err(db)?; return Ok(receipt);
         }
         source_in(&mut tx, &owner, conversation, input).await?;
+        if self.window_dispatch_owner(credential).is_some()
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM execution_window_queue
+                 WHERE owner_id=? AND conversation_id=? AND event_id=? AND request_key=?
+                   AND state='queued' AND semantic_digest GLOB ?)",
+            )
+            .bind(owner.to_string())
+            .bind(conversation.to_string())
+            .bind(input.input_event_id.to_string())
+            .bind(&input.request_key)
+            .bind(super::queue::OWNER_POST_PATTERN)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            return Err(RuntimeStoreError::Fenced);
+        }
         let latest=sqlx::query("SELECT * FROM execution_windows WHERE owner_id=? AND conversation_id=? ORDER BY generation DESC LIMIT 1")
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
         let clock = now(&mut tx).await?;

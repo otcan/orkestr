@@ -54,6 +54,7 @@ pub(crate) struct Controller {
     conversations: Mutex<HashMap<ConversationId, Arc<ConversationController>>>,
     pub(super) opening: tokio::sync::Mutex<()>,
     pub(super) queue: QueueState,
+    pub(super) dispatch_credential: String,
     pub(super) drain: Arc<crate::deploy_drain::DeployDrain>,
     /// Spacing of automatic reconcile attempts the manager refused.
     pub(super) reconcile_backoff: stranded::backoff::ReconcileBackoff,
@@ -69,6 +70,7 @@ impl Controller {
         manager: ManagerClient,
     ) -> Result<Self, &'static str> {
         let primary = selected_config(&config, &config.conversation_id)?;
+        let (store, dispatch_credential) = store.with_window_dispatch(config.owner_id.clone());
         let configured = Arc::new(ConversationController::new(
             primary,
             home.clone(),
@@ -89,6 +91,7 @@ impl Controller {
             conversations: Mutex::new(conversations),
             opening: tokio::sync::Mutex::new(()),
             queue,
+            dispatch_credential,
             drain: Arc::default(),
             reconcile_backoff: Default::default(),
         })

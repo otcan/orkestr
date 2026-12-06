@@ -136,8 +136,13 @@ impl Store {
     ) -> Result<Vec<ExecutionWindowStatus>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = browser_owner(self, &mut tx, credential).await?;
-        let rows = sqlx::query("SELECT * FROM execution_windows WHERE owner_id=? AND state!='closed' ORDER BY opened_at_ms,generation")
-            .bind(owner.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        let automatic_only = self.window_dispatch_owner(credential).is_some();
+        let rows = sqlx::query("SELECT w.* FROM execution_windows w WHERE w.owner_id=? AND w.state!='closed'
+             AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_queue q
+                 WHERE q.event_id=w.input_event_id AND q.window_id=w.id AND q.semantic_digest GLOB ?))
+             ORDER BY w.opened_at_ms,w.generation")
+            .bind(owner.to_string()).bind(automatic_only.then_some(super::queue::OWNER_POST_PATTERN))
+            .bind(super::queue::OWNER_POST_PATTERN).fetch_all(&mut *tx).await.map_err(db)?;
         let result = rows.iter().map(status).collect::<Result<Vec<_>>>()?;
         tx.commit().await.map_err(db)?;
         Ok(result)

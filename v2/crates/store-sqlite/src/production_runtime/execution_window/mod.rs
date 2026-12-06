@@ -103,6 +103,9 @@ async fn browser_owner(
     if store.authority.is_some() || credential.is_empty() || credential.len() > 1024 {
         return Err(RuntimeStoreError::Unauthorized);
     }
+    if let Some(owner) = store.window_dispatch_owner(credential) {
+        return Ok(owner.clone());
+    }
     let owner: String = sqlx::query_scalar("SELECT owner_id FROM auth_sessions WHERE token_hash=? AND expires_at>unixepoch() AND NOT EXISTS(SELECT 1 FROM execution_windows w WHERE w.credential_hash=auth_sessions.token_hash)")
         .bind(crate::digest(credential)).fetch_optional(tx).await.map_err(db)?
         .ok_or(RuntimeStoreError::Unauthorized)?;

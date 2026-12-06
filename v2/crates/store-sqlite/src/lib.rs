@@ -121,6 +121,7 @@ pub use production_runtime::{
 pub struct Store {
     pool: SqlitePool,
     authority: Option<production_runtime::Context>,
+    window_dispatch: Option<(OwnerId, String)>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     workspace_handles: std::sync::Arc<production_runtime::WorkspaceRegistry>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -209,6 +210,7 @@ impl Store {
         Ok(Self {
             pool,
             authority: None,
+            window_dispatch: None,
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_handles: Default::default(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -334,6 +336,20 @@ impl Store {
         .await
         .map_err(db)?;
         id.map(|s| parse(s).map(OwnerId)).transpose()
+    }
+
+    /// Trusted window-controller composition. Only this Store handle and its
+    /// clones recognize the process-local credential. HTTP auth accepts only
+    /// session credentials, and no dispatcher secret is written to SQLite.
+    pub fn with_window_dispatch(mut self, owner: OwnerId) -> (Self, String) {
+        let credential = format!("window-dispatch:{}{}", Uuid::new_v4(), Uuid::new_v4());
+        self.window_dispatch = Some((owner, digest(&credential)));
+        (self, credential)
+    }
+
+    pub(crate) fn window_dispatch_owner(&self, credential: &str) -> Option<&OwnerId> {
+        let (owner, hash) = self.window_dispatch.as_ref()?;
+        (credential.starts_with("window-dispatch:") && &digest(credential) == hash).then_some(owner)
     }
 }
 

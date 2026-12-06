@@ -298,6 +298,7 @@ impl Store {
                     workspace_handles: self.workspace_handles.clone(),
                     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                     workspace_check: None,
+                    window_dispatch: None,
                     authority: Some(Context {
                         owner: OwnerId(owner.parse().map_err(db)?),
                         provider: config.provider,

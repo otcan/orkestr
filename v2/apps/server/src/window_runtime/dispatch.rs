@@ -1,10 +1,10 @@
 //! Durable window-intent dispatch. Core's queue rows are the only record of
-//! pending intent; this task holds no authority beyond the owner's current
-//! browser session, which Core re-authenticates on every call.
+//! pending intent. Only browser-authorized automatic posts can dispatch on
+//! the process-local credential after Core restarts.
 //!
 //! The latest authenticated browser credential is retained in memory only so
-//! queued intents can start without another request. Core rejects it once the
-//! session expires or logs out; queued rows then wait for the next sign-in.
+//! existing explicit intents can start without another request in that session.
+//! Core rejects it once the session expires or logs out.
 #[path = "dispatch_backoff.rs"]
 mod backoff;
 #[path = "deploy_drain_step.rs"]
@@ -243,6 +243,13 @@ pub(super) fn now_ms() -> i64 {
 }
 
 impl Controller {
+    pub(super) async fn dispatch_credential(&self) -> String {
+        self.queue
+            .credential()
+            .await
+            .unwrap_or_else(|| self.dispatch_credential.clone())
+    }
+
     /// Another trusted producer (the timer scheduler) queued durable intents.
     pub(crate) fn wake_dispatcher(&self) {
         self.queue.wake();
@@ -283,7 +290,7 @@ impl Controller {
         {
             return None;
         }
-        let browser = self.queue.credential().await?;
+        let browser = self.dispatch_credential().await;
         let _opening = self.opening.lock().await;
         if self.queue.is_closed() {
             return None;
@@ -297,9 +304,7 @@ impl Controller {
 
     /// Keep custody maintenance on its own cadence while dispatch is parked.
     async fn reconcile_while_dispatch_deferred(&self) {
-        let Some(browser) = self.queue.credential().await else {
-            return;
-        };
+        let browser = self.dispatch_credential().await;
         let _opening = self.opening.lock().await;
         if !self.queue.is_closed() {
             self.reconcile_expired_locked(&browser).await;
@@ -310,7 +315,7 @@ impl Controller {
     /// local owner. Mark each uncertain so it blocks only its own conversation
     /// and stops consuming capacity. Caller holds `opening`.
     pub(super) async fn sweep(&self, browser: &str) {
-        if self.queue.swept.load(Ordering::Acquire) {
+        if browser == self.dispatch_credential || self.queue.swept.load(Ordering::Acquire) {
             return;
         }
         let Ok(unresolved) = self
@@ -369,7 +374,9 @@ impl Controller {
         &self,
         browser: &str,
     ) -> Result<(bool, Option<PolicySleep>), RuntimeStoreError> {
-        self.recover_policy_steering(browser).await?;
+        if browser != self.dispatch_credential {
+            self.recover_policy_steering(browser).await?;
+        }
         // A producer racing an empty snapshot leaves its newer wake armed.
         self.queue.start_scan();
         let (rows, automatic_posts, truncated) = self

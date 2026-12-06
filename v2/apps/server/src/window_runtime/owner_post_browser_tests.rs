@@ -1,6 +1,62 @@
 use super::*;
 
 #[tokio::test]
+async fn cold_controller_dispatches_an_acknowledged_post_without_a_session() {
+    let f = fixture().await;
+    let automatic = f.conversation("automatic-after-restart").await;
+    let explicit = f.conversation("explicit-after-restart").await;
+    let state = http_state(&f).await;
+    let (status, receipt) = post(&state, &automatic, "restart-post").await;
+    assert_eq!(status, 202);
+    assert_eq!(receipt["window_queued"], true);
+    let request = f.request(&explicit, "legacy-intent").await;
+    f.store
+        .enqueue_execution_window_authenticated(BROWSER, &explicit, &request)
+        .await
+        .unwrap();
+    drop(state);
+    f.store
+        .revoke_session(&crate::browser::stored(COOKIE))
+        .await
+        .unwrap();
+    let controller = f.controller(8);
+    assert!(controller.queue.credential().await.is_none());
+    assert_eq!(
+        f.store
+            .authenticate(&controller.dispatch_credential)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        controller
+            .store
+            .authenticate(&controller.dispatch_credential)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        controller
+            .store
+            .admit_execution_window_authenticated(
+                &controller.dispatch_credential,
+                &explicit,
+                &request
+            )
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    ));
+    controller.dispatch_once().await;
+    assert_eq!(
+        counts(&f, receipt["event_id"].as_str().unwrap()),
+        serde_json::json!([[1, 1, 0]])
+    );
+    assert_eq!(f.windows(&explicit).await, 0);
+    assert!(controller.queue.credential().await.is_none());
+}
+
+#[tokio::test]
 async fn older_browser_posts_keep_their_explicit_window_path_after_upgrade() {
     let f = fixture().await;
     let c = f.conversation("mixed-browser-versions").await;
