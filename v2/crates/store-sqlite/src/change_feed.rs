@@ -46,6 +46,7 @@ struct FeedState {
     revision: watch::Sender<u64>,
     inbox: Mutex<HashMap<ConversationId, watch::Sender<()>>>,
     acceptance: watch::Sender<()>,
+    window_dispatch: watch::Sender<()>,
     born: Instant,
     /// Milliseconds after `born` of the last counted commit, plus one (zero:
     /// none yet).
@@ -59,6 +60,7 @@ impl Default for ChangeFeed {
                 revision: watch::channel(0).0,
                 inbox: Mutex::default(),
                 acceptance: watch::channel(()).0,
+                window_dispatch: watch::channel(()).0,
                 born: Instant::now(),
                 last: AtomicU64::default(),
             }),
@@ -109,6 +111,15 @@ impl ChangeFeed {
     pub fn wake_acceptance(&self) {
         self.state.acceptance.send_replace(());
     }
+    pub fn subscribe_window_dispatch(&self) -> watch::Receiver<()> {
+        self.state.window_dispatch.subscribe()
+    }
+
+    /// Signal queue work only after the writer's transaction has committed.
+    pub(crate) fn wake_window_dispatch(&self) {
+        self.state.window_dispatch.send_replace(());
+    }
+
     /// The current revision (monotonic, wraps only after 2^64 commits).
     pub fn revision(&self) -> u64 {
         *self.state.revision.borrow()

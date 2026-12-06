@@ -5,12 +5,8 @@ use std::sync::atomic::Ordering;
 
 impl Controller {
     pub(in crate::window_runtime) async fn drain_step(&self) {
-        self.queue.pending.store(true, Ordering::Release);
-        let Some(browser) = self.queue.credential() else {
-            self.drain.observe(None, None);
-            self.drain.observe_diagnostics(Vec::new());
-            return;
-        };
+        self.queue.poll_queue.store(true, Ordering::Release);
+        let browser = self.dispatch_credential().await;
         let _opening = self.opening.lock().await;
         if self.queue.is_closed() {
             return;

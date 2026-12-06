@@ -93,11 +93,11 @@ fn retry_is_bounded_and_another_event_does_not_inherit_backoff() {
 #[test]
 fn a_producer_wake_survives_an_older_empty_scan() {
     let queue = QueueState::default();
-    let was_pending = queue.begin_scan();
-    assert!(was_pending);
+    queue.wake();
+    queue.start_scan();
     assert!(!queue.pending.load(Ordering::Acquire));
     queue.wake();
-    queue.keep_scanning(was_pending, false);
+    queue.poll_queue.store(false, Ordering::Release);
     assert!(queue.pending.load(Ordering::Acquire));
 }
 

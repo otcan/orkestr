@@ -69,16 +69,18 @@ impl Store {
             .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
             .await
             .map_err(unavailable)?;
-        let sessions: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()",
-        )
-        .bind(crate::digest(credential))
-        .bind(owner.to_string())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        if sessions != 1 {
-            return Err(ResourceError::Unauthorized);
+        if self.window_dispatch_owner(credential) != Some(owner) {
+            let sessions: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()",
+            )
+            .bind(crate::digest(credential))
+            .bind(owner.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+            if sessions != 1 {
+                return Err(ResourceError::Unauthorized);
+            }
         }
         owned(&mut tx, owner, conversation).await?;
         Ok(tx)

@@ -398,12 +398,18 @@ impl ConversationController {
             expires_at_ms: s.expires_at_ms,
         }
     }
-    async fn open(
-        &self,
-        browser: &str,
-        input: &ExecutionWindowRequest,
-        admission: &ExecutionWindowAdmission,
-    ) -> Result<WindowTask, &'static str> {
+    /// Some(true) means this process proved its own custody clear and the
+    /// poisoned entry must be replaced after exact broker retirement.
+    pub(super) async fn owner_successor_local_ready(&self) -> Option<bool> {
+        let _ = self.refresh().await;
+        match *self.state.lock().await {
+            State::Idle => Some(false),
+            State::Released => Some(true),
+            _ => None,
+        }
+    }
+
+    async fn check_broker_available(&self) -> Result<(), &'static str> {
         match self
             .manager
             .status(
@@ -425,6 +431,16 @@ impl ConversationController {
                     && receipt.state == super::manager_client::WindowState::Retired => {}
             _ => return Err("manager prior window is not retired"),
         }
+        Ok(())
+    }
+
+    async fn open(
+        &self,
+        browser: &str,
+        input: &ExecutionWindowRequest,
+        admission: &ExecutionWindowAdmission,
+    ) -> Result<WindowTask, &'static str> {
+        self.check_broker_available().await?;
         let ack = match self
             .manager
             .admit_or_refused(

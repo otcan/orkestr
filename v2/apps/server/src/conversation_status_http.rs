@@ -98,11 +98,15 @@ pub(crate) async fn read(
                 "Execution status unavailable",
             ),
         })?;
-    let capacity = state
+    let capacity = if let Some(controller) = state
         .window_controller
         .as_ref()
         .filter(|_| snapshots.iter().any(|row| matches!(row.queue, Some(Ok(_)))))
-        .map(|controller| controller.queue_snapshot_capacity(&credential));
+    {
+        Some(controller.queue_snapshot_capacity(&credential).await)
+    } else {
+        None
+    };
     let mut rows = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
         let conversation = snapshot.conversation_id;

@@ -3,6 +3,21 @@
 use super::*;
 
 impl Store {
+    /// Distinguish an ineligible automatic input from an outdated window tuple.
+    pub async fn check_execution_window_source_authenticated(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionWindowRequest,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let owner = browser_owner(self, &mut tx, credential).await?;
+        crate::runtime::scope(&mut tx, &owner, conversation).await?;
+        admission::source_in(&mut tx, &owner, conversation, input).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
     /// Validate the current caller and intent before closing another thread.
     /// A historical identical receipt is read evidence, never launch authority.
     /// Admission still repeats all predicates under its write transaction.
@@ -48,7 +63,10 @@ impl Store {
             (Some(row), Some(id))
                 if row.get::<&str, _>("state") == "active"
                     && row.get::<String, _>("id") == id.to_string()
-                    && row.get::<i64, _>("work_deadline_ms") > now(&mut tx).await? => {}
+                    && row.get::<i64, _>("work_deadline_ms") > now(&mut tx).await? =>
+            {
+                admission::wait_for_owner_post_opener(&mut tx, row).await?;
+            }
             _ => return Err(RuntimeStoreError::Fenced),
         }
         tx.commit().await.map_err(db)?;

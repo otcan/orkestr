@@ -5,14 +5,15 @@ use orkestr_v2_contracts::OwnerId;
 use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 mod execution_window;
-pub(crate) use execution_window::enqueue_trusted_intent;
+pub(crate) use execution_window::{enqueue_trusted_intent, OWNER_POST_PATTERN};
 #[cfg(test)]
 mod historical_guard_fixture;
 pub use execution_window::{
-    ClosedExecutionWindowRetirement, ExecutionWindowBootstrap, ExecutionWindowCredential,
-    ExecutionWindowRetirement, OperatorProviderPolicy, RetiredExecutionWindowContext,
-    StrandedExecutionWindow, StrandedExecutionWindowPlan, EXECUTION_WINDOW_BASE_LIFETIME_MS,
-    EXECUTION_WINDOW_CLEANUP_MS, EXECUTION_WINDOW_MAX_LIFETIME_MS,
+    BrokerOpenDisposition, ClosedExecutionWindowRetirement, ExecutionWindowBootstrap,
+    ExecutionWindowCredential, ExecutionWindowRetirement, OperatorProviderPolicy,
+    RetiredExecutionWindowContext, StrandedExecutionWindow, StrandedExecutionWindowPlan,
+    EXECUTION_WINDOW_BASE_LIFETIME_MS, EXECUTION_WINDOW_CLEANUP_MS,
+    EXECUTION_WINDOW_MAX_LIFETIME_MS,
 };
 mod acceptance;
 mod auto_acceptance;
@@ -278,6 +279,7 @@ impl Store {
             workspace_handles: self.workspace_handles.clone(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_check: None,
+            window_dispatch: None,
             authority: Some(Context {
                 owner: OwnerId(Uuid::parse_str(&owner).map_err(db)?),
                 provider: config.provider,
@@ -306,6 +308,7 @@ impl Store {
             workspace_handles: store.workspace_handles.clone(),
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_check: None,
+            window_dispatch: None,
             authority: Some(self.context()?.clone()),
         };
         let mut tx = result.pool.begin().await.map_err(db)?;

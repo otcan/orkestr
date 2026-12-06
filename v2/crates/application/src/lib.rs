@@ -13,6 +13,7 @@ pub enum StoreError {
     SourceSuperseded,
     NotFound,
     AlreadySetup,
+    WindowQueueFull,
     Unavailable,
 }
 pub type Result<T> = std::result::Result<T, StoreError>;

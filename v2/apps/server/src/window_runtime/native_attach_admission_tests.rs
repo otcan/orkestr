@@ -199,7 +199,7 @@ async fn a_restarted_process_still_honours_the_hold_and_admits_after_release() {
     };
     let mut second = restarted.controller(8);
     second.config.native_attach = Some(holds.rebind());
-    second.queue.remember(BROWSER);
+    second.remember_authenticated(BROWSER).await;
     second.dispatch_once().await;
     assert_eq!(restarted.windows(&chat).await, 0);
     assert_eq!(

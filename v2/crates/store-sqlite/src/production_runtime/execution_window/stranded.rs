@@ -136,8 +136,13 @@ impl Store {
     ) -> Result<Vec<ExecutionWindowStatus>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let owner = browser_owner(self, &mut tx, credential).await?;
-        let rows = sqlx::query("SELECT * FROM execution_windows WHERE owner_id=? AND state!='closed' ORDER BY opened_at_ms,generation")
-            .bind(owner.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        let automatic_only = self.window_dispatch_owner(credential).is_some();
+        let rows = sqlx::query("SELECT w.* FROM execution_windows w WHERE w.owner_id=? AND w.state!='closed'
+             AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_queue q
+                 WHERE q.event_id=w.input_event_id AND q.window_id=w.id AND q.semantic_digest GLOB ?))
+             ORDER BY w.opened_at_ms,w.generation")
+            .bind(owner.to_string()).bind(automatic_only.then_some(super::queue::OWNER_POST_PATTERN))
+            .bind(super::queue::OWNER_POST_PATTERN).fetch_all(&mut *tx).await.map_err(db)?;
         let result = rows.iter().map(status).collect::<Result<Vec<_>>>()?;
         tx.commit().await.map_err(db)?;
         Ok(result)
@@ -179,6 +184,25 @@ impl Store {
         expected: &StrandedExecutionWindowPlan,
         decision: Decision,
         actor: Actor,
+    ) -> Result<ExecutionWindowReconciliation> {
+        self.reconcile_window_after_broker_authenticated(
+            credential,
+            expected,
+            decision,
+            actor,
+            BrokerOpenDisposition::Unknown,
+        )
+        .await
+    }
+
+    /// The controller supplies broker evidence for an audited failed opening.
+    pub async fn reconcile_window_after_broker_authenticated(
+        &self,
+        credential: &str,
+        expected: &StrandedExecutionWindowPlan,
+        decision: Decision,
+        actor: Actor,
+        broker: BrokerOpenDisposition,
     ) -> Result<ExecutionWindowReconciliation> {
         if self.authority.is_some() {
             return Err(RuntimeStoreError::Unauthorized);
@@ -244,6 +268,17 @@ impl Store {
                 Vec::new()
             }
         };
+        super::owner_post_release::settle(
+            &mut tx,
+            conversation,
+            p.window_id,
+            matches!(plan.kind, Kind::Open(_))
+                && p.outcome == Outcome::Failed
+                && p.prior_run_id.is_none()
+                && p.terminal_event_id.is_none()
+                && broker.allows_retry(&owner, p),
+        )
+        .await?;
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
         self.commit_inbox(tx, conversation).await.map_err(db)?;
         self.changes.wake_acceptance();

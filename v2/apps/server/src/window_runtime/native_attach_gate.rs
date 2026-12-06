@@ -43,9 +43,9 @@ impl Controller {
     }
 
     /// The conversations of one dispatch pass's queued rows that the owner
-    /// holds now. Their rows keep their place and `pending` stays set, so a
-    /// later pass admits them. A held conversation with more than
-    /// `HELD_QUEUE_ALERT` queued intents raises a rate-limited alert.
+    /// holds now. Their rows keep their place until a later pass admits them.
+    /// A held conversation with more than `HELD_QUEUE_ALERT` queued intents
+    /// raises a rate-limited alert.
     pub(super) fn native_attach_held_rows(
         &self,
         rows: &[ExecutionWindowQueued],
@@ -82,7 +82,7 @@ impl Controller {
         input: &ExecutionWindowRequest,
     ) -> Result<WindowOutcome, &'static str> {
         if self.native_attach_held(conversation) {
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
         let result = entry.process(browser, owner, conversation, input).await;

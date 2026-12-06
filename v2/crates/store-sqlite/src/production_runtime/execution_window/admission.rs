@@ -50,6 +50,23 @@ impl Store {
             receipt.duplicate=true; tx.commit().await.map_err(db)?; return Ok(receipt);
         }
         source_in(&mut tx, &owner, conversation, input).await?;
+        if self.window_dispatch_owner(credential).is_some()
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM execution_window_queue
+                 WHERE owner_id=? AND conversation_id=? AND event_id=? AND request_key=?
+                   AND state='queued' AND semantic_digest GLOB ?)",
+            )
+            .bind(owner.to_string())
+            .bind(conversation.to_string())
+            .bind(input.input_event_id.to_string())
+            .bind(&input.request_key)
+            .bind(super::queue::OWNER_POST_PATTERN)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            return Err(RuntimeStoreError::Fenced);
+        }
         let latest=sqlx::query("SELECT * FROM execution_windows WHERE owner_id=? AND conversation_id=? ORDER BY generation DESC LIMIT 1")
             .bind(owner.to_string()).bind(conversation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
         let clock = now(&mut tx).await?;
@@ -68,6 +85,7 @@ impl Store {
             {
                 return Err(RuntimeStoreError::Fenced);
             }
+            wait_for_owner_post_opener(&mut tx, &r).await?;
             r
         } else {
             // Past its hard deadline a window holds no egress or live provider
@@ -200,6 +218,30 @@ pub(super) async fn release_unstarted(
     Ok(true)
 }
 
+/// Keep the automatic opener first. Older explicit inputs can join once
+/// the canonical writer has taken the opener, including during its turn.
+pub(super) async fn wait_for_owner_post_opener(
+    tx: &mut SqliteConnection,
+    window: &SqliteRow,
+) -> Result<()> {
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM execution_window_queue q
+         JOIN reasoning_inbox i ON i.event_id=q.event_id
+         WHERE q.window_id=? AND q.event_id=? AND q.semantic_digest GLOB ?
+           AND i.state IN ('queued','claimed'))",
+    )
+    .bind(window.get::<&str, _>("id"))
+    .bind(window.get::<&str, _>("input_event_id"))
+    .bind(super::queue::OWNER_POST_PATTERN)
+    .fetch_one(tx)
+    .await
+    .map_err(db)?;
+    if waiting {
+        return Err(RuntimeStoreError::Busy);
+    }
+    Ok(())
+}
+
 pub(super) async fn source_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -212,6 +254,31 @@ pub(super) async fn source_in(
         .fetch_one(&mut *tx).await.map_err(db)?;
     if source != 1 {
         return Err(RuntimeStoreError::Fenced);
+    }
+    // A Core-owned post has one dispatch, as an opener under its own key.
+    // The durable intent remains the fence even after audited release.
+    let automatic: Option<(String, String)> = sqlx::query_as(
+        "SELECT request_key,state FROM execution_window_queue
+         WHERE event_id=? AND semantic_digest GLOB ?",
+    )
+    .bind(input.input_event_id.to_string())
+    .bind(super::queue::OWNER_POST_PATTERN)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    if let Some((key, state)) = automatic {
+        if key != input.request_key
+            || state != "queued"
+            || input.window_id.is_some()
+            || super::owner_post_release::source_blocked(
+                tx,
+                conversation,
+                &input.input_event_id.to_string(),
+            )
+            .await?
+        {
+            return Err(RuntimeStoreError::Fenced);
+        }
     }
     crate::source_continuation::validate(tx, owner, conversation, &input.input_message_id)
         .await

@@ -54,6 +54,7 @@ pub(crate) struct Controller {
     conversations: Mutex<HashMap<ConversationId, Arc<ConversationController>>>,
     pub(super) opening: tokio::sync::Mutex<()>,
     pub(super) queue: QueueState,
+    pub(super) dispatch_credential: String,
     pub(super) drain: Arc<crate::deploy_drain::DeployDrain>,
     /// Spacing of automatic reconcile attempts the manager refused.
     pub(super) reconcile_backoff: stranded::backoff::ReconcileBackoff,
@@ -69,6 +70,7 @@ impl Controller {
         manager: ManagerClient,
     ) -> Result<Self, &'static str> {
         let primary = selected_config(&config, &config.conversation_id)?;
+        let (store, dispatch_credential) = store.with_window_dispatch(config.owner_id.clone());
         let configured = Arc::new(ConversationController::new(
             primary,
             home.clone(),
@@ -89,6 +91,7 @@ impl Controller {
             conversations: Mutex::new(conversations),
             opening: tokio::sync::Mutex::new(()),
             queue,
+            dispatch_credential,
             drain: Arc::default(),
             reconcile_backoff: Default::default(),
         })
@@ -231,7 +234,7 @@ impl Controller {
             .await
             .map_err(unavailable)?
         {
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return Ok(WindowOutcome::Queued(queued));
         }
         match self
@@ -241,6 +244,11 @@ impl Controller {
         {
             Ok(Some(replay)) => return Ok(WindowOutcome::Admitted(replay)),
             Ok(None) => {}
+            Err(RuntimeStoreError::Busy) => {
+                let _opening = self.opening.lock().await;
+                self.remember_authenticated(browser).await;
+                return self.enqueue(browser, conversation, input).await;
+            }
             // This read-only boundary proves that this exact request acquired
             // no window authority. Storage/transport uncertainty remains 503.
             Err(RuntimeStoreError::Fenced) => {
@@ -256,14 +264,14 @@ impl Controller {
         let _opening = self.opening.lock().await;
         if self.drain.is_draining() {
             // Hold before policy handoff or any new execution authority.
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
         if self.native_attach_held(conversation) {
             // The owner works in this native session from a terminal: no
             // open, join or provider switch. The dispatcher admits the
             // durable intent in order once the hold is released or lapses.
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             return self.enqueue(browser, conversation, input).await;
         }
         let routed = match self
@@ -277,7 +285,7 @@ impl Controller {
             }
         };
         let input = &routed;
-        self.queue.remember(browser);
+        self.remember_authenticated(browser).await;
         if self.drain.is_draining() {
             // Deploy drain: neither open nor join; the next process (or this
             // one after resume) admits it from Core's durable queue in order.
@@ -399,7 +407,7 @@ impl Controller {
         }
         let result = self.status_inner(browser, conversation).await;
         if result.is_ok() {
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
         }
         result
     }
@@ -441,8 +449,8 @@ impl Controller {
     }
 
     /// Called only after Core's batch snapshot authenticated a valid queue row.
-    pub(crate) fn queue_snapshot_capacity(&self, browser: &str) -> u32 {
-        self.queue.remember(browser);
+    pub(crate) async fn queue_snapshot_capacity(&self, browser: &str) -> u32 {
+        self.remember_authenticated(browser).await;
         self.capacity
     }
 
@@ -464,7 +472,7 @@ impl Controller {
             .store
             .live_execution_windows_authenticated(browser)
             .await?;
-        self.queue.remember(browser);
+        self.remember_authenticated(browser).await;
         Ok(ExecutionWindowQueue {
             conversation_id: conversation.clone(),
             capacity: self.capacity,

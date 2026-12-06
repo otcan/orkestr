@@ -282,6 +282,9 @@ jobs:
       - name: Persistent Root maintenance over actual HTTP and restart
         run: |
           sudo env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -S -B tests/maintenance_restart_http.py "$CARGO_TARGET_DIR/debug/orkestr-v2-server" --source-commit "$(git rev-parse HEAD)" --report "$RUNNER_TEMP/v2-maintenance-restart.json"
+      - name: Recover an unused broker admission after Core crashes
+        run: |
+          sudo env PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -I -S -B tests/maintenance_restart_http.py "$CARGO_TARGET_DIR/debug/orkestr-v2-server" --source-commit "$(git rev-parse HEAD)" --post-admit-crash --report "$RUNNER_TEMP/v2-post-admit-crash.json"
       - name: Shared Fast, Deep and Worker windows over real HTTP
         run: |
           sudo /usr/bin/python3 -B tests/service_roles_http.py "$CARGO_TARGET_DIR/debug/orkestr-v2-server" --source "$(git rev-parse HEAD)" --report "$RUNNER_TEMP/v2-service-roles.json"
@@ -328,7 +331,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/v2-fast-abandonment.json" ]; then
             sudo chown --no-dereference -- "$(id -u):$(id -g)" "$RUNNER_TEMP/v2-fast-abandonment.json"
           fi
-          for report in "$RUNNER_TEMP/v2-native-worker-mcp.json" "$RUNNER_TEMP/v2-single-agent-codex.json" "$RUNNER_TEMP/v2-single-agent-claude.json"; do
+          for report in "$RUNNER_TEMP/v2-native-worker-mcp.json" "$RUNNER_TEMP/v2-single-agent-codex.json" "$RUNNER_TEMP/v2-single-agent-claude.json" "$RUNNER_TEMP/v2-post-admit-crash.json"; do
             if [ -f "$report" ]; then
               sudo chown --no-dereference -- "$(id -u):$(id -g)" "$report"
             fi
@@ -343,6 +346,7 @@ jobs:
             ${{ runner.temp }}/v2-service-roles.json
             ${{ runner.temp }}/v2-password-recovery.json
             ${{ runner.temp }}/v2-maintenance-restart.json
+            ${{ runner.temp }}/v2-post-admit-crash.json
             ${{ runner.temp }}/v2-fast-abandonment.json
             ${{ runner.temp }}/v2-native-worker-mcp.json
             ${{ runner.temp }}/v2-single-agent-codex.json

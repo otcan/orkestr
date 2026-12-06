@@ -28,6 +28,7 @@ async fn actual_store_upgrade_holds_unverifiable_old_claims_and_preserves_histor
             .connect_with(options)
             .await
             .unwrap(),
+        window_dispatch: None,
         authority: None,
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         workspace_handles: Default::default(),

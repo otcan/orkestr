@@ -249,7 +249,7 @@ async fn without_a_live_local_window_nothing_is_accepted() {
     assert_eq!(f.phase().await, ExecutionPhase::AwaitingAcceptance);
     assert_eq!(controller.auto_accept_once().await.unwrap(), 0);
     // A remembered owner session grants the pass nothing either.
-    controller.queue.remember(BROWSER);
+    controller.remember_authenticated(BROWSER).await;
     assert_eq!(controller.auto_accept_once().await.unwrap(), 0);
     assert_eq!(f.phase().await, ExecutionPhase::AwaitingAcceptance);
     f.finish().await;

@@ -98,7 +98,7 @@ impl Controller {
             // A new durable intent wakes the dispatcher. A dispatcher pass
             // re-evaluating its own row never wakes itself (ORK-837): a
             // waiting or refused switch would otherwise spin without pause.
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             self.queue.wake();
         }
         // Reuse ordinary idle retirement, including all original native reap
@@ -146,7 +146,7 @@ impl Controller {
             .map_err(|_| "provider policy superseded result refused")?
         {
             eprintln!("ALERT orkestr-v2-server window_queue_withdrawn conversation={conversation} event={event} cause=provider_policy_superseded");
-            self.queue.remember(browser);
+            self.remember_authenticated(browser).await;
             self.queue.wake();
             return Ok(PolicyRoute::Changed);
         }
@@ -189,7 +189,7 @@ impl Controller {
             eprintln!("ALERT orkestr-v2-server window_queue_withdrawn conversation={conversation} event={event} cause=provider_policy_handoff");
         }
         self.forget(conversation)?;
-        self.queue.remember(browser);
+        self.remember_authenticated(browser).await;
         self.queue.wake();
         Ok(PolicyRoute::Changed)
     }

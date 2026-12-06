@@ -315,7 +315,7 @@ async fn background_dispatch_parks_queries_until_a_relevant_inbox_change() {
     let mut controller = f.controller(8);
     controller.config.provider_routing = Some(away_from_codex(false));
     controller.queue.swept.store(true, Ordering::Release);
-    controller.queue.remember(BROWSER);
+    controller.remember_authenticated(BROWSER).await;
     let controller = Arc::new(controller);
     controller.start_dispatcher();
     let key = request.input_event_id.to_string();
@@ -345,7 +345,7 @@ async fn background_dispatch_parks_queries_until_a_relevant_inbox_change() {
     wait_for(1).await;
     let initial_passes = controller.queue.dispatch_passes.load(Ordering::Relaxed);
     f.request(&unrelated, "unrelated-inbox-change").await;
-    controller.queue.remember(BROWSER);
+    controller.remember_authenticated(BROWSER).await;
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert_eq!(
         controller.queue.dispatch_passes.load(Ordering::Relaxed),

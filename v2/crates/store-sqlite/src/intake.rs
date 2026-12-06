@@ -1,6 +1,7 @@
 use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
 
+mod posted_inputs;
 #[cfg(test)]
 mod source_tests;
 
@@ -101,8 +102,10 @@ impl Store {
             author,
             None,
             None,
+            false,
         )
         .await
+        .map(|(admission, _)| admission)
     }
 
     /// Authentication origin is recorded by Core, separately from a bridge's
@@ -130,8 +133,10 @@ impl Store {
             author,
             Some(credential),
             released,
+            false,
         )
         .await
+        .map(|(admission, _)| admission)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -146,7 +151,8 @@ impl Store {
         author: Option<InputAuthor>,
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
-    ) -> Result<Admission> {
+        queue_owner_post: bool,
+    ) -> Result<(Admission, bool)> {
         if expected_provider_generation.is_some_and(|generation| generation < 0) {
             return Err(StoreError::Invalid);
         }
@@ -171,7 +177,7 @@ impl Store {
             None
         };
         let admission = admit_in_transaction(&mut tx, owner, conversation, input).await?;
-        if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
+        if let (Some((hash, kind, service)), false) = (&source, admission.duplicate) {
             sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id) VALUES(?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
                 .bind(kind).bind(hash).bind(service).execute(&mut *tx).await.map_err(db)?;
@@ -261,11 +267,29 @@ impl Store {
             )
             .await?;
         }
+        let window_queued = if queue_owner_post {
+            posted_inputs::ensure_intent(
+                &mut tx,
+                owner,
+                conversation,
+                input,
+                &admission,
+                source
+                    .as_ref()
+                    .is_some_and(|(_, kind, _)| kind == "browser"),
+            )
+            .await?
+        } else {
+            false
+        };
         tx.commit().await.map_err(db)?;
         if !admission.duplicate {
             self.changes.wake_inbox(conversation);
+            if window_queued {
+                self.changes.wake_window_dispatch();
+            }
         }
-        Ok(admission)
+        Ok((admission, window_queued))
     }
 }
 impl IntakeStore for Store {

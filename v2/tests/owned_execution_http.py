@@ -57,6 +57,8 @@ class Case:
 
     def request(self, path, method="GET", body=None, browser=True, extra=None):
         headers = {}
+        if method == "POST" and path.endswith("/messages"):
+            headers["X-Orkestr-Window-Intent"] = "explicit"
         if browser:
             headers["Origin"] = self.origin
             if self.cookie:

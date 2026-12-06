@@ -28,14 +28,14 @@
 //! failed open as `failed` (`Actor::Owner`, the same decision the explicit
 //! endpoint records) instead of leaving the conversation blocked until the
 //! hard deadline. Any other plan is left untouched for the deadline path.
-use super::super::manager_client::{ManagerReceipt, TerminalOutcome, Window};
+use super::super::manager_client::{ManagerReceipt, TerminalOutcome, Window, WindowState};
 use super::Controller;
 use orkestr_v2_contracts::{
     ConversationId, ExecutionWindowReconciliation, ExecutionWindowReconciliationActor as Actor,
     ExecutionWindowReconciliationDecision as Decision, ExecutionWindowReconciliationRequest,
     ExecutionWindowState, ExecutionWindowStatus, ExecutionWindowTerminalOutcome as Outcome,
 };
-use orkestr_v2_store_sqlite::StrandedExecutionWindow;
+use orkestr_v2_store_sqlite::{BrokerOpenDisposition, StrandedExecutionWindow};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unadmitted::warn_refused;
 
@@ -132,6 +132,23 @@ impl Controller {
                     self.note_automatic(&window, result.as_ref().err().copied());
                     if let Err(cause) = result {
                         warn_refused("released", &window, cause);
+                    }
+                } else if let Some(proof) =
+                    self.recoverable_owner_opening(browser, &window, now).await
+                {
+                    let result = self
+                        .reconcile_planned(
+                            browser,
+                            &window,
+                            Decision::AbandonUnaccepted,
+                            Actor::Server,
+                            Scope::FailedOpenOnly,
+                            unadmitted::never_admitted(&proof, &window).then_some(&proof),
+                        )
+                        .await;
+                    self.note_automatic(&window, result.as_ref().err().copied());
+                    if let Err(cause) = result {
+                        warn_refused("unadmitted_owner_open", &window, cause);
                     }
                 }
                 continue;
@@ -414,16 +431,17 @@ impl Controller {
                 self.manager_never_admitted(window, &plan, now_ms()).await
             }
         };
-        if local {
-            // Nothing of the manager's exists to retire: commit Core's failed
-            // open locally. Inputs are released exactly as on the manager
-            // path; nothing is replayed.
+        let broker = if local {
+            // No broker custody exists to retire. Core still validates the
+            // failed-open plan and may requeue a fresh unspent post.
             eprintln!(
                 "ALERT orkestr-v2-server window_unadmitted_closed conversation={} window={} generation={}",
                 conversation, window.window_id, window.generation,
             );
+            BrokerOpenDisposition::NeverAdmitted
         } else {
-            self.manager
+            let retired = self
+                .manager
                 .for_conversation(conversation.clone())
                 .map_err(|_| "manager scope refused")?
                 .reconcile(
@@ -438,13 +456,29 @@ impl Controller {
                 )
                 .await
                 .map_err(|_| MANAGER_REFUSED)?;
-        }
+            if retired.state == WindowState::Retired
+                && retired.outcome == Some(TerminalOutcome::Failed)
+                && retired.run_id.is_none()
+                && retired.terminal_event_id.is_none()
+            {
+                BrokerOpenDisposition::RetiredFailedOpen {
+                    owner_id: retired.owner_id,
+                    conversation_id: retired.conversation_id,
+                    window_id: retired.window_id,
+                    generation: retired.generation,
+                    attempts: retired.attempts,
+                    reserved_bytes: retired.reserved_bytes,
+                }
+            } else {
+                BrokerOpenDisposition::Unknown
+            }
+        };
         let receipt = match plan {
             StrandedExecutionWindow::Reconciled(receipt) => receipt,
             // Core commits only the exact decision the manager just recorded.
             StrandedExecutionWindow::Pending(p) => self
                 .store
-                .reconcile_stranded_execution_window_authenticated(browser, &p, decision, actor)
+                .reconcile_window_after_broker_authenticated(browser, &p, decision, actor, broker)
                 .await
                 .map_err(|_| "stranded window reconciliation refused")?,
         };

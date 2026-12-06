@@ -28,11 +28,13 @@ mod guard;
 mod lifecycle;
 mod live_map;
 pub use live_map::LiveMapConversationSnapshot;
+mod owner_post_release;
+pub use owner_post_release::BrokerOpenDisposition;
 mod queue;
 mod queue_snapshot;
 pub use conversation_status::{ConversationStatusSnapshot, WindowQueueSnapshot};
 pub(super) use queue::enqueue_timer_intent;
-pub(crate) use queue::enqueue_trusted_intent;
+pub(crate) use queue::{enqueue_trusted_intent, OWNER_POST_PATTERN};
 pub(super) mod operator_policy;
 mod policy_successors;
 mod provider_choice;
@@ -100,6 +102,9 @@ async fn browser_owner(
 ) -> Result<OwnerId> {
     if store.authority.is_some() || credential.is_empty() || credential.len() > 1024 {
         return Err(RuntimeStoreError::Unauthorized);
+    }
+    if let Some(owner) = store.window_dispatch_owner(credential) {
+        return Ok(owner.clone());
     }
     let owner: String = sqlx::query_scalar("SELECT owner_id FROM auth_sessions WHERE token_hash=? AND expires_at>unixepoch() AND NOT EXISTS(SELECT 1 FROM execution_windows w WHERE w.credential_hash=auth_sessions.token_hash)")
         .bind(crate::digest(credential)).fetch_optional(tx).await.map_err(db)?
