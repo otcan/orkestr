@@ -5,7 +5,7 @@ from v2.compat.v1_runtime.ledger import Ledger
 from v2.compat.v1_runtime.worker import Worker
 from v2.compat.v1_runtime import thread_ask_relay
 from v2.compat.v1_runtime.tests.test_timer_relay import SCOPE, Base, _Stop
-from v2.compat.v1_runtime.tests.test_web_mirror import WebPeer
+from v2.compat.v1_runtime.tests.test_web_mirror import OPERATOR_NOTE_MARKER, WebPeer
 
 REPLY = "b2000000-0000-4000-8000-000000000001"
 EVENT = "b2000000-0000-4000-8000-0000000000e1"
@@ -105,6 +105,15 @@ class ThreadAskRelayTests(Base):
         self.peer.asks = [dict(reply_row(), message_id="not-a-uuid"), reply_row(sequence=22)]
         self.assertEqual(thread_ask_relay.discover(self.worker), 0)
         self.assertEqual(thread_ask_relay._cursor(self.ledger), 20)
+
+    def test_marker_in_thread_title_does_not_override_no_reply(self):
+        thread_ask_relay._set_cursor(self.ledger, 20)
+        self.peer.asks = [dict(reply_row(), target_name=OPERATOR_NOTE_MARKER)]
+        self.peer.runs[REPLY] = ["deep-reply"]
+        self.peer.answer("deep-reply", "NO_REPLY")
+        self.scan()
+        self.assertEqual(self.ledger.messages(), [])
+        self.assertEqual(self.ledger.web_watches(), [])
 
 
 class VerifiedAuthorTests(Base):

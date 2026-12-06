@@ -5,9 +5,14 @@
 //! The latest authenticated browser credential is retained in memory only so
 //! queued intents can start without another request. Core rejects it once the
 //! session expires or logs out; queued rows then wait for the next sign-in.
+#[path = "dispatch_backoff.rs"]
+mod backoff;
 #[path = "deploy_drain_step.rs"]
 mod deploy_drain_step;
-use super::controller::Controller;
+#[path = "dispatch_task.rs"]
+mod task;
+use self::backoff::{PolicyBackoff, PolicySleep};
+use super::controller::{operator_provider_policy::PolicyRoute, Controller};
 use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_contracts::{
     ExecutionWindowQueued, ExecutionWindowRequest, ExecutionWindowState, ExecutionWindowStatus,
@@ -17,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -27,6 +32,13 @@ const POLL: Duration = Duration::from_secs(1);
 /// Admission errors never consume intent; retry without a busy loop.
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+
+fn retry_delay(attempt: u32) -> Duration {
+    RETRY_BASE
+        .saturating_mul(1 << attempt.saturating_sub(1).min(4))
+        .min(RETRY_MAX)
+}
+
 /// Bounded work per dispatch pass; later rows wait for the next pass.
 const MAX_ROUNDS: usize = 32;
 /// A follow-up needs this much remaining work time, else it waits for close.
@@ -51,36 +63,52 @@ pub(super) fn joinable(status: &ExecutionWindowStatus, now_ms: i64, max_lifetime
 pub(crate) struct QueueState {
     credential: Mutex<Option<String>>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
-    wake: Notify,
+    policy_backoff: Mutex<PolicyBackoff>,
+    #[cfg(test)]
+    dispatch_passes: std::sync::atomic::AtomicUsize,
+    wake: Arc<Notify>,
     pending: AtomicBool,
     swept: AtomicBool,
     closed: AtomicBool,
     stop: watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    changes: orkestr_v2_store_sqlite::ChangeFeed,
 }
 impl Default for QueueState {
     fn default() -> Self {
         Self {
             credential: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
-            wake: Notify::new(),
+            policy_backoff: Mutex::default(),
+            #[cfg(test)]
+            dispatch_passes: std::sync::atomic::AtomicUsize::new(0),
+            wake: Arc::default(),
             // Rows may survive a restart; the first pass discovers them.
             pending: AtomicBool::new(true),
             swept: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             stop: watch::channel(false).0,
             task: Mutex::new(None),
+            changes: Default::default(),
         }
     }
 }
 impl QueueState {
+    pub(super) fn with_changes(changes: orkestr_v2_store_sqlite::ChangeFeed) -> Self {
+        Self {
+            changes,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn remember(&self, browser: &str) {
         if let Ok(mut credential) = self.credential.lock() {
             if credential.as_deref() != Some(browser) {
                 *credential = Some(browser.to_owned());
+                self.pending.store(true, Ordering::Release);
+                self.wake.notify_one();
             }
         }
-        self.wake.notify_one();
     }
     fn forget(&self, browser: &str) {
         if let Ok(mut credential) = self.credential.lock() {
@@ -89,12 +117,23 @@ impl QueueState {
             }
         }
     }
+    fn begin_scan(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    fn keep_scanning(&self, was_pending: bool, found_pending: bool) {
+        if was_pending && found_pending {
+            self.pending.store(true, Ordering::Release);
+        }
+    }
+
     fn credential(&self) -> Option<String> {
         self.credential.lock().ok()?.clone()
     }
     pub(super) fn wake(&self) {
         self.pending.store(true, Ordering::Release);
         self.wake.notify_one();
+        self.changes.wake_acceptance();
     }
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -114,10 +153,7 @@ impl QueueState {
             .entry(key.to_owned())
             .or_insert((0, Instant::now()));
         retry.0 = retry.0.saturating_add(1);
-        retry.1 = Instant::now()
-            + RETRY_BASE
-                .saturating_mul(1 << retry.0.saturating_sub(1).min(4))
-                .min(RETRY_MAX);
+        retry.1 = Instant::now() + retry_delay(retry.0);
         retry.0
     }
     fn settled(&self, key: &str) {
@@ -229,53 +265,31 @@ impl Controller {
         self.queue.wake();
     }
 
-    /// Start the background dispatcher. It holds only a weak controller link.
-    pub(crate) fn start_dispatcher(self: &Arc<Self>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let weak = Arc::downgrade(self);
-        let mut stop = self.queue.stop.subscribe();
-        let task = runtime.spawn(async move {
-            loop {
-                let Some(controller) = Weak::upgrade(&weak) else {
-                    return;
-                };
-                tokio::select! {
-                    _ = controller.queue.wake.notified() => {}
-                    _ = tokio::time::sleep(POLL) => {}
-                    _ = stop.changed() => return,
-                }
-                if controller.queue.is_closed() {
-                    return;
-                }
-                if controller.drain.is_draining() {
-                    controller.drain_step().await;
-                } else {
-                    controller.dispatch_once().await;
-                }
-                controller.auto_accept_once().await;
-            }
-        });
-        if let Ok(mut slot) = self.queue.task.lock() {
-            *slot = Some(task);
+    pub(super) async fn dispatch_once(&self) -> Option<PolicySleep> {
+        if !self.queue.pending.load(Ordering::Acquire) {
+            return None;
         }
+        let browser = self.queue.credential()?;
+        let _opening = self.opening.lock().await;
+        if self.queue.is_closed() {
+            return None;
+        }
+        #[cfg(test)]
+        self.queue.dispatch_passes.fetch_add(1, Ordering::Relaxed);
+        self.sweep(&browser).await;
+        self.reconcile_expired_locked(&browser).await;
+        self.drain_locked(&browser).await
     }
 
-    pub(super) async fn dispatch_once(&self) {
-        if !self.queue.pending.load(Ordering::Acquire) {
-            return;
-        }
+    /// Keep custody maintenance on its own cadence while dispatch is parked.
+    async fn reconcile_while_dispatch_deferred(&self) {
         let Some(browser) = self.queue.credential() else {
             return;
         };
         let _opening = self.opening.lock().await;
-        if self.queue.is_closed() {
-            return;
+        if !self.queue.is_closed() {
+            self.reconcile_expired_locked(&browser).await;
         }
-        self.sweep(&browser).await;
-        self.reconcile_expired_locked(&browser).await;
-        self.drain_locked(&browser).await;
     }
 
     /// Once per process: windows left unfinished by a previous process have no
@@ -319,32 +333,52 @@ impl Controller {
     /// Admit queued intents in FIFO order while live capacity allows. Only the
     /// earliest row of each conversation is eligible, preserving its order.
     /// Caller holds `opening`, so no other fresh window can race the count.
-    pub(super) async fn drain_locked(&self, browser: &str) {
+    pub(super) async fn drain_locked(&self, browser: &str) -> Option<PolicySleep> {
         for _ in 0..MAX_ROUNDS {
             match self.drain_round(browser).await {
-                Ok(true) => continue,
-                Ok(false) => return,
+                Ok((true, _)) => continue,
+                Ok((false, sleep)) => return sleep,
                 Err(RuntimeStoreError::Unauthorized) => {
                     self.queue.forget(browser);
-                    return;
+                    return None;
                 }
                 Err(_) => {
                     eprintln!("window dispatch deferred: store unavailable");
-                    return;
+                    return None;
                 }
             }
         }
+        None
     }
 
-    async fn drain_round(&self, browser: &str) -> Result<bool, RuntimeStoreError> {
+    async fn drain_round(
+        &self,
+        browser: &str,
+    ) -> Result<(bool, Option<PolicySleep>), RuntimeStoreError> {
         self.recover_policy_steering(browser).await?;
-        let rows = self
+        // Consume the wake before taking the snapshot. A producer racing an
+        // empty read then leaves its newer wake armed.
+        let was_pending = self.queue.begin_scan();
+        let snapshot = self
             .store
-            .execution_window_queue_authenticated(browser, None)
-            .await?;
+            .execution_window_dispatch_queue_authenticated(browser)
+            .await;
+        self.queue.keep_scanning(
+            was_pending,
+            !matches!(&snapshot, Ok((rows, _)) if rows.is_empty()),
+        );
+        let (rows, truncated) = snapshot?;
+        if let Some(sleep) = self
+            .queue
+            .policy_backoff
+            .lock()
+            .unwrap()
+            .schedule(&rows, truncated)
+        {
+            return Ok((false, Some(sleep)));
+        }
         if rows.is_empty() {
-            self.queue.pending.store(false, Ordering::Release);
-            return Ok(false);
+            return Ok((false, None));
         }
         let mut live = self
             .store
@@ -355,12 +389,21 @@ impl Controller {
         let held = self.native_attach_held_rows(&rows);
         let mut seen = HashSet::new();
         let mut progressed = false;
-        for row in rows {
+        for row in &rows {
             if !seen.insert(row.conversation_id.clone()) {
                 continue;
             }
             let conversation = &row.conversation_id;
-            if held.contains(conversation) {
+            // Do not run even status/source SQL for a deferred policy head.
+            let retry_key = row.input_event_id.to_string();
+            if self
+                .queue
+                .policy_backoff
+                .lock()
+                .unwrap()
+                .is_waiting(&retry_key)
+                || held.contains(conversation)
+            {
                 continue;
             }
             let status = self
@@ -368,10 +411,10 @@ impl Controller {
                 .execution_window_status_authenticated(browser, conversation)
                 .await?;
             let lifetime = self.config.window_max_lifetime_ms_for(conversation);
-            let request = match plan(&row, status.as_ref(), now_ms(), lifetime) {
+            let request = match plan(row, status.as_ref(), now_ms(), lifetime) {
                 Plan::Wait => continue,
                 Plan::Withdraw(reason) => {
-                    self.withdraw(browser, &row, reason).await?;
+                    self.withdraw(browser, row, reason).await?;
                     progressed = true;
                     continue;
                 }
@@ -395,7 +438,7 @@ impl Controller {
                     return Err(RuntimeStoreError::Unauthorized)
                 }
                 Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
-                    self.withdraw(browser, &row, QueuedWindowWithdrawal::InputUnavailable)
+                    self.withdraw(browser, row, QueuedWindowWithdrawal::InputUnavailable)
                         .await?;
                     progressed = true;
                     continue;
@@ -403,24 +446,38 @@ impl Controller {
                 Err(error) => return Err(error),
             }
             // Event identity is owner-wide; request keys may repeat across conversations.
-            let retry_key = row.input_event_id.to_string();
             if !self.queue.retry_due(&retry_key) {
                 continue;
             }
-            let request = match self
+            let changes = self
+                .config
+                .provider_routing
+                .as_ref()
+                .map(|_| self.queue.changes.subscribe_inbox(conversation));
+            let route = self
                 .route_operator_policy(browser, &self.config.owner_id, conversation, &request)
-                .await
-            {
-                Ok(Some(request)) => request,
-                // Preserved: waiting for its window to close, or switched now.
-                Ok(None) => continue,
-                Err(reason) => {
-                    // ORK-837: a refused policy decision (for example a switch
-                    // waiting for earlier work) backs off like a refused
-                    // admission, never silently every pass, and never re-wakes.
-                    eprintln!("window dispatch deferred: {reason}");
-                    if self.queue.failed(&retry_key) == 3 {
-                        eprintln!("{}", deferred_alert(&row, "provider_policy_refused"));
+                .await;
+            let request = match route {
+                Ok(PolicyRoute::Admit(request)) => {
+                    self.queue.policy_backoff.lock().unwrap().clear(&retry_key);
+                    request
+                }
+                Ok(PolicyRoute::Changed) => {
+                    self.queue.policy_backoff.lock().unwrap().clear(&retry_key);
+                    continue;
+                }
+                Ok(PolicyRoute::Waiting) | Err(_) => {
+                    let reason = route.err();
+                    let alert = self.queue.policy_backoff.lock().unwrap().defer(
+                        retry_key,
+                        changes.expect("policy routes without configuration admit"),
+                        reason.is_some(),
+                    );
+                    if let Some(reason) = reason {
+                        eprintln!("window dispatch deferred: {reason}");
+                        if alert {
+                            eprintln!("{}", deferred_alert(row, "provider_policy_refused"));
+                        }
                     }
                     continue;
                 }
@@ -445,12 +502,19 @@ impl Controller {
                 Err(_) if self.queue.failed(&retry_key) == 3 => {
                     // The occurrence already advanced its timer. Withdrawing it
                     // here silently loses the only durable execution intent.
-                    eprintln!("{}", deferred_alert(&row, "admission_refused"));
+                    eprintln!("{}", deferred_alert(row, "admission_refused"));
                 }
                 Err(_) => {}
             }
         }
-        Ok(progressed)
+        Ok((
+            progressed,
+            self.queue
+                .policy_backoff
+                .lock()
+                .unwrap()
+                .schedule(&rows, truncated),
+        ))
     }
 
     /// Free one slot by retiring the oldest idle live window: every role

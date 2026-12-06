@@ -110,6 +110,8 @@ mod commit;
 mod continuation;
 #[path = "stranded_lapse.rs"]
 mod lapse;
+#[path = "stranded_released_resume.rs"]
+mod released_resume;
 use commit::commit_turns;
 
 fn decision_name(decision: Decision) -> &'static str {
@@ -222,7 +224,7 @@ impl Store {
         }
         let clock = now(&mut tx).await?;
         let id = Uuid::new_v4();
-        match &plan.kind {
+        let released = match &plan.kind {
             Kind::Turns(turns) => {
                 commit_turns(
                     &mut tx,
@@ -238,11 +240,14 @@ impl Store {
                 .await?
             }
             Kind::Open(failure) => {
-                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?
+                open::commit(&mut tx, &owner, p, failure, id, decision, actor, clock).await?;
+                Vec::new()
             }
-        }
+        };
         let receipt = receipt_in(&mut tx, &p.window_id.to_string(), false).await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, conversation).await.map_err(db)?;
+        self.changes.wake_acceptance();
+        released_resume::report(&released, p.window_id, id);
         Ok(receipt)
     }
 }

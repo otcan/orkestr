@@ -13,36 +13,117 @@
 //! holds its Deep parent. Provider output can never reach this path.
 //! Logs carry static text and IDs only.
 use super::controller::Controller;
+use orkestr_v2_application::runtime::RuntimeStoreError;
+use std::{sync::Weak, time::Duration};
+use tokio::{sync::watch, time};
+
+const SWEEP: Duration = Duration::from_secs(20);
+const RETRY: Duration = Duration::from_millis(250);
+const MAX_RETRY: Duration = Duration::from_secs(1);
+
+struct AutoAcceptWake {
+    changes: watch::Receiver<()>,
+    sweep: time::Interval,
+}
+
+impl AutoAcceptWake {
+    fn new(changes: watch::Receiver<()>) -> Self {
+        let mut sweep = time::interval(SWEEP);
+        sweep.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        Self { changes, sweep }
+    }
+
+    async fn next(&mut self, retry: Option<Duration>) -> bool {
+        tokio::select! {
+            biased;
+            Ok(()) = self.changes.changed() => true,
+            _ = self.sweep.tick() => false,
+            _ = time::sleep(retry.unwrap_or(RETRY)), if retry.is_some() => false,
+        }
+    }
+}
+
+pub(super) async fn run(
+    controller: Weak<Controller>,
+    changes: watch::Receiver<()>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut wake = AutoAcceptWake::new(changes);
+    let mut retry = None;
+    loop {
+        let changed = tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            changed = wake.next(retry) => changed,
+        };
+        let Some(controller) = controller.upgrade() else {
+            return;
+        };
+        if controller.queue.is_closed() {
+            return;
+        }
+        if changed {
+            retry = None;
+        }
+        retry = controller
+            .auto_accept_once()
+            .await
+            .is_err()
+            .then(|| retry.map_or(RETRY, |delay| (delay * 2).min(MAX_RETRY)));
+    }
+}
 
 impl Controller {
-    /// One pass over every conversation with a live local window task.
-    pub(super) async fn auto_accept_once(&self) -> usize {
+    /// Shared discovery, then the existing fenced writer for local candidates.
+    pub(super) async fn auto_accept_once(&self) -> Result<usize, RuntimeStoreError> {
         if self.queue.is_closed() {
-            return 0;
+            return Ok(0);
         }
-        let owner = self.config.owner_id.clone();
+        let owner = &self.config.owner_id;
+        let candidates = self.store.pending_auto_accept_conversations(owner).await?;
         let mut accepted = 0;
-        for (conversation, entry) in self.entries_by_conversation() {
-            if !entry.has_local_task().await {
-                continue;
-            }
-            let Some(scope) = entry.handles().snapshot(&owner, &conversation) else {
+        let mut error = None;
+        for conversation in candidates {
+            let Some(entry) = self.existing(&conversation) else {
                 continue;
             };
+            let Some(scope) = entry.handles().snapshot(owner, &conversation) else {
+                continue;
+            };
+            match entry.try_has_local_task() {
+                Some(true) => {}
+                Some(false) => continue,
+                // A concurrent window operation must not hold up the other
+                // conversations in this pass.
+                None => {
+                    error = Some(RuntimeStoreError::Busy);
+                    continue;
+                }
+            }
             // An error (window closing, credential retired, store busy) leaves
             // the proposal for the next pass or the owner's manual Accept.
-            if let Ok(receipts) = scope
+            match scope
                 .store
                 .auto_accept_window_proposals(&conversation)
                 .await
             {
-                for receipt in receipts {
-                    eprintln!("owner auto-accept: accepted run {}", receipt.run_id);
-                    accepted += 1;
+                Ok(receipts) => {
+                    for receipt in receipts {
+                        eprintln!("owner auto-accept: accepted run {}", receipt.run_id);
+                        accepted += 1;
+                    }
                 }
+                Err(
+                    e @ (RuntimeStoreError::Busy
+                    | RuntimeStoreError::Unavailable
+                    | RuntimeStoreError::Conflict),
+                ) => {
+                    error = Some(e);
+                }
+                Err(_) => {}
             }
         }
-        accepted
+        error.map_or(Ok(accepted), Err)
     }
 }
 

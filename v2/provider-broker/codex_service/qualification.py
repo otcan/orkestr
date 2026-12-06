@@ -10,10 +10,11 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 import uuid
 
-from codex_bounded.trust import digest, process, protected
+from codex_bounded.trust import Refused as CustodyRefused, digest, process, protected
 from .contract import Refused, require
 
 FORMAT = 'orkestr-split-qualification-v1'
@@ -26,6 +27,10 @@ CONSUMERS = frozenset(('root-posts', 'v2-canary', 'claude-canary', 'timer-handof
 NEGATIVE = frozenset(('status', 'drain', 'uncertain', 'retire', 'reconcile', 'desk_login_poll', 'desk_login_cancel',
     'managed_poll', 'managed_cancel', 'managed_run_close', 'workspace_command_receipt',
     'workspace_command_cancel', 'workspace_attest', 'provider_login_status', 'provider_login_cancel'))
+
+
+class CoreUnavailable(Refused):
+    """The owned Core can no longer be inspected through procfs."""
 
 
 def sha(value):
@@ -233,6 +238,8 @@ class Gate:
                     'qualification_hold_lost')
         if identity is not None:
             live = process(identity['pid'])
+            if live is None:
+                raise CoreUnavailable('qualification_core_identity')
             require(live == identity and identity['uid'] == self.package.authority_uid
                     and identity['ppid'] == os.getpid(), 'qualification_core_identity')
         if self.acknowledged:
@@ -275,7 +282,12 @@ class Gate:
     def executable(self, identity):
         require(identity is not None, 'qualification_core_required')
         executable = Path('/proc') / str(identity['pid']) / 'exe'
-        current, selected = executable.stat(), (self.package.root / 'server').stat()
+        try:
+            current = executable.stat()
+        except (FileNotFoundError, ProcessLookupError):
+            # procfs can lose exe before the manager can reap the child.
+            raise CoreUnavailable('qualification_core_executable') from None
+        selected = (self.package.root / 'server').stat()
         require((current.st_dev, current.st_ino) == (selected.st_dev, selected.st_ino),
                 'qualification_core_executable')
 
@@ -291,8 +303,15 @@ def start(package):
         return None
     try:
         return Gate(package)
+    except (Refused, CustodyRefused) as error:
+        reason = str(error)  # Both carry fixed local codes.
+    except FileNotFoundError:
+        reason = 'qualification_required_file_missing'
     except Exception:
-        raise Refused('split_launch_unqualified') from None
+        reason = 'qualification_start_failed'
+    # Keep paths and record contents out of the startup diagnostic.
+    print('manager split qualification refused: ' + reason, file=sys.stderr, flush=True)
+    raise Refused('split_launch_unqualified')
 
 
 def guard(manager, operation=None):

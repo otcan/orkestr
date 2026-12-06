@@ -232,7 +232,9 @@ impl Store {
         super::process_tests::checkpoint("admit-before-commit");
         #[cfg(feature = "fixture-test-controls")]
         self.production_checkpoint("admit-before-commit").await?;
-        tx.commit().await.map_err(db)?;
+        self.commit_inbox(tx, &claim.conversation_id)
+            .await
+            .map_err(db)?;
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("admit-after-commit");
         #[cfg(feature = "fixture-test-controls")]

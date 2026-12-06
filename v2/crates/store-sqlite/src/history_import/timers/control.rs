@@ -191,7 +191,22 @@ impl Store {
         )?;
         let mut tx = self.history_transaction(credential, owner, true).await?;
         let result = control_in_transaction(&mut tx, owner, request).await?;
+        // A timer may have been rebound since older occurrences were claimed.
+        let conversations: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT conversation_id FROM dormant_timer_claims
+             WHERE owner_id=? AND namespace=? AND conversation_id IS NOT NULL",
+        )
+        .bind(owner.to_string())
+        .bind(request.namespace.to_string())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
+        for conversation in conversations {
+            if let Ok(id) = conversation.parse() {
+                self.changes.wake_inbox(&ConversationId(id));
+            }
+        }
         Ok(result)
     }
 }

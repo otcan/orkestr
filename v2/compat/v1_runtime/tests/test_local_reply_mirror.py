@@ -1,12 +1,14 @@
-"""A real reply to V1-local input is also copied to the group: synthetic ids only, loopback HTTP."""
+"""Reply outcomes for V1-local input: synthetic ids only, loopback HTTP."""
 import unittest
 
 from v2.compat.v1_runtime import config as config_module, local_reply_mirror, participants
 from v2.compat.v1_runtime.ledger import Ledger
+from v2.compat.v1_runtime.worker import Worker
 
 from test_ledger_server import Harness, binding_doc
+from test_worker import Peer
 
-HEADER = "↩ Reply to Connected assistant (request via Orkestr)"
+HEADER = "↩ Reply to a connected assistant, relayed, not typed by the owner"
 
 
 class LocalReplyMirrorTests(Harness):
@@ -68,20 +70,64 @@ class LocalReplyMirrorTests(Harness):
         reopened = Ledger(ledger.path, self.binding(1).config["scope"])
         self.assertEqual(len(reopened.messages()), 0)
 
-    def test_no_reply_empty_reply_and_progress_are_never_copied(self):
-        self.post(1, body=self.local())
+    def test_silent_connected_assistant_final_gets_one_group_acknowledgement(self):
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
+        binding = self.binding(1)
+        ledger = binding.ledger
+        data = ledger.next_input()
+        peer = Peer()
+        request = peer.request
+
+        def silent_final(method, route, body=None, allowed=(200,)):
+            status, value = request(method, route, body=body, allowed=allowed)
+            if route == "/payloads/deep-payload":
+                value = dict(value, text="NO_REPLY")
+            return status, value
+
+        peer.request = silent_final
+        Worker(peer, ledger, legacy_companions=True).step(data)
+        [parent], [copy] = self.copies()
+        self.assertEqual(parent["text"], HEADER)
+        self.assertEqual(copy["text"], HEADER + "\n> Please send the frozen protocol and the audit outputs for review"
+                                      "\n\nNoted.")
+        self.assertFalse(copy.get("noReply"))
+        reply = data["reply"]
+        [original] = [row for row in self.listing(1)["messages"] if row["id"] == reply["id"]]
+        self.assertEqual((original["text"], original["noReply"]), ("NO_REPLY", True))
+        reopened = Ledger(ledger.path, binding.config["scope"])
+        self.assertTrue(reopened.complete(reopened.input(data["remote_id"]), dict(reply)))
+        self.assertEqual(self.copies(), ([parent], [copy]))
+        self.assertEqual(self.ack(1, reply["id"], parent="bridge-1", outcome="no_reply", outboxJobId=None,
+                                  connectorMessageIds=[], reason="no_reply")[0], 200)
+        self.assertEqual(self.ack(1, copy["id"], parent=parent["publicMessageId"], outboxJobId="scoped-relay:abc",
+                                  connectorMessageIds=["wa-copy"])[0], 200)
+        self.assertTrue(reopened.complete(data, dict(reply)))
+        self.assertEqual(reopened.messages(), [])
+
+    def test_empty_accepted_reply_gets_a_group_acknowledgement(self):
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
+        _, reply = self.answer(text="")
+        [_], [copy] = self.copies()
+        self.assertEqual(copy["text"].split("\n\n")[-1], "Noted.")
+        [original] = [row for row in self.listing(1)["messages"] if row["id"] == reply["id"]]
+        self.assertEqual(original["text"], "")
+
+    def test_progress_and_quick_notes_are_never_copied(self):
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
         ledger = self.binding(1).ledger
         data = ledger.next_input()
         ledger.add_progress(data, "p1", "Still reading the audit outputs.")
+        data["first_response"] = {"at": 1}
+        ledger.add_first_response(data, "fast-p1", "Review started.")
+        self.assertEqual(self.copies(), ([], []))
+
+    def test_other_sources_and_roles_keep_silent_finals_private(self):
+        self.assertEqual(self.post(1, body=self.local(source="thread_watch"))[0], 202)
         self.answer(text="NO_REPLY", noReply=True)
         self.assertEqual(self.copies(), ([], []))
-        self.post(1, body=self.local(public_id="bridge-2"))
-        data = ledger.next_input()
-        if data["public_id"] != "bridge-2":  # The first input is still unsettled.
-            data["phase"] = "completed"
-            ledger.save(data)
-        self.answer(text="   ")
-        self.assertEqual(self.copies(), ([], []))
+        self.assertEqual(self.post(2, body=self.local(n=2, role="external"))[0], 202)
+        self.answer(n=2, text="   ")
+        self.assertEqual(self.copies(2), ([], []))
 
     def test_a_refusal_notice_is_copied_as_a_notice(self):
         self.post(1, body=self.local())
@@ -96,6 +142,8 @@ class LocalReplyMirrorTests(Harness):
     def test_the_requester_or_the_binding_can_keep_replies_private(self):
         self.assertEqual(self.post(1, body=self.local(groupReply=False))[0], 202)
         self.answer()
+        self.assertEqual(self.post(1, body=self.local(public_id="bridge-2", groupReply=False))[0], 202)
+        self.answer(text="NO_REPLY", noReply=True)
         self.assertEqual(self.copies(), ([], []))
         self.write(binding_doc(2, local_reply_mirror=False))
         self.registry.reload()
@@ -152,23 +200,104 @@ class LocalReplyMirrorTests(Harness):
         self.assertTrue(copy["text"].endswith("\n\n\U0001f4ce In the Orkestr app: study-bundle.zip, protocol.md"))
         self.assertEqual(copy["attachments"], files)
 
-    def test_header_follows_the_request_language(self):
-        self.post(1, body=self.local(text="Bitte schicke mir das eingefrorene Protokoll und die Ergebnisse der Prüfung"))
-        self.answer(text="Das Protokoll ist eingefroren.")
+    def test_attachment_only_final_keeps_its_existing_behavior(self):
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
+        files = [{"id": "f1", "filename": "protocol.md", "mimetype": "text/markdown", "size": 5, "sha256": "a" * 64}]
+        _, reply = self.answer(text="", attachments=files)
+        self.assertEqual(self.copies(), ([], []))
+        [original] = [row for row in self.listing(1)["messages"] if row["id"] == reply["id"]]
+        self.assertEqual(original["attachments"], files)
+
+    def test_bridge_source_with_owner_or_external_role_keeps_the_generic_header(self):
+        for n in (1, 2):
+            self.write(binding_doc(n, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        for n, role in enumerate(("owner", "external"), start=1):
+            with self.subTest(role=role):
+                self.assertEqual(self.post(n, body=self.local(n=n, role=role, label="Bridge"))[0], 202)
+                self.answer(n=n, text="Done.")
+                [parent], [_] = self.copies(n)
+                self.assertEqual(parent["text"], "\u21a9 Reply to Bridge (request via Orkestr)")
+
+    def test_default_and_configured_headers_follow_the_request_language(self):
+        self.write(binding_doc(2, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        for i, (request, header) in enumerate((
+            ("Please send the frozen protocol and the audit outputs for review",
+             "↩ Reply to a connected assistant{}, relayed, not typed by the owner"),
+            ("Bitte schicke mir das eingefrorene Protokoll und die Ergebnisse der Prüfung",
+             "↩ Antwort an einen verbundenen Assistenten{}, weitergeleitet, nicht vom Inhaber getippt"),
+            ("Lütfen protokolü ve denetim sonuçlarını bana gönderir misin?",
+             "↩ Bağlı asistana{} yanıt. İstek aktarıldı, sohbet sahibi yazmadı."),
+        )):
+            for n, suffix in ((1, ""), (2, " (Example Client)")):
+                with self.subTest(request=i, configured=bool(suffix)):
+                    body = self.local(n=n, public_id=f"bridge-{i}", text=request)
+                    self.assertEqual(self.post(n, body=body)[0], 202)
+                    _, reply = self.answer(n=n, text="   ")
+                    parents, copies = self.copies(n)
+                    copy = next(row for row in copies if row["sourceInputId"] == reply["parentMessageId"])
+                    parent = next(row for row in parents if row["id"] == copy["parentMessageId"])
+                    expected = header.format(suffix)
+                    self.assertEqual(parent["text"], expected)
+                    self.assertEqual(copy["text"], expected + "\n> " + request + "\n\nNoted.")
+
+    def test_label_is_pinned_at_intake_and_removal_applies_to_new_inputs(self):
+        self.write(binding_doc(1, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        self.assertEqual(self.post(1, body=self.local())[0], 202)
+        self.write(binding_doc(1))
+        self.registry.reload()
+        self.answer()
+        self.assertEqual(self.post(1, body=self.local(public_id="bridge-2"))[0], 202)
+        self.answer()
+        parents, _ = self.copies()
+        self.assertCountEqual([row["text"] for row in parents], [
+            HEADER.replace("assistant,", "assistant (Example Client),"), HEADER,
+        ])
+
+    def test_replaying_an_unlabeled_input_after_reload_keeps_its_neutral_header(self):
+        language = self.local(role="owner", public_id="language-1", groupReply=False,
+                              text="Bitte schicke mir das Protokoll und die Ergebnisse der Prüfung")
+        self.assertEqual(self.post(1, body=language)[0], 202)
+        self.answer()
+        body = self.local(text="OK")
+        self.assertEqual(self.post(1, body=body)[0], 202)
+        self.write(binding_doc(1, connected_assistant_label="Example Client"))
+        self.registry.reload()
+        status, result = self.post(1, body=body)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["duplicate"])
+        self.answer(text="   ")
+        header = "↩ Antwort an einen verbundenen Assistenten, weitergeleitet, nicht vom Inhaber getippt"
         [parent], [copy] = self.copies()
-        self.assertEqual(parent["text"], "↩ Antwort an Connected assistant (Anfrage über Orkestr)")
-        self.assertTrue(copy["text"].startswith(parent["text"] + "\n> Bitte schicke"))
+        self.assertEqual(parent["text"], header)
+        self.assertEqual(copy["text"], header + "\n> OK\n\nNoted.")
 
     def test_a_shared_chat_never_sees_server_paths_in_the_copy(self):
-        self.binding(1).ledger.scrub_paths = True  # Not verified owner-only (registry.scrubs_paths).
+        self.write(binding_doc(1, connected_assistant_label="/home/example/client%0Aname.txt"))
+        self.registry.reload()
         self.post(1, body=self.local(text="Where is /home/example/plan.txt kept?"))
         self.answer(text="It is in /home/example/plan.txt on the host.")
-        [_], [copy] = self.copies()
+        [parent], [copy] = self.copies()
+        self.assertEqual(parent["text"], HEADER)
         self.assertNotIn("/home/example", copy["text"])
+        self.assertTrue(copy["text"].startswith(parent["text"] + "\n"))
         self.assertIn("plan.txt", copy["text"])
 
 
 class ConfigTests(unittest.TestCase):
+    def test_connected_assistant_label_validation(self):
+        self.assertIsNone(config_module.binding(binding_doc(1), "owner")["connected_assistant_label"])
+        for label in (None, "Örnek Client", "x" * 40):
+            with self.subTest(label=label):
+                value = config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
+                self.assertEqual(value["connected_assistant_label"], label)
+        for label in (False, 42, [], {}, "", "x" * 41, " leading", "trailing ", "line\nbreak", "line\u2028break",
+                      "a\x00b", "a\u202eb", "a)b", "a(b", "`/home/example/client.txt"):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "config_connected_assistant_label"):
+                config_module.binding(binding_doc(1, connected_assistant_label=label), "owner")
+
     def test_local_reply_mirror_is_an_optional_boolean_defaulting_on(self):
         value = binding_doc(1)
         self.assertIs(config_module.binding(value, "owner")["local_reply_mirror"], True)

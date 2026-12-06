@@ -1,4 +1,6 @@
 """Disposable Root-only gate tests; synthetic ELF is not provider qualification."""
+from contextlib import redirect_stderr
+import io
 import json
 import os
 import subprocess
@@ -297,7 +299,11 @@ int main(void) {
     def test_bootstrap_without_operator_hold_remains_unqualified(self):
         package = self.provision()
         self.marker.unlink()
-        with self.assertRaisesRegex(Refused, 'split_launch_unqualified'):start(package)
+        with redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(Refused, '^split_launch_unqualified$'):
+                start(package)
+        self.assertEqual(stderr.getvalue(),
+                         'manager split qualification refused: qualification_initial_hold_required\n')
         self.assertFalse(self.marker.exists())
 
     def test_authority_uid_and_matching_pid_alone_cannot_forge_selected_core_ack(self):

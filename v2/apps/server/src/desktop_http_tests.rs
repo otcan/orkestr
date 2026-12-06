@@ -27,9 +27,14 @@ fn handle(v1: &mut FakeV1, method: &str, path: &str, auth: bool, body: Value) ->
         return reply(401, json!({"error":"unauthorized"}));
     }
     if method == "GET" && path == "/api/browser-sessions?inventory=owner" {
+        let lease = v1
+            .lease
+            .as_ref()
+            .filter(|(slug, _, _, _)| slug == "sales-nav")
+            .map(|(_, thread, _, _)| json!({"threadId":thread}));
         return reply(
             200,
-            json!({"ok":true,"sessions":[{"slug":"sales-nav","label":"Sales desk","status":"running","lease":null,"profilePath":"never-expose"},{"slug":"unbound-desk","status":"stopped"}]}),
+            json!({"ok":true,"sessions":[{"slug":"sales-nav","label":"Sales desk","status":"running","lease":lease,"profilePath":"never-expose"},{"slug":"unbound-desk","status":"stopped"}]}),
         );
     }
     if method == "GET" && path.ends_with("/desktop-grants") {

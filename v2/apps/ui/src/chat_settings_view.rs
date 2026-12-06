@@ -5,13 +5,13 @@ use orkestr_v2_contracts::{
 use orkestr_v2_ui::{
     chat_settings::{slugs, SettingsForm},
     desk_presentation::DeskSharing,
-    model_settings::deep_suggestions,
+    model_settings::model_suggestions,
     session_scope::SessionScope,
 };
 use serde_json::{json, Value};
 
 /// Settings of the open native conversation: the Deep and Fast models,
-/// thread settings (provider, Deep model and effort, NO_REPLY, prefix/footer,
+/// thread settings (provider, model and effort, NO_REPLY, prefix/footer,
 /// review before accepting) and its V1 desktop binding with the current
 /// leases. Changes are explicit saves guarded by revision.
 #[component]
@@ -34,7 +34,7 @@ pub fn ChatSettings(
                 p { "Applies only to this chat. Your password, credentials, provider sign-in and installation details are shared by all chats and are in Orkestr settings." }
                 button { r#type: "button", onclick: move |_| { let mut open = open_settings; open += 1; }, "Open Orkestr settings" }
             }
-            crate::model_settings_view::ModelSummary { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, refresh: saved, onexpired }
+            crate::model_settings_view::ModelSummary { conversation: conversation.clone(), session_scope, refresh: saved, onexpired }
             ThreadSettings { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired,
                 onsaved: move |_| { let mut saved = saved; saved += 1; } }
             crate::provider_handoff_view::ProviderHandoff { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired }
@@ -116,7 +116,7 @@ fn ThreadSettings(
                     }
                 }
                 div {
-                    label { r#for: "settings-effort", "Deep effort" }
+                    label { r#for: "settings-effort", "Reasoning effort" }
                     select { id: "settings-effort", onchange: move |e| if let Some(f) = form.write().as_mut() { f.effort = e.value(); },
                         option { value: "", selected: current.effort.is_empty(), "default" }
                         for effort in efforts.iter() {
@@ -125,11 +125,11 @@ fn ThreadSettings(
                     }
                 }
             }
-            label { r#for: "settings-model", "Deep model" }
+            label { r#for: "settings-model", "Model" }
             input { id: "settings-model", value: "{current.model}", list: "settings-models", placeholder: "Installation default",
                 oninput: move |e| if let Some(f) = form.write().as_mut() { f.model = e.value(); } }
             datalist { id: "settings-models",
-                for model in deep_suggestions(current.provider) { option { value: *model } }
+                for model in model_suggestions(current.provider) { option { value: *model } }
             }
             p { class: "field-help", "Pick or type a model name; leave it empty to use the installation default." }
             label { class: "checkbox",
@@ -140,7 +140,7 @@ fn ThreadSettings(
                 input { r#type: "checkbox", checked: current.review_before_accepting, onchange: move |e| if let Some(f) = form.write().as_mut() { f.review_before_accepting = e.checked(); } }
                 "Review replies before accepting"
             }
-            p { class: "field-help", "Off (default): replies are accepted automatically, like V1. On: each reply waits for your Accept." }
+            p { class: "field-help", "Off (default): replies are accepted automatically. On: each reply waits for your Accept." }
             label { r#for: "settings-prefix", "Reply prefix" }
             input { id: "settings-prefix", value: "{current.reply_prefix}", maxlength: 64,
                 oninput: move |e| if let Some(f) = form.write().as_mut() { f.reply_prefix = e.value(); } }
@@ -244,7 +244,7 @@ fn Desktops(
                 }
             }
             p { class: "field-help desk-sharing-help", "{DeskSharing::chat_help(shared, bound)}" }
-            label { r#for: "desktop-thread", "V1 thread (grant holder)" }
+            label { r#for: "desktop-thread", "Linked thread (grant holder)" }
             input { id: "desktop-thread", value: "{thread}", oninput: move |e| thread.set(e.value()) }
             label { r#for: "desktop-slugs", "{DeskSharing::slugs_label(shared)}" }
             input { id: "desktop-slugs", value: "{slug_text}", placeholder: "slug, slug", oninput: move |e| slug_text.set(e.value()) }

@@ -1,3 +1,5 @@
+> **Retired (2026-11-08).** The two-role (Fast and Deep) composition was retired when Fast was retired. Each chat now has one model and one reasoning effort; the stored Fast settings and `/fast/*` routes remain only for client compatibility. Kept for history only; it describes no current behavior.
+
 # Selected Codex Fast and Deep composition
 
 The explicit `orkestr-v2-codex-bounded-roles-plan-v1` package configures Fast

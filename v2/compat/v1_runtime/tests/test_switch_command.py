@@ -92,14 +92,14 @@ class SwitchCommandTests(Harness):
 
     def test_retired_fast_commands_do_not_even_read_tool_status(self):
         for text in ("/switch fast gpt-b", "/switch fast claude", "/switch fast codex"):
-            self.assertIn("retired", self.answer(text))
+            self.assertIn("no longer available", self.answer(text))
         self.assertEqual(self.tool.calls, [])
 
     def test_legacy_fast_confirmation_cannot_mutate_the_retired_layer(self):
         switch_command.save_pending(self.binding(1).ledger,
             {"args": ["--layer", "fast", "--to", "gpt-b", "--scope", self.conversation],
              "expires_at": 10 ** 12, "conversation": self.conversation})
-        self.assertIn("retired", self.answer("/switch yes"))
+        self.assertIn("no longer available", self.answer("/switch yes"))
         self.assertEqual(self.tool.calls, [])
 
     def test_the_command_is_consumed_and_answered_through_the_normal_export(self):

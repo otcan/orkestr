@@ -106,15 +106,20 @@ pub(crate) fn agent_schedule(value: &AgentTimerSchedule, now_ms: i64) -> Step<Ti
             if upcoming.is_empty() {
                 return Err(AgentTimerRefusal::InvalidSchedule);
             }
-            if upcoming
-                .windows(2)
-                .any(|pair| pair[1] - pair[0] < AGENT_TIMER_MIN_INTERVAL_MS)
-            {
+            if runs_too_close(&upcoming) {
                 return Err(AgentTimerRefusal::TooFrequent);
             }
             Ok(schedule)
         }
     }
+}
+
+/// Whether two consecutive runs (ascending epoch ms) are closer than
+/// `AGENT_TIMER_MIN_INTERVAL_MS`; a gap of exactly the minimum is allowed.
+pub(crate) fn runs_too_close(upcoming: &[i64]) -> bool {
+    upcoming
+        .windows(2)
+        .any(|pair| pair[1] - pair[0] < AGENT_TIMER_MIN_INTERVAL_MS)
 }
 
 /// The namespace an agent request maps to: derived, so a replay of the same

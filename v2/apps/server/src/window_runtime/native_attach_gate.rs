@@ -108,23 +108,17 @@ impl Controller {
         self.entry(conversation).ok()
     }
 
-    /// Whether V2 holds no native process of `conversation`: Core shows no
-    /// unfinished window, read under `opening`. `None` (unknown) when an
-    /// open stays in flight for `IDLE_WAIT` or Core is unavailable; never
-    /// `Some(true)` while a window can still be created from a check made
-    /// before the hold.
+    /// Wait for any in-flight admission or continuity write before verifying
+    /// that the window is idle and the terminal still names the current Deep.
     pub(crate) async fn native_idle(
         &self,
         browser: &str,
         conversation: &ConversationId,
+        hold: Option<&crate::native_attach::Hold>,
     ) -> Result<Option<bool>, RuntimeStoreError> {
         let Ok(_opening) = tokio::time::timeout(IDLE_WAIT, self.opening.lock()).await else {
             return Ok(None);
         };
-        let status = self
-            .store
-            .execution_window_status_authenticated(browser, conversation)
-            .await;
-        crate::native_attach_http::window_idle(status)
+        crate::native_attach_http::read_idle(&self.store, browser, conversation, hold).await
     }
 }

@@ -220,7 +220,7 @@ print('root_observation_requires_added_capability')
                 assert error.code == 429
             passed('browser setup: session+CSRF required, Codex device link+code shown, one login at a time, rate limited')
         native = docker('exec', name, '/opt/orkestr/providers/codex', '--version')
-        assert '0.163.0' in native
+        assert '0.173.0' in native
         native = docker('exec', name, '/opt/orkestr/providers/claude', '--version')
         assert '2.1.295' in native
         passed('pinned official CLI executables present; no login or inference')

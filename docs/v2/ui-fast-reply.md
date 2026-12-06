@@ -1,3 +1,5 @@
+> **Retired (2026-11-08).** The separate Fast reply panel and its Fast acceptance label no longer exist: each chat has one model and one reasoning effort, and the owner sees one reply path. Kept for history only; it describes no current behavior.
+
 # Fast reply presentation
 
 The Fast reply panel shares the existing conversation and composer. It uses a separate App-owned execution cache, retained across navigation and cleared with Deep/Worker caches on authentication changes. There is no new chat, configuration authority or Worker discovery assumption.

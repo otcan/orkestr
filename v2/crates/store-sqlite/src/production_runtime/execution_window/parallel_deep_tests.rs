@@ -8,6 +8,9 @@ use orkestr_v2_contracts::{
     ExecutionWindowTerminalOutcome as Outcome, MessageInput,
 };
 
+#[path = "platform_stop_tests.rs"]
+mod platform_stop;
+
 async fn switch(w: &Window, on: bool) {
     let current =
         w.f.store

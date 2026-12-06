@@ -43,6 +43,29 @@ pub(super) struct ConversationController {
 /// and its receipt proves it never admitted the window. Everything else about
 /// an admission failure stays uncertain.
 pub(super) const ADMISSION_REFUSED: &str = "manager admission refused";
+/// Core refused the terminal reattachment as `Fenced` after its last allowed
+/// attempt. Every such refusal rolls its writer transaction back: no takeover,
+/// readiness or workspace row of this opening committed, its credential was
+/// never bound, and no task or child was started. Nothing local can use the
+/// window, so it is released for the audited failed-open reconciliation at
+/// once instead of blocking the conversation until the hard deadline
+/// (2026-12-01: 15 min per occurrence). Core's plan still decides, fail-closed.
+pub(super) const REATTACHMENT_FENCED: &str = "window reattachment fenced";
+
+/// The caller's message for a reattachment refusal; `Fenced` is distinct.
+fn fenced_or(
+    other: &'static str,
+) -> impl Fn(orkestr_v2_application::runtime::RuntimeStoreError) -> &'static str {
+    move |error| match error {
+        orkestr_v2_application::runtime::RuntimeStoreError::Fenced => REATTACHMENT_FENCED,
+        _ => other,
+    }
+}
+
+/// A failed opening this process provably holds nothing of.
+fn opening_released(error: &str) -> bool {
+    error == ADMISSION_REFUSED || error == REATTACHMENT_FENCED
+}
 /// Spacing of immediate reconciliation attempts for one released window.
 const RELEASED_RETRY: Duration = Duration::from_secs(10);
 mod state;
@@ -70,10 +93,19 @@ impl ConversationController {
     }
     /// A task this process started (or is starting) may still own the window.
     pub(super) async fn has_local_task(&self) -> bool {
-        matches!(
-            &*self.state.lock().await,
-            State::Starting | State::Running(_)
-        )
+        self.state.lock().await.has_local_task()
+    }
+
+    pub(super) fn try_has_local_task(&self) -> Option<bool> {
+        self.state
+            .try_lock()
+            .ok()
+            .map(|state| state.has_local_task())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn model_starting_task(&self) {
+        *self.state.lock().await = State::Starting;
     }
     pub(crate) fn new(
         config: BetaConfig,
@@ -332,9 +364,9 @@ impl ConversationController {
                 Ok(())
             }
             Err(error) => {
-                // A proven refusal: neither the manager nor this process holds
-                // anything of the window (no task was started).
-                *state = if error == ADMISSION_REFUSED {
+                // A proven refusal: this process holds nothing of the window
+                // (no task was started); see `opening_released`.
+                *state = if opening_released(error) {
                     State::Released
                 } else {
                     State::Uncertain
@@ -547,7 +579,7 @@ impl ConversationController {
                                     installation,
                                 )
                                 .await
-                                .map_err(|_| "window workspace reattachment refused")?;
+                                .map_err(fenced_or("window workspace reattachment refused"))?;
                             (bound, metadata, Some(Arc::new(workspace)))
                         }
                         None => {
@@ -559,7 +591,7 @@ impl ConversationController {
                                     cap.prior_run_id(),
                                 )
                                 .await
-                                .map_err(|_| "window predecessor reattachment refused")?;
+                                .map_err(fenced_or("window predecessor reattachment refused"))?;
                             (bound, metadata, None)
                         }
                     };
@@ -615,6 +647,37 @@ fn join_ack(result: Result<(), super::manager_client::ManagerError>) -> JoinAck 
         Ok(()) => JoinAck::Joined,
         Err(ManagerError::Refused | ManagerError::InvalidRequest) => JoinAck::Withdraw,
         Err(_) => JoinAck::KeepJoined,
+    }
+}
+
+#[cfg(test)]
+mod reattachment_refusal_tests {
+    use super::*;
+    use orkestr_v2_application::runtime::RuntimeStoreError;
+
+    #[test]
+    fn only_a_fenced_reattachment_releases_the_opening_at_once() {
+        assert_eq!(
+            fenced_or("window workspace reattachment refused")(RuntimeStoreError::Fenced),
+            REATTACHMENT_FENCED
+        );
+        assert!(opening_released(REATTACHMENT_FENCED));
+        assert!(opening_released(ADMISSION_REFUSED));
+        // Anything uncertain (storage, a commit with an unknown result, a
+        // conflict) keeps the window for the deadline path, unchanged.
+        for error in [
+            RuntimeStoreError::Unavailable,
+            RuntimeStoreError::Conflict,
+            RuntimeStoreError::Busy,
+            RuntimeStoreError::Unauthorized,
+            RuntimeStoreError::NotFound,
+        ] {
+            let message = fenced_or("window predecessor reattachment refused")(error);
+            assert_eq!(message, "window predecessor reattachment refused");
+            assert!(!opening_released(message));
+        }
+        assert!(!opening_released("retired window credential refused"));
+        assert!(!opening_released("manager admission uncertain"));
     }
 }
 

@@ -4,6 +4,7 @@ A matching port or health string grants no peer identity. The accepted reverse
 TCP tuple must be held by the exact original Core process before every send.
 This privileged Linux operator transport never discovers authority from labels.
 """
+import errno
 import hashlib
 import http.client
 import json
@@ -12,7 +13,9 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import stat
+import struct
 import threading
 import time
 import uuid
@@ -23,12 +26,141 @@ MAX_EXECUTABLE=512*1024*1024
 _HASHES={}
 _HASH_LOCK=threading.Lock()
 
+# Linux UAPI: netlink.h, sock_diag.h and inet_diag.h.
+_NETLINK_SOCK_DIAG = 4
+_SOCK_DIAG_BY_FAMILY = 20
+_NLMSG_ERROR, _NLMSG_DONE = 2, 3
+_NLM_F_REQUEST, _NLM_F_MULTI, _NLM_F_DUMP = 1, 2, 0x300
+_TCP_ESTABLISHED = 1
+_NL_HEADER = struct.Struct('=IHHII')
+_DIAG_REQUEST = struct.Struct('=BBBBI')
+_DIAG_MSG = struct.Struct('=BB2x36sI20xII')
+_INT = struct.Struct('=i')
+_KERNEL = (0, 0)
+_DIAG_UNAVAILABLE = (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.EOPNOTSUPP)
+
 
 class PeerError(RuntimeError):pass
 
 
 def require(value,reason):
     if not value:raise PeerError(reason)
+
+
+def _proof_time_left(deadline):
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, 'peer_proof_deadline_expired')
+    return remaining
+
+
+def _sock_diag_open():
+    if not hasattr(socket, 'AF_NETLINK'):
+        return None
+    try:
+        return socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_SOCK_DIAG)
+    except OSError as error:
+        if error.errno in _DIAG_UNAVAILABLE:
+            return None
+        raise
+
+
+def _diag_exchange(diag, port_id, seq, deadline, request, flags=0):
+    message = _NL_HEADER.pack(_NL_HEADER.size + len(request), _SOCK_DIAG_BY_FAMILY,
+                              _NLM_F_REQUEST | flags, seq, port_id) + request
+    diag.settimeout(_proof_time_left(deadline))
+    require(diag.sendto(message, _KERNEL) == len(message), 'peer_kernel_proof_unavailable')
+    diag.settimeout(_proof_time_left(deadline))
+    data, _, recv_flags, sender = diag.recvmsg(8192)
+    _proof_time_left(deadline)
+    require(sender == _KERNEL and not recv_flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)
+            and len(data) >= _NL_HEADER.size, 'peer_kernel_proof_unavailable')
+    length, kind, flags, got_seq, pid = _NL_HEADER.unpack_from(data)
+    require((length, got_seq, pid) == (len(data), seq, port_id), 'peer_kernel_proof_unavailable')
+    payload = data[_NL_HEADER.size:]
+    if kind == _NLMSG_ERROR:
+        # With NETLINK_CAP_ACK and NETLINK_EXT_ACK disabled (the default), a
+        # negative error echoes the whole request. An ACK alone proves nothing.
+        require(flags == 0 and payload[_INT.size:] == message, 'peer_kernel_proof_unavailable')
+        error, = _INT.unpack_from(payload)
+        require(error < 0, 'peer_kernel_proof_unavailable')
+        return kind, error
+    if kind == _NLMSG_DONE:
+        require(flags == _NLM_F_MULTI and len(payload) == _INT.size, 'peer_kernel_proof_unavailable')
+        return kind, _INT.unpack(payload)[0]
+    require(kind == _SOCK_DIAG_BY_FAMILY and flags == 0, 'peer_kernel_proof_unavailable')
+    return kind, payload
+
+
+def _diag_request(states, sock_id):
+    return _DIAG_REQUEST.pack(socket.AF_INET, socket.IPPROTO_TCP, 0, 0, states) + sock_id
+
+
+def _diag_tcp_row(diag, port_id, seq, deadline, local, remote):
+    endpoints = (struct.pack('!HH', local[1], remote[1])
+                 + socket.inet_aton(local[0]) + bytes(12)
+                 + socket.inet_aton(remote[0]) + bytes(12))
+    # Look up the exact unbound IPv4 tuple. INET_DIAG_NOCOOKIE lets us read
+    # both inodes, which are checked against the actual FD and the Core table.
+    request = _diag_request(1 << _TCP_ESTABLISHED, endpoints + struct.pack('=III', 0, 0xffffffff, 0xffffffff))
+    kind, reply = _diag_exchange(diag, port_id, seq, deadline, request)
+    if kind == _NLMSG_ERROR and reply == -errno.ENOENT:
+        return None
+    require(kind == _SOCK_DIAG_BY_FAMILY and len(reply) >= _DIAG_MSG.size, 'peer_kernel_proof_unavailable')
+    family, state, actual, interface, uid, inode = _DIAG_MSG.unpack_from(reply)
+    require(family == socket.AF_INET, 'peer_kernel_proof_unavailable')
+    # The kernel's exact handler can return a listener or a closing socket
+    # despite idiag_states. Only an established row can prove ownership.
+    if state != _TCP_ESTABLISHED:
+        return None
+    require(actual == endpoints and interface == 0, 'peer_kernel_proof_unavailable')
+    return uid, inode
+
+
+def _diag_tcp_supported(diag, port_id, deadline):
+    # ENOENT on the client tuple is ambiguous: Linux returns it for both a
+    # missing socket and a missing INET/TCP diagnostic handler. A zero-state
+    # dump emits no rows and distinguishes those cases only on this slow path.
+    kind, reply = _diag_exchange(diag, port_id, 2, deadline, _diag_request(0, bytes(48)), _NLM_F_DUMP)
+    if kind in (_NLMSG_DONE, _NLMSG_ERROR) and reply == -errno.ENOENT:
+        return False
+    require(kind == _NLMSG_DONE and reply == 0, 'peer_kernel_proof_unavailable')
+    return True
+
+
+def _proc_tcp_peer(local, remote, client_inode, core_uid):
+    wanted = ('0100007F:'+format(remote[1],'04X'), '0100007F:'+format(local[1],'04X'))
+    own = wanted[::-1]
+    rows = []
+    client_seen = False
+    for line in Path('/proc/net/tcp').read_text().splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 10 or fields[3] != '01':
+            continue
+        pair = tuple(fields[1:3])
+        if pair == own and fields[9] == str(client_inode):
+            client_seen = True
+        if pair == wanted and fields[7] == str(core_uid):
+            rows.append(fields[9])
+    return int(rows[0]) if client_seen and len(rows) == 1 and rows[0] != '0' else None
+
+
+def _tcp_peer_inode(local, remote, client_inode, core_uid, deadline):
+    _proof_time_left(deadline)
+    diag = _sock_diag_open()
+    if diag is not None:
+        with diag:
+            diag.bind(_KERNEL)  # Auto-assigned unicast port, no multicast subscriptions.
+            port_id, _ = diag.getsockname()
+            client = _diag_tcp_row(diag, port_id, 1, deadline, local, remote)
+            if client is not None:
+                if not client_inode or client[1] != client_inode:
+                    return None
+                peer = _diag_tcp_row(diag, port_id, 2, deadline, remote, local)
+                return peer[1] if peer is not None and peer[0] == core_uid and peer[1] else None
+            if _diag_tcp_supported(diag, port_id, deadline):
+                return None
+    _proof_time_left(deadline)
+    return _proc_tcp_peer(local, remote, client_inode, core_uid)
 
 
 def protected(path,directory=False):
@@ -143,39 +275,49 @@ class Binding:
     def verify(self,sock,wait=False):
         try:return self._verify(sock,wait)
         except PeerError:raise
-        except (OSError,ValueError,TypeError,KeyError):raise PeerError('peer_kernel_proof_unavailable') from None
+        except (OSError,ValueError,TypeError,KeyError,struct.error):raise PeerError('peer_kernel_proof_unavailable') from None
 
     def _verify(self,sock,wait=False):
+        # A live pidfd pins the process incarnation. Its executable, UID and
+        # network namespace can still change, so bracket socket and FD evidence
+        # with full identity checks. One check on a miss also anchors the retry.
+        _proof_time_left(self.deadline)
         self.actors()
-        require(time.monotonic()<self.deadline,'peer_proof_deadline_expired')
+        _proof_time_left(self.deadline)
         require(sock is not None and sock.fileno()>=0,'peer_socket_missing')
         local,remote=sock.getsockname(),sock.getpeername()
         require(local[0]==remote[0]=='127.0.0.1' and remote[1]==self.value['endpoint']['port'],'peer_socket_endpoint')
         # The actual connected client socket is retained; a matching listener
         # cannot substitute for ownership of the accepted reverse connection.
-        client=os.fstat(sock.fileno())
-        wanted=('0100007F:'+format(remote[1],'04X'),'0100007F:'+format(local[1],'04X'))
-        own=(wanted[1],wanted[0]);deadline=self.deadline if wait else time.monotonic()
+        client_inode=os.fstat(sock.fileno()).st_ino
+        core=self.value['core']
         while True:
-            rows=[];client_seen=False
-            for line in Path('/proc/net/tcp').read_text().splitlines()[1:]:
-                fields=line.split()
-                if len(fields)<10 or fields[3]!='01':continue
-                if tuple(fields[1:3])==own and fields[9]==str(client.st_ino):client_seen=True
-                if tuple(fields[1:3])==wanted and fields[7]==str(self.value['core']['uid']):rows.append(fields[9])
-            if client_seen and len(rows)==1 and rows[0]!='0':
-                owned=[]
-                for fd in Path('/proc',str(self.value['core']['pid']),'fd').iterdir():
-                    try:
-                        if os.readlink(fd)=='socket:['+rows[0]+']':owned.append(fd)
-                    except FileNotFoundError:pass
-                if owned:
+            inode = _tcp_peer_inode(local, remote, client_inode, core['uid'], self.deadline)
+            if inode is not None:
+                _proof_time_left(self.deadline)
+                if self._owns_socket(core['pid'], inode):
+                    _proof_time_left(self.deadline)
                     self.actors()
-                    require(time.monotonic()<self.deadline,'peer_proof_deadline_expired')
+                    _proof_time_left(self.deadline)
                     return
-            require(time.monotonic()<deadline,'peer_accepted_socket_not_original_core')
+            require(wait and time.monotonic()<self.deadline,'peer_accepted_socket_not_original_core')
             self.actors()
-            time.sleep(.005)
+            remaining = self.deadline - time.monotonic()
+            require(remaining > 0, 'peer_accepted_socket_not_original_core')
+            time.sleep(min(.005, remaining))
+            require(time.monotonic()<self.deadline,'peer_accepted_socket_not_original_core')
+
+    @staticmethod
+    def _owns_socket(pid, inode):
+        wanted = 'socket:[' + str(inode) + ']'
+        with os.scandir('/proc/'+str(pid)+'/fd') as entries:
+            for entry in entries:
+                try:
+                    if os.readlink(entry.path) == wanted:
+                        return True
+                except FileNotFoundError:
+                    pass
+        return False
 
     def close(self):
         for fd in self.descriptors:

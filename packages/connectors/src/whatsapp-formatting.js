@@ -101,8 +101,9 @@ function footerEnabled(env = process.env) {
   ].some(debugFooterFlagEnabled);
 }
 
-// Matches the multi-line footer ("dbg: ..." then provider quota lines and the
-// queue/load line) and the older single-line "dbg: m:..." footer.
+// Matches the multi-line footer ("🤖 ..." or "dbg: ..." then provider quota
+// lines and the queue/load line), the older layer lines and the older
+// single-line "dbg: m:..." footer, so a re-sent text never keeps an old footer.
 const WHATSAPP_DEBUG_FOOTER_PATTERN = /\s*(?:\n(?:dbg:|🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n(?:codex|claude)\b[^\n]*){0,2}(?:\n(?:q|queue):[^\n]*)?|\n(?:(?:codex|claude)\b[^\n]*\n){0,2}(?:q|queue):[^\n]*help:\/help)\s*$/i;
 
 export function stripWhatsAppDebugFooter(text) {
@@ -188,11 +189,6 @@ function modelDebugLabel(message = {}, thread = {}, env = process.env) {
   return claudeCodeThread(thread)
     ? claudeModelDebugLabel(message, thread)
     : codexModelDebugLabel(message, thread, env);
-}
-
-function codexFastDebugValue(message = {}, thread = {}) {
-  const metadata = thread?.executor?.metadata && typeof thread.executor.metadata === "object" ? thread.executor.metadata : {};
-  return pickString(message.codexServiceTier, thread.codexServiceTier, metadata.codexServiceTier).toLowerCase() === "priority";
 }
 
 function codexModeDebugValue(message = {}, thread = {}) {
@@ -367,9 +363,10 @@ function footerMessageType(deliveryType = "", message = {}) {
     : "final";
 }
 
-// Four lines: identity and message type, one quota line per provider (with
-// time left until each reset), then queue and host load. Commands (model,
-// effort, fast, plan/code, runtime and executor switches) are listed by /help.
+// Four lines: the model line and message type, one quota line per provider
+// (with time left until each reset), then queue and host load. A remote reply's
+// model line is "🤖 <provider> <model>/<effort> · <Coordinator|Agent>".
+// Commands are listed by /help.
 export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], deliveryType = "final", env = process.env } = {}) {
   const isClaude = claudeCodeThread(thread);
   const agent = threadQuotaProvider(thread) || "api-agent";
@@ -382,7 +379,6 @@ export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], 
     `dbg: ${agent}/${modelDebugLabel(message, thread, env)}`,
     ...(runtimeSurface ? [`rt:${runtimeSurface}`] : []),
     ...(!isClaude && mode ? [`mode:${mode}`] : []),
-    ...(!isClaude && codexFastDebugValue(message, thread) ? ["fast:on"] : []),
     // WhatsApp renders *text* bold, so the message type stands out.
     `msg:*${footerMessageType(deliveryType, message)}*`,
   ];
