@@ -113,7 +113,7 @@ class MaintenanceRehearsal(Rehearsal):
         # Refuse the exact broker retirement after the server commits Core's
         # close. A replacement controller must repair that record before
         # it spends the next post's opening intent.
-        from codex_bounded.trust import Refused
+        from codex_service.contract import Refused
         predecessor=self.read("SELECT id FROM execution_windows WHERE generation=1")[0][0]
         dispatch=self.manager.dispatch
         interrupted=threading.Event()
