@@ -13,8 +13,8 @@ import { checkBridgeMessageBudget, sendBridgeMessage } from "./thread-bridge-mes
 
 export const DEFAULT_CONNECTOR_FILES_CLI = "/usr/local/libexec/orkestr-connector-files/ocf";
 const DEFAULT_PYTHON = "/usr/bin/python3";
-const INGEST_TIMEOUT_MS = 60_000;
-const DEFAULT_TIMEOUT_MS = 30_000;
+const INGEST_TIMEOUT_MS = 135_000;
+const DEFAULT_TIMEOUT_MS = 105_000;
 const MAX_STDOUT_BYTES = 1024 * 1024;
 const FILE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
@@ -115,6 +115,11 @@ export function runConnectorFiles(args, env = process.env, options = {}) {
   });
 }
 
+// Audit actor for the CLI; grantId was validated by authorization().
+function actorArgs(principal) {
+  return ["--actor", `assistant:${principal.grantId}`];
+}
+
 // At most one file call per (agent, thread) at a time: each one can start
 // scanners worth about 1 GB of memory.
 const inFlight = new Set();
@@ -181,7 +186,7 @@ export async function sendFileToThread(input, principal, env = process.env, opti
   const mime = typeof file.mime_type === "string" && MIME_TYPE.test(file.mime_type.trim()) ? file.mime_type.trim() : "";
   return exclusive(principal, thread.id, async () => {
     const stored = await runConnectorFiles(
-      ["ingest", "--thread", thread.id, "--url-stdin", "--name", name, ...(mime ? ["--mime", mime] : [])],
+      ["ingest", "--thread", thread.id, ...actorArgs(principal), "--url-stdin", "--name", name, ...(mime ? ["--mime", mime] : [])],
       env, { timeoutMs: INGEST_TIMEOUT_MS, ...options, input: `${url}\n` });
     // Delivery: a bridge input cannot carry an attachment from the vault (see
     // the PR notes), so the message names the chat-readable inbox copy. The vault
@@ -201,7 +206,7 @@ export async function sendFileToThread(input, principal, env = process.env, opti
 
 export async function listThreadFiles(input, principal, env = process.env, options = {}) {
   const thread = await checkedThread(principal, input.thread_id, "observe", env);
-  const listed = await exclusive(principal, thread.id, () => runConnectorFiles(["list", "--thread", thread.id], env, options));
+  const listed = await exclusive(principal, thread.id, () => runConnectorFiles(["list", "--thread", thread.id, ...actorArgs(principal)], env, options));
   return { threadId: thread.id, files: (Array.isArray(listed.files) ? listed.files : []).map((entry) => pick(entry, LIST_KEYS)) };
 }
 
@@ -212,12 +217,12 @@ export async function getThreadFile(input, principal, env = process.env, options
   return exclusive(principal, thread.id, async () => {
     let mode = input.as_link === true ? "link" : "";
     if (!mode) {
-      const listed = await runConnectorFiles(["list", "--thread", thread.id], env, options);
+      const listed = await runConnectorFiles(["list", "--thread", thread.id, ...actorArgs(principal)], env, options);
       const entry = (Array.isArray(listed.files) ? listed.files : []).find((item) => item?.id === id);
       if (!entry) fail("file_not_found", 404);
       mode = entry.inline === true ? "read" : "link";
     }
-    const args = [mode, "--thread", thread.id, "--id", id];
+    const args = [mode, "--thread", thread.id, ...actorArgs(principal), "--id", id];
     if (mode === "read" && Number.isInteger(input.offset) && input.offset > 0) args.push("--offset", String(input.offset));
     if (input.confirm_pii === true) args.push("--confirm-pii");
     const answer = await runConnectorFiles(args, env, options);

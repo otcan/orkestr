@@ -132,7 +132,7 @@ test("send_file_to_thread ingests, sends one labelled bridge message and is idem
   assert.equal(first.duplicate, false);
   assert.equal(first.file.id, "f1");
   const [ingest] = await calls();
-  assert.deepEqual(ingest, ["ingest", "--thread", "thread-a", "--url-stdin", "--name", "report.txt", "--mime", "text/plain"]);
+  assert.deepEqual(ingest, ["ingest", "--thread", "thread-a", "--actor", "assistant:grant-a", "--url-stdin", "--name", "report.txt", "--mime", "text/plain"]);
   const [record] = await records();
   assert.equal(record.stdin, "https://files.oaiusercontent.com/x");
   assert.equal(JSON.stringify(record.args).includes("oaiusercontent"), false, "the URL never appears on argv");
@@ -215,7 +215,7 @@ test("runConnectorFiles times out, caps output and never uses a shell", async (t
   assert.equal(captured.argv[3], env.ORKESTR_CONNECTOR_FILES_CLI);
   assert.equal(captured.options.shell, false);
   assert.equal(captured.options.maxBuffer, 1024 * 1024);
-  assert.equal(captured.options.timeout, 30_000);
+  assert.equal(captured.options.timeout, 105_000);
   await assert.rejects(runConnectorFiles(["list"], env, { execFileImpl: (_c, _a, _o, callback) => callback(Object.assign(new Error("x"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), "") }), { message: "connector_files_output_too_large" });
 });
 
@@ -236,11 +236,22 @@ test("get_thread_file reads inline files and links others, and passes confirm_pi
   assert.equal(parse(await get({ file_id: "missing" })).error, "file_not_found");
   assert.equal(parse(await get({ file_id: "--confirm-pii" })).error, "file_not_found");
   const argv = await calls();
-  assert.deepEqual(argv.filter((a) => a[0] === "read")[0], ["read", "--thread", "thread-a", "--id", "txt1", "--offset", "10", "--confirm-pii"]);
-  assert.deepEqual(argv.filter((a) => a[0] === "link")[0], ["link", "--thread", "thread-a", "--id", "img1", "--confirm-pii"]);
+  assert.deepEqual(argv.filter((a) => a[0] === "read")[0], ["read", "--thread", "thread-a", "--actor", "assistant:grant-a", "--id", "txt1", "--offset", "10", "--confirm-pii"]);
+  assert.deepEqual(argv.filter((a) => a[0] === "link")[0], ["link", "--thread", "thread-a", "--actor", "assistant:grant-a", "--id", "img1", "--confirm-pii"]);
   assert.equal(argv.filter((a) => a[0] === "list").length, 4, "as_link skips the listing");
   const listed = parse(await callThreadBridgeTool("list_thread_files", { thread_id: "thread-a" }, principal, env));
   assert.equal(listed.files.length, 2);
+  assert.deepEqual((await calls()).filter((a) => a[0] === "list").at(-1), ["list", "--thread", "thread-a", "--actor", "assistant:grant-a"]);
+});
+
+test("ingest uses a 135 s timeout and the others 105 s", async (t) => {
+  const { env } = await fixture(t);
+  const seen = [];
+  const execFileImpl = (_c, _a, options, callback) => { seen.push(options.timeout); callback(null, JSON.stringify({ ok: true, id: "f1", chat_path: "/w/f", name: "a", size: 1, sha256: SHA, files: [] })); };
+  const { sendFileToThread, listThreadFiles } = await import("../packages/core/src/thread-bridge-files.js");
+  await sendFileToThread({ thread_id: "thread-a", file: file("a.txt"), request_id: "to1" }, principal, env, { execFileImpl, sendOptions: { deliver() {} } });
+  await listThreadFiles({ thread_id: "thread-a" }, principal, env, { execFileImpl });
+  assert.deepEqual(seen, [135_000, 105_000]);
 });
 
 test("the send budget is checked before ingest; a retry returns the duplicate without ingesting", async (t) => {
