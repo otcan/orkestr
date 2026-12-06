@@ -246,3 +246,12 @@ test('the install button reports only what the browser said, once', async () => 
   assert.equal(await promptInstall({__orkestrInstall: {prompt: async () => { throw new Error('NotAllowedError'); }}}), 'unavailable');
   assert.equal(shown, 2);
 });
+
+test('the install hint module still parses after the view strips its exports', () => {
+  // install_hint_view.rs evaluates the module text with every "export " removed.
+  const source = readFileSync(new URL('../src/install_hint.mjs', import.meta.url), 'utf8').replaceAll('export ', '');
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction('window', source + '\nreturn installState(environment(window));');
+  return run({isSecureContext: true, navigator: {userAgent: 'iPhone'}, matchMedia: () => ({matches: false})})
+    .then(state => assert.equal(state, 'ios'));
+});

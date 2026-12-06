@@ -10,20 +10,20 @@ fn script(call: &str) -> String {
 
 #[component]
 pub fn InstallHint() -> Element {
-    let mut state = use_signal(|| None::<String>);
+    let mut state = use_signal(|| "checking".to_owned());
     let mut outcome = use_signal(|| None::<String>);
     use_effect(move || {
         spawn(async move {
+            // If the browser check cannot run, fall back to the generic menu hint
+            // rather than showing nothing.
             let value = document::eval(&script("installState(environment(window))"))
                 .join::<String>()
                 .await
-                .ok();
+                .unwrap_or_else(|_| "manual".to_owned());
             state.set(value);
         });
     });
-    let Some(current) = state() else {
-        return rsx! {};
-    };
+    let current = state();
     rsx! {
         div { class: "install-hint", role: "group", "aria-label": "Install Orkestr",
             "data-install-state": "{current}",
@@ -49,6 +49,7 @@ pub fn InstallHint() -> Element {
                         None => rsx! {},
                     }
                 },
+                "checking" => rsx! { p { "Checking how this browser installs apps…" } },
                 "ios" => rsx! {
                     ol {
                         li { "Open Orkestr in Safari." }

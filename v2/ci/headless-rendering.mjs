@@ -186,8 +186,10 @@ try {
   // Settings > This device on the real bundle: a secure loopback page that is not
   // installed offers an install path and never claims an installation.
   stage = 'install-hint';
-  await page.goto(origin + '/#settings', { waitUntil: 'networkidle2' });
-  await page.waitForSelector('.install-hint', { timeout: 15000 });
+  // Open Orkestr settings the way a person does: the header's settings button.
+  await page.waitForSelector('.global-settings', { timeout: 15000 });
+  await page.click('.global-settings');
+  await page.waitForSelector('.install-hint:not([data-install-state="checking"])', { timeout: 15000 });
   const hint = await page.evaluate(() => {
     const element = document.querySelector('.install-hint');
     return { state: element.dataset.installState, text: element.textContent };
