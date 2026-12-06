@@ -13,7 +13,7 @@ from codex_bounded.trust import digest, exists, process, protected, Refused as T
 from codex_service.contract import Refused
 from codex_service.custody import StateLock, OwnedSocket
 from codex_service.manager import Manager
-from codex_service.package import PROVIDER_QUOTA_ENV, CODEX_QUOTA_FILE_ENV, DESKTOP_BROKER_ENV, TIMER_CONFIG_ENV, V1_CHAT_ICONS_ENV, LIVE_MAP_ENV, METRICS_BIND_ENV, ACCESS_LOG_ENV, WHATSAPP_CHATS_ENV, Package, live_map_path
+from codex_service.package import PROVIDER_QUOTA_ENV, CODEX_QUOTA_FILE_ENV, DESKTOP_BROKER_ENV, TIMER_CONFIG_ENV, V1_CHAT_ICONS_ENV, LIVE_MAP_ENV, METRICS_BIND_ENV, ACCESS_LOG_ENV, WHATSAPP_CHATS_ENV, Package, live_map_path, trusted_origin
 from codex_service_fixture import ServiceFixture, UID, GID
 
 
@@ -56,6 +56,23 @@ class LiveMapPathTests(unittest.TestCase):
         stub.codex_quota_file = "/var/lib/orkestr-provider-quota/codex.json"
         self.assertEqual(Package.environment(stub)[CODEX_QUOTA_FILE_ENV],
                          "/var/lib/orkestr-provider-quota/codex.json")
+
+
+class TrustedOriginTests(unittest.TestCase):
+    def test_https_and_loopback_http_on_any_port_are_trusted(self):
+        for origin in ("https://orkestr.example.test", "https://orkestr.example.test:8443",
+                       "http://127.0.0.1:19822", "http://127.0.0.1:8080", "http://127.0.0.1:65535"):
+            with self.subTest(origin=origin):
+                self.assertEqual(trusted_origin(origin), origin)
+
+    def test_cleartext_off_loopback_and_malformed_origins_are_refused(self):
+        for origin in ("http://orkestr.example.test", "http://192.168.1.20:19822", "http://localhost:19822",
+                       "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:080", "http://127.0.0.1:65536",
+                       "http://127.0.0.1:19822/", "https://orkestr.example.test/", "https://a b.test",
+                       "https://" + "a" * 600, None, 19822):
+            with self.subTest(origin=origin):
+                with self.assertRaises(Refused):
+                    trusted_origin(origin)
 
 
 @unittest.skipUnless(os.geteuid() == 0, "explicit root run required for protected synthetic fixture")

@@ -1,0 +1,145 @@
+"""ORKESTR_PUBLIC_URL: one validated browser address for the Docker install."""
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location('oss_' + name, HERE / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+origin = load('public_origin')
+
+
+class PublicOriginTests(unittest.TestCase):
+    def test_default_is_the_readme_address(self):
+        for environ in ({}, {'ORKESTR_PUBLIC_URL': ''}):
+            self.assertEqual(origin.public_origin(environ), 'http://127.0.0.1:19822')
+        self.assertEqual(origin.authority(origin.DEFAULT), '127.0.0.1:19822')
+
+    def test_accepted_addresses_are_normalized_to_the_browser_origin(self):
+        for value, expected in (
+                ('http://127.0.0.1:8080', 'http://127.0.0.1:8080'),
+                ('http://127.0.0.1:8080/', 'http://127.0.0.1:8080'),
+                ('http://127.0.0.1:65535', 'http://127.0.0.1:65535'),
+                ('https://orkestr.example.test', 'https://orkestr.example.test'),
+                ('https://Orkestr.Example.TEST/', 'https://orkestr.example.test'),
+                ('https://orkestr.example.test:8443', 'https://orkestr.example.test:8443'),
+                ('https://orkestr.example.test:443', 'https://orkestr.example.test'),
+                ('https://localhost:9443', 'https://localhost:9443')):
+            with self.subTest(value=value):
+                self.assertEqual(origin.public_origin({'ORKESTR_PUBLIC_URL': value}), expected)
+
+    def test_unsafe_or_ambiguous_addresses_are_refused(self):
+        for value in (
+                'http://orkestr.example.test',          # cleartext off loopback
+                'http://192.168.1.20:19822', 'http://0.0.0.0:19822', 'http://localhost:19822',
+                'http://[::1]:19822', 'http://127.0.0.1', 'http://127.0.0.1:0', 'http://127.0.0.1:080',
+                'http://127.0.0.1:65536', 'http://127.0.0.1:80', 'https://orkestr.example.test:0', 'https://orkestr.example.test:99999',
+                'https://orkestr.example.test/app', 'https://orkestr.example.test/?x=1',
+                'https://orkestr.example.test#frag', 'https://user@orkestr.example.test',
+                'https://orkestr.example.test//', 'https://-bad.example.test', 'https://exa mple.test',
+                'https://exämple.test', 'ftp://orkestr.example.test', 'orkestr.example.test',
+                'https://', 'https://orkestr.example.test\n', ' https://orkestr.example.test'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, '^ORKESTR_PUBLIC_URL must be'):
+                    origin.public_origin({'ORKESTR_PUBLIC_URL': value})
+
+    def test_loopback_detection(self):
+        self.assertTrue(origin.is_loopback('http://127.0.0.1:8080'))
+        self.assertFalse(origin.is_loopback('https://orkestr.example.test'))
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = load('runtime')
+
+    def test_runtime_refuses_an_invalid_address_with_a_fixed_message(self):
+        with patch.dict(self.runtime.os.environ, {'ORKESTR_PUBLIC_URL': 'http://orkestr.example.test'}):
+            with self.assertRaisesRegex(RuntimeError, '^ORKESTR_PUBLIC_URL must be'):
+                self.runtime.browser_origin()
+
+    def test_server_requests_carry_the_public_host(self):
+        sent = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            return Response(b'{"status": "ok"}')
+
+        for value, host in (('', '127.0.0.1:19822'), ('http://127.0.0.1:8080', '127.0.0.1:8080'),
+                            ('https://orkestr.example.test', 'orkestr.example.test')):
+            with self.subTest(value=value), patch.dict(self.runtime.os.environ, {'ORKESTR_PUBLIC_URL': value}), \
+                    patch.object(self.runtime.urllib.request, 'urlopen', side_effect=urlopen):
+                self.runtime.request('/api/v2/browser/session', {}, {'Origin': self.runtime.browser_origin()})
+                request = sent[-1]
+                # The server itself stays on its loopback bind inside the container.
+                self.assertEqual(request.full_url, 'http://127.0.0.1:19822/api/v2/browser/session')
+                self.assertEqual(request.get_header('Host'), host)
+                self.assertEqual(request.get_header('Origin'), 'http://' + host if not value.startswith('https')
+                                 else value)
+
+    def test_setup_service_receives_the_address_and_banner_names_it(self):
+        with tempfile.TemporaryDirectory() as scratch, patch.object(self.runtime, 'STATE', Path(scratch)):
+            (Path(scratch) / 'bootstrap.token').write_text('synthetic-bootstrap-value')
+            with patch.dict(self.runtime.os.environ, {'ORKESTR_PUBLIC_URL': 'https://orkestr.example.test'}), \
+                    patch('sys.stdout', new=io.StringIO()) as output:
+                self.assertEqual(self.runtime.setup_environment()['ORKESTR_PUBLIC_URL'],
+                                 'https://orkestr.example.test')
+                self.runtime.setup_banner()
+                self.assertIn('open https://orkestr.example.test, choose First-time setup', output.getvalue())
+            with patch.dict(self.runtime.os.environ, {'ORKESTR_PUBLIC_URL': ''}), \
+                    patch('sys.stdout', new=io.StringIO()) as output:
+                self.assertNotIn('ORKESTR_PUBLIC_URL', self.runtime.setup_environment())
+                self.runtime.setup_banner()
+                self.assertIn('open http://127.0.0.1:19822, choose First-time setup', output.getvalue())
+
+    def test_token_free_local_setup_requires_a_loopback_address(self):
+        with patch.dict(self.runtime.os.environ, {'ORKESTR_OSS_LOCAL_SETUP': '1',
+                                                  'ORKESTR_PUBLIC_URL': 'https://orkestr.example.test'}):
+            with self.assertRaisesRegex(RuntimeError, 'requires an http://127.0.0.1 ORKESTR_PUBLIC_URL'):
+                self.runtime.initialize()
+
+
+class ServiceTests(unittest.TestCase):
+    def test_setup_service_and_local_account_follow_the_address(self):
+        with patch.dict('os.environ', {'ORKESTR_PUBLIC_URL': 'http://127.0.0.1:8080/'}):
+            service = load('setup_service')
+            local = load('local_account')
+        self.assertEqual(service.ORIGIN, 'http://127.0.0.1:8080')
+        self.assertEqual((local.ORIGIN, local.AUTHORITY), ('http://127.0.0.1:8080', '127.0.0.1:8080'))
+        with patch.dict('os.environ', {'ORKESTR_PUBLIC_URL': ''}):
+            self.assertEqual(load('setup_service').ORIGIN, 'http://127.0.0.1:19822')
+            self.assertEqual(load('local_account').AUTHORITY, '127.0.0.1:19822')
+
+    def test_local_account_refuses_the_default_host_when_another_address_is_set(self):
+        with patch.dict('os.environ', {'ORKESTR_PUBLIC_URL': 'http://127.0.0.1:8080'}):
+            local = load('local_account')
+
+        class Handler:
+            headers = {'Host': '127.0.0.1:19822', 'x-orkestr-local-setup': '1'}
+
+            def reply(self, status, body):
+                return status, body
+
+        status, _ = local.account(Handler(), 'GET', 'synthetic-bootstrap', lambda *_: json.dumps({}))
+        self.assertEqual(status, 403)
+
+
+if __name__ == '__main__':
+    unittest.main()
