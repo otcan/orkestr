@@ -159,9 +159,11 @@ class LocalOriginTests(unittest.TestCase):
         sys.path.insert(0, str(HERE.parent / 'service'))
         from prepare import settings
         base = (Path('/srv/example/home'), Path('/srv/example/package'))
-        for origin in ('http://127.0.0.1:19822', 'https://example.test'):
+        # Another 127.0.0.1 port is the browser address of a remapped port or
+        # an SSH tunnel (ORKESTR_PUBLIC_URL); the server still binds 19822.
+        for origin in ('http://127.0.0.1:19822', 'http://127.0.0.1:19823', 'https://example.test'):
             settings(base[0], origin, 19822, 10001, base[1])
-        for origin in ('http://127.0.0.1:19823', 'http://example.test',
+        for origin in ('http://example.test', 'http://127.0.0.1:80', 'http://localhost:19822',
                        'http://127.0.0.1:19822/', 'http://127.0.0.1:19822?x=1'):
             with self.assertRaises(RuntimeError):
                 settings(base[0], origin, 19822, 10001, base[1])

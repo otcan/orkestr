@@ -12,6 +12,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from capabilities import drop_child_capabilities, set_no_new_privileges
+from public_origin import NAME as PUBLIC_URL, authority, is_loopback, public_origin
 
 ROOT = Path('/opt/orkestr')
 SOURCE = ROOT / 'source'
@@ -19,7 +20,6 @@ STATE = Path('/state')
 UID = GID = 10001
 PORT = 19822
 METRICS_PORT = 19824  # loopback only; 19823 is the published nginx port
-ORIGIN = 'http://127.0.0.1:19822'
 SETUP = STATE / 'setup'
 # Unconfigured-mode children are exec'd through util-linux setpriv: UID/GID
 # 10001, no groups, empty inheritable/ambient/bounding sets (NNP is already
@@ -32,6 +32,14 @@ SETPRIV = ['/usr/bin/setpriv', '--reuid=10001', '--regid=10001', '--clear-groups
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def browser_origin():
+    """The address people open (ORKESTR_PUBLIC_URL), validated; http://127.0.0.1:19822 by default."""
+    try:
+        return public_origin(os.environ)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from None
 
 
 def private_directory(path, uid=UID, mode=0o700):
@@ -57,6 +65,10 @@ def initialize():
     import secrets
     require(os.environ.get('ORKESTR_OSS_LOCAL_SETUP') in (None, '0', '1'),
             'ORKESTR_OSS_LOCAL_SETUP must be 0 or 1')
+    # Token-free account creation trusts a loopback-only publication; never
+    # offer it behind a reverse proxy or tunnel on another host.
+    require(os.environ.get('ORKESTR_OSS_LOCAL_SETUP') != '1' or is_loopback(browser_origin()),
+            'ORKESTR_OSS_LOCAL_SETUP=1 requires an http://127.0.0.1 ' + PUBLIC_URL)
     require(os.geteuid() == 0, 'container manager must initialize as root')
     for root in (STATE, Path('/credentials')):
         require(root.resolve() == root and root.is_dir() and root.stat().st_uid == 0
@@ -84,8 +96,10 @@ def initialize():
 
 def request(path, body=None, headers=None):
     data = None if body is None else json.dumps(body).encode()
+    # The server checks Host against the browser address, not its own bind.
     req = urllib.request.Request('http://127.0.0.1:19822' + path, data=data,
-                                 headers={'Content-Type': 'application/json', **(headers or {})})
+                                 headers={'Content-Type': 'application/json',
+                                          'Host': authority(browser_origin()), **(headers or {})})
     with urllib.request.urlopen(req, timeout=10) as response:
         return json.load(response)
 
@@ -98,6 +112,8 @@ def dropped_environment():
 
 def setup_environment():
     env = dropped_environment()
+    if os.environ.get(PUBLIC_URL):
+        env[PUBLIC_URL] = os.environ[PUBLIC_URL]
     if os.environ.get('ORKESTR_OSS_LOCAL_SETUP') == '1':
         env['ORKESTR_OSS_LOCAL_BOOTSTRAP'] = (STATE / 'bootstrap.token').read_text()
     return env
@@ -169,7 +185,7 @@ def configure():
     claude = logged_in('claude')
     credentials = {'username': input('Orkestr owner username: '), 'password': getpass.getpass('Orkestr owner password: ')}
     # The browser login supplies the authenticated owner UUID. No direct DB access.
-    browser = request('/api/v2/browser/session', credentials, {'Origin': ORIGIN})
+    browser = request('/api/v2/browser/session', credentials, {'Origin': browser_origin()})
     machine = request('/api/v2/machine/session', credentials)
     require(browser['global_conversation_id'] == machine['global_conversation_id'], 'conversation identity mismatch')
     record_configuration(browser['owner_id'], browser['global_conversation_id'], machine['token'], claude)
@@ -237,7 +253,7 @@ def prepare(owner):
             'auth_file': '/credentials/codex/auth.json', 'bootstrap_file': str(STATE / 'bootstrap.token'),
             'ledger_directory': str(STATE / 'ledger'), 'endpoint_directory': str(STATE / 'ipc'),
             **owner, 'namespace': 'oss-beta', 'supervisor_key': 'oss-beta-manager',
-            'origin': ORIGIN, 'port': PORT, 'preserve_state': True,
+            'origin': browser_origin(), 'port': PORT, 'preserve_state': True,
             # The proxy listens on PORT + 1 (19823), the server's default metrics port.
             'metrics_port': METRICS_PORT,
             'roles': {'fast': roles['fast'], 'workers': [roles[f'worker-{i}'] for i in range(4)]},
@@ -302,11 +318,11 @@ def serve_configured(owner_file):
 
 def setup_banner():
     if os.environ.get('ORKESTR_OSS_LOCAL_SETUP') == '1':
-        print('provider_login_required: open http://127.0.0.1:19822 and create your account, then Connect models', flush=True)
+        print('provider_login_required: open ' + browser_origin() + ' and create your account, then Connect models', flush=True)
         print('Local account setup enabled: publish this container on 127.0.0.1 only.', flush=True)
         return
     token = (STATE / 'bootstrap.token').read_text()
-    print('provider_login_required: open http://127.0.0.1:19822, choose First-time setup, then Connect models', flush=True)
+    print('provider_login_required: open ' + browser_origin() + ', choose First-time setup, then Connect models', flush=True)
     # Local container log only (docker logs); valid until the first owner exists.
     print('First-time setup token: ' + token, flush=True)
 
@@ -330,7 +346,7 @@ def serve_unconfigured(owner_file):
     try:
         children.append(subprocess.Popen(SETPRIV + [str(ROOT / 'server')], cwd='/', env={
             **dropped_environment(), 'ORKESTR_V2_HOME': str(STATE / 'home/data'),
-            'ORKESTR_V2_BIND': '127.0.0.1:19822', 'ORKESTR_V2_ORIGIN': ORIGIN,
+            'ORKESTR_V2_BIND': '127.0.0.1:19822', 'ORKESTR_V2_ORIGIN': browser_origin(),
             'ORKESTR_V2_UI_DIST': str(ROOT / 'ui'),
             'ORKESTR_V2_BOOTSTRAP_TOKEN': (STATE / 'bootstrap.token').read_text()}))
         children.append(subprocess.Popen(SETPRIV + ['/usr/bin/python3', '-I', '-S', '-B',

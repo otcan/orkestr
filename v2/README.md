@@ -52,7 +52,9 @@ to loopback only. On a remote server, use an SSH port forward to the same URL.
 **Unreleased source changes:** checkouts containing the
 [local account setup change](../docs/v2/local-docker-account-setup.md) open
 directly at **Create your account**, with no setup token to copy. The published
-beta.6 instructions above still use a token.
+beta.6 instructions above still use a token. They can also be opened at
+another port, through a tunnel or behind a TLS reverse proxy with one setting,
+`ORKESTR_PUBLIC_URL`. See [another address](../docs/v2/public-address.md).
 
 Requires Docker Engine with Compose v2 on Linux x86_64 or arm64 (aarch64), or
 Docker Desktop on an Apple Silicon Mac (see below), public registry access,
