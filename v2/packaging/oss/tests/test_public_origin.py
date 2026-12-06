@@ -141,6 +141,14 @@ class CreateOwnerTests(unittest.TestCase):
         self.assertNotIn('synthetic-bootstrap-value', output.getvalue())
         self.assertNotIn('synthetic-password-123', output.getvalue())
 
+    def test_password_stdin_drops_a_windows_line_ending(self):
+        calls = []
+        with patch.object(self.runtime, 'request', side_effect=lambda *a: calls.append(a) or {}), \
+                patch('sys.stdin', new=io.StringIO('synthetic-password-123\r\n')), \
+                patch('sys.stdout', new=io.StringIO()):
+            self.runtime.create_owner('owner', password_stdin=True)
+        self.assertEqual(calls[0][1]['password'], 'synthetic-password-123')
+
     def test_interactive_password_must_be_repeated(self):
         with patch('getpass.getpass', side_effect=['synthetic-password-123', 'different-password-456']), \
                 patch('builtins.input', return_value='owner'), \

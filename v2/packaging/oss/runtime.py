@@ -187,7 +187,7 @@ def create_owner(username=None, password_stdin=False):
     if username is None:
         username = input('Orkestr owner username: ')
     if password_stdin:
-        password = sys.stdin.readline().rstrip('\n')
+        password = sys.stdin.readline().rstrip('\r\n')
     else:
         password = getpass.getpass('Orkestr owner password (at least 12 characters): ')
         require(getpass.getpass('Repeat the password: ') == password, 'passwords do not match; nothing was created')
