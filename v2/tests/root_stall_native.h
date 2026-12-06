@@ -1,9 +1,18 @@
 /* Included by the fixed synthetic Codex native in the Root-stall HTTP test. */
+#include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+
+#if defined(__x86_64__)
+#define FIXTURE_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define FIXTURE_ARCH AUDIT_ARCH_AARCH64
+#else
+#error The synthetic continuation filter requires a supported Linux syscall ABI
+#endif
 
 #define ALLOW_SYSCALL(name) \
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_##name, 0, 1), \
@@ -17,14 +26,19 @@
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM)
 
 static void isolate_continuation(void) {
-    /* The fixture continuation has only its protocol pipes and read-only
-       lookup of the release marker. In particular it cannot write files,
-       start subprocesses, create sockets, or ask the original MCP host. */
+    /* After trusted synthetic setup, the resumed turn uses its protocol
+       pipes and read-only metadata calls (including its release marker).
+       It cannot write files, execute programs or connect to MCP. */
     struct sock_filter rules[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, FIXTURE_ARCH, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
         ALLOW_FD_SYSCALL(write, STDOUT_FILENO),
         ALLOW_FD_SYSCALL(read, STDIN_FILENO),
+#ifdef SYS_access
         ALLOW_SYSCALL(access),
+#endif
         ALLOW_SYSCALL(faccessat),
         ALLOW_SYSCALL(faccessat2),
         ALLOW_SYSCALL(fstat),

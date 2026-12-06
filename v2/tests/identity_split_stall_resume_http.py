@@ -7,6 +7,7 @@ separate processes; the real adapter worker writes a disposable delivery ledger.
 import argparse
 import json
 import os
+import signal
 from pathlib import Path
 import sys
 import time
@@ -83,10 +84,24 @@ def finals(case, message):
                      "WHERE r.role='deep' AND (r.message_id=? OR link.retry_of=?)", (message, message))
 
 
-def exports(worker, remote):
+def exports(worker):
     with worker.ledger.connect() as db:
-        return [(json.loads(message), outcome) for message, outcome in db.execute(
-            "SELECT message,outcome FROM exports WHERE input_id=? AND kind='final' ORDER BY seq", (remote,))]
+        return [(remote, kind, json.loads(message), outcome) for remote, kind, message, outcome in db.execute(
+            "SELECT input_id,kind,message,outcome FROM exports ORDER BY seq")]
+
+
+def pending_deliveries(worker):
+    listing = worker.ledger.listing()
+    assert not listing["truncated"], listing
+    return [message for message in listing["messages"] if message["role"] != "user"]
+
+
+def enqueue(worker):
+    return worker.ledger.enqueue(
+        {"publicMessageId": PUBLIC_ID, "publicThreadId": "synthetic-thread", "chatId": "synthetic-chat",
+         "accountId": "synthetic-account", "text": SOURCE},
+        author={"role": "owner", "id": "synthetic-owner", "label": "Owner"},
+    )
 
 
 def recovery(worker, run):
@@ -120,7 +135,7 @@ def send_stop(case, worker, run):
         pass
 
 
-def stall_through_lease(case, worker, old, window):
+def stall_through_lease(case, worker, remote, old, window):
     run = old["id"]
 
     def expired():
@@ -139,6 +154,8 @@ def stall_through_lease(case, worker, old, window):
             case.hold_dispatch(old)
         if case.scenario == "stop":
             send_stop(case, worker, run)
+        drive_foreground(worker, worker.ledger.input(remote), Event())
+        assert not pending_deliveries(worker) and not exports(worker)
         # One more Core renewal may commit before its Root control RPC fails.
         # Observe the real moving deadline without changing the lease.
         wait(expired, "running Deep lease elapsed while Root was stopped", seconds=110)
@@ -158,11 +175,7 @@ def run(case):
     case.initialize_core()
     case.start_manager("manager")
     worker = adapter(case)
-    data, duplicate = worker.ledger.enqueue(
-        {"publicMessageId": PUBLIC_ID, "publicThreadId": "synthetic-thread", "chatId": "synthetic-chat",
-         "accountId": "synthetic-account", "text": SOURCE},
-        author={"role": "owner", "id": "synthetic-owner", "label": "Owner"},
-    )
+    data, duplicate = enqueue(worker)
     assert not duplicate
     remote = data["remote_id"]
     worker.step(data)
@@ -207,11 +220,10 @@ def run(case):
         wait(progress, "Core observed possible prior output", seconds=20)
     else:
         assert not progress()
-    if scenario != "direct":
-        case.attest_fixture_profile(window, data["intake"]["event_id"])
-    assert finals(case, message) == [] and exports(worker, remote) == []
+    case.attest_fixture_profile(window, data["intake"]["event_id"])
+    assert finals(case, message) == [] and exports(worker) == []
 
-    stalled_seconds = stall_through_lease(case, worker, old, window)
+    stalled_seconds = stall_through_lease(case, worker, remote, old, window)
 
     def retired():
         rows = case.rows("SELECT state,outcome,run_id FROM windows WHERE id=?", (window,), manager=True)
@@ -237,6 +249,8 @@ def run(case):
                      for row in case.claims()), "Root reaped the original broker and proxy", seconds=10)
 
     expected_finals = []
+    delivery_ack = None
+    transported = []
     decline = DECLINES.get(scenario)
     if decline:
         assert continuations(case, message) == [], "a declined input queued a continuation"
@@ -247,7 +261,8 @@ def run(case):
         def adapter_settled():
             data = worker.ledger.input(remote)
             drive_foreground(worker, data, stop)
-            assert exports(worker, remote) == [], "adapter tried to send after recovery was declined"
+            assert not pending_deliveries(worker) and not exports(worker), (
+                "adapter tried to send after recovery was declined")
             return worker.ledger.input(remote).get("settled")
 
         wait(adapter_settled, "adapter settled the declined input", seconds=20)
@@ -260,8 +275,8 @@ def run(case):
         assert queued["state"] == "queued" and queued["window_id"] is None, queued
         expect_recovery(worker, run_id, "queued")
         expect_recovery(worker, run_id, "queued", current=True)
-        worker.step(worker.ledger.input(remote))
-        assert not exports(worker, remote)
+        worker.run_once(Event())
+        assert not pending_deliveries(worker) and not exports(worker)
         case.attach_record.unlink()
 
         def running():
@@ -277,15 +292,18 @@ def run(case):
         successor_run = wait(running, "the restricted successor is running on its saved session", seconds=40)
         expect_recovery(worker, run_id, "running", successor=successor_run)
         expect_recovery(worker, run_id, "running", successor=successor_run, current=True)
-        assert finals(case, message) == [] and exports(worker, remote) == []
+        worker.run_once(Event())
+        assert not pending_deliveries(worker) and not exports(worker) and not finals(case, message)
         (case.mapped / "release-1").touch()
 
         def exported():
-            worker.step(worker.ledger.input(remote))
-            return exports(worker, remote)
+            worker.run_once(Event())
+            return pending_deliveries(worker)
 
-        (reply, outcome), = wait(exported, "adapter exported the continued Deep answer", seconds=40)
-        assert outcome is None and reply["parentMessageId"] == remote and reply["source"] == "rust-v2-pilot", reply
+        reply, = wait(exported, "adapter listed the continued Deep answer for delivery", seconds=40)
+        parent, kind, stored, outcome = exports(worker)[0]
+        assert (parent, kind, stored["id"], outcome) == (remote, "final", reply["id"], None)
+        assert reply["parentMessageId"] == remote and reply["source"] == "rust-v2-pilot", reply
         assert reply["text"] == "synthetic deep answer", reply
         expected_finals = finals(case, message)
         accepted, = expected_finals
@@ -296,18 +314,25 @@ def run(case):
         assert accepted["event_id"] == reply["id"], (accepted, reply)
         launch, = (row for row in case.claims() if row["window_id"] == retry["window_id"])
         assert launch["mode"] == "resume" and launch["setup"]["native_session_id"] == old["native_session_id"], launch
-        result = worker.ledger.acknowledge(reply["id"], {
+        # The synthetic connector consumes the same listing V1 polls, then
+        # acknowledges its one send. Its send count survives the Core restart.
+        transported.append(reply["id"])
+        delivery_ack = {
             "outcome": "delivered", "parentPublicMessageId": PUBLIC_ID, "outboxJobId": "synthetic-outbox",
             "connectorMessageIds": ["synthetic-receipt"], "deliveredAt": "2026-01-01T00:00:00Z",
-        })
+        }
+        result = worker.ledger.acknowledge(reply["id"], delivery_ack)
         assert result["settled"] and not result["duplicate"], result
+        assert not pending_deliveries(worker)
+
         expect_recovery(worker, run_id, "completed", successor=successor_run)
 
     # Restart Core and Root using the same state and open a fresh adapter
     # session. Exact-run watchers drive the dispatcher's restart sweep.
     queued = continuations(case, message)
-    delivered = exports(worker, remote)
-    assert [outcome for _, outcome in delivered] == ["delivered"] * len(expected_finals)
+    delivered = exports(worker)
+    assert [outcome for _, _, _, outcome in delivered] == ["delivered"] * len(expected_finals)
+    assert transported == [row["event_id"] for row in expected_finals]
     input_ids = {message, *(row["message_id"] for row in expected_finals)}
     run_ids = {run_id, *(row["run_id"] for row in expected_finals)}
     case.stop_manager()
@@ -315,8 +340,18 @@ def run(case):
     case.start_manager("manager-restarted")
     assert case.peer["core"] != old_core
     worker = adapter(case)
-    until = time.monotonic() + 3  # More than two one-second dispatcher ticks.
+    # Authenticate a window read so Core can sweep windows left by the old
+    # process. Replay the inbound request and ACK through the reopened ledger.
+    worker.client.request("GET", "/window")
+    replayed, duplicate = enqueue(worker)
+    assert duplicate and replayed["remote_id"] == remote and replayed.get("settled"), replayed
+    if delivery_ack is not None:
+        replay_ack = worker.ledger.acknowledge(transported[0], delivery_ack)
+        assert replay_ack["duplicate"] and replay_ack["ackedThrough"] == reply["exportSequence"], replay_ack
+    until = time.monotonic() + 3
     while time.monotonic() < until:
+        worker.run_once(Event())
+        assert not pending_deliveries(worker), "the reopened adapter offered another delivery"
         case.read_direct_delivery()
         if decline:
             expect_recovery(worker, run_id, "blocked", reason=decline)
@@ -324,7 +359,7 @@ def run(case):
             expect_recovery(worker, run_id, "completed", successor=successor_run)
         assert continuations(case, message) == queued
         assert finals(case, message) == expected_finals
-        assert exports(worker, remote) == delivered
+        assert exports(worker) == delivered
         assert effects(case) == expected_effects
         assert case.direct_deliveries == expected_direct
         assert {row["id"] for row in case.rows("SELECT id FROM messages")} == input_ids
@@ -334,7 +369,7 @@ def run(case):
         [False] if decline else [False, True])
     return {"stalled_seconds": stalled_seconds, "lapse": lapse,
             "states": ["blocked"] if decline else ["queued", "running", "completed"],
-            "continuations": len(queued), "adapter_deliveries": len(delivered),
+            "continuations": len(queued), "adapter_deliveries": len(transported),
             "direct_deliveries": len(case.direct_deliveries), "effect_executions": len(expected_effects),
             "decline_reason": decline}
 
@@ -347,6 +382,11 @@ def main():
     args = parser.parse_args()
     assert os.geteuid() == 0
     os.umask(0o077)
+
+    def interrupted(number, _frame):
+        raise SystemExit(128 + number)
+
+    signal.signal(signal.SIGTERM, interrupted)
     for name in (args.case,) if args.case else ("resume", *DECLINES):
         binary = args.binary if name == "direct" else args.fixture_server
         assert binary is not None, "the selected case requires --fixture-server"

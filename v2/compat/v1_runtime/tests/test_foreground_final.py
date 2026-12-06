@@ -4,6 +4,7 @@ import threading
 import time
 from unittest.mock import patch
 
+from v2.compat.v1_runtime.foreground import drive as drive_foreground
 from v2.compat.v1_runtime.worker import Worker, Refused
 from v2.compat.v1_runtime.tests import intake_fixture as fixture
 from v2.compat.v1_runtime.tests.test_single_agent import SingleIntakePeer
@@ -271,9 +272,32 @@ class ForegroundFinalTests(fixture.IntakeBase):
                     stall_resume={"pending": False, "run_id": None, "state": "blocked", "reason": reason},
                 )
                 self.worker.run_once(fixture.Stop())
-                self.assertEqual(self.row("first")["settled"]["outcome"], "suppressed")
                 self.assertFalse([message for message in self.ledger.messages() if message["role"] == "assistant"])
+                self.assertEqual(self.row("first")["settled"]["outcome"], "suppressed")
                 self.assertEqual(len(self.mutations("/messages")), 1)
+
+    def test_stall_release_decline_preserves_the_timer_failure_notice(self):
+        for reason in ("platform_release", "release_publication_unserialized"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                data, _ = self.ledger.enqueue_timer({
+                    "message_id": fixture.identity(7), "event_id": fixture.identity(8), "sequence": 1,
+                    "request_key": "timer:synthetic", "namespace": "synthetic", "claim_id": "claim",
+                    "label": "Synthetic timer",
+                })
+                run = fixture.identity(9)
+                deep = {
+                    "run_id": run, "phase": "cancelled",
+                    "stall_resume": {"pending": False, "run_id": None, "state": "blocked", "reason": reason},
+                }
+                with patch.object(self.worker, "step", side_effect=lambda item:
+                                  self.worker.deep_terminal(item, {"deep": deep}, {run})):
+                    drive_foreground(self.worker, data, fixture.Stop())
+                notices = [message for message in self.ledger.messages() if message["role"] == "assistant"]
+                self.assertEqual(len(notices), 1, notices)
+                self.assertEqual(notices[0]["kind"], "notice")
+                self.assertIn("Synthetic timer was interrupted", notices[0]["text"])
+                self.assertTrue(self.ledger.input(data["remote_id"]).get("stalled"))
 
     def test_adapter_accepts_the_exact_successor_in_either_uuid_order(self):
         for original_run, sorts_before in (("00000000-0000-0000-0000-000000000001", True),

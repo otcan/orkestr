@@ -1,5 +1,5 @@
 """Split-identity HTTP fixture with a separately stoppable Root manager."""
-from contextlib import closing, contextmanager, ExitStack, suppress
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -13,26 +13,7 @@ import time
 
 from identity_split_host_http import HostRehearsal
 from identity_split_service_http import GID, ROOT, exists, wait
-from codex_bounded.trust import belongs, process
 from owned_native_probe import descendants
-
-
-def kill_fixture_tree(child):
-    """Last-resort cleanup confined to the original Root fixture process tree."""
-    if child.poll() is not None:
-        return
-    root = process(child.pid)
-    assert root["ppid"] == os.getpid()
-    child.send_signal(signal.SIGSTOP)
-    with ExitStack() as descriptors:
-        for pid in descendants(child.pid):
-            with suppress(ProcessLookupError):
-                fd = os.pidfd_open(pid)
-                descriptors.callback(os.close, fd)
-                if belongs(pid, root):
-                    signal.pidfd_send_signal(fd, signal.SIGKILL)
-    child.kill()
-    child.wait(timeout=5)
 
 
 class StallService(HostRehearsal):
@@ -40,7 +21,8 @@ class StallService(HostRehearsal):
         self.scenario = scenario
         self.direct_listener = None
         self.direct_deliveries = []
-        self.manager_process = None
+        self.guardian = None
+        self.manager_pidfd = None
         self.manager_log = None
         try:
             super().__init__(binary)
@@ -155,7 +137,7 @@ class StallService(HostRehearsal):
             connection.settimeout(3)
             credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
             pid, uid, _ = struct.unpack("3i", credentials)
-            assert uid == self.package.executor_uid and pid in descendants(self.manager_process.pid)
+            assert uid == self.package.executor_uid and pid in descendants(self.guardian.pid)
             with connection.makefile("rb") as stream:
                 text = stream.readline(128).decode().rstrip("\n")
             assert text == "synthetic-root-stall:direct answer", text
@@ -185,63 +167,68 @@ class StallService(HostRehearsal):
             assert changed == 1
 
     def start_manager(self, label):
-        assert self.manager_process is None
+        assert self.guardian is None
         self.peer_path = self.package.control.parent / "service-peer.json"
         self.manager_log = self.fixture.root / f"{label}.log"
-        with self.manager_log.open("xb") as log:
-            self.manager_process = subprocess.Popen(
-                [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("root_stall_manager.py")),
-                 str(self.package.root), self.manifest],
-                env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
-                cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            )
+        self.drained = self.fixture.root / f"{label}.drained"
+        owner_fd = os.pidfd_open(os.getpid())
+        try:
+            with self.manager_log.open("xb") as log:
+                self.guardian = subprocess.Popen(
+                    [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("root_stall_guardian.py")),
+                     str(self.package.root), self.manifest, str(owner_fd), str(self.drained)],
+                    env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+                    cwd="/", stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                    start_new_session=True, pass_fds=(owner_fd,),
+                )
+        finally:
+            os.close(owner_fd)
 
         def published():
-            assert self.manager_process.poll() is None, self.manager_log.read_text()
+            assert self.guardian.poll() is None, self.manager_log.read_text()
             if self.peer_path.exists():
                 peer = json.loads(self.peer_path.read_text())
-                assert peer["manager"]["pid"] == self.manager_process.pid and exists(peer["core"]), peer
+                assert peer["manager"]["ppid"] == self.guardian.pid, peer
+                assert peer["core"]["ppid"] == peer["manager"]["pid"] and exists(peer["core"]), peer
                 return peer
             return None
 
         self.peer = wait(published, "Root manager did not publish its owned Core", seconds=25)
+        self.manager_pidfd = os.pidfd_open(self.peer["manager"]["pid"])
+        assert exists(self.peer["manager"]), self.peer["manager"]
 
     @contextmanager
     def pause_manager(self):
-        child = self.manager_process
-        assert child.poll() is None and exists(self.peer["manager"])
-        child.send_signal(signal.SIGSTOP)
+        def stopped():
+            assert exists(self.peer["manager"]), self.peer["manager"]
+            status = Path("/proc", str(self.peer["manager"]["pid"]), "status").read_text()
+            return any(line.split()[1] == "T" for line in status.splitlines()
+                       if line.startswith("State:"))
+
+        signal.pidfd_send_signal(self.manager_pidfd, signal.SIGSTOP)
         try:
-            def stopped():
-                assert child.poll() is None
-                status = Path("/proc", str(child.pid), "status").read_text()
-                return any(line.split()[1] == "T" for line in status.splitlines()
-                           if line.startswith("State:"))
             wait(stopped, "Root manager did not enter the stopped state")
             yield
             assert stopped(), "Root resumed before the end of the stall"
         finally:
-            child.send_signal(signal.SIGCONT)
+            signal.pidfd_send_signal(self.manager_pidfd, signal.SIGCONT)
 
     def stop_manager(self):
-        if self.manager_process is None:
+        if self.guardian is None:
             return
-        child = self.manager_process
-        owned = []
-        if child.poll() is None:
-            owned = [identity for pid in descendants(child.pid) if (identity := process(pid))]
-        child.send_signal(signal.SIGTERM)
+        guardian = self.guardian
         try:
-            status = child.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            kill_fixture_tree(child)
-            raise
+            guardian.send_signal(signal.SIGTERM)
+            status = guardian.wait(timeout=57)
         finally:
-            self.manager_process = None
-        wait(lambda: not any(map(exists, owned)), "original fixture descendants remained after shutdown",
-             seconds=5)
+            if self.manager_pidfd is not None:
+                os.close(self.manager_pidfd)
+                self.manager_pidfd = None
+        assert self.drained.exists(), "fixture guardian did not prove its original tree gone"
+        self.guardian = None
         if hasattr(self, "peer"):
             assert not exists(self.peer["core"]), self.peer["core"]
+            assert not exists(self.peer["manager"]), self.peer["manager"]
         assert not self.package.control.exists()
         assert not self.package.endpoint.exists()
         assert status == 0, self.manager_log.read_text()
@@ -252,7 +239,10 @@ class StallService(HostRehearsal):
         try:
             self.stop_manager()
         finally:
-            super().close()
+            # A guardian that is still cleaning up keeps its fixture directory
+            # until its own pidfd watcher sees us exit and finishes the reap.
+            if self.guardian is None:
+                super().close()
 
     def rows(self, query, args=(), *, manager=False):
         db = self.package.ledger_directory / "budget.sqlite3" if manager else self.package.data / "core.sqlite3"
