@@ -285,6 +285,13 @@ for (const runner of ["macos-latest", "macos-14", "macos-15-large", "self-hosted
   test(`dedicated iOS workflow rejects runner ${runner}`, () => {
     assert.throws(() => validateWorkflow(iosFixture.replace("macos-15", runner), "v2-ios.yml"), /workflow_runner/);
   });
+test("dedicated iOS workflow may target exactly the integration branch", () => {
+  const integration = iosFixture.replaceAll("['v2/**']", "[integration]");
+  assert.deepEqual(validateWorkflow(integration, "v2-ios.yml"), { jobs: 1, actions: 1 });
+  assert.deepEqual(validateWorkflow(iosFixture.replaceAll("['v2/**']", "[integration, 'v2/**']"), "v2-ios.yml"), { jobs: 1, actions: 1 });
+  for (const branch of ["integration*", "integration/**", "integrations", "'*integration'", "main"])
+    assert.throws(() => validateWorkflow(iosFixture.replaceAll("['v2/**']", `[${branch}]`), "v2-ios.yml"), /workflow_ios_branch/, branch);
+});
 for (const [name, before, after] of [
   ["main branch", "v2/**", "main"],
   ["unbounded branch", "v2/**", "**"],
