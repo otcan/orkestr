@@ -30,6 +30,7 @@ test('apply backs up first, settles only old open routes and reports before and 
   assert.deepEqual([res.before, res.stale, res.settled, res.after], [3, 2, 2, 1]);
   const open = new DatabaseSync(s.relayDb).prepare('SELECT id FROM routed WHERE completed=0').all().map(r => r.id);
   assert.deepEqual(open, ['new']);
+  assert.deepEqual(new DatabaseSync(s.relayDb).prepare('SELECT id,reason FROM route_closed ORDER BY id').all().map(r => [r.id, r.reason]), [['gone', 'settled'], ['old', 'settled']]);
   const bk = new DatabaseSync(backupPath, {readOnly: true});
   assert.equal(bk.prepare('SELECT count(*) n FROM routed WHERE completed=0').get().n, 3); bk.close();
 });
