@@ -1,0 +1,3 @@
+node_modules/
+# Generated on the Mac with `npx cap add ios`; never commit signing settings.
+ios/

@@ -1,0 +1,8 @@
+{
+  "appId": "org.example.orkestr",
+  "appName": "Orkestr",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "automatic"
+  }
+}
