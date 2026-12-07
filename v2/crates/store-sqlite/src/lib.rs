@@ -51,6 +51,8 @@ pub mod owner_password;
 mod paths;
 mod preflight;
 mod production_runtime;
+#[cfg(test)]
+mod query_plan_tests;
 pub use production_runtime::MetadataFenceDiagnostics;
 mod replay;
 mod runtime;
