@@ -1,0 +1,288 @@
+//! Web Push subscriptions over HTTP (app lane A3b). A remembered browser
+//! device subscribes to payload-free "needs you" pushes. Cookie sessions only:
+//! the shared guard enforces the exact Origin, Host and CSRF token on PUT and
+//! DELETE. Responses never carry the endpoint or its keys, and nothing here
+//! logs them. `ORKESTR_PUSH=off` turns every route off and drops `push_v1`
+//! from health. Nothing is sent yet (A3e).
+use super::*;
+use crate::push_vapid::{b64url_decode, Vapid};
+use axum::extract::rejection::JsonRejection;
+use orkestr_v2_store_sqlite::push_subscriptions::PushSubscription;
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+/// `on` (the default) or `off`.
+pub const PUSH_ENV: &str = "ORKESTR_PUSH";
+/// Operator override of the allowed push service hosts: a comma-separated
+/// list of exact host names and `*.<domain>` suffix rules.
+pub const PUSH_HOSTS_ENV: &str = "ORKESTR_PUSH_HOSTS";
+/// The browsers' own push services (Safari, Chrome, Firefox, Edge).
+pub const DEFAULT_HOSTS: &str =
+    "*.push.apple.com,fcm.googleapis.com,updates.push.services.mozilla.com,*.notify.windows.com";
+
+#[derive(Debug, PartialEq, Eq)]
+enum HostRule {
+    Exact(String),
+    /// Stored with its leading dot: `.push.apple.com`.
+    Suffix(String),
+}
+
+/// Push for this installation: where its key lives and which push services
+/// it will talk to. The key is created on first use, not at startup.
+pub struct Push {
+    home: PathBuf,
+    hosts: Vec<HostRule>,
+    vapid: Mutex<Option<Arc<Vapid>>>,
+}
+
+impl Push {
+    /// Trusted startup: `None` when `ORKESTR_PUSH=off`.
+    pub fn from_env(home: &Path) -> Result<Option<Self>, &'static str> {
+        Self::configure(
+            home,
+            std::env::var(PUSH_ENV).ok().as_deref(),
+            std::env::var(PUSH_HOSTS_ENV).ok().as_deref(),
+        )
+    }
+
+    pub fn configure(
+        home: &Path,
+        switch: Option<&str>,
+        hosts: Option<&str>,
+    ) -> Result<Option<Self>, &'static str> {
+        match switch {
+            None | Some("on") => {}
+            Some("off") => return Ok(None),
+            Some(_) => return Err("ORKESTR_PUSH must be on or off"),
+        }
+        let hosts = parse_hosts(hosts.unwrap_or(DEFAULT_HOSTS))
+            .ok_or("ORKESTR_PUSH_HOSTS must list host names or *.<domain> rules")?;
+        Ok(Some(Self {
+            home: home.to_owned(),
+            hosts,
+            vapid: Mutex::new(None),
+        }))
+    }
+
+    fn vapid(&self) -> Result<Arc<Vapid>, Error> {
+        let mut slot = self
+            .vapid
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(vapid) = slot.as_ref() {
+            return Ok(vapid.clone());
+        }
+        let vapid = Vapid::load_or_create(&self.home)
+            .map(Arc::new)
+            .map_err(|reason| {
+                // A fixed reason (never key material) for the operator.
+                eprintln!("push: {reason}");
+                Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "push_unavailable",
+                    "Notifications are not available",
+                )
+            })?;
+        *slot = Some(vapid.clone());
+        Ok(vapid)
+    }
+
+    fn allows(&self, host: &str) -> bool {
+        self.hosts.iter().any(|rule| match rule {
+            HostRule::Exact(name) => host == name,
+            HostRule::Suffix(suffix) => {
+                host.len() > suffix.len() && host.ends_with(suffix.as_str())
+            }
+        })
+    }
+}
+
+/// A lower-case DNS name with at least two labels whose top-level label
+/// starts with a letter (so never an IP address literal).
+fn dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').count() >= 2
+        && name
+            .rsplit('.')
+            .next()
+            .is_some_and(|top| top.starts_with(|c: char| c.is_ascii_lowercase()))
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn parse_hosts(list: &str) -> Option<Vec<HostRule>> {
+    let rules = list
+        .split(',')
+        .map(str::trim)
+        .map(|entry| match entry.strip_prefix("*.") {
+            Some(domain) if dns_name(domain) => Some(HostRule::Suffix(format!(".{domain}"))),
+            None if dns_name(entry) => Some(HostRule::Exact(entry.to_owned())),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!rules.is_empty()).then_some(rules)
+}
+
+/// The push service host of an endpoint: `https://<host>[:443]/<path>`, no
+/// user name, other port or fragment, printable ASCII only.
+fn endpoint_host(endpoint: &str) -> Option<&str> {
+    if !(1..=2048).contains(&endpoint.len()) || !endpoint.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let rest = endpoint.strip_prefix("https://")?;
+    let (authority, path) = rest.split_at(rest.find('/')?);
+    if path.len() < 2 || path.contains('#') {
+        return None;
+    }
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    dns_name(host).then_some(host)
+}
+
+/// `PushSubscription.toJSON()` as browsers send it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionBody {
+    endpoint: String,
+    keys: SubscriptionKeys,
+    /// Always null in current browsers; accepted and not stored.
+    #[serde(rename = "expirationTime", default)]
+    _expiration_time: Option<serde_json::Number>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscriptionKeys {
+    p256dh: String,
+    auth: String,
+}
+
+fn invalid() -> Error {
+    Error(
+        StatusCode::BAD_REQUEST,
+        "subscription_invalid",
+        "Push subscription rejected",
+    )
+}
+
+fn validate(push: &Push, body: SubscriptionBody) -> Result<PushSubscription, Error> {
+    let host = endpoint_host(&body.endpoint).ok_or_else(invalid)?;
+    if !push.allows(host) {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "push_host_not_allowed",
+            "This push service is not allowed",
+        ));
+    }
+    // An uncompressed P-256 point and a 16-byte authentication secret.
+    let p256dh = b64url_decode(body.keys.p256dh.trim_end_matches('=')).ok_or_else(invalid)?;
+    let auth = b64url_decode(body.keys.auth.trim_end_matches('=')).ok_or_else(invalid)?;
+    if p256dh.len() != 65 || p256dh[0] != 0x04 || auth.len() != 16 {
+        return Err(invalid());
+    }
+    Ok(PushSubscription {
+        endpoint: body.endpoint,
+        p256dh: body.keys.p256dh,
+        auth: body.keys.auth,
+    })
+}
+
+fn enabled(state: &AppState) -> Result<&Arc<Push>, Error> {
+    state.push.as_ref().ok_or(Error(
+        StatusCode::NOT_FOUND,
+        "push_disabled",
+        "Notifications are turned off on this server",
+    ))
+}
+
+fn no_store<T: IntoResponse>(body: T) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+/// The public key browsers subscribe with (never the private key).
+pub async fn vapid_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, Error> {
+    let push = enabled(&state)?;
+    browser::owner(&state, &headers).await?;
+    let vapid = push.vapid()?;
+    Ok(no_store(Json(
+        serde_json::json!({ "public_key": vapid.public_key() }),
+    )))
+}
+
+/// Whether this browser can subscribe (a remembered device) and whether it
+/// has. Never the endpoint.
+pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
+    enabled(&state)?;
+    let owner = browser::owner(&state, &headers).await?;
+    let credential = browser::credential(&headers)?;
+    let remembered = state
+        .store
+        .list_devices(&owner, &credential)
+        .await?
+        .iter()
+        .any(|device| device.current);
+    let subscribed = state
+        .store
+        .has_push_subscription(&owner, &credential)
+        .await?;
+    Ok(no_store(Json(serde_json::json!({
+        "remembered": remembered,
+        "subscribed": subscribed,
+    }))))
+}
+
+/// Store or replace this remembered device's subscription.
+pub async fn subscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SubscriptionBody>, JsonRejection>,
+) -> Result<StatusCode, Error> {
+    let push = enabled(&state)?;
+    let owner = browser::owner(&state, &headers).await?;
+    let credential = browser::credential(&headers)?;
+    let Ok(Json(body)) = body else {
+        return Err(invalid());
+    };
+    let subscription = validate(push, body)?;
+    if !state
+        .store
+        .set_push_subscription(&owner, &credential, &subscription)
+        .await?
+    {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "remembered_device_required",
+            "Turn on Stay signed in on this device first",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove this browser's subscription (also when there is none).
+pub async fn unsubscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, Error> {
+    enabled(&state)?;
+    let owner = browser::owner(&state, &headers).await?;
+    let credential = browser::credential(&headers)?;
+    state
+        .store
+        .delete_push_subscription(&owner, &credential)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+#[path = "push_http_tests.rs"]
+mod tests;
