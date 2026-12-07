@@ -24,7 +24,7 @@ test('local account setup uses a fixed same-origin path and preflight header wit
 });
 
 test('owner security APIs retain same-origin cookie and CSRF boundaries', async () => {
-    for (const [method,path] of [['GET','/api/v2/browser/security'],['POST','/api/v2/browser/password'],['GET','/api/v2/browser/service-credentials'],['POST','/api/v2/browser/service-credentials'],['DELETE','/api/v2/browser/service-credentials/00000000-0000-4000-8000-000000000001']]) {
+    for (const [method,path] of [['GET','/api/v2/browser/security'],['POST','/api/v2/browser/password'],['GET','/api/v2/browser/service-credentials'],['POST','/api/v2/browser/service-credentials'],['DELETE','/api/v2/browser/service-credentials/00000000-0000-4000-8000-000000000001'],['GET','/api/v2/browser/devices'],['DELETE','/api/v2/browser/devices/00000000-0000-4000-8000-000000000002']]) {
         await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf',body:method==='POST'?{}:null})},async(actual,options)=>{
             assert.equal(actual,path);
             assert.equal(options.credentials,'same-origin');
@@ -33,7 +33,7 @@ test('owner security APIs retain same-origin cookie and CSRF boundaries', async 
             return Response.json({ok:true});
         });
     }
-    for (const path of ['/api/v2/machine/service-session','/api/v2/browser/security?redirect=https://example.invalid','/api/v2/browser/password/extra','/api/v2/browser/service-credentials/../password','/api/v2/browser/service-credentials/%2e%2e','//example.invalid/api/v2/browser/password']) {
+    for (const path of ['/api/v2/machine/service-session','/api/v2/browser/security?redirect=https://example.invalid','/api/v2/browser/password/extra','/api/v2/browser/service-credentials/../password','/api/v2/browser/service-credentials/%2e%2e','//example.invalid/api/v2/browser/password','/api/v2/browser/devices/not-a-device','/api/v2/browser/devices/../session','/api/v2/browser/devices/00000000-0000-4000-8000-000000000002/extra','/api/v2/browser/devices?all=true']) {
         await assert.rejects(execute({recv:async()=>({...base,path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
     }
 });

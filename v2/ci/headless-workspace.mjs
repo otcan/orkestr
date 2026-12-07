@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises';
 import { providerHandoff } from './headless-provider-handoff.mjs';
 import { trackerScenario } from './headless-tracker.mjs';
 import { virtualDesksAndAccountSettings } from './headless-virtual-desks-settings.mjs';
+import { expiredDeviceSession, signOutDevices } from './headless-remembered-devices.mjs';
 import { credentialsPage } from './headless-credentials.mjs';
 import { sitesPage } from './headless-sites.mjs';
 import { appsPage } from './headless-apps.mjs';
@@ -1100,10 +1101,14 @@ try {
     if (label === 'phone') await openDrawer(label);
     await screenshot(label, 'sidebar-dark');
     await page.emulateMediaFeatures([]);
+    // Last on this page: remembered devices sign the browser out (A2).
+    stage = `${label}:remembered-devices`;
+    if (label === 'desktop') await signOutDevices({ page, state, origin, screenshot, label });
+    else await expiredDeviceSession({ page, state });
     await page.close();
   }
   assert.deepEqual(errors, [], 'Browser rendering errors');
-  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}) at desktop and phone widths; synthetic API only, no provider qualification`);
+  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}, remembered devices) at desktop and phone widths; synthetic API only, no provider qualification`);
 } catch (error) {
   const view = await page?.evaluate(() => ({ hash: location.hash, heading: document.querySelector('.heading-title')?.textContent,
     tabs: [...document.querySelectorAll('.v1-tabs button')].map(n => ({ text: n.textContent, current: n.getAttribute('aria-current') })),
