@@ -37,6 +37,16 @@ pub fn b64url(bytes: &[u8]) -> String {
 
 /// A PKCS#8 P-256 document is about 138 bytes.
 const MAX_KEY_BYTES: u64 = 512;
+/// How long a reader waits for a creator on a filesystem without
+/// `RENAME_NOREPLACE` to drop its temporary second link (see `publish`).
+const LINK_SETTLE_TRIES: u32 = 50;
+const LINK_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+enum Custody {
+    Key(Vec<u8>),
+    /// A regular private file of this user that has a second link.
+    ExtraLink,
+}
 
 fn path_exists(path: &Path) -> Result<bool, &'static str> {
     match fs::symlink_metadata(path) {
@@ -46,21 +56,25 @@ fn path_exists(path: &Path) -> Result<bool, &'static str> {
     }
 }
 
-fn read_private(path: &Path) -> Result<Vec<u8>, &'static str> {
+/// Open without following a link and without blocking (a FIFO in its place
+/// must not hang the server), then check the opened file itself.
+fn read_private(path: &Path) -> Result<Custody, &'static str> {
     use rustix::fs::{fstat, open, FileType, Mode, OFlags};
     let fd = open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|_| "push key cannot be read")?;
     let meta = fstat(&fd).map_err(|_| "push key cannot be read")?;
     if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile
         || meta.st_mode & 0o077 != 0
-        || meta.st_nlink != 1
         || meta.st_uid != rustix::process::geteuid().as_raw()
     {
         return Err("push key must be a private file of this user");
+    }
+    if meta.st_nlink != 1 {
+        return Ok(Custody::ExtraLink);
     }
     let mut bytes = Vec::new();
     fs::File::from(fd)
@@ -70,7 +84,26 @@ fn read_private(path: &Path) -> Result<Vec<u8>, &'static str> {
     if bytes.len() as u64 > MAX_KEY_BYTES {
         return Err("push key is invalid");
     }
-    Ok(bytes)
+    Ok(Custody::Key(bytes))
+}
+
+/// Publish a complete temporary key file under `path` unless a key is
+/// already there. `RENAME_NOREPLACE` does this in one step, so the key never
+/// has a second link. On a filesystem without it, the key is linked and the
+/// temporary name removed at once; readers wait out that short second link.
+fn publish(temporary: &Path, path: &Path) -> std::io::Result<()> {
+    use rustix::{
+        fs::{renameat_with, RenameFlags, CWD},
+        io::Errno,
+    };
+    match renameat_with(CWD, temporary, CWD, path, RenameFlags::NOREPLACE) {
+        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => match fs::hard_link(temporary, path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
+            other => other,
+        },
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub struct Vapid {
@@ -79,11 +112,11 @@ pub struct Vapid {
 
 impl Vapid {
     /// Load the installation's key, creating it once. The key is written to a
-    /// private temporary file and published with a hard link, so a reader
-    /// never sees a half-written key and two first starts agree on one key.
-    /// Loading applies the custody rules of `private_file`: a regular file
-    /// opened without following links, one link, owned by this user and
-    /// closed to group and others.
+    /// private temporary file and published without replacing (see
+    /// `publish`), so a reader never sees a half-written key and concurrent
+    /// first starts agree on one key. Loading applies the custody rules of
+    /// `private_file`: a regular file opened without following links or
+    /// blocking, one link, owned by this user and closed to group and others.
     pub fn load_or_create(home: &Path) -> Result<Self, &'static str> {
         let path = home.join(KEY_FILE);
         let rng = SystemRandom::new();
@@ -100,14 +133,21 @@ impl Vapid {
                     file.write_all(document.as_ref())?;
                     file.sync_all()
                 })
-                .and_then(|()| match fs::hard_link(&temporary, &path) {
-                    Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-                    other => other,
-                });
+                .and_then(|()| publish(&temporary, &path));
             let _ = fs::remove_file(&temporary);
             written.map_err(|_| "push key cannot be created")?;
         }
-        let bytes = read_private(&path)?;
+        let mut tries = 0;
+        let bytes = loop {
+            match read_private(&path)? {
+                Custody::Key(bytes) => break bytes,
+                Custody::ExtraLink if tries < LINK_SETTLE_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(LINK_SETTLE_STEP);
+                }
+                Custody::ExtraLink => return Err("push key must be a private file of this user"),
+            }
+        };
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &bytes, &rng)
             .map_err(|_| "push key is invalid")?;
         Ok(Self { pair })
@@ -145,7 +185,7 @@ impl Vapid {
 mod tests {
     use super::*;
     use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn home() -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("push-vapid-{}", uuid::Uuid::new_v4()));
@@ -237,19 +277,78 @@ mod tests {
 
     #[test]
     fn concurrent_first_starts_agree_on_one_key_and_leave_no_temporary_file() {
-        let root = home();
-        let keys: Vec<String> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| Vapid::load_or_create(&root).unwrap().public_key()))
+        for _round in 0..25 {
+            let root = home();
+            let start = std::sync::Barrier::new(16);
+            let keys: Vec<String> = std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..16)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            Vapid::load_or_create(&root).unwrap().public_key()
+                        })
+                    })
+                    .collect();
+                workers.into_iter().map(|w| w.join().unwrap()).collect()
+            });
+            assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
+            let names: Vec<_> = fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
                 .collect();
-            workers.into_iter().map(|w| w.join().unwrap()).collect()
+            assert_eq!(names, [KEY_FILE]);
+            assert_eq!(fs::metadata(root.join(KEY_FILE)).unwrap().nlink(), 1);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_fifo_in_place_of_the_key_is_refused_without_hanging() {
+        use rustix::fs::{mknodat, FileType, Mode, CWD};
+        let root = home();
+        mknodat(
+            CWD,
+            root.join(KEY_FILE),
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = root.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Vapid::load_or_create(&path).is_err());
         });
-        assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
-        let names: Vec<_> = fs::read_dir(&root)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, [KEY_FILE]);
+        let refused = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("loading the key must not block on a FIFO");
+        assert!(refused);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_second_link_is_waited_out_briefly_but_never_accepted() {
+        let root = home();
+        Vapid::load_or_create(&root).unwrap();
+        let path = root.join(KEY_FILE);
+        let extra = root.join("extra-link");
+        // A creator on a filesystem without RENAME_NOREPLACE drops its
+        // temporary link at once: the reader waits and then loads.
+        fs::hard_link(&path, &extra).unwrap();
+        let remover = {
+            let extra = extra.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                fs::remove_file(extra).unwrap();
+            })
+        };
+        assert!(Vapid::load_or_create(&root).is_ok());
+        remover.join().unwrap();
+        // A link that stays is refused after the bounded wait.
+        fs::hard_link(&path, &extra).unwrap();
+        let started = std::time::Instant::now();
+        assert!(Vapid::load_or_create(&root).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
         fs::remove_dir_all(root).unwrap();
     }
 

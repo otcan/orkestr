@@ -5,20 +5,85 @@
 use super::{db, digest, Result, Store};
 use orkestr_v2_contracts::OwnerId;
 
-/// A browser's push subscription as the Push API reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A browser's push subscription as the Push API reports it. The endpoint
+/// URL is a bearer capability and the keys encrypt for the browser, so
+/// `Debug` shows only the push service host.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PushSubscription {
     pub endpoint: String,
     pub p256dh: String,
     pub auth: String,
 }
 
-/// One device's subscription, for the sender.
+impl std::fmt::Debug for PushSubscription {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let host = self
+            .endpoint
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split(['/', '?', '#']).next())
+            .unwrap_or("");
+        formatter
+            .debug_struct("PushSubscription")
+            .field("host", &host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One device's subscription as it was read for a dispatch. A delivery
+/// outcome is recorded against exactly this subscription: once it is
+/// replaced, removed or subscribed again, the outcome changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevicePush {
     pub device_id: String,
     pub subscription: PushSubscription,
+    /// When this subscription was stored (it identifies the generation
+    /// together with the endpoint and keys).
+    pub subscribed_at: i64,
 }
+
+/// Why a delivery failed, as a fixed code (never a response body or URL).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushFailure {
+    /// 401/403: the push service refused the VAPID authorization.
+    Unauthorized,
+    /// 400/413: the push service refused the request itself.
+    Rejected,
+    /// 429.
+    RateLimited,
+    /// 5xx.
+    ServiceError,
+    Timeout,
+    Network,
+    /// The endpoint host is not on the push service allowlist.
+    HostNotAllowed,
+}
+
+impl PushFailure {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::Rejected => "rejected",
+            Self::RateLimited => "rate_limited",
+            Self::ServiceError => "service_error",
+            Self::Timeout => "timeout",
+            Self::Network => "network",
+            Self::HostNotAllowed => "host_not_allowed",
+        }
+    }
+}
+
+/// The outcome of one delivery attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushOutcome {
+    Delivered,
+    /// 404/410: the subscription no longer exists at the push service.
+    Gone,
+    Failed(PushFailure),
+}
+
+/// Matches the stored row of exactly one dispatched subscription (five
+/// parameters: device id, endpoint, p256dh, auth, subscription time).
+const SAME_GENERATION: &str = "device_id=? AND endpoint=? AND p256dh=? AND auth=? AND created_at=?";
 
 /// Down-step of migration 0108 for the operator's DDL-only rollback tool
 /// (never run by this crate): refuse unless the check is 0.
@@ -49,7 +114,9 @@ fn valid(subscription: &PushSubscription) -> bool {
 impl Store {
     /// Store or replace this remembered device's subscription. `false` when the
     /// token is not a live remembered sign-in of `owner` (ordinary 12 h
-    /// sessions cannot subscribe) or the subscription is malformed.
+    /// sessions cannot subscribe) or the subscription is malformed. The same
+    /// subscription sent again (browsers do so on every start) keeps the
+    /// stored row, its generation and its delivery status.
     pub async fn set_push_subscription(
         &self,
         owner: &OwnerId,
@@ -74,7 +141,10 @@ impl Store {
              VALUES(?,?,?,?,unixepoch())
              ON CONFLICT(device_id) DO UPDATE SET endpoint=excluded.endpoint,
                p256dh=excluded.p256dh, auth=excluded.auth, created_at=excluded.created_at,
-               last_ok_at=NULL, last_error=NULL",
+               last_ok_at=NULL, last_error=NULL
+             WHERE push_subscriptions.endpoint IS NOT excluded.endpoint
+               OR push_subscriptions.p256dh IS NOT excluded.p256dh
+               OR push_subscriptions.auth IS NOT excluded.auth",
         )
         .bind(&device)
         .bind(&subscription.endpoint)
@@ -115,10 +185,12 @@ impl Store {
         Ok(removed == 1)
     }
 
-    /// The owner's subscriptions on live devices, for the sender.
+    /// The owner's subscriptions on live devices, for the sender. The sender
+    /// checks each one again with `push_target_is_current` right before it
+    /// dispatches.
     pub async fn push_targets(&self, owner: &OwnerId) -> Result<Vec<DevicePush>> {
-        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT p.device_id,p.endpoint,p.p256dh,p.auth FROM push_subscriptions p
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT p.device_id,p.endpoint,p.p256dh,p.auth,p.created_at FROM push_subscriptions p
              JOIN browser_devices d ON d.id=p.device_id
              WHERE d.owner_id=? AND d.revoked_at IS NULL AND d.expires_at>unixepoch()
              ORDER BY p.device_id",
@@ -129,45 +201,74 @@ impl Store {
         .map_err(db)?;
         Ok(rows
             .into_iter()
-            .map(|(device_id, endpoint, p256dh, auth)| DevicePush {
-                device_id,
-                subscription: PushSubscription {
-                    endpoint,
-                    p256dh,
-                    auth,
+            .map(
+                |(device_id, endpoint, p256dh, auth, subscribed_at)| DevicePush {
+                    device_id,
+                    subscription: PushSubscription {
+                        endpoint,
+                        p256dh,
+                        auth,
+                    },
+                    subscribed_at,
                 },
-            })
+            )
             .collect())
     }
 
-    /// Record a delivery outcome. `gone` (the push service answered 404/410)
-    /// deletes the subscription; `error` is a short fixed code, never a body.
-    pub async fn record_push_result(
+    /// Whether `target` is still this exact subscription on a live device of
+    /// `owner` (checked right before a dispatch).
+    pub async fn push_target_is_current(
         &self,
-        device_id: &str,
-        error: Option<&str>,
-        gone: bool,
-    ) -> Result<()> {
-        if gone {
-            sqlx::query("DELETE FROM push_subscriptions WHERE device_id=?")
-                .bind(device_id)
-                .execute(&self.pool)
-                .await
-                .map_err(db)?;
-            return Ok(());
-        }
-        let error = error.map(|code| code.chars().take(64).collect::<String>());
-        sqlx::query(
-            "UPDATE push_subscriptions SET last_ok_at=CASE WHEN ? IS NULL THEN unixepoch() ELSE last_ok_at END,
-               last_error=? WHERE device_id=?",
-        )
-        .bind(&error)
-        .bind(&error)
-        .bind(device_id)
-        .execute(&self.pool)
+        owner: &OwnerId,
+        target: &DevicePush,
+    ) -> Result<bool> {
+        let found: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM push_subscriptions WHERE {SAME_GENERATION}
+               AND device_id IN (SELECT id FROM browser_devices WHERE owner_id=?
+                 AND revoked_at IS NULL AND expires_at>unixepoch())"
+        ))
+        .bind(&target.device_id)
+        .bind(&target.subscription.endpoint)
+        .bind(&target.subscription.p256dh)
+        .bind(&target.subscription.auth)
+        .bind(target.subscribed_at)
+        .bind(owner.to_string())
+        .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(())
+        Ok(found == 1)
+    }
+
+    /// Record a delivery outcome for exactly the dispatched subscription.
+    /// `Gone` deletes it; a failure stores its fixed code. If the device has
+    /// meanwhile replaced, removed or re-created its subscription, nothing
+    /// changes. Returns whether the subscription was still the same.
+    pub async fn record_push_result(
+        &self,
+        target: &DevicePush,
+        outcome: PushOutcome,
+    ) -> Result<bool> {
+        let sql = match outcome {
+            PushOutcome::Gone => format!("DELETE FROM push_subscriptions WHERE {SAME_GENERATION}"),
+            PushOutcome::Delivered => format!(
+                "UPDATE push_subscriptions SET last_ok_at=unixepoch(), last_error=NULL WHERE {SAME_GENERATION}"
+            ),
+            PushOutcome::Failed(failure) => format!(
+                "UPDATE push_subscriptions SET last_error='{}' WHERE {SAME_GENERATION}",
+                failure.code()
+            ),
+        };
+        let changed = sqlx::query(&sql)
+            .bind(&target.device_id)
+            .bind(&target.subscription.endpoint)
+            .bind(&target.subscription.p256dh)
+            .bind(&target.subscription.auth)
+            .bind(target.subscribed_at)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        Ok(changed == 1)
     }
 }
 
