@@ -19,6 +19,7 @@ import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol
 import { BRIDGE_FILE_MAX_BYTES } from "../packages/core/src/thread-bridge-files.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
 import { listEvents } from "../packages/storage/src/store.js";
+import { dataPaths } from "../packages/storage/src/paths.js";
 
 const VERSION = "2026-07-28";
 const principal = { kind: "delegated-agent", ownerUserId: "owner-a", agentId: "agent-a", grantId: "grant-a", issuer: "orkestr", authMethod: "orkestr-oauth",
@@ -198,7 +199,7 @@ test("without the thread bridge enabled, reply files are not fetched for it", as
 
 // One input forwarded to the adapter (the real held-input path) and one reply
 // with `files` imported by the real sync; returns the stored reply.
-async function replyWith(t, env, adapter, files) {
+async function replyWith(t, env, adapter, files, options = {}) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = adapter.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -211,7 +212,7 @@ async function replyWith(t, env, adapter, files) {
   }
   const [row] = adapter.inputs.values();
   adapter.reply(row.id, "Answer.", files);
-  await syncRemoteWhatsAppThreadMessages(env, adapter.fetch);
+  await (options.duringSync ? options.duringSync(syncRemoteWhatsAppThreadMessages(env, adapter.fetch)) : syncRemoteWhatsAppThreadMessages(env, adapter.fetch));
   assert.equal(adapter.acked, true, "the reply is acknowledged whatever happened to its files");
   return (await listThreadMessages("delegated", env)).find((message) => message.role === "assistant");
 }
@@ -270,4 +271,92 @@ test("without a file grant, or with the owner's encryption required, nothing is 
     assert.deepEqual(adapter.downloads, [], JSON.stringify(options));
     assert.equal(reply.bridgeReplyFiles, undefined, JSON.stringify(options));
   }
+});
+
+// A download that waits until the test lets it finish.
+function delayed(adapter, id, bytes) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let started;
+  const requested = new Promise((resolve) => { started = resolve; });
+  adapter.serve.set(id, async () => {
+    started();
+    await gate;
+    return new Response(bytes, { status: 200 });
+  });
+  return { release, requested };
+}
+const artifactsOf = async (env) => fs.readdir(path.join(env.ORKESTR_HOME, "uploads", "delegated", "artifacts")).catch(() => []);
+
+test("consent withdrawn or encryption turned on during the download leaves no copy and no link", async (t) => {
+  const grantsFile = (env) => path.join(env.ORKESTR_HOME, "thread-bridge-grants.json");
+  for (const [label, change] of [
+    ["file consent withdrawn", async (env) => {
+      const grants = JSON.parse(await fs.readFile(grantsFile(env), "utf8"));
+      await fs.writeFile(grantsFile(env), JSON.stringify(grants.map(({ files, ...grant }) => grant)));
+    }],
+    ["encryption turned on", async (env) => { env.ORKESTR_ATTACHMENT_ENCRYPTION_REQUIRED = "1"; }],
+  ]) {
+    const env = await fixture(t);
+    const adapter = fakeAdapter();
+    const bytes = Buffer.from(`reply for ${label}\n`);
+    const slow = delayed(adapter, "slow", bytes);
+    const before = await artifactsOf(env);
+    const reply = await replyWith(t, env, adapter, [{ id: "slow", filename: "slow.txt", mimetype: "text/plain", bytes }], {
+      duringSync: async (sync) => {
+        await slow.requested;
+        await change(env);
+        slow.release();
+        await sync;
+      },
+    });
+    assert.equal(reply.bridgeReplyFiles, undefined, label);
+    assert.deepEqual(await artifactsOf(env), before, `${label}: no new plaintext copy`);
+    assert.deepEqual(await notKept(env), ["not_allowed_now"], label);
+  }
+});
+
+test("an unreadable encryption registry counts as encryption that may apply", async (t) => {
+  const env = await fixture(t);
+  await fs.writeFile(dataPaths(env).attachmentEncryption, "{not json");
+  const adapter = fakeAdapter();
+  const reply = await replyWith(t, env, adapter, [{ id: "f", filename: "f.txt", mimetype: "text/plain", bytes: Buffer.from("x") }]);
+  assert.deepEqual(adapter.downloads, []);
+  assert.equal(reply.bridgeReplyFiles, undefined);
+});
+
+test("a different or oversized file already at the destination is neither read whole nor replaced", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = Buffer.from("the real reply\n");
+  const dir = path.join(env.ORKESTR_HOME, "uploads", "delegated", "artifacts");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const squatter = path.join(dir, `${sha256(bytes)}-reply.txt`);
+  const oversized = Buffer.alloc(BRIDGE_FILE_MAX_BYTES * 3, 9);
+  await fs.writeFile(squatter, oversized, { mode: 0o600 });
+  const reply = await replyWith(t, env, adapter, [{ id: "r", filename: "reply.txt", mimetype: "text/plain", bytes }]);
+  assert.equal(reply.bridgeReplyFiles, undefined);
+  assert.deepEqual(await notKept(env), ["artifact_conflict"]);
+  assert.ok((await fs.readFile(squatter)).equals(oversized), "the existing file is untouched");
+});
+
+test("an identical file already at the destination is reused, and kept even when access ends mid-download", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = Buffer.from("shared bytes\n");
+  const dir = path.join(env.ORKESTR_HOME, "uploads", "delegated", "artifacts");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const existing = path.join(dir, `${sha256(bytes)}-shared.txt`);
+  await fs.writeFile(existing, bytes, { mode: 0o600 });
+  const slow = delayed(adapter, "shared", bytes);
+  const reply = await replyWith(t, env, adapter, [{ id: "shared", filename: "shared.txt", mimetype: "text/plain", bytes }], {
+    duringSync: async (sync) => {
+      await slow.requested;
+      env.ORKESTR_ATTACHMENT_ENCRYPTION_REQUIRED = "1";
+      slow.release();
+      await sync;
+    },
+  });
+  assert.equal(reply.bridgeReplyFiles, undefined);
+  assert.ok((await fs.readFile(existing)).equals(bytes), "another consumer's identical file is not removed");
 });

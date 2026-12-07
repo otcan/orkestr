@@ -186,7 +186,12 @@ export async function readSandboxArtifactSource(filePath, maxBytes) {
   }
 }
 
-export async function materializeSandboxArtifact({ thread = {}, filename = "artifact", buffer, sha256 = "", env = process.env } = {}) {
+// Options for callers that must not read or replace more than they wrote
+// (the thread bridge): `existingMaxBytes` bounds the read of a file already
+// at the destination (readSandboxArtifactSource: no symlink, bounded), and
+// `refuseMismatch` throws sandbox_artifact_materialization_conflict instead
+// of replacing a different file there. Without them nothing changes.
+export async function materializeSandboxArtifact({ thread = {}, filename = "artifact", buffer, sha256 = "", env = process.env, existingMaxBytes = 0, refuseMismatch = false } = {}) {
   const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || "");
   const digest = pickString(sha256) || crypto.createHash("sha256").update(bytes).digest("hex");
   const paths = dataPaths(env);
@@ -197,12 +202,16 @@ export async function materializeSandboxArtifact({ thread = {}, filename = "arti
   if (await fs.realpath(artifactDir) !== path.resolve(artifactDir)) throw new Error("sandbox_artifact_directory_changed");
   await fs.chmod(artifactDir, 0o700);
   const existingStats = await fs.lstat(destination).catch(() => null);
-  const existing = existingStats?.isFile() && !existingStats.isSymbolicLink()
-    ? await fs.readFile(destination).catch(() => null)
-    : null;
+  const readExisting = async () => {
+    if (!(existingMaxBytes > 0)) return fs.readFile(destination).catch(() => null);
+    const source = await readSandboxArtifactSource(destination, existingMaxBytes);
+    return source.ok ? source.buffer : null;
+  };
+  const existing = existingStats?.isFile() && !existingStats.isSymbolicLink() ? await readExisting() : null;
   if (existing && crypto.createHash("sha256").update(existing).digest("hex") === digest) {
     return { path: destination, sha256: digest, reused: true };
   }
+  if (refuseMismatch && existingStats) throw new Error("sandbox_artifact_materialization_conflict");
   const temporary = path.join(artifactDir, `.${storedName}.${crypto.randomUUID()}.tmp`);
   await fs.writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
   try {
@@ -214,7 +223,7 @@ export async function materializeSandboxArtifact({ thread = {}, filename = "arti
     if (error?.code !== "EEXIST") throw error;
     const concurrentStats = await fs.lstat(destination).catch(() => null);
     const concurrent = concurrentStats?.isFile() && !concurrentStats.isSymbolicLink()
-      ? await fs.readFile(destination).catch(() => null)
+      ? await readExisting()
       : null;
     if (!concurrent || crypto.createHash("sha256").update(concurrent).digest("hex") !== digest) {
       throw new Error("sandbox_artifact_materialization_conflict");
