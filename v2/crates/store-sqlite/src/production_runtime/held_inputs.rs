@@ -52,6 +52,15 @@ impl Store {
     }
 }
 
+const ELIGIBLE_INPUTS: &str = "SELECT count(*) FROM reasoning_inbox i WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.window_id=? AND wi.event_id=i.event_id))";
+
+#[cfg(test)]
+#[tokio::test]
+async fn held_input_eligibility_checks_holds_by_event() {
+    use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
+    assert_indexed(ELIGIBLE_INPUTS, 3, HOLD_LOOKUPS).await;
+}
+
 /// Shared immutable projection; callers authenticate their own boundary in this
 /// same transaction before entering. Reading a hold never releases inbox input.
 /// `message` narrows the page to that one message's hold (ORK-795).
@@ -72,8 +81,13 @@ async fn projection(
             .await
             .map_err(db)?;
     let clock = now(tx).await?;
-    let eligible:i64=sqlx::query_scalar("SELECT count(*) FROM reasoning_inbox i WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.window_id=? AND wi.event_id=i.event_id))")
-            .bind(conversation.to_string()).bind(window).bind(window).fetch_one(&mut **tx).await.map_err(db)?;
+    let eligible: i64 = sqlx::query_scalar(ELIGIBLE_INPUTS)
+        .bind(conversation.to_string())
+        .bind(window)
+        .bind(window)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
     let message = message.map(|m| m.to_string());
     let rows=sqlx::query("SELECT h.*,b.run_id,b.through_scope_sequence FROM production_held_inputs h JOIN production_stop_boundaries b ON b.event_id=h.boundary_event_id WHERE h.conversation_id=? AND b.owner_id=? AND h.scope_sequence>? AND (? IS NULL OR h.message_id=?) ORDER BY h.scope_sequence LIMIT ?")
             .bind(conversation.to_string()).bind(owner.to_string()).bind(after_sequence)
