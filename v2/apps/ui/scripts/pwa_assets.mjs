@@ -138,6 +138,9 @@ export const HEAD = `<link rel="manifest" href="/manifest.json"><meta name="them
 // site and deletes the UI caches instead of registering.
 export function registerScript(enabled = true) {
   return `(() => {
+  // Keep the browser's install prompt for Settings > This device (src/install_hint.mjs).
+  window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); window.__orkestrInstall = event; });
+  window.addEventListener('appinstalled', () => { window.__orkestrInstall = null; });
   if (!('serviceWorker' in navigator)) return;
   if (${enabled ? "new URLSearchParams(location.search).get('nosw') === '1'" : 'true'}) {
     navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).catch(() => {});

@@ -1,6 +1,32 @@
 use super::*;
 use orkestr_v2_contracts::{EventId, MessageId};
 
+fn next_input_sql(slots: bool) -> String {
+    let skip = if slots {
+        format!(
+            " AND NOT {}",
+            crate::production_runtime::parallel_deep::claimed_by_other_slot("reasoning_inbox")
+        )
+    } else {
+        String::new()
+    };
+    format!("SELECT * FROM reasoning_inbox WHERE conversation_id=? AND state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=reasoning_inbox.event_id) AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.window_id=? AND wi.event_id=reasoning_inbox.event_id)){skip} ORDER BY sequence LIMIT 1")
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn inbox_claim_seeks_active_rows_and_checks_holds_by_event() {
+    use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
+    let searches = [
+        &["reasoning_inbox_active_sequence (conversation_id=?)"][..],
+        HOLD_LOOKUPS,
+    ]
+    .concat();
+    for slots in [false, true] {
+        assert_indexed(&next_input_sql(slots), 3 + usize::from(slots), &searches).await;
+    }
+}
+
 pub(super) async fn next(
     store: &Store,
     owner: &OwnerId,
@@ -35,14 +61,6 @@ pub(super) async fn next(
     // (always, while the owner's switch is off) this selects exactly the
     // same row as before.
     let slots = crate::production_runtime::parallel_deep::present(&mut tx).await?;
-    let skip = if slots {
-        format!(
-            " AND NOT {}",
-            crate::production_runtime::parallel_deep::claimed_by_other_slot("reasoning_inbox")
-        )
-    } else {
-        String::new()
-    };
     let sampled = std::time::Instant::now();
     let now: i64 =
         sqlx::query_scalar("SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)")
@@ -58,7 +76,7 @@ pub(super) async fn next(
     }
 
     // Do not skip an outstanding earlier admitted claim to take a later follow-up.
-    let sql = format!("SELECT * FROM reasoning_inbox WHERE conversation_id=? AND state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=reasoning_inbox.event_id) AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.window_id=? AND wi.event_id=reasoning_inbox.event_id)){skip} ORDER BY sequence LIMIT 1");
+    let sql = next_input_sql(slots);
     let mut select = sqlx::query(&sql)
         .bind(conversation.to_string())
         .bind(&window)
