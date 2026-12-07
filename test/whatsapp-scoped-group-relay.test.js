@@ -20,7 +20,7 @@ function fixture(t, footer = false, progress = false, extraConfig = {}) {
   ]};
   const {readMediaFile = fs.readFile, uploadFailures = 0, now = Date.now, ...relayConfig} = extraConfig;
   Object.assign(config, relayConfig);
-  const state = {posts: [], uploads: [], sent: [], reports: [], failReport: false, suppressUpdates: false, messageReads: 0, pages: {}, retired: new Set(), failReply: false,
+  const state = {logs: [], posts: [], uploads: [], sent: [], reports: [], failReport: false, suppressUpdates: false, messageReads: 0, pages: {}, retired: new Set(), failReply: false,
     suppressFooter: false, quotaFails: false, quotaCalls: 0, uploadFailures,
     threadOverride: {}, bindingOverride: {},
     quota: {codex: {fiveHourRemainingPct: 73}, claude: {weeklyRemainingPct: 64}}};
@@ -58,7 +58,7 @@ function fixture(t, footer = false, progress = false, extraConfig = {}) {
     return {thread: {...state.threadOverride, ownerUserId: state.threadOverride.ownerUserId || config.ownerUserId, codexModel: 'example-model', retired: state.retired.has(threadId),
       binding: {chatId: groupId, enabled: true, suppressWhatsAppDebugFooter: state.suppressFooter, suppressWhatsAppUpdates: state.suppressUpdates, ...state.bindingOverride}}};
   };
-  const makeRelay = () => createScopedGroupRelay({config, inboxDb, relayDb, api, formatter, env: {}, readMediaFile, now, send: async payload => {
+  const makeRelay = () => createScopedGroupRelay({config, inboxDb, relayDb, api, formatter, env: {}, readMediaFile, now, log: event => state.logs.push(event), send: async payload => {
     state.sent.push(payload);
     if (state.failReply) throw new Error('transport_disconnected');
     return {ok: true, ids: ['sent-1']};
@@ -233,6 +233,24 @@ test('uncertain transport status prevents retry and input does not duplicate aft
   inboxDb.exec("INSERT INTO group_send VALUES('uncertain')");
   assert.equal((await relay.tick()).error, 'group_delivery_requires_review');
   assert.equal(state.sent.length, 1); assert.equal(state.posts.length, 1);
+});
+
+test('a send that starts mid-tick pauses the pass once without per-input errors', async t => {
+  const {relay, state, inboxDb} = fixture(t);
+  inboxDb.exec(`INSERT INTO group_input(id,chat_id,body,created_at) VALUES('wa-2','group-1','two','2026-01-02'),('wa-3','group-1','three','2026-01-03')`);
+  state.afterMessageRead = () => { state.afterMessageRead = null; inboxDb.exec("INSERT INTO group_send VALUES('sending')"); };
+  const first = await relay.tick();
+  assert.equal(state.logs.filter(e => e.event === 'group_relay_error').length, 0);
+  assert.equal(state.logs.filter(e => e.event === 'group_delivery_blocked').length, 1);
+  assert.equal(first.error, undefined);
+  assert.equal((await relay.tick()).error, 'group_delivery_requires_review');
+  assert.equal(state.logs.filter(e => e.event === 'group_delivery_blocked').length, 1);
+  const posted = state.posts.length;
+  inboxDb.exec('DELETE FROM group_send');
+  await relay.tick();
+  assert.equal(state.logs.filter(e => e.event === 'group_delivery_unblocked').length, 1);
+  assert.equal(state.posts.length, 3); assert.ok(state.posts.length > posted);
+  assert.equal(state.logs.filter(e => e.event === 'group_relay_error').length, 0);
 });
 
 test('shared footer includes model, both provider quotas and queue context once', async t => {
