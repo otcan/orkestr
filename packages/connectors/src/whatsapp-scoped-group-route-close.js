@@ -29,20 +29,22 @@ export function createRouteClosing({db, inbox, key, heldInputIds, routeAge}) {
     },
     // A burst of inputs is answered once, under the newest one. When a later-routed input's
     // real final has been delivered, the older open routes of the same chat are closed so they
-    // leave the open count and the per-pass history re-read. 'Older' is the recorded routing
-    // time (rowid only breaks ties), never WhatsApp time: an input queued on an offline phone has
-    // an old created_at but is routed later. A route with no routing record, an operator-held
+    // leave the open count and the per-pass history re-read. 'Older' is the immutable routing
+    // time (rowid breaks ties; legacy routes order by rowid), never WhatsApp time: an input queued on an offline phone has
+    // an old created_at but is routed later. An operator-held
     // input, or a route with unsent reply chunks is never closed. A superseded route stays
     // deliverable through the late-reply path. If the relay stops before this runs, the older
     // routes close at expiry.
     supersede(input, group, messages, delivered) {
       if (!delivered.some(proves)) return;
-      const rank = 'SELECT r.rowid AS r,o.opened_ms AS ms FROM routed r JOIN route_opened o ON o.id=r.id WHERE r.id=?';
+      // Routing order: the immutable routed_ms, then rowid. A legacy route without routed_ms sorts
+      // first (ms 0) by rowid, and WhatsApp time is never used.
+      const rank = 'SELECT r.rowid AS r,COALESCE(o.routed_ms,0) AS ms FROM routed r LEFT JOIN route_order o ON o.id=r.id WHERE r.id=?';
       const own = db.prepare(rank).get(input.id);
       if (!own) return;
       const chatIds = new Set(readGroupInputs(inbox).filter(row => row.chat_id === input.chat_id).map(row => row.id));
-      const older = db.prepare(`SELECT r.id,r.message_id FROM routed r JOIN route_opened o ON o.id=r.id WHERE r.thread_id=? AND r.completed=0
-        AND (o.opened_ms<? OR (o.opened_ms=? AND r.rowid<?))`).all(group.threadId, own.ms, own.ms, own.r);
+      const older = db.prepare(`SELECT r.id,r.message_id FROM routed r LEFT JOIN route_order o ON o.id=r.id WHERE r.thread_id=? AND r.completed=0
+        AND (COALESCE(o.routed_ms,0)<? OR (COALESCE(o.routed_ms,0)=? AND r.rowid<?))`).all(group.threadId, own.ms, own.ms, own.r);
       for (const route of older) {
         if (heldInputIds.has(route.id) || !chatIds.has(route.id) || hasUnsentReply(route, messages)) continue;
         routeAge.close(route.id, group.threadId, 'superseded');

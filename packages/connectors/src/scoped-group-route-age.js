@@ -13,6 +13,9 @@ export const OPEN_ROUTE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 export function createRouteAge(db, now) {
   db.exec('CREATE TABLE IF NOT EXISTS route_opened(id TEXT PRIMARY KEY,opened_ms INTEGER NOT NULL);');
+  // Immutable routing order (route_opened.opened_ms moves when a progress update is delivered).
+  db.exec('CREATE TABLE IF NOT EXISTS route_order(id TEXT PRIMARY KEY,routed_ms INTEGER NOT NULL);');
+  const order = db.prepare('INSERT OR IGNORE INTO route_order(id,routed_ms) VALUES(?,?)');
   const read = db.prepare('SELECT opened_ms FROM route_opened WHERE id=?');
   const insert = db.prepare('INSERT OR IGNORE INTO route_opened(id,opened_ms) VALUES(?,?)');
   const advance = db.prepare('UPDATE route_opened SET opened_ms=? WHERE id=? AND opened_ms<?');
@@ -36,7 +39,7 @@ export function createRouteAge(db, now) {
   return {
     // Only an already routed input is ever skipped by its age.
     expired: input => now() - openedMs(input) > OPEN_ROUTE_MAX_AGE_MS,
-    routed: id => insert.run(id, now()),
+    routed: id => { insert.run(id, now()); order.run(id, now()); },
     // Close an open route that will never get its own final: its window ran
     // out ('expired'), or a later input of the same thread was answered
     // ('superseded'). Returns whether it was open.

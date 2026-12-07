@@ -142,11 +142,37 @@ test('closed routes persist across a relay restart and are not reopened', async 
   assert.equal(second.state.sent.length, 0);
 });
 
-test('older is the recorded routing time, not the row order', async t => {
+test('a question on an older route does not make a later-routed route look older', async t => {
+  const {relay, state, relayDb, inboxDb, clock} = fixture(t, ['wa-1']);
+  await relay.tick();
+  clock.ms += 60000;
+  inboxDb.prepare('INSERT INTO group_input(id,chat_id,body,created_at) VALUES(?,?,?,?)').run('wa-2', 'group-1', 'next', new Date(clock.ms).toISOString());
+  await relay.tick();
+  const m = msgIds(relayDb);
+  clock.ms += 60000;
+  state.messages = [{...final('q1', m['wa-1']), phase: 'need_input', text: 'agent: which one?', createdAt: new Date(clock.ms).toISOString()}];
+  await relay.tick();
+  assert.equal(state.sent.length, 1);
+  clock.ms += 1000;
+  state.messages = [final('f1', m['wa-1'])];
+  await relay.tick();
+  assert.deepEqual(open(relayDb), ['wa-2']);
+});
+
+test('older is the immutable routing time, not the row order', async t => {
   const {relay, state, relayDb} = fixture(t);
   await relay.tick();
-  relayDb.prepare("UPDATE route_opened SET opened_ms=opened_ms+1000 WHERE id='wa-1'").run();
+  relayDb.prepare("UPDATE route_order SET routed_ms=routed_ms+1000 WHERE id='wa-1'").run();
   state.messages = [final('f3', msgIds(relayDb)['wa-3'])];
   await relay.tick();
   assert.deepEqual(open(relayDb), ['wa-1']);
+});
+
+test('legacy routes without a routing record order by row order', async t => {
+  const {relay, state, relayDb} = fixture(t);
+  await relay.tick();
+  relayDb.exec('DELETE FROM route_order');
+  state.messages = [final('f2', msgIds(relayDb)['wa-2'])];
+  await relay.tick();
+  assert.deepEqual(open(relayDb), ['wa-3']);
 });
