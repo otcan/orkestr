@@ -79,9 +79,10 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   const dynamic = validateDynamicGroups(config);
   const groups = dynamic ? createDynamicGroupView(inbox, {static: staticGroups, now}) : staticGroups;
   const fencedGroup = group => Boolean(group) && (fencedThreads?.has(group.threadId) || (Boolean(routeFence) && group.dynamic === true));
-  const errors = new Map();
+  const errors = new Map(); let blockedLogged = false; // blocked state is logged once per change
   const inputSerial = createKeyedSerial(), outboundSerial = createKeyedSerial();
   const deliveryBlocked = () => Boolean(inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get());
+  const noteDeliveryBlocked = (blocked = deliveryBlocked()) => { if (blocked !== blockedLogged) log({event: blocked ? 'group_delivery_blocked' : 'group_delivery_unblocked'}); blockedLogged = blocked; return blocked; };
   const acknowledgements = createScopedAcknowledgements({config, inbox, db, groups, now, key, serial: outboundSerial,
     blocked: deliveryBlocked, send, log,
     inspect: async (input, group) => {
@@ -469,8 +470,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     },
     async tick() {
       await reconcileRegistrations();
-      if (inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get())
-        return {ok: false, error: 'group_delivery_requires_review'};
+      if (noteDeliveryBlocked()) return {ok: false, error: 'group_delivery_requires_review'};
       const inputs = readGroupInputs(inbox);
       acknowledgements.schedule(inputs.filter(input => !heldInputIds.has(input.id) && groups.has(input.chat_id)));
       let held = 0, excluded = 0;
@@ -481,12 +481,12 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
         try { await routeInput(input, group); errors.delete(input.id); }
         catch (error) {
           const code = errorCode(error);
+          if (code === 'group_delivery_requires_review') { noteDeliveryBlocked(true); break; } // a send started mid-tick: stop the pass once
           if (errors.get(input.id) !== code) log({event: 'group_relay_error', threadId: group.threadId, code});
           errors.set(input.id, code);
         }
       }
-      if (!inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get())
-        await deliverLateReplies(inputs);
+      if (!deliveryBlocked()) await deliverLateReplies(inputs);
       await forwardInputRevisions({inbox, db, api, log, errorCode});
       return {ok: errors.size === 0, groups: groups.size, received: inputs.length,
         configuredHolds: heldInputIds.size, held, excluded,
