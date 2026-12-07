@@ -18,6 +18,7 @@ import { createUser } from "../packages/core/src/users.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { BRIDGE_FILE_MAX_BYTES } from "../packages/core/src/thread-bridge-files.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
+import { listEvents } from "../packages/storage/src/store.js";
 
 const VERSION = "2026-07-28";
 const principal = { kind: "delegated-agent", ownerUserId: "owner-a", agentId: "agent-a", grantId: "grant-a", issuer: "orkestr", authMethod: "orkestr-oauth",
@@ -32,10 +33,11 @@ const binding = {
 // input, listing, mirror acknowledgements and reply-file download (served
 // only until the reply's delivery is acknowledged, like the real adapter).
 function fakeAdapter() {
-  const state = { uploads: new Map(), inputs: new Map(), replies: [], files: new Map(), acked: false, downloads: [] };
+  const state = { uploads: new Map(), inputs: new Map(), replies: [], files: new Map(), serve: new Map(), acked: false, downloads: [], hosts: [] };
   state.fetch = async (url, options = {}) => {
     const parsed = new URL(String(url));
-    assert.equal(parsed.host, "adapter.example.test");
+    state.hosts.push({ host: parsed.host, authorization: options.headers?.authorization || "" });
+    if (parsed.host !== "adapter.example.test") return new Response("elsewhere", { status: 200 });
     assert.equal(options.headers?.authorization, "Bearer public-test-token");
     const route = parsed.pathname;
     if (route.endsWith("/health")) return Response.json({ ok: true, state: "enabled", inputKinds: ["whatsapp_inbound", "v1_local"] });
@@ -69,7 +71,9 @@ function fakeAdapter() {
     const download = /\/attachments\/([^/]+)\/download$/.exec(route);
     if (download) {
       state.downloads.push(download[1]);
-      const bytes = state.files.get(decodeURIComponent(download[1]));
+      const id = decodeURIComponent(download[1]);
+      if (state.serve.has(id) && !state.acked) return state.serve.get(id)(options);
+      const bytes = state.files.get(id);
       if (!bytes || state.acked) return new Response("not found", { status: 404 });
       return new Response(bytes, { status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(bytes.length) } });
     }
@@ -79,22 +83,24 @@ function fakeAdapter() {
     for (const file of files) state.files.set(file.id, file.bytes);
     state.replies.push({ id: `reply-${state.replies.length + 1}`, role: "assistant", state: "completed", phase: "final_answer", kind: "final",
       source: "rust-v2-pilot", parentMessageId: inputRemoteId, text, exportSequence: state.replies.length + 1,
-      attachments: files.map((file) => ({ id: file.id, filename: file.filename, mimetype: file.mimetype, size: file.size ?? file.bytes.length, sha256: sha256(file.bytes) })) });
+      attachments: files.map((file) => ({ id: file.id, filename: file.filename, mimetype: file.mimetype, size: file.size ?? file.bytes.length, sha256: sha256(file.bytes),
+        ...(file.downloadUrl ? { downloadUrl: file.downloadUrl } : {}) })) });
   };
   return state;
 }
 
-async function fixture(t) {
+async function fixture(t, { files = "all", extraEnv = {} } = {}) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-files-delegated-"));
   const env = {
     HOME: home, ORKESTR_HOME: home, PATH: process.env.PATH, ORKESTR_CLAUDE_CODE_ENABLED: "0", ORKESTR_AUTO_RUN_THREAD_INPUT: "0",
     ORKESTR_CODEX_BIN: path.join(home, "missing-codex"), ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite",
     ORKESTR_THREAD_BRIDGE_ENABLED: "1",
     ORKESTR_REMOTE_THREAD_BACKENDS_JSON: JSON.stringify({ "example-backend": { baseUrl: "http://adapter.example.test", token: "public-test-token", attachmentUpload: true } }),
+    ...extraEnv,
   };
   await fs.writeFile(path.join(home, "thread-bridge-grants.json"), JSON.stringify([{
     id: "grant-a", ownerUserId: "owner-a", agentId: "agent-a", issuer: "orkestr", authMethod: "orkestr-oauth", enabled: true,
-    expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all", files: "all",
+    expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all", ...(files ? { files } : {}),
   }]));
   await createUser({ id: "owner-a" }, env);
   await createThread({ id: "delegated", ownerUserId: "owner-a", name: "Delegated project", binding }, env);
@@ -188,4 +194,80 @@ test("without the thread bridge enabled, reply files are not fetched for it", as
   await syncRemoteWhatsAppThreadMessages(env, adapter.fetch);
   assert.deepEqual(adapter.downloads, []);
   assert.ok(local.id);
+});
+
+// One input forwarded to the adapter (the real held-input path) and one reply
+// with `files` imported by the real sync; returns the stored reply.
+async function replyWith(t, env, adapter, files) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = adapter.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const { appendThreadMessage } = await import("../packages/core/src/threads.js");
+  const local = await appendThreadMessage("delegated", { role: "user", state: "queued", source: "ui", text: "Example input" }, env);
+  const forwarded = async () => (await listThreadMessages("delegated", env)).find((m) => m.id === local.id)?.remoteMessageId;
+  for (let attempt = 0; attempt < 50 && !(await forwarded()); attempt++) {
+    await routeHeldLocalInputs(await getThread("delegated", env), env, { fetchImpl: adapter.fetch, forward: forwardLocalInputToRemote });
+    if (!(await forwarded())) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const [row] = adapter.inputs.values();
+  adapter.reply(row.id, "Answer.", files);
+  await syncRemoteWhatsAppThreadMessages(env, adapter.fetch);
+  assert.equal(adapter.acked, true, "the reply is acknowledged whatever happened to its files");
+  return (await listThreadMessages("delegated", env)).find((message) => message.role === "assistant");
+}
+const notKept = async (env) => (await listEvents(env, 500)).filter((event) => event.type === "thread_bridge_reply_file_not_kept").map((event) => event.reason);
+
+test("a reply body longer than the limit is cut off while streaming, with or without Content-Length", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const big = Buffer.alloc(BRIDGE_FILE_MAX_BYTES * 4, 2);
+  let streamed = 0;
+  // Declared small, no Content-Length, served in chunks far past the limit.
+  adapter.serve.set("lies", () => new Response(new ReadableStream({
+    pull(controller) {
+      if (streamed >= big.length) return controller.close();
+      const chunk = big.subarray(streamed, streamed + 16 * 1024);
+      streamed += chunk.length;
+      controller.enqueue(chunk);
+    },
+  }), { status: 200 }));
+  // A Content-Length beyond the limit is refused before reading.
+  adapter.serve.set("long", () => new Response(big, { status: 200, headers: { "content-length": String(big.length) } }));
+  const reply = await replyWith(t, env, adapter, [
+    { id: "lies", filename: "lies.bin", mimetype: "application/octet-stream", bytes: Buffer.from("x"), size: 10 },
+    { id: "long", filename: "long.bin", mimetype: "application/octet-stream", bytes: Buffer.from("y"), size: 10 },
+  ]);
+  assert.equal(reply.bridgeReplyFiles, undefined);
+  assert.ok(streamed < big.length, `stopped reading after ${streamed} of ${big.length} bytes`);
+  assert.deepEqual((await notKept(env)).sort(), ["too_large", "too_large"]);
+});
+
+test("a download URL in the reply is never used and redirects are refused", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const good = Buffer.from("same origin only\n");
+  adapter.serve.set("moved", () => new Response(null, { status: 302, headers: { location: "http://evil.example.test/steal" } }));
+  const reply = await replyWith(t, env, adapter, [
+    { id: "pointed", filename: "pointed.txt", mimetype: "text/plain", bytes: good, downloadUrl: "http://evil.example.test/steal" },
+    { id: "moved", filename: "moved.txt", mimetype: "text/plain", bytes: Buffer.from("z") },
+  ]);
+  assert.deepEqual(adapter.hosts.filter((entry) => entry.host !== "adapter.example.test"), [], "no request, and no token, left the backend origin");
+  const copies = Object.values(reply.bridgeReplyFiles);
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].sha256, sha256(good));
+  assert.ok((await fs.readFile(copies[0].path)).equals(good));
+  assert.deepEqual(await notKept(env), ["redirect"]);
+  const listed = await call(env, "list_thread_files", { thread_id: "delegated" });
+  const read = await call(env, "read_thread_file", { thread_id: "delegated", file_id: listed.value.files.find((file) => file.name === "pointed.txt").file_id });
+  assert.ok(Buffer.from(read.value.content_base64, "base64").equals(good));
+});
+
+test("without a file grant, or with the owner's encryption required, nothing is fetched or kept", async (t) => {
+  for (const options of [{ files: null }, { files: ["another-thread"] }, { extraEnv: { ORKESTR_ATTACHMENT_ENCRYPTION_REQUIRED: "1" } }]) {
+    const env = await fixture(t, options);
+    const adapter = fakeAdapter();
+    const reply = await replyWith(t, env, adapter, [{ id: "f", filename: "f.txt", mimetype: "text/plain", bytes: Buffer.from("plain") }]);
+    assert.deepEqual(adapter.downloads, [], JSON.stringify(options));
+    assert.equal(reply.bridgeReplyFiles, undefined, JSON.stringify(options));
+  }
 });
