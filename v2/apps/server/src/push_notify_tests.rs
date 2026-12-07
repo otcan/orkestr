@@ -473,3 +473,158 @@ async fn the_notifier_gives_up_after_the_last_attempt() {
     );
     j.done();
 }
+
+#[tokio::test]
+async fn paging_reaches_every_approval_and_never_realerts_one_shifted_between_pages() {
+    let j = journey().await;
+    let (port, seen) = service(vec![Some(CREATED); 4]).await;
+    // Two per page, one page per round: progress resumes where it stopped.
+    let n = notifier(&j, port).with_paging(2, 1);
+    let mut ids = Vec::new();
+    for action in ["a1", "a2", "a3", "a4", "a5"] {
+        ids.push(j.block(action).await);
+    }
+    let mut now = T0;
+    let mut accepted = Vec::new();
+    for _ in 0..3 {
+        accepted.extend(n.round(&j.push, &j.store, now).await.unwrap().accepted);
+        now += 61 * SECOND;
+    }
+    accepted.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(accepted, expected, "every page was reached");
+    assert_eq!(sent(&seen), 3);
+    // The scan wraps; accepted approvals stay accepted although each round
+    // sees only one page.
+    for _ in 0..3 {
+        assert_eq!(
+            n.round(&j.push, &j.store, now).await.unwrap(),
+            Round::default()
+        );
+        now += 61 * SECOND;
+    }
+    // A backdated insert pushes a1 onto the next page: only b is alerted.
+    let first = j.created(&ids[0]).await;
+    let b = j.block("b").await;
+    j.created_at(&b, first - 5 * SECOND).await;
+    let mut later = Vec::new();
+    for _ in 0..4 {
+        later.extend(n.round(&j.push, &j.store, now).await.unwrap().accepted);
+        now += 61 * SECOND;
+    }
+    assert_eq!(later, [b]);
+    assert_eq!(sent(&seen), 4);
+    for id in &ids {
+        assert!(
+            matches!(n.entry(id), Some(Entry::Accepted { .. })),
+            "{id} kept as accepted"
+        );
+    }
+    j.done();
+}
+
+#[tokio::test]
+async fn more_than_one_full_page_is_alerted_in_one_round() {
+    let j = journey().await;
+    let (port, seen) = service(vec![Some(CREATED)]).await;
+    let n = notifier(&j, port);
+    for index in 0..(BATCH + 5) {
+        j.block(&format!("bulk-{index}")).await;
+    }
+    let round = n.round(&j.push, &j.store, T0).await.unwrap();
+    assert_eq!(round.accepted.len() as i64, BATCH + 5);
+    assert_eq!(sent(&seen), 1, "one push covers the owner's approvals");
+    j.done();
+}
+
+#[tokio::test]
+async fn a_persisted_spent_budget_is_given_up_without_sending() {
+    let j = journey().await;
+    let (port, seen) = service(vec![Some(CREATED)]).await;
+    let id = j.block("x").await;
+    fs::write(
+        j.root.join(STATE_FILE),
+        serde_json::json!({
+            "approvals": {id.clone(): {"state": "waiting", "attempts": MAX_ATTEMPTS, "next_ms": 0, "last": "failed"}},
+            "owners": {},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let n = notifier(&j, port);
+    let round = n.round(&j.push, &j.store, T0).await.unwrap();
+    assert_eq!(round.gave_up, std::slice::from_ref(&id));
+    assert_eq!(sent(&seen), 0);
+    assert_eq!(
+        n.entry(&id),
+        Some(Entry::GaveUp {
+            last: Some(Unsent::Failed)
+        })
+    );
+    j.done();
+}
+
+#[tokio::test]
+async fn store_errors_while_sending_use_up_the_budget() {
+    let j = journey().await;
+    let (port, seen) = service(vec![Some(CREATED)]).await;
+    let n = notifier(&j, port);
+    let id = j.block("x").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(j.root.join("core.sqlite3")),
+    )
+    .await
+    .unwrap();
+    // The device list cannot be read: every send attempt fails in the store.
+    sqlx::query("ALTER TABLE push_subscriptions RENAME TO push_subscriptions_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut now = T0;
+    for attempt in 1..=MAX_ATTEMPTS {
+        assert!(
+            n.round(&j.push, &j.store, now).await.is_err(),
+            "attempt {attempt}"
+        );
+        now += 3_600 * SECOND;
+    }
+    assert_eq!(
+        n.entry(&id),
+        Some(Entry::Waiting {
+            attempts: MAX_ATTEMPTS,
+            next_ms: now - 3_600 * SECOND + BACKOFF_MS[5],
+            last: Some(Unsent::Unavailable)
+        })
+    );
+    sqlx::query("ALTER TABLE push_subscriptions_away RENAME TO push_subscriptions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let round = n.round(&j.push, &j.store, now).await.unwrap();
+    assert_eq!(round.gave_up, [id]);
+    assert_eq!(sent(&seen), 0, "the budget ended the retries");
+    j.done();
+}
+
+#[tokio::test]
+async fn an_unreadable_state_stops_the_notifier_instead_of_forgetting() {
+    let j = journey().await;
+    let (port, seen) = service(vec![Some(CREATED)]).await;
+    j.block("x").await;
+    let path = j.root.join(STATE_FILE);
+    fs::write(&path, b"{not json").unwrap();
+    let n = notifier(&j, port);
+    assert_eq!(
+        n.round(&j.push, &j.store, T0).await,
+        Err("push notifier: state is invalid")
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"{not json",
+        "never reinitialized"
+    );
+    assert_eq!(sent(&seen), 0);
+    j.done();
+}

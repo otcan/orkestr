@@ -6,9 +6,17 @@
 //! Delivery state is durable and per approval, in
 //! `<home>/push-notifier.json` (atomic replace, mode 0600):
 //!
-//! - Every round looks at **all** approvals still pending (bounded), never at
-//!   a cursor, so an approval inserted late or with an earlier timestamp is
-//!   not skipped.
+//! - Every round pages through the approvals still pending (at most `PAGES`
+//!   pages of `BATCH`, resuming where the last round stopped and wrapping at
+//!   the end), so every pending approval is reached, also one inserted late
+//!   or with an earlier timestamp. An approval missing from a page is dropped
+//!   from the state only when the store says it is no longer pending.
+//! - The attempt budget is checked before every send: an approval at
+//!   `MAX_ATTEMPTS` (also one persisted there before a crash) is given up
+//!   without sending. A store error while sending uses up an attempt too.
+//! - Only a missing state file means first use. An unreadable or invalid
+//!   one stops the notifier (nothing is sent) instead of forgetting which
+//!   alerts were accepted.
 //! - An approval is done once a push service **accepted** a push for its
 //!   owner (2xx). Accepted approvals are never alerted again, also after a
 //!   restart.
@@ -47,8 +55,10 @@ use std::{
 
 /// The delivery state under the server home.
 pub const STATE_FILE: &str = "push-notifier.json";
-/// Pending approvals considered per round (oldest first).
+/// Pending approvals per page (oldest first).
 pub const BATCH: i64 = 200;
+/// Pages read per round; the next round continues after the last one.
+pub const PAGES: usize = 10;
 /// At most one accepted push per owner in this period (milliseconds).
 pub const OWNER_QUIET_MS: i64 = 60_000;
 /// Waits after the 1st, 2nd, ... unsuccessful attempt (milliseconds).
@@ -69,6 +79,8 @@ pub enum Unsent {
     /// Every send failed with a timeout, network or service error, or a
     /// rate limit. After a timeout the push may have arrived anyway.
     Failed,
+    /// The store could not be read while sending (nothing known to be sent).
+    Unavailable,
 }
 
 /// The durable state of one approval.
@@ -92,6 +104,10 @@ struct State {
     approvals: BTreeMap<String, Entry>,
     /// When each owner last had a push accepted.
     owners: BTreeMap<String, i64>,
+    /// Where the next round's scan continues (creation time, id); none: from
+    /// the start.
+    #[serde(default)]
+    scan_after: Option<(i64, String)>,
 }
 
 /// What one round did, by approval id.
@@ -110,6 +126,8 @@ pub struct Round {
 pub struct Notifier {
     sender: Sender,
     home: PathBuf,
+    page: i64,
+    pages: usize,
     /// One round at a time, also across tasks.
     lock: tokio::sync::Mutex<()>,
 }
@@ -151,15 +169,27 @@ impl Notifier {
         Self {
             sender,
             home: home.to_owned(),
+            page: BATCH,
+            pages: PAGES,
             lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    fn load(&self) -> State {
-        fs::read_to_string(self.home.join(STATE_FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    #[cfg(test)]
+    pub(crate) fn with_paging(mut self, page: i64, pages: usize) -> Self {
+        self.page = page;
+        self.pages = pages;
+        self
+    }
+
+    /// Only a missing file is a fresh start; anything else unreadable stops
+    /// the round, so accepted history and retry budgets are never reset.
+    fn load(&self) -> Result<State, &'static str> {
+        match fs::read_to_string(self.home.join(STATE_FILE)) {
+            Ok(text) => serde_json::from_str(&text).map_err(|_| "push notifier: state is invalid"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(_) => Err("push notifier: state cannot be read"),
+        }
     }
 
     /// Atomic replace: a reader sees the old or the new state, never half.
@@ -183,25 +213,60 @@ impl Notifier {
 
     /// The durable state of one approval (for tests and diagnostics).
     pub fn entry(&self, approval: &str) -> Option<Entry> {
-        self.load().approvals.get(approval).cloned()
+        self.load().ok()?.approvals.get(approval).cloned()
     }
 
     /// One round at `now` (milliseconds since the epoch).
     pub async fn round(&self, push: &Push, store: &Store, now: i64) -> Result<Round, &'static str> {
         let _one = self.lock.lock().await;
         let unavailable = |_| "push notifier: approvals unavailable";
-        let pending = store
-            .pending_approvals_after(None, BATCH)
-            .await
-            .map_err(unavailable)?;
-        let mut state = self.load();
-        // Decided or expired approvals leave the state.
-        let live: std::collections::HashSet<&str> = pending.iter().map(|a| a.id.as_str()).collect();
-        state.approvals.retain(|id, _| live.contains(id.as_str()));
+        let mut state = self.load()?;
+        // Page through the pending approvals from where the last round stopped.
+        let mut seen: Vec<PendingApproval> = Vec::new();
+        let mut after = state.scan_after.clone();
+        let mut finished = false;
+        for _ in 0..self.pages {
+            let page = store
+                .pending_approvals_after(
+                    after.as_ref().map(|(at, id)| (*at, id.as_str())),
+                    self.page,
+                )
+                .await
+                .map_err(unavailable)?;
+            let full = page.len() as i64 >= self.page;
+            after = page
+                .last()
+                .map(|last| (last.created_at_ms, last.id.clone()));
+            seen.extend(page);
+            if !full {
+                finished = true;
+                break;
+            }
+        }
+        state.scan_after = if finished { None } else { after };
+        // Absent from the pages read is not resolved: ask the store.
+        let seen_ids: std::collections::HashSet<&str> =
+            seen.iter().map(|a| a.id.as_str()).collect();
+        let unseen: Vec<String> = state
+            .approvals
+            .keys()
+            .filter(|id| !seen_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in unseen {
+            if !store
+                .restricted_approval_pending(&id)
+                .await
+                .map_err(unavailable)?
+            {
+                state.approvals.remove(&id);
+            }
+        }
         let mut round = Round::default();
-        // Due approvals, grouped by owner: one push covers all of them.
+        // Due approvals, grouped by owner: one push covers all of them. The
+        // attempt budget is checked before any send.
         let mut due: HashMap<String, Vec<&PendingApproval>> = HashMap::new();
-        for approval in &pending {
+        for approval in &seen {
             let entry = state
                 .approvals
                 .entry(approval.id.clone())
@@ -210,12 +275,24 @@ impl Notifier {
                     next_ms: now,
                     last: None,
                 });
-            if let Entry::Waiting { next_ms, .. } = entry {
-                if *next_ms <= now {
-                    due.entry(approval.owner_id.to_string())
-                        .or_default()
-                        .push(approval);
+            if let Entry::Waiting {
+                attempts,
+                next_ms,
+                last,
+            } = entry
+            {
+                if *next_ms > now {
+                    continue;
                 }
+                if *attempts >= MAX_ATTEMPTS {
+                    let last = *last;
+                    *entry = Entry::GaveUp { last };
+                    round.gave_up.push(approval.id.clone());
+                    continue;
+                }
+                due.entry(approval.owner_id.to_string())
+                    .or_default()
+                    .push(approval);
             }
         }
         self.save(&state)?;
@@ -267,11 +344,25 @@ impl Notifier {
             }
             self.save(&state)?;
             let owner_id = &current[0].owner_id;
-            let results = self
+            let results = match self
                 .sender
                 .deliver_all(push, store, owner_id, (now / 1000).max(0) as u64)
                 .await
-                .map_err(|_| "push notifier: subscriptions unavailable")?;
+            {
+                Ok(results) => results,
+                Err(_) => {
+                    // Counted above; record why and stop this round.
+                    for approval in &current {
+                        if let Some(Entry::Waiting { last, .. }) =
+                            state.approvals.get_mut(&approval.id)
+                        {
+                            *last = Some(Unsent::Unavailable);
+                        }
+                    }
+                    self.save(&state)?;
+                    return Err("push notifier: subscriptions unavailable");
+                }
+            };
             match classify(&results) {
                 Ok(()) => {
                     state.owners.insert(owner.clone(), now);
