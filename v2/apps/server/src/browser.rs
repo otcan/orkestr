@@ -126,6 +126,15 @@ pub(crate) async fn guard(
     }
     Ok(())
 }
+/// A browser session token: 32 bytes (256 bits) from the operating system's
+/// random source, as 64 lower-case hex characters (the cookie format `token()`
+/// accepts). Remembered sessions live long, so the full width matters.
+pub(crate) fn session_token() -> String {
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 pub(crate) fn cookie(state: &AppState, token: &str, ttl: u32) -> String {
     let secure = if state.origin.starts_with("https://") {
         "; Secure"
@@ -173,7 +182,7 @@ pub async fn login(
         Err(rejection) => (Err(rejection), false),
     };
     let (owner, verified_hash) = auth::verify_credentials(&state, peer, credentials).await?;
-    let value = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let value = session_token();
     // Ordinary sign-in keeps its fixed lifetime; a remembered one gets a device.
     let ttl = if remember {
         let policy = crate::browser_devices::policy();
@@ -249,6 +258,18 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_tokens_are_64_hex_characters_from_32_random_bytes() {
+        let tokens: Vec<_> = (0..64).map(|_| session_token()).collect();
+        for token in &tokens {
+            assert_eq!(token.len(), 64);
+            assert!(token
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        }
+        let distinct: std::collections::BTreeSet<_> = tokens.iter().collect();
+        assert_eq!(distinct.len(), tokens.len());
+    }
     #[tokio::test]
     async fn https_cookie_is_secure_and_http_cookie_is_host_only() {
         let home = std::path::PathBuf::from(std::env::var_os("ORKESTR_V2_HOME").unwrap());

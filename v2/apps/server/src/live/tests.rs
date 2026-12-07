@@ -394,6 +394,61 @@ async fn a_revoked_session_ends_the_channel() {
     case.finish().await;
 }
 
+#[tokio::test]
+async fn a_revoked_remembered_device_ends_its_channel() {
+    let case = case().await;
+    let owner = case
+        .state
+        .store
+        .credentials("synthetic-owner")
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    let remembered = "e".repeat(64);
+    let device = case
+        .state
+        .store
+        .save_verified_device_session(
+            &format!("browser:{remembered}"),
+            &owner,
+            "synthetic-hash",
+            "Synthetic browser",
+            orkestr_v2_store_sqlite::browser_devices::DevicePolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (address, server) = serve(&case.state).await;
+    let cookie = format!("Cookie: orkestr_v2_session={remembered}");
+    let origin = format!("Origin: {ORIGIN}");
+    let mut ws = websocket(address, "/api/v2/live", &[&cookie, &origin])
+        .await
+        .unwrap();
+    ws.until("hello").await;
+    // Revoking the device (from another browser) ends this open channel at
+    // its next heartbeat check, not only the next request.
+    assert!(case
+        .state
+        .store
+        .revoke_device(&owner, &device)
+        .await
+        .unwrap());
+    ws.until("expired").await;
+    loop {
+        match ws.frame().await {
+            None | Some((8, _)) => break,
+            Some(_) => {}
+        }
+    }
+    eventually("the revoked device's channel is freed", || {
+        case.state.live.open() == 0
+    })
+    .await;
+    server.abort();
+    case.finish().await;
+}
+
 #[test]
 fn the_oldest_channel_is_replaced_beyond_the_limit() {
     let hub = Arc::new(Hub::default());
