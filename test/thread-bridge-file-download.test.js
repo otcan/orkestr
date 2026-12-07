@@ -17,7 +17,7 @@ import { createUser } from "../packages/core/src/users.js";
 import { materializeSandboxArtifact } from "../packages/core/src/thread-sandbox-artifacts.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
-import { downloadThreadFile, DownloadError } from "../examples/mcp-file-download/download-thread-file.mjs";
+import { checkedEndpoint, downloadThreadFile, DownloadError, httpToolCaller, MAX_FILE_BYTES } from "../examples/mcp-file-download/download-thread-file.mjs";
 
 const run = promisify(execFile);
 const VERSION = "2026-07-28";
@@ -243,16 +243,141 @@ test("the command line downloads over HTTP with a bearer token", async (t) => {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/mcp`;
   const out = path.join(client, "cli.pdf");
-  const { stdout } = await run(process.execPath, [CLIENT, "--url", url, "--thread", "thread-a", "--file", file.id, "--out", out], { env: { PATH: process.env.PATH, ORKESTR_MCP_TOKEN: "synthetic-test-token" } });
+  // Plain http only for loopback, and only when asked for: refused before any request.
+  const refused = await run(process.execPath, [CLIENT, "--url", url, "--thread", "thread-a", "--file", file.id, "--out", out], { env: { PATH: process.env.PATH, ORKESTR_MCP_TOKEN: "synthetic-test-token" } }).then(() => null, (error) => error);
+  assert.equal(JSON.parse(refused.stdout.trim()).error, "endpoint_not_https");
+  assert.equal(tokens.size, 0, "nothing was sent");
+  const { stdout } = await run(process.execPath, [CLIENT, "--url", url, "--thread", "thread-a", "--file", file.id, "--out", out, "--allow-loopback-http", "yes"], { env: { PATH: process.env.PATH, ORKESTR_MCP_TOKEN: "synthetic-test-token" } });
   const line = JSON.parse(stdout.trim());
   t.diagnostic(`CLI 1 MiB: ${line.calls} calls, ${line.ms} ms`);
   assert.deepEqual([line.ok, line.size, line.sha256, line.calls], [true, pdf.length, sha256(pdf), Math.ceil(pdf.length / (48 * 1024))]);
   assert.equal(sha256(await fs.readFile(out)), sha256(pdf));
   assert.deepEqual([...tokens], ["Bearer synthetic-test-token"]);
   // A tool error is reported with its code and exit status 1.
-  const failed = await run(process.execPath, [CLIENT, "--url", url, "--thread", "thread-a", "--file", "att_00000000000000000000000000000000", "--out", path.join(client, "none.pdf")],
+  const failed = await run(process.execPath, [CLIENT, "--url", url, "--thread", "thread-a", "--file", "att_00000000000000000000000000000000", "--out", path.join(client, "none.pdf"), "--allow-loopback-http", "yes"],
     { env: { PATH: process.env.PATH, ORKESTR_MCP_TOKEN: "synthetic-test-token" } }).then(() => null, (error) => error);
   assert.equal(failed.code, 1);
   assert.equal(JSON.parse(failed.stdout.trim()).error, "bridge_file_not_found");
   assert.deepEqual(await leftovers(client), []);
+});
+
+test("endpoints: https only, plain http just for an explicit loopback, no credentials in the URL", () => {
+  const ok = (url, options) => assert.equal(checkedEndpoint(url, options).href, new URL(url).href, url);
+  const refused = (url, code, options) => assert.throws(() => checkedEndpoint(url, options), (error) => error.code === code, url);
+  ok("https://orkestr.example/mcp");
+  ok("http://127.0.0.1:8080/mcp", { allowLoopbackHttp: true });
+  ok("http://127.8.9.10/mcp", { allowLoopbackHttp: true });
+  ok("http://[::1]:8080/mcp", { allowLoopbackHttp: true });
+  ok("http://localhost:8080/mcp", { allowLoopbackHttp: true });
+  refused("http://127.0.0.1:8080/mcp", "endpoint_not_https");
+  for (const url of ["http://orkestr.example/mcp", "http://10.0.0.5/mcp", "http://127.0.0.1.example.test/mcp", "http://localhost.example.test/mcp", "ftp://127.0.0.1/mcp", "ws://127.0.0.1/mcp"]) {
+    refused(url, "endpoint_not_https", { allowLoopbackHttp: true });
+  }
+  refused("https://user:secret@orkestr.example/mcp", "endpoint_invalid");
+  refused("not a url", "endpoint_invalid");
+  assert.throws(() => httpToolCaller({ url: "https://orkestr.example/mcp", token: "a\r\nX-Evil: 1" }), (error) => error.code === "token_invalid");
+});
+
+// A hostile MCP server: every path misbehaves in one way.
+async function hostileServer(t) {
+  const requests = [];
+  const answer = (id, structuredContent) => ({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent } });
+  const good = (bytes, extra = {}) => ({ threadId: "thread-a", file_id: "f", name: "x.bin", media_type: "application/octet-stream", size: bytes.length, sha256: sha256(bytes),
+    offset: 0, length: bytes.length, eof: true, content_base64: bytes.toString("base64"), ...extra });
+  const crafted = {
+    "too-big": good(Buffer.from("A"), { size: MAX_FILE_BYTES + 1, eof: false }),
+    "offset-string": good(Buffer.from("A"), { offset: "0" }),
+    "length-float": good(Buffer.from("AB"), { length: 1.5 }),
+    "eof-string": good(Buffer.from("A"), { eof: "true" }),
+    "base64-noncanonical": good(Buffer.from("A"), { content_base64: "QR==" }),
+    "base64-whitespace": good(Buffer.from("ABC"), { content_base64: "QU JD" }),
+    "base64-unpadded": good(Buffer.from("A"), { content_base64: "QQ" }),
+    "base64-too-long": good(Buffer.from("A"), { content_base64: "QUFB".repeat(20000) }),
+    "sha-upper": good(Buffer.from("A"), { sha256: sha256(Buffer.from("A")).toUpperCase() }),
+  };
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+    const route = request.url.replace(/^\//, "");
+    requests.push({ route, authorization: request.headers.authorization });
+    if (route === "redirect") {
+      response.writeHead(307, { location: `http://127.0.0.1:${server.address().port}/landing` });
+      return response.end();
+    }
+    if (route === "huge-declared") {
+      response.writeHead(200, { "content-type": "application/json", "content-length": String(64 * MiB) });
+      return response.end("{");
+    }
+    if (route === "huge-stream") {
+      response.writeHead(200, { "content-type": "application/json" });
+      for (let i = 0; i < 64 && !response.destroyed; i += 1) response.write(Buffer.alloc(64 * 1024, 32));
+      return response.end();
+    }
+    if (route === "html") {
+      response.writeHead(200, { "content-type": "text/html" });
+      return response.end("<html></html>");
+    }
+    if (route === "wrong-id") {
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify(answer(body.id + 1000, good(Buffer.from("A")))));
+    }
+    if (route === "sse") {
+      // One event whose JSON is split over several data lines, after another event.
+      const json = JSON.stringify(answer(body.id, good(Buffer.from("sse bytes"))), null, 1).split("\n");
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      return response.end(`event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n${json.map((line) => `data: ${line}`).join("\n")}\n\n`);
+    }
+    if (route.startsWith("crafted/")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify(answer(body.id, crafted[route.slice(8)])));
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return { base: `http://127.0.0.1:${server.address().port}`, requests, crafted };
+}
+
+test("the HTTP caller refuses redirects, oversized and malformed answers without leaking the token", async (t) => {
+  const { base, requests } = await hostileServer(t);
+  const token = "synthetic-test-token";
+  const caller = (route, options = {}) => httpToolCaller({ url: `${base}/${route}`, token, allowLoopbackHttp: true, ...options });
+  const args = { thread_id: "thread-a", file_id: "f", offset: 0, length: 49152 };
+  for (const [route, reason] of [["redirect", "redirect_refused"], ["huge-declared", "response_too_large"], ["huge-stream", "response_too_large"], ["html", "response_invalid"], ["wrong-id", "response_invalid"]]) {
+    await assert.rejects(caller(route)("read_thread_file", args), (error) => error.message === reason && !String(error.stack).includes(token), route);
+  }
+  assert.ok(!requests.some((entry) => entry.route === "landing"), "the redirect target was never contacted");
+  const sse = await caller("sse")("read_thread_file", args);
+  assert.equal(Buffer.from(sse.value.content_base64, "base64").toString(), "sse bytes");
+
+  // Through the command line: a fixed reason, the partial state kept for a
+  // resume, and the token in no output.
+  const client = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-download-hostile-"));
+  t.after(() => fs.rm(client, { recursive: true, force: true }));
+  for (const [route, reason] of [["redirect", "redirect_refused"], ["huge-stream", "response_too_large"]]) {
+    const failed = await run(process.execPath, [CLIENT, "--url", `${base}/${route}`, "--thread", "thread-a", "--file", "f", "--out", path.join(client, `${route}.bin`), "--allow-loopback-http", "yes"],
+      { env: { PATH: process.env.PATH, ORKESTR_MCP_TOKEN: token } }).then(() => null, (error) => error);
+    assert.equal(failed.code, 1);
+    assert.deepEqual(JSON.parse(failed.stdout.trim()), { ok: false, error: "download_interrupted", offset: 0, reason });
+    assert.doesNotMatch(failed.stdout + failed.stderr, new RegExp(token));
+  }
+});
+
+test("answers with out-of-range sizes, wrong types or non-canonical base64 are refused before use", async (t) => {
+  const { base, crafted } = await hostileServer(t);
+  const client = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-download-crafted-"));
+  t.after(() => fs.rm(client, { recursive: true, force: true }));
+  for (const name of Object.keys(crafted)) {
+    const callTool = httpToolCaller({ url: `${base}/crafted/${name}`, token: "synthetic-test-token", allowLoopbackHttp: true });
+    const destination = path.join(client, `${name}.bin`);
+    await rejectsWith(downloadThreadFile({ callTool, threadId: "thread-a", fileId: "f", destination }), "download_protocol_error");
+    await assert.rejects(fs.stat(destination), name);
+  }
+  assert.deepEqual(await leftovers(client), []);
+  // A pin file claiming more than 10 MiB is not trusted.
+  const destination = path.join(client, "pinned.bin");
+  await fs.writeFile(`${destination}.part.json`, JSON.stringify({ version: 1, threadId: "thread-a", fileId: "f", size: MAX_FILE_BYTES + 1, sha256: "0".repeat(64) }));
+  await rejectsWith(downloadThreadFile({ callTool: async () => { throw new Error("not called"); }, threadId: "thread-a", fileId: "f", destination }), "download_state_mismatch");
 });

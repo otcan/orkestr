@@ -54,7 +54,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const MAX_RANGE_BYTES = 48 * 1024;
+// The server's limit for ranged reads; a larger declared size is refused.
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+// One HTTP answer: a 48 KiB range is 64 KiB of base64, carried twice (text
+// and structuredContent) plus, for a whole small file, an embedded resource.
+export const MAX_RESPONSE_BYTES = 512 * 1024;
 const SHA256 = /^[0-9a-f]{64}$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export class DownloadError extends Error {
   constructor(code, detail = {}) {
@@ -84,7 +90,7 @@ async function readState(statePath) {
   if (text === null) return null;
   let state;
   try { state = JSON.parse(text); } catch { throw new DownloadError("download_state_mismatch"); }
-  if (state?.version !== 1 || !Number.isSafeInteger(state.size) || state.size < 1 || !SHA256.test(String(state.sha256))) throw new DownloadError("download_state_mismatch");
+  if (state?.version !== 1 || !Number.isSafeInteger(state.size) || state.size < 1 || state.size > MAX_FILE_BYTES || !SHA256.test(String(state.sha256))) throw new DownloadError("download_state_mismatch");
   return state;
 }
 
@@ -104,6 +110,24 @@ async function sha256OfFile(filePath) {
   } finally {
     await handle.close();
   }
+}
+
+// The bytes of one answer, or null when anything about it is off: numbers
+// must be safe integers in range (size at most 10 MiB, the range inside it and
+// no longer than asked), eof a boolean that matches, sha256 64 hex digits, and
+// content canonical padded base64 whose length fits the range before it is
+// decoded.
+function rangeBytes(value, offset, length) {
+  if (!value || typeof value !== "object") return null;
+  const { size, length: got, eof, sha256, content_base64: text } = value;
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return null;
+  if (value.offset !== offset || !Number.isSafeInteger(got) || got < 1 || got > length || offset + got > size) return null;
+  if (typeof eof !== "boolean" || eof !== (offset + got === size)) return null;
+  if (typeof sha256 !== "string" || !SHA256.test(sha256)) return null;
+  if (typeof text !== "string" || text.length !== 4 * Math.ceil(got / 3) || !BASE64.test(text)) return null;
+  const bytes = Buffer.from(text, "base64");
+  if (bytes.length !== got || bytes.toString("base64") !== text) return null;
+  return bytes;
 }
 
 export async function downloadThreadFile({
@@ -157,13 +181,10 @@ export async function downloadThreadFile({
       if (answer?.error) {
         throw await abandon(answer.error === "bridge_file_changed" ? "download_source_changed" : answer.error, { offset });
       }
-      const value = answer?.value || {};
-      const bytes = typeof value.content_base64 === "string" ? Buffer.from(value.content_base64, "base64") : Buffer.alloc(0);
+      const value = answer?.value;
+      const bytes = rangeBytes(value, offset, length);
+      if (!bytes) throw await abandon("download_protocol_error", { offset });
       const size = value.size;
-      const sound = Number.isSafeInteger(size) && size >= 1 && SHA256.test(String(value.sha256)) &&
-        value.offset === offset && value.length === bytes.length && bytes.length >= 1 && bytes.length <= length &&
-        offset + bytes.length <= size && value.eof === (offset + bytes.length === size);
-      if (!sound) throw await abandon("download_protocol_error", { offset });
       if (!state) {
         // First range: pin size and checksum before the first byte is kept.
         if ((expectedSha256 && value.sha256 !== expectedSha256) || (expectedSize && size !== expectedSize)) throw await abandon("download_source_changed", { offset });
@@ -208,12 +229,71 @@ export async function downloadThreadFile({
 
 // MCP over HTTP (protocol 2026-07-28, one stateless request per call).
 // Tool errors are answers; everything else throws (and can be resumed).
-export function httpToolCaller({ url, token, fetchImpl = fetch, protocolVersion = "2026-07-28", timeoutMs = 60_000 }) {
+// - The URL must be https. Plain http is accepted only for a loopback host
+//   (127.0.0.0/8, ::1, localhost) and only with allowLoopbackHttp, for local
+//   development and tests; the bearer token never goes over cleartext to
+//   another host. A URL with a user name or password is refused.
+// - Redirects are never followed (the token is not sent anywhere else).
+// - The answer is read as a stream and cut off past MAX_RESPONSE_BYTES (a
+//   larger Content-Length is refused before reading). It must be JSON or an
+//   event stream, and the JSON-RPC answer must carry this request's id.
+// Errors name a fixed reason, never the token or the answer's content.
+export function checkedEndpoint(url, { allowLoopbackHttp = false } = {}) {
+  let parsed;
+  try { parsed = new URL(url); } catch { throw new DownloadError("endpoint_invalid"); }
+  if (parsed.username || parsed.password) throw new DownloadError("endpoint_invalid");
+  if (parsed.protocol === "https:") return parsed;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  const loopback = host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+  if (parsed.protocol === "http:" && loopback && allowLoopbackHttp) return parsed;
+  throw new DownloadError("endpoint_not_https");
+}
+
+async function boundedText(response, max) {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("response_too_large");
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new Error("response_too_large");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, size).toString("utf8");
+}
+
+// The JSON-RPC answer with this id from an event stream (data lines of one
+// event are joined with newlines).
+function fromEventStream(text, id) {
+  for (const event of text.split(/\r?\n\r?\n/)) {
+    const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+    if (!data) continue;
+    let message;
+    try { message = JSON.parse(data); } catch { continue; }
+    if (message?.id === id) return message;
+  }
+  throw new Error("response_invalid");
+}
+
+export function httpToolCaller({ url, token, fetchImpl = fetch, protocolVersion = "2026-07-28", timeoutMs = 60_000, allowLoopbackHttp = false, maxResponseBytes = MAX_RESPONSE_BYTES }) {
+  const endpoint = checkedEndpoint(url, { allowLoopbackHttp });
+  if (typeof token !== "string" || !token || /[\r\n]/.test(token)) throw new DownloadError("token_invalid");
   let id = 0;
   return async (name, args) => {
     id += 1;
-    const response = await fetchImpl(url, {
+    const response = await fetchImpl(endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -226,16 +306,29 @@ export function httpToolCaller({ url, token, fetchImpl = fetch, protocolVersion 
         _meta: { "io.modelcontextprotocol/protocolVersion": protocolVersion, "io.modelcontextprotocol/clientCapabilities": {} } } }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) throw new Error(`http_${response.status}`);
-    const text = await response.text();
-    const json = (response.headers.get("content-type") || "").includes("text/event-stream")
-      ? JSON.parse(text.split("\n").filter((line) => line.startsWith("data:")).pop().slice(5))
-      : JSON.parse(text);
-    if (json.error || !json.result) throw new Error(`jsonrpc_${json.error?.code ?? "no_result"}`);
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("redirect_refused");
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`http_${response.status}`);
+    }
+    const type = (response.headers.get("content-type") || "").toLowerCase();
+    const stream = type.startsWith("text/event-stream");
+    if (!stream && !type.startsWith("application/json")) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("response_invalid");
+    }
+    const text = await boundedText(response, maxResponseBytes);
+    let json;
+    try { json = stream ? fromEventStream(text, id) : JSON.parse(text); } catch { throw new Error("response_invalid"); }
+    if (!json || json.id !== id) throw new Error("response_invalid");
+    if (json.error || !json.result) throw new Error("jsonrpc_error");
     if (json.result.isError) {
       let code = "tool_error";
       try { code = JSON.parse(json.result.content[0].text).error || code; } catch {}
-      return { error: code };
+      return { error: /^[a-z0-9_]{1,64}$/.test(String(code)) ? code : "tool_error" };
     }
     return { value: json.result.structuredContent };
   };
@@ -255,20 +348,23 @@ async function main() {
   const args = cliArguments(process.argv.slice(2));
   const token = process.env.ORKESTR_MCP_TOKEN || "";
   if (!args.url || !args.thread || !args.file || !args.out || !token) {
-    process.stderr.write("usage: ORKESTR_MCP_TOKEN=... download-thread-file.mjs --url <mcp url> --thread <thread_id> --file <file_id> --out <path> [--length <bytes>] [--sha256 <hex>] [--overwrite yes]\n");
+    process.stderr.write("usage: ORKESTR_MCP_TOKEN=... download-thread-file.mjs --url <https mcp url> --thread <thread_id> --file <file_id> --out <path> [--length <bytes>] [--sha256 <hex>] [--overwrite yes] [--allow-loopback-http yes]\n");
     process.exit(2);
   }
   const started = Date.now();
   try {
     const result = await downloadThreadFile({
-      callTool: httpToolCaller({ url: args.url, token }),
+      callTool: httpToolCaller({ url: args.url, token, allowLoopbackHttp: args["allow-loopback-http"] === "yes" }),
       threadId: args.thread, fileId: args.file, destination: args.out,
       length: args.length ? Number(args.length) : MAX_RANGE_BYTES,
       expectedSha256: args.sha256 || "", overwrite: args.overwrite === "yes",
     });
     process.stdout.write(`${JSON.stringify({ ok: true, path: result.path, size: result.size, sha256: result.sha256, calls: result.calls, resumedFrom: result.resumedFrom, ms: Date.now() - started })}\n`);
   } catch (error) {
-    process.stdout.write(`${JSON.stringify({ ok: false, error: error.code || "download_failed", offset: error.offset })}\n`);
+    // A fixed reason for an interruption (redirect_refused, http_401, ...),
+    // never a message that could carry content.
+    const reason = String(error.cause?.message || "");
+    process.stdout.write(`${JSON.stringify({ ok: false, error: error.code || "download_failed", offset: error.offset, ...(/^[a-z0-9_]{1,40}$/.test(reason) ? { reason } : {}) })}\n`);
     process.exit(1);
   }
 }

@@ -391,7 +391,10 @@ strictly, no plaintext and no checksum is returned.
 files: it downloads in ranges into `<out>.part`, pins size and checksum in
 `<out>.part.json`, resumes after an interruption, and moves the file into place
 only after it hashed the result from disk. A changed source, a refusal or a
-bad answer removes the partial file. From the command line:
+bad answer removes the partial file. It talks only to an https endpoint (plain
+http just for a loopback address with `--allow-loopback-http yes`, for local
+development), never follows a redirect, and reads at most 512 KiB per answer.
+From the command line:
 
 ```sh
 ORKESTR_MCP_TOKEN=<access token> node examples/mcp-file-download/download-thread-file.mjs \
