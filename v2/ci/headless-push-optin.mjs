@@ -4,6 +4,16 @@
 import assert from 'node:assert/strict';
 import { PUSH_PUBLIC_KEY } from './headless-push-mock.mjs';
 
+// Leave Settings the way a person does; the next opening mounts it afresh.
+async function backToChat(page) {
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Back to chat' && !b.disabled);
+    if (!button) throw new Error('Missing button Back to chat');
+    button.click();
+  });
+  await page.waitForSelector('#composer', { timeout: 15000 });
+}
+
 function clickButton(page, text) {
   return page.evaluate((text) => {
     const button = [...document.querySelectorAll('.push-optin button')].find(b => b.textContent.trim() === text);
@@ -54,9 +64,7 @@ export async function pushOptIn({ page, state, screenshot, label }) {
   assert.equal(await page.evaluate(() => window.__syntheticPush.unsubscribed), 1);
   assert.equal(state.pushDeletes, 1);
   state.pushOffered = false;
-  // A fresh page for the next stage (Settings closed, page stubs gone).
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#composer');
+  await backToChat(page);
 }
 
 /// Without push_v1 in health the opt-in is not shown at all.
@@ -65,6 +73,5 @@ export async function pushNotOffered({ page }) {
   await page.waitForSelector('.orkestr-settings', { timeout: 15000 });
   await new Promise(resolve => setTimeout(resolve, 800));
   assert.equal(await page.$('.push-optin'), null, 'opt-in shown by a server without push');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#composer');
+  await backToChat(page);
 }
