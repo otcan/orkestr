@@ -54,7 +54,10 @@ export async function signOutDevices({ page, state, origin, screenshot, label })
 /// A sign-in that already ended (401 on the list) returns to the sign-in screen.
 export async function expiredDeviceSession({ page, state }) {
   state.devicesExpired = true;
-  await openSettings(page);
+  // Settings unmounts as soon as the 401 ends the sign-in, so wait for the
+  // sign-in screen itself rather than for Settings.
+  await page.$eval('.global-settings', button => button.click());
   await page.waitForSelector('#username', { timeout: 8000 });
+  assert.ok(state.requests.includes('GET /api/v2/browser/devices'), 'The device list was not requested');
   assert.equal(state.deviceDeletes.length, 0, 'An ended sign-in revoked nothing');
 }
