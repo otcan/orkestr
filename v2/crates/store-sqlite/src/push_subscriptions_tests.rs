@@ -227,63 +227,80 @@ async fn unsubscribing_and_gone_endpoints_delete_and_errors_are_fixed_codes() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// `stale` is not current and no outcome for it changes the stored row.
+async fn assert_stale(store: &Store, owner: &OwnerId, device: &str, stale: &DevicePush) {
+    let current = only_target(store, owner).await;
+    let before = status(store, device).await;
+    assert_ne!(current.generation, stale.generation);
+    assert!(!store.push_target_is_current(owner, stale).await.unwrap());
+    for outcome in [
+        PushOutcome::Delivered,
+        PushOutcome::Failed(PushFailure::Unauthorized),
+        PushOutcome::Gone,
+    ] {
+        assert!(
+            !store.record_push_result(stale, outcome).await.unwrap(),
+            "{outcome:?}"
+        );
+        assert_eq!(only_target(store, owner).await, current, "{outcome:?}");
+        assert_eq!(status(store, device).await, before, "{outcome:?}");
+    }
+    assert!(store.push_target_is_current(owner, &current).await.unwrap());
+}
+
 #[tokio::test]
 async fn a_late_outcome_never_touches_a_replaced_or_recreated_subscription() {
     let (root, store, owner) = fixture().await;
     let (remembered, device) = remembered(&store, &owner).await;
-    assert!(store
-        .set_push_subscription(&owner, &remembered, &subscription(1))
-        .await
-        .unwrap());
-    let old = only_target(&store, &owner).await;
-    assert!(store.push_target_is_current(&owner, &old).await.unwrap());
+    let set = |n| {
+        let (store, owner, remembered) = (&store, &owner, &remembered);
+        async move {
+            assert!(store
+                .set_push_subscription(owner, remembered, &subscription(n))
+                .await
+                .unwrap());
+        }
+    };
+    set(1).await;
+    let first = only_target(&store, &owner).await;
+    assert!(store.push_target_is_current(&owner, &first).await.unwrap());
 
-    // Replaced while a dispatch to the old endpoint was in flight.
-    assert!(store
-        .set_push_subscription(&owner, &remembered, &subscription(2))
-        .await
-        .unwrap());
-    assert!(!store.push_target_is_current(&owner, &old).await.unwrap());
-    for outcome in [
-        PushOutcome::Gone,
-        PushOutcome::Failed(PushFailure::Unauthorized),
-        PushOutcome::Delivered,
-    ] {
-        assert!(!store.record_push_result(&old, outcome).await.unwrap());
-    }
-    let current = only_target(&store, &owner).await;
-    assert_eq!(current.subscription, subscription(2));
-    assert_eq!(status(&store, &device).await, (None, None));
+    // A -> B: replaced while a dispatch to A was in flight.
+    set(2).await;
+    assert_stale(&store, &owner, &device, &first).await;
 
-    // Unsubscribed, then the same browser subscription stored again later:
-    // a new generation, which an outcome of the earlier one cannot touch.
+    // A -> B -> A with identical bytes, at once (no clock involved): the
+    // second A is a new generation that a late outcome of the first A
+    // cannot touch.
+    set(1).await;
+    let again = only_target(&store, &owner).await;
+    assert_eq!(again.subscription, first.subscription);
+    assert_stale(&store, &owner, &device, &first).await;
+
+    // DELETE -> A with identical bytes, at once.
     assert!(store
         .delete_push_subscription(&owner, &remembered)
         .await
         .unwrap());
-    assert!(!store
-        .record_push_result(&current, PushOutcome::Delivered)
-        .await
-        .unwrap());
-    assert!(store
-        .set_push_subscription(&owner, &remembered, &subscription(2))
-        .await
-        .unwrap());
-    sqlx::query("UPDATE push_subscriptions SET created_at=created_at+1")
-        .execute(&store.pool)
-        .await
-        .unwrap();
-    assert!(!store
-        .push_target_is_current(&owner, &current)
-        .await
-        .unwrap());
-    assert!(!store
-        .record_push_result(&current, PushOutcome::Gone)
-        .await
-        .unwrap());
+    for outcome in [PushOutcome::Delivered, PushOutcome::Gone] {
+        assert!(!store.record_push_result(&again, outcome).await.unwrap());
+    }
+    set(1).await;
+    let recreated = only_target(&store, &owner).await;
+    assert_eq!(recreated.subscription, again.subscription);
+    assert_stale(&store, &owner, &device, &again).await;
+    assert_stale(&store, &owner, &device, &first).await;
     assert_eq!(count(&store).await, 1);
 
+    // The current generation still takes its outcomes.
+    assert!(store
+        .record_push_result(&recreated, PushOutcome::Gone)
+        .await
+        .unwrap());
+    assert_eq!(count(&store).await, 0);
+
     // A revoked device is no longer a current target.
+    set(3).await;
     let fresh = only_target(&store, &owner).await;
     assert!(store.push_target_is_current(&owner, &fresh).await.unwrap());
     assert!(store.revoke_device(&owner, &device).await.unwrap());
@@ -322,6 +339,7 @@ fn debug_output_shows_only_the_push_service_host() {
         DevicePush {
             device_id: "device".into(),
             subscription: subscription(7),
+            generation: "0".repeat(32),
             subscribed_at: 1,
         }
     );

@@ -36,8 +36,10 @@ impl std::fmt::Debug for PushSubscription {
 pub struct DevicePush {
     pub device_id: String,
     pub subscription: PushSubscription,
-    /// When this subscription was stored (it identifies the generation
-    /// together with the endpoint and keys).
+    /// Random id of this stored subscription: new on every subscribe that
+    /// changes it or re-creates it, kept when the same one is sent again.
+    pub generation: String,
+    /// When this generation was stored (information only).
     pub subscribed_at: i64,
 }
 
@@ -81,9 +83,9 @@ pub enum PushOutcome {
     Failed(PushFailure),
 }
 
-/// Matches the stored row of exactly one dispatched subscription (five
-/// parameters: device id, endpoint, p256dh, auth, subscription time).
-const SAME_GENERATION: &str = "device_id=? AND endpoint=? AND p256dh=? AND auth=? AND created_at=?";
+/// Matches the stored row of exactly one dispatched subscription (two
+/// parameters: device id and generation).
+const SAME_GENERATION: &str = "device_id=? AND generation=?";
 
 /// Down-step of migration 0108 for the operator's DDL-only rollback tool
 /// (never run by this crate): refuse unless the check is 0.
@@ -137,16 +139,18 @@ impl Store {
             return Ok(false);
         };
         sqlx::query(
-            "INSERT INTO push_subscriptions(device_id,endpoint,p256dh,auth,created_at)
-             VALUES(?,?,?,?,unixepoch())
-             ON CONFLICT(device_id) DO UPDATE SET endpoint=excluded.endpoint,
-               p256dh=excluded.p256dh, auth=excluded.auth, created_at=excluded.created_at,
+            "INSERT INTO push_subscriptions(device_id,generation,endpoint,p256dh,auth,created_at)
+             VALUES(?,?,?,?,?,unixepoch())
+             ON CONFLICT(device_id) DO UPDATE SET generation=excluded.generation,
+               endpoint=excluded.endpoint, p256dh=excluded.p256dh, auth=excluded.auth,
+               created_at=excluded.created_at,
                last_ok_at=NULL, last_error=NULL
              WHERE push_subscriptions.endpoint IS NOT excluded.endpoint
                OR push_subscriptions.p256dh IS NOT excluded.p256dh
                OR push_subscriptions.auth IS NOT excluded.auth",
         )
         .bind(&device)
+        .bind(uuid::Uuid::new_v4().simple().to_string())
         .bind(&subscription.endpoint)
         .bind(&subscription.p256dh)
         .bind(&subscription.auth)
@@ -189,8 +193,8 @@ impl Store {
     /// checks each one again with `push_target_is_current` right before it
     /// dispatches.
     pub async fn push_targets(&self, owner: &OwnerId) -> Result<Vec<DevicePush>> {
-        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
-            "SELECT p.device_id,p.endpoint,p.p256dh,p.auth,p.created_at FROM push_subscriptions p
+        let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT p.device_id,p.generation,p.endpoint,p.p256dh,p.auth,p.created_at FROM push_subscriptions p
              JOIN browser_devices d ON d.id=p.device_id
              WHERE d.owner_id=? AND d.revoked_at IS NULL AND d.expires_at>unixepoch()
              ORDER BY p.device_id",
@@ -202,13 +206,14 @@ impl Store {
         Ok(rows
             .into_iter()
             .map(
-                |(device_id, endpoint, p256dh, auth, subscribed_at)| DevicePush {
+                |(device_id, generation, endpoint, p256dh, auth, subscribed_at)| DevicePush {
                     device_id,
                     subscription: PushSubscription {
                         endpoint,
                         p256dh,
                         auth,
                     },
+                    generation,
                     subscribed_at,
                 },
             )
@@ -228,10 +233,7 @@ impl Store {
                  AND revoked_at IS NULL AND expires_at>unixepoch())"
         ))
         .bind(&target.device_id)
-        .bind(&target.subscription.endpoint)
-        .bind(&target.subscription.p256dh)
-        .bind(&target.subscription.auth)
-        .bind(target.subscribed_at)
+        .bind(&target.generation)
         .bind(owner.to_string())
         .fetch_one(&self.pool)
         .await
@@ -260,10 +262,7 @@ impl Store {
         };
         let changed = sqlx::query(&sql)
             .bind(&target.device_id)
-            .bind(&target.subscription.endpoint)
-            .bind(&target.subscription.p256dh)
-            .bind(&target.subscription.auth)
-            .bind(target.subscribed_at)
+            .bind(&target.generation)
             .execute(&self.pool)
             .await
             .map_err(db)?
