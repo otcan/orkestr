@@ -325,6 +325,23 @@ test("an unreadable encryption registry counts as encryption that may apply", as
   assert.equal(reply.bridgeReplyFiles, undefined);
 });
 
+test("a reply file kept earlier is not served once the encryption registry is corrupted or malformed", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = Buffer.from("kept while the registry was fine\n");
+  const reply = await replyWith(t, env, adapter, [{ id: "k", filename: "kept.txt", mimetype: "text/plain", bytes }]);
+  const fileId = reply.attachments.find((entry) => entry.filename === "kept.txt").id;
+  assert.ok(reply.bridgeReplyFiles?.[fileId], "kept");
+  assert.ok(Buffer.from((await call(env, "read_thread_file", { thread_id: "delegated", file_id: fileId })).value.content_base64, "base64").equals(bytes));
+  for (const corrupt of ["{not json", "[]", JSON.stringify({ policies: { owner: "x" } }), JSON.stringify({ policies: [{ ownerUserId: "owner-a", enabled: "no" }] })]) {
+    await fs.writeFile(dataPaths(env).attachmentEncryption, corrupt);
+    assert.equal((await call(env, "read_thread_file", { thread_id: "delegated", file_id: fileId })).error, "attachment_encryption_required", corrupt);
+    assert.equal((await call(env, "read_thread_file", { thread_id: "delegated", file_id: fileId, offset: 0 })).error, "attachment_encryption_required", corrupt);
+    const listed = (await call(env, "list_thread_files", { thread_id: "delegated" })).value.files.find((file) => file.file_id === fileId);
+    assert.deepEqual([listed.sha256, listed.readable, listed.reason], [null, false, "encryption_required"], corrupt);
+  }
+});
+
 test("a different or oversized file already at the destination is neither read whole nor replaced", async (t) => {
   const env = await fixture(t);
   const adapter = fakeAdapter();

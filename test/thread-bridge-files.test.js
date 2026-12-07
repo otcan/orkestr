@@ -212,7 +212,9 @@ test("large and encrypted files are listed without reading their contents", asyn
   const large = Buffer.alloc(BRIDGE_FILE_MAX_BYTES + 1000, 7);
   await agentReturns(env, "thread-a", "large.bin", large);
   const listed = await call(env, "list_thread_files", { thread_id: "thread-a" });
-  assert.deepEqual(listed.value.files.map((file) => [file.name, file.size, file.sha256, file.readable, file.reason]), [["large.bin", large.length, null, false, "too_large"]]);
+  // Over the whole-file limit: readable only in ranges, and not hashed by the list.
+  assert.deepEqual(listed.value.files.map((file) => [file.name, file.size, file.sha256, file.readable, file.ranged, file.reason]), [["large.bin", large.length, null, true, true, undefined]]);
+  // The whole-file read (no offset/length) keeps its limit.
   const readLarge = await call(env, "read_thread_file", { thread_id: "thread-a", file_id: listed.value.files[0].file_id });
   assert.equal(readLarge.error, "bridge_file_too_large");
   await agentReturns(env, "thread-a", "small.txt", Buffer.from("plain text"));

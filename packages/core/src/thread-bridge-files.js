@@ -24,13 +24,29 @@
 // - when the owner's attachment encryption policy applies (or the file is an
 //   encrypted publication), plaintext is never read for the assistant: the
 //   list shows such files without a content checksum, and reading them gives
-//   attachment_encryption_required (checked again right before returning);
+//   attachment_encryption_required. The policy is read strictly
+//   (attachmentEncryptionPolicyStrict: only a missing registry means "no
+//   policy"; an unreadable or malformed one means it applies) before reading
+//   and again right before every answer; a list whose final check fails
+//   returns no checksum at all. This is not atomic: a change after that final
+//   check is seen by the next call;
+// - read_thread_file reads a whole file of at most 48 KiB, or, with offset /
+//   length, one range of at most 48 KiB of a file of at most 10 MiB
+//   (readFileRange: no symlink, the size checked before reading, memory
+//   bounded to one chunk plus the range). Every ranged answer carries the
+//   whole file's sha256; the caller passes it back as expected_sha256 so a file
+//   that changed between ranges is refused (bridge_file_changed) rather than
+//   mixed. The digest is computed in a bounded streaming pass and remembered
+//   in a small in-memory cache keyed by the file's identity (device, inode,
+//   size, mtime, ctime), so later ranges read only their own bytes; the list
+//   never hashes files over 48 KiB;
 // - for a thread delegated to a remote runtime (Orkestr V2), a file is sent
 //   only when that backend uploads attachments (attachmentUpload); otherwise
 //   the remote agent would get just a host path, so the call is refused;
 // - grants are checked with the bridge's own authorization() and target()
 //   before and again after reading.
 import { createHash } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { bridgeMessageVisible } from "../../storage/src/thread-bridge-journal.js";
@@ -38,7 +54,7 @@ import { authorization, target } from "./thread-bridge.js";
 import { getThreadMessage, listThreadMessages } from "./threads.js";
 import { classifyThreadAttachmentPath, resolveStoredThreadAttachment } from "./thread-attachments.js";
 import { materializeSandboxArtifact, readSandboxArtifactSource } from "./thread-sandbox-artifacts.js";
-import { attachmentEncryptionPolicy } from "./attachment-encryption-registry.js";
+import { attachmentEncryptionPolicyStrict } from "./attachment-encryption-registry.js";
 import { sendBridgeMessage } from "./thread-bridge-messaging.js";
 import { remoteWhatsAppRuntimeBinding } from "./thread-remote-runtime-binding.js";
 import { backendForBinding } from "./remote-runtime-http.js";
@@ -47,6 +63,10 @@ import { backendForBinding } from "./remote-runtime-http.js";
 // body limit (MCP_MAX_REQUEST_BODY_BYTES, 100 KiB) with the rest of the call.
 export const BRIDGE_FILE_MAX_BYTES = 48 * 1024;
 export const BRIDGE_FILE_MAX_BASE64 = 4 * Math.ceil(BRIDGE_FILE_MAX_BYTES / 3);
+// Ranged reads (read_thread_file with offset/length): files up to 10 MiB, at
+// most 48 KiB of content per answer.
+export const BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES = 10 * 1024 * 1024;
+export const BRIDGE_FILE_RANGE_MAX_LENGTH = BRIDGE_FILE_MAX_BYTES;
 // Files listed per call (newest first).
 export const BRIDGE_FILE_LIST_LIMIT = 100;
 
@@ -105,10 +125,14 @@ function metadata(message, attachment) {
   };
 }
 
+// The owner's policy, read strictly: true unless it surely does not apply.
+async function ownerEncryption(thread, env) {
+  const policy = await attachmentEncryptionPolicyStrict(thread.ownerUserId, env).catch(() => ({ enabled: true }));
+  return policy.enabled !== false;
+}
+
 async function encryptionRequired(thread, attachment, env) {
-  if (attachment?.encrypted === true) return true;
-  const policy = await attachmentEncryptionPolicy(thread.ownerUserId, env).catch(() => ({ enabled: true }));
-  return policy.enabled === true;
+  return attachment?.encrypted === true || await ownerEncryption(thread, env);
 }
 
 // The path the message stored (not its resolved real path): reading it with
@@ -211,6 +235,8 @@ async function visibleMessages(threadId, env) {
 export async function listBridgeFiles(threadId, principal, env = process.env) {
   const thread = await fileTarget(threadId, principal, "observe", env);
   const messages = await visibleMessages(threadId, env);
+  // One strict policy reading for the listing, and one more before answering.
+  const encryptedBefore = await ownerEncryption(thread, env);
   const files = [];
   for (const message of [...messages].reverse()) {
     for (const attachment of Array.isArray(message.attachments) ? message.attachments : []) {
@@ -222,12 +248,18 @@ export async function listBridgeFiles(threadId, principal, env = process.env) {
       const filePath = file.path;
       const stats = await fs.lstat(filePath).catch(() => null);
       if (!stats?.isFile()) continue;
-      if (await encryptionRequired(thread, attachment, env)) {
+      if (encryptedBefore || attachment.encrypted === true) {
         files.push({ ...base, size: stats.size, sha256: null, readable: false, reason: "encryption_required" });
         continue;
       }
-      if (stats.size > BRIDGE_FILE_MAX_BYTES) {
+      if (stats.size > BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES) {
         files.push({ ...base, size: stats.size, sha256: null, readable: false, reason: "too_large" });
+        continue;
+      }
+      if (stats.size > BRIDGE_FILE_MAX_BYTES) {
+        // Readable in ranges; its checksum comes with the first range read
+        // (not computed here, so a listing never hashes large files).
+        files.push({ ...base, size: stats.size, sha256: null, readable: true, ranged: true });
         continue;
       }
       const read = await boundedBytes(filePath);
@@ -237,13 +269,110 @@ export async function listBridgeFiles(threadId, principal, env = process.env) {
         : { ...base, size: read.size || stats.size, sha256: null, readable: false, reason: read.reason || "unavailable" });
     }
   }
-  await fileTarget(threadId, principal, "observe", env);
-  return { threadId, files, maxBytes: BRIDGE_FILE_MAX_BYTES };
+  // Grant and policy again before answering: if encryption now applies (or
+  // its registry cannot be read strictly), no checksum leaves and nothing is
+  // offered as readable.
+  const current = await fileTarget(threadId, principal, "observe", env);
+  const answer = await ownerEncryption(current, env)
+    ? files.map(({ ranged, ...file }) => ({ ...file, sha256: null, readable: false, reason: "encryption_required" }))
+    : files;
+  return { threadId, files: answer, maxBytes: BRIDGE_FILE_MAX_BYTES, rangeMaxBytes: BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES };
+}
+
+// Remembered whole-file digests for ranged reads, keyed by path and checked
+// against the open file's identity; small and in memory only.
+const RANGE_DIGESTS_MAX = 32;
+const rangeDigests = new Map();
+
+function identity(stats) {
+  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+
+function rememberDigest(filePath, key, digest) {
+  rangeDigests.delete(filePath);
+  rangeDigests.set(filePath, { key, digest });
+  while (rangeDigests.size > RANGE_DIGESTS_MAX) rangeDigests.delete(rangeDigests.keys().next().value);
+}
+
+// One range of a stored file and the whole file's sha256, or a reason. The
+// stored path itself (no symlink: realpath must equal it, opened O_NOFOLLOW);
+// a file over `maxSource` is refused from its size before any byte is read;
+// at most one 64 KiB chunk plus the range is in memory; a file that changes
+// while read (identity before and after differs) is refused.
+async function readFileRange(filePath, offset, length, maxSource) {
+  const expectedPath = path.resolve(String(filePath || ""));
+  if (await fs.realpath(expectedPath).catch(() => "") !== expectedPath) return { reason: "unavailable" };
+  let handle = null;
+  try {
+    handle = await fs.open(expectedPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile()) return { reason: "unavailable" };
+    const size = Number(before.size);
+    if (size > maxSource) return { reason: "too_large", size };
+    if (offset >= size) return { reason: "range_invalid", size };
+    const key = identity(before);
+    const end = Math.min(size, offset + length);
+    const out = Buffer.alloc(end - offset);
+    const cached = rangeDigests.get(expectedPath);
+    let digest = cached?.key === key ? cached.digest : "";
+    if (digest) {
+      // Known file: read just the range.
+      let filled = 0;
+      while (filled < out.length) {
+        const { bytesRead } = await handle.read(out, filled, out.length - filled, offset + filled);
+        if (!bytesRead) return { reason: "changed" };
+        filled += bytesRead;
+      }
+    } else {
+      // One streaming pass: hash everything, keep only the range.
+      const hash = createHash("sha256");
+      const chunk = Buffer.alloc(64 * 1024);
+      let position = 0;
+      while (position < size) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - position), position);
+        if (!bytesRead) return { reason: "changed" };
+        const piece = chunk.subarray(0, bytesRead);
+        hash.update(piece);
+        const from = Math.max(position, offset);
+        const to = Math.min(position + bytesRead, end);
+        if (from < to) piece.copy(out, from - offset, from - position, to - position);
+        position += bytesRead;
+      }
+      digest = hash.digest("hex");
+    }
+    if (identity(await handle.stat({ bigint: true })) !== key) return { reason: "changed" };
+    if (cached?.key !== key) rememberDigest(expectedPath, key, digest);
+    return { bytes: out, size, sha256: digest };
+  } catch {
+    return { reason: "unavailable" };
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+// { offset, length, expectedSha256 } of a ranged read, validated; null for a
+// whole-file read (none of them given).
+function rangeRequest(range) {
+  if (!range || (range.offset === undefined && range.length === undefined && range.expectedSha256 === undefined)) return null;
+  const offset = range.offset === undefined ? 0 : range.offset;
+  const length = range.length === undefined ? BRIDGE_FILE_RANGE_MAX_LENGTH : range.length;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES) fail("bridge_file_range_invalid", 416);
+  if (!Number.isSafeInteger(length) || length < 1 || length > BRIDGE_FILE_RANGE_MAX_LENGTH) fail("bridge_file_range_invalid", 416);
+  const expectedSha256 = range.expectedSha256 === undefined ? "" : range.expectedSha256;
+  if (typeof expectedSha256 !== "string" || (expectedSha256 && !SHA256_HEX.test(expectedSha256))) fail("bridge_file_range_invalid", 416);
+  return { offset, length, expectedSha256 };
 }
 
 // The exact bytes of one file of this thread (base64), with its name, media
 // type, size and sha256. Another thread's file id is not found here.
-export async function readBridgeFile(threadId, fileId, principal, env = process.env) {
+// Without `range` the whole file (at most 48 KiB), as before. With
+// range { offset, length, expectedSha256 } one range of at most 48 KiB of a
+// file of at most 10 MiB, with offset, length, eof and the whole file's sha256;
+// an expectedSha256 that no longer matches gives bridge_file_changed.
+export async function readBridgeFile(threadId, fileId, principal, env = process.env, range = null) {
+  const wanted = rangeRequest(range);
   const thread = await fileTarget(threadId, principal, "observe", env);
   if (typeof fileId !== "string" || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(fileId)) fail("bridge_file_not_found", 404);
   let message = null;
@@ -255,14 +384,28 @@ export async function readBridgeFile(threadId, fileId, principal, env = process.
   const file = original ? await localFile(thread, message, original, env) : null;
   if (!file) fail("bridge_file_not_found", 404);
   if (await encryptionRequired(thread, original, env)) fail("attachment_encryption_required", 409);
-  const read = await boundedBytes(file.path);
-  if (read.reason === "too_large") fail("bridge_file_too_large", 413);
-  if (!read.bytes) fail("bridge_file_not_found", 404);
-  const digest = sha256(read.bytes);
-  if (file.sha256 && file.sha256 !== digest) fail("bridge_file_not_found", 404);
+  let answer;
+  if (!wanted) {
+    const read = await boundedBytes(file.path);
+    if (read.reason === "too_large") fail("bridge_file_too_large", 413);
+    if (!read.bytes) fail("bridge_file_not_found", 404);
+    const digest = sha256(read.bytes);
+    if (file.sha256 && file.sha256 !== digest) fail("bridge_file_not_found", 404);
+    answer = { size: read.bytes.length, sha256: digest, offset: 0, length: read.bytes.length, eof: true, content_base64: read.bytes.toString("base64") };
+  } else {
+    const read = await readFileRange(file.path, wanted.offset, wanted.length, BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES);
+    if (read.reason === "too_large") fail("bridge_file_too_large", 413);
+    if (read.reason === "range_invalid") fail("bridge_file_range_invalid", 416);
+    if (read.reason === "changed") fail("bridge_file_changed", 409);
+    if (!read.bytes) fail("bridge_file_not_found", 404);
+    if (file.sha256 && file.sha256 !== read.sha256) fail("bridge_file_not_found", 404);
+    if (wanted.expectedSha256 && wanted.expectedSha256 !== read.sha256) fail("bridge_file_changed", 409);
+    answer = { size: read.size, sha256: read.sha256, offset: wanted.offset, length: read.bytes.length,
+      eof: wanted.offset + read.bytes.length === read.size, content_base64: read.bytes.toString("base64") };
+  }
   // The owner may have turned encryption on, or the grant may have changed,
   // while the file was read.
   const current = await fileTarget(threadId, principal, "observe", env);
   if (await encryptionRequired(current, original, env)) fail("attachment_encryption_required", 409);
-  return { threadId, ...metadata(message, original), size: read.bytes.length, sha256: digest, content_base64: read.bytes.toString("base64") };
+  return { threadId, ...metadata(message, original), ...answer };
 }

@@ -10,7 +10,7 @@ import { getThread } from "./threads.js";
 import { bridgeThreadStatus, sendBridgeMessage, waitForBridgeReply } from "./thread-bridge-messaging.js";
 import { bridgeProviderQuotas } from "./thread-bridge-quota.js";
 import { bridgeWhatsAppIncoming, WHATSAPP_MAX_LIMIT } from "./thread-bridge-whatsapp.js";
-import { BRIDGE_FILE_MAX_BASE64, BRIDGE_FILE_MAX_BYTES, listBridgeFiles, readBridgeFile, sendBridgeFile } from "./thread-bridge-files.js";
+import { BRIDGE_FILE_MAX_BASE64, BRIDGE_FILE_MAX_BYTES, BRIDGE_FILE_RANGE_MAX_LENGTH, BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES, listBridgeFiles, readBridgeFile, sendBridgeFile } from "./thread-bridge-files.js";
 
 function result(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -152,23 +152,28 @@ const tools = {
   },
   list_thread_files: {
     title: "List an Orkestr thread's files",
-    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_MAX_BYTES} bytes). Use read_thread_file for the content.`,
+    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes). Files over ${BRIDGE_FILE_MAX_BYTES} bytes have ranged: true and sha256 null (read_thread_file with offset/length returns it). Use read_thread_file for the content.`,
     inputSchema: { thread_id: z.string().min(1).max(128) },
     readOnly: true,
     run: (input, principal, env) => listBridgeFiles(input.thread_id, principal, env),
   },
   read_thread_file: {
     title: "Read a file of an Orkestr thread",
-    description: `The exact bytes of one file of this thread (content_base64) with its name, media_type, size and sha256, also as an embedded resource. At most ${BRIDGE_FILE_MAX_BYTES} bytes. A file id of another thread is not found here. Errors: bridge_file_not_found, bridge_file_too_large, attachment_encryption_required.`,
+    description: `The exact bytes of one file of this thread (content_base64) with its name, media_type, size, sha256, offset, length and eof. Without offset/length: the whole file, at most ${BRIDGE_FILE_MAX_BYTES} bytes, also as an embedded resource. With offset and/or length: one range of at most ${BRIDGE_FILE_RANGE_MAX_LENGTH} bytes (default) of a file of at most ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes; sha256 is always the whole file's. To download a larger file, read from offset 0 and continue at offset + length until eof, passing the first answer's sha256 as expected_sha256 so a file that changed between ranges is refused instead of mixed; check the assembled bytes against that sha256. A file id of another thread is not found here. Errors: bridge_file_not_found, bridge_file_too_large, bridge_file_range_invalid, bridge_file_changed, attachment_encryption_required.`,
     inputSchema: {
       thread_id: z.string().min(1).max(128),
       file_id: z.string().min(1).max(160),
+      offset: z.number().int().min(0).max(BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES - 1).optional(),
+      length: z.number().int().min(1).max(BRIDGE_FILE_RANGE_MAX_LENGTH).optional(),
+      expected_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     },
     readOnly: true,
-    run: (input, principal, env) => readBridgeFile(input.thread_id, input.file_id, principal, env),
-    // The bytes also as an MCP embedded resource (blob); the uri only names
-    // the file inside this connection and is not a link anyone can open.
-    resource: (value) => ({
+    run: (input, principal, env) => readBridgeFile(input.thread_id, input.file_id, principal, env,
+      { offset: input.offset, length: input.length, expectedSha256: input.expected_sha256 }),
+    // The bytes also as an MCP embedded resource (blob) when the answer is the
+    // whole file (never a partial range); the uri only names the file inside
+    // this connection and is not a link anyone can open.
+    resource: (value) => (value.offset !== 0 || value.eof !== true ? null : {
       type: "resource",
       resource: { uri: `orkestr-thread-file:${encodeURIComponent(value.threadId)}/${encodeURIComponent(value.file_id)}`, mimeType: value.media_type, blob: value.content_base64 },
     }),
@@ -225,7 +230,8 @@ export async function callThreadBridgeTool(name, args, principal, env = process.
     requireScope(principal, tool.scope || "threads:read");
     const value = await tool.run(parsed.data, principal, env, context);
     const answer = result(value);
-    if (tool.resource) answer.content.push(tool.resource(value));
+    const resource = tool.resource ? tool.resource(value) : null;
+    if (resource) answer.content.push(resource);
     return answer;
   } catch (error) {
     return failure(error);

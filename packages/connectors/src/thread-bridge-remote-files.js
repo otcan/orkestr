@@ -7,7 +7,8 @@
 // When a file is kept (all must hold, checked before any fetch):
 // - the thread bridge is enabled and an active grant gives file access to this
 //   thread (observe + files, threadFileAccessGranted): the owner opted in;
-// - the owner's attachment encryption policy does not apply (on doubt: not);
+// - the owner's attachment encryption policy does not apply, read strictly
+//   (attachmentEncryptionPolicyStrict; on any doubt it applies);
 // - the reply declares the file at or under the bridge limit, with a plain
 //   name and, if given, a sha256.
 //
@@ -19,8 +20,9 @@
 // thread's own uploads/<thread>/artifacts (materializeSandboxArtifact), so no
 // other consumer's staging file is touched. The declared digest is checked.
 //
-// The grant, the encryption policy (an unreadable registry counts as "may
-// apply") and the thread's binding are read again after the download and
+// The grant, the encryption policy (attachmentEncryptionPolicyStrict, the
+// same strict reading the bridge's list and read use: an unreadable or
+// malformed registry counts as "applies") and the thread's binding are read again after the download and
 // before the copy is written, and once more before the copies are linked to
 // the message; a copy this run created is removed when that fails (a file
 // that was already there is never removed). This is not atomic: a change
@@ -37,14 +39,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { dataPaths } from "../../storage/src/paths.js";
 import { appendEvent } from "../../storage/src/store.js";
 import { isRemoteThreadAttachmentDescriptor } from "../../core/src/thread-attachments.js";
 import { materializeSandboxArtifact } from "../../core/src/thread-sandbox-artifacts.js";
 import { getThread, updateThreadMessage } from "../../core/src/threads.js";
 import { BRIDGE_FILE_MAX_BYTES } from "../../core/src/thread-bridge-files.js";
 import { threadFileAccessGranted } from "../../core/src/thread-bridge.js";
-import { attachmentEncryptionPolicy } from "../../core/src/attachment-encryption-registry.js";
+import { attachmentEncryptionPolicyStrict } from "../../core/src/attachment-encryption-registry.js";
 import { remoteWhatsAppRuntimeBinding } from "../../core/src/thread-remote-runtime-binding.js";
 import { backendForBinding, remoteEndpointUrl, remoteHeaders } from "../../core/src/remote-runtime-http.js";
 
@@ -146,21 +147,6 @@ async function keepOne({ thread, remote, backend, attachment, env, fetchImpl }) 
   return copy;
 }
 
-// The owner's encryption registry must be absent or readable: an unreadable
-// or invalid one counts as "encryption may apply" here (attachmentEncryption
-// policy itself would read it as empty).
-async function encryptionRegistryReadable(env) {
-  const text = await fs.readFile(dataPaths(env).attachmentEncryption, "utf8").catch((error) => (error?.code === "ENOENT" ? null : false));
-  if (text === null) return true;
-  if (text === false) return false;
-  try {
-    const value = JSON.parse(text);
-    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
 // Whether this thread's files may be kept for the bridge right now, read
 // fresh each time: the thread still exists and is still bound to the same
 // remote runtime, an active grant gives file access to it, and the owner's
@@ -170,9 +156,9 @@ async function retentionAllowed(threadId, remote, env) {
   const current = thread ? remoteWhatsAppRuntimeBinding(thread, env) : null;
   if (!current || current.remoteThreadId !== remote.remoteThreadId || current.backendId !== remote.backendId) return false;
   if (!await threadFileAccessGranted(thread, env).catch(() => false)) return false;
-  if (!await encryptionRegistryReadable(env)) return false;
-  const policy = await attachmentEncryptionPolicy(thread.ownerUserId, env).catch(() => ({ enabled: true }));
-  return policy.enabled !== true;
+  // Strict and fail-closed: only a missing registry means "no policy".
+  const policy = await attachmentEncryptionPolicyStrict(thread.ownerUserId, env).catch(() => ({ enabled: true }));
+  return policy.enabled === false;
 }
 
 export async function keepBridgeReplyFiles({ thread, message, env = process.env, fetchImpl = fetch } = {}) {
