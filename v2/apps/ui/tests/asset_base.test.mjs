@@ -268,9 +268,13 @@ function pushWorker(windows = []) {
       openWindow: async (url) => { opened.push(url); },
     },
   };
-  for (const client of windows) client.focus = async () => { focused.push(client.url); };
+  const messages = [];
+  for (const client of windows) {
+    client.focus = async () => { focused.push(client.url); };
+    client.postMessage = (message) => { messages.push([client.url, JSON.stringify(message)]); };
+  }
   vm.runInNewContext(serviceWorker(JS, WASM), {self, caches: {}, crypto: webcrypto, Response, URL, Promise, Set, Uint8Array, fetch: async () => { throw new Error('no network'); }});
-  return {listeners, shown, focused, opened};
+  return {listeners, shown, focused, opened, messages};
 }
 async function event(w, type, extra = {}) {
   let pending; w.listeners[type]({...extra, waitUntil: (p) => { pending = p; }}); await pending;
@@ -296,9 +300,11 @@ test('a notification tap focuses this origin\'s window or opens the app root, no
   const focus = pushWorker([foreign, own]);
   await event(focus, 'notificationclick', {notification});
   assert.deepEqual([focus.focused, focus.opened], [['https://example.test/?conversation=x'], []]);
+  assert.deepEqual(focus.messages, [['https://example.test/?conversation=x', '{"type":"orkestr-needs-you"}']]);
   const open = pushWorker([foreign]);
   await event(open, 'notificationclick', {notification});
-  assert.deepEqual([open.focused, open.opened], [[], ['https://example.test/']]);
+  assert.deepEqual([open.focused, open.opened], [[], ['https://example.test/?needs-you=1']]);
+  assert.deepEqual(open.messages, [], 'nothing is sent to another origin');
   assert.equal(closed, 2);
 });
 test('the tombstone worker handles no pushes', () => {
@@ -479,4 +485,44 @@ test('turning off deletes on the server even when the browser cleanup fails, and
   assert.equal(log.deleted, 0);
   assert.equal(await turnOff(win, 'synthetic-csrf'), 'off');
   assert.equal(log.deleted, 1);
+});
+
+// "Needs you" after a tap: the page asks the server which conversation waits.
+async function needsYouPage({search = '?needs-you=1', answers = [], hash = ''} = {}) {
+  const calls = [], replaced = [], swListeners = {};
+  const location = {search, pathname: '/', hash};
+  const replies = [...answers];
+  const fetch = async (path, init) => {
+    calls.push([path, init.credentials]);
+    const [status, body] = replies.shift() ?? [500, null];
+    return {status, ok: status === 200, json: async () => body};
+  };
+  const navigator = {serviceWorker: {register: async () => {}, getRegistrations: async () => [],
+    addEventListener: (type, fn) => { swListeners[type] = fn; }}};
+  const window = {isSecureContext: true, addEventListener: () => {}};
+  const history = {replaceState: (_state, _title, url) => { replaced.push(url); }};
+  const setTimeout = (fn) => { fn(); return 0; };
+  vm.runInNewContext(REGISTER, {navigator, location, window, self: {caches: {}}, caches: {}, URLSearchParams, Promise, fetch, history, setTimeout});
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  return {calls, replaced, location, swListeners};
+}
+const WAITING = '0f8fad5b-d9cb-469f-a165-70867728950e';
+test('after a tap the app opens the waiting conversation, also once the owner signs in', async () => {
+  const direct = await needsYouPage({search: '?needs-you=1&x=2', answers: [[200, {items: [{kind: 'approval', conversation_id: WAITING}]}]]});
+  assert.deepEqual(direct.calls, [['/api/v2/push/needs-you', 'same-origin']]);
+  assert.deepEqual(direct.replaced, ['/?x=2'], 'the marker leaves the address bar');
+  assert.equal(direct.location.hash, `#conversation/${WAITING}`);
+  const signIn = await needsYouPage({answers: [[401, null], [401, null], [200, {items: [{conversation_id: WAITING}]}]]});
+  assert.equal(signIn.calls.length, 3, 'asked again until signed in');
+  assert.equal(signIn.location.hash, `#conversation/${WAITING}`);
+  for (const answers of [[[200, {items: []}]], [[200, {items: [{conversation_id: '../x'}]}]], [[404, null]]]) {
+    const none = await needsYouPage({answers});
+    assert.equal(none.location.hash, '', JSON.stringify(answers));
+  }
+  const plain = await needsYouPage({search: ''});
+  assert.deepEqual(plain.calls, [], 'no lookup without a tap');
+  // A tap while the app is open arrives as a message from the worker.
+  plain.swListeners.message({data: {type: 'orkestr-needs-you'}});
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(plain.calls.length, 1);
 });

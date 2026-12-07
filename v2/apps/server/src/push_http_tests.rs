@@ -440,3 +440,39 @@ fn the_push_contact_is_a_mailto_or_https_address() {
         assert!(push().with_contact(Some(bad)).is_err(), "{bad:?}");
     }
 }
+
+#[tokio::test]
+async fn needs_you_is_owner_only_and_off_with_push() {
+    let case = case().await;
+    let (value, _, _) = login(&case, Some(false)).await;
+    let off = send(
+        &case.state,
+        "GET",
+        "/api/v2/push/needs-you",
+        &[cookie(&value)],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (off.status, off.json()["code"].as_str()),
+        (404, Some("push_disabled"))
+    );
+    let case = enable(case);
+    let anonymous = send(&case.state, "GET", "/api/v2/push/needs-you", &[], "").await;
+    assert_eq!(anonymous.status, 401);
+    let reply = send(
+        &case.state,
+        "GET",
+        "/api/v2/push/needs-you",
+        &[cookie(&value)],
+        "",
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json(), serde_json::json!({"items": []}));
+    assert!(reply
+        .head
+        .to_ascii_lowercase()
+        .contains("cache-control: no-store"));
+    std::fs::remove_dir_all(&case.root).unwrap();
+}

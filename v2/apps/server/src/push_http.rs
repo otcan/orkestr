@@ -338,6 +338,32 @@ pub async fn unsubscribe(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What needs the owner now, for the app after a notification tap: the
+/// conversations with a pending approval, newest first. Signed-in owner only;
+/// nothing of this is ever in a push.
+pub async fn needs_you(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, Error> {
+    enabled(&state)?;
+    let owner = browser::owner(&state, &headers).await?;
+    let items = state
+        .store
+        .owner_pending_approvals(&owner, 10)
+        .await
+        .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "Try again"))?
+        .into_iter()
+        .map(|item| {
+            serde_json::json!({
+                "kind": "approval",
+                "conversation_id": item.conversation_id.to_string(),
+                "created_at_ms": item.created_at_ms,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(no_store(Json(serde_json::json!({ "items": items }))))
+}
+
 #[cfg(test)]
 #[path = "push_http_tests.rs"]
 mod tests;

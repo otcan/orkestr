@@ -17,7 +17,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const HASH: &str = "synthetic-hash";
-const HOST: &str = "push.example.test";
+pub(crate) const HOST: &str = "push.example.test";
 const NOW: u64 = 1_900_000_000;
 
 struct Fixture {
@@ -83,7 +83,7 @@ impl Fixture {
 
 /// A synthetic push service: answers each connection with the next reply
 /// (`None`: accept and never answer) and records each request head.
-async fn service(replies: Vec<Option<&'static str>>) -> (u16, Arc<Mutex<Vec<String>>>) {
+pub(crate) async fn service(replies: Vec<Option<&'static str>>) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -118,16 +118,16 @@ async fn service(replies: Vec<Option<&'static str>>) -> (u16, Arc<Mutex<Vec<Stri
     (port, seen)
 }
 
-struct Probe {
-    sender: Sender,
-    resolved: Arc<AtomicUsize>,
-    connected: Arc<AtomicUsize>,
+pub(crate) struct Probe {
+    pub(crate) sender: Sender,
+    pub(crate) resolved: Arc<AtomicUsize>,
+    pub(crate) connected: Arc<AtomicUsize>,
 }
 
 /// `HOST` resolves to `addresses`; every connection goes to the synthetic
 /// service on loopback `port`. `loopback_allowed` stands in for a public
 /// address so the local service can be reached at all.
-fn probe(addresses: Vec<IpAddr>, port: u16, loopback_allowed: bool) -> Probe {
+pub(crate) fn probe(addresses: Vec<IpAddr>, port: u16, loopback_allowed: bool) -> Probe {
     let resolved = Arc::new(AtomicUsize::new(0));
     let connected = Arc::new(AtomicUsize::new(0));
     let (r, c) = (resolved.clone(), connected.clone());
@@ -166,7 +166,7 @@ fn probe(addresses: Vec<IpAddr>, port: u16, loopback_allowed: bool) -> Probe {
         connected,
     }
 }
-const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+pub(crate) const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 #[tokio::test]
 async fn a_delivery_is_payload_free_signed_for_the_push_origin_and_recorded() {

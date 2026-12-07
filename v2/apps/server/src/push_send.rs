@@ -317,4 +317,4 @@ fn public_v4(v4: Ipv4Addr) -> bool {
 
 #[cfg(test)]
 #[path = "push_send_tests.rs"]
-mod tests;
+pub(crate) mod tests;

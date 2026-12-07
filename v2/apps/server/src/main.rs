@@ -144,6 +144,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(push) = orkestr_v2_server::push_http::Push::from_env(&home)? {
         state = state.with_push(push);
     }
+    // "Needs you" pushes for pending approvals; only when push is on.
+    state.start_push_notifier(&home)?;
     // Operator deploy drain: `<home>/deploy-drain.request` pauses admission.
     let deploy_drain = state.deploy_drain();
     deploy_drain.bind(&home);
