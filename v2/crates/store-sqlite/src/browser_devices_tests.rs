@@ -300,3 +300,186 @@ async fn a_new_password_revokes_every_device() {
     assert_eq!(revoked, 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+async fn observer(path: &std::path::Path) -> sqlx::SqliteConnection {
+    use sqlx::Connection;
+    sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap()
+}
+/// Changes whenever another connection commits a write (SQLite PRAGMA data_version).
+async fn data_version(conn: &mut sqlx::SqliteConnection) -> i64 {
+    sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+async fn sessions(store: &Store, token: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=?")
+        .bind(digest(token))
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn renewal_writes_nothing_until_it_is_due() {
+    let (root, store, owner) = fixture().await;
+    let policy = DevicePolicy::default();
+    let remembered = token();
+    let id = store
+        .save_verified_device_session(&remembered, &owner, HASH, "Phone", policy)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut watch = observer(&root.join("core.sqlite3")).await;
+    // Seen 30 minutes ago: not due, so no commit by the store at all.
+    shift(&store, &id, 30 * DAY - 1_800, None, 1_800).await;
+    let before = data_version(&mut watch).await;
+    for _ in 0..3 {
+        assert!(store
+            .renew_device_session(&remembered, policy)
+            .await
+            .unwrap()
+            .is_some());
+    }
+    assert_eq!(
+        data_version(&mut watch).await,
+        before,
+        "a renewal that was not due wrote"
+    );
+    // Seen two hours ago: due, exactly then it writes.
+    shift(&store, &id, 30 * DAY - 7_200, None, 7_200).await;
+    let before = data_version(&mut watch).await;
+    store
+        .renew_device_session(&remembered, policy)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(data_version(&mut watch).await, before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_revoked_or_expired_session_is_never_renewed_or_recreated() {
+    let (root, store, owner) = fixture().await;
+    let policy = DevicePolicy::default();
+    // Revoked device, renewal due: no session comes back.
+    let revoked = token();
+    let id = store
+        .save_verified_device_session(&revoked, &owner, HASH, "Old phone", policy)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.revoke_device(&owner, &id).await.unwrap());
+    sqlx::query("UPDATE browser_devices SET last_seen_at=unixepoch()-7200 WHERE id=?")
+        .bind(&id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.renew_device_session(&revoked, policy).await.unwrap(),
+        None
+    );
+    assert_eq!(sessions(&store, &revoked).await, 0);
+    assert_eq!(store.authenticate(&revoked).await.unwrap(), None);
+    // Expired session on a live device, renewal due: stays expired.
+    let expired = token();
+    let id = store
+        .save_verified_device_session(&expired, &owner, HASH, "Tablet", policy)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE auth_sessions SET expires_at=unixepoch()-1 WHERE token_hash=?")
+        .bind(digest(&expired))
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE browser_devices SET last_seen_at=unixepoch()-7200 WHERE id=?")
+        .bind(&id)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.renew_device_session(&expired, policy).await.unwrap(),
+        None
+    );
+    let left: i64 =
+        sqlx::query_scalar("SELECT expires_at-unixepoch() FROM auth_sessions WHERE token_hash=?")
+            .bind(digest(&expired))
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert!(left <= 0, "expired session was extended");
+    assert_eq!(store.authenticate(&expired).await.unwrap(), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn the_rollback_down_step_refuses_devices_and_drops_only_empty_tables() {
+    let (root, store, owner) = fixture().await;
+    let remembered = token();
+    store
+        .save_verified_device_session(&remembered, &owner, HASH, "Laptop", DevicePolicy::default())
+        .await
+        .unwrap()
+        .unwrap();
+    // With a device: the check refuses, nothing is changed.
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(found, 2, "one device and one link");
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        store.authenticate(&remembered).await.unwrap(),
+        Some(owner.clone())
+    );
+    assert_eq!(
+        store.list_devices(&owner, &remembered).await.unwrap().len(),
+        1
+    );
+    // A revoked device still holds rows: still refused (no silent data loss).
+    let id = store.list_devices(&owner, &remembered).await.unwrap()[0]
+        .id
+        .clone();
+    assert!(store.revoke_device(&owner, &id).await.unwrap());
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(found, 1);
+    // Empty tables: the DDL drops exactly the two tables and the 0107 record.
+    sqlx::query("DELETE FROM browser_devices")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let plain = token();
+    assert!(store
+        .save_verified_session(&plain, &owner, HASH)
+        .await
+        .unwrap());
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(found, 0);
+    sqlx::raw_sql(ROLLBACK_0107_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name IN ('browser_devices','browser_device_sessions')")
+        .fetch_one(&store.pool).await.unwrap();
+    assert_eq!(left, 0);
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version=107")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, 0);
+    assert_eq!(store.authenticate(&plain).await.unwrap(), Some(owner));
+    std::fs::remove_dir_all(root).unwrap();
+}

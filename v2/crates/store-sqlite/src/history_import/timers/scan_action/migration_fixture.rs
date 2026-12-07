@@ -13,24 +13,19 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
 /// Migration 107 down: drop the remembered browser devices, only while the
 /// historical fixture has none (auth_sessions itself is unchanged by 107).
 pub(crate) async fn downgrade_browser_devices(store: &Store) {
-    let devices: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM browser_devices) + (SELECT count(*) FROM browser_device_sessions)",
-    )
-    .fetch_one(&store.pool)
-    .await
-    .unwrap();
+    use crate::browser_devices::{ROLLBACK_0107_CHECK, ROLLBACK_0107_DDL};
+    let devices: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
     assert_eq!(
         devices, 0,
         "historical fixture must not erase browser devices"
     );
-    sqlx::raw_sql(
-        "DROP TABLE browser_device_sessions;
-         DROP TABLE browser_devices;
-         DELETE FROM _sqlx_migrations WHERE version=107;",
-    )
-    .execute(&store.pool)
-    .await
-    .unwrap();
+    sqlx::raw_sql(ROLLBACK_0107_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
 }
 
 /// Undo the two latest additive migrations after checking the historical

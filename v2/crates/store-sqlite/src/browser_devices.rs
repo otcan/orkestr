@@ -35,6 +35,18 @@ impl DevicePolicy {
     }
 }
 
+/// Down-step of migration 0107 for the DDL-only rollback path, which the
+/// operator's rollback tool owns (this crate never runs it). Run the check and
+/// the DDL in one `BEGIN IMMEDIATE` transaction and refuse unless the check is
+/// 0: `auth_sessions` keeps a remembered device's long-lived browser session,
+/// and an older server could neither list nor revoke it as a device. On refusal
+/// nothing is changed; the owner's devices must be handled first.
+pub const ROLLBACK_0107_CHECK: &str = "SELECT (SELECT count(*) FROM browser_devices) + (SELECT count(*) FROM browser_device_sessions)";
+/// The DDL of the 0107 down-step; only after `ROLLBACK_0107_CHECK` returned 0.
+pub const ROLLBACK_0107_DDL: &str = "DROP TABLE browser_device_sessions;
+DROP TABLE browser_devices;
+DELETE FROM _sqlx_migrations WHERE version=107;";
+
 /// One listed device. No token, hash or network address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserDevice {
@@ -132,39 +144,55 @@ impl Store {
         let policy = policy
             .validated()
             .ok_or_else(|| db("invalid device policy"))?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row: Option<(String, i64)> = sqlx::query_as(
-            "SELECT l.device_id, s.expires_at FROM auth_sessions s
+        const LIVE: &str = "SELECT l.device_id, s.expires_at-unixepoch(),
+               d.last_seen_at <= unixepoch()-? FROM auth_sessions s
              JOIN browser_device_sessions l ON l.token_hash=s.token_hash
              JOIN browser_devices d ON d.id=l.device_id AND d.owner_id=s.owner_id
              WHERE s.token_hash=? AND s.kind='browser' AND s.expires_at>unixepoch()
-               AND d.revoked_at IS NULL AND d.hard_expires_at>unixepoch()",
-        )
-        .bind(digest(token))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
-        let Some((device, _)) = row else {
-            return Ok(None);
+               AND d.revoked_at IS NULL AND d.expires_at>unixepoch()
+               AND d.hard_expires_at>unixepoch()";
+        // Read-only unless a renewal is due: ordinary requests never write.
+        let row: Option<(String, i64, bool)> = sqlx::query_as(LIVE)
+            .bind(policy.renew_after_secs)
+            .bind(digest(token))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        match row {
+            None => return Ok(None),
+            Some((_, remaining, false)) => return Ok(Some(remaining)),
+            Some((_, _, true)) => {}
+        }
+        // Due: recheck everything under the write lock, so a session or device
+        // revoked, expired or capped meanwhile is never extended or recreated.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let row: Option<(String, i64, bool)> = sqlx::query_as(LIVE)
+            .bind(policy.renew_after_secs)
+            .bind(digest(token))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let device = match row {
+            None => return Ok(None),
+            Some((_, remaining, false)) => return Ok(Some(remaining)),
+            Some((device, _, true)) => device,
         };
         sqlx::query(
             "UPDATE browser_devices SET last_seen_at=unixepoch(),
                expires_at=min(unixepoch()+?, hard_expires_at)
-             WHERE id=? AND last_seen_at <= unixepoch()-?",
+             WHERE id=? AND revoked_at IS NULL",
         )
         .bind(policy.sliding_secs)
         .bind(&device)
-        .bind(policy.renew_after_secs)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
         sqlx::query(
             "UPDATE auth_sessions SET expires_at=(SELECT expires_at FROM browser_devices WHERE id=?)
-             WHERE token_hash=? AND token_hash IN (SELECT token_hash FROM browser_device_sessions WHERE device_id=?)",
+             WHERE token_hash=? AND expires_at>unixepoch()",
         )
         .bind(&device)
         .bind(digest(token))
-        .bind(&device)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
