@@ -17,12 +17,25 @@ You need:
 - [Docker Engine](https://docs.docker.com/engine/install/) on Linux x86_64 or
   arm64, or [Docker Desktop](https://docs.docker.com/desktop/) on an Apple
   Silicon Mac, with about 2 GB of memory free for the container. Intel Mac and
-  Windows Docker Desktop are untested. Your user must be able to run Docker:
-  `docker info` must work without errors. If it reports *permission denied …
-  docker.sock*, add your user to the `docker` group and log in again (or put
-  `sudo` before each `docker` command below).
+  Windows Docker Desktop are untested.
 - A ChatGPT account for the Codex sign-in. An OpenAI API key does not work.
   A Claude account is optional.
+
+Check Docker first: `docker info` must print the server details without an
+error. If it does not, the message says why:
+
+- the shell cannot find `docker` (`command not found` or `not found`): Docker
+  is not installed; install it (link above).
+- `failed to connect to the docker API` (older Docker: `Cannot connect to the
+  Docker daemon`): Docker is installed but not running; start Docker Desktop
+  or the Docker service, then try again.
+- `permission denied while trying to connect`: your user may not use Docker
+  on this machine. Ask its administrator. Access to the Docker daemon (for
+  example through the `docker` group) is equivalent to root on that machine,
+  see [Docker's notes](https://docs.docker.com/engine/install/linux-postinstall/).
+  Docker's [rootless mode](https://docs.docker.com/engine/security/rootless/)
+  avoids that, but Orkestr is untested with it. Do not change the
+  permissions of `docker.sock`.
 
 Start the container:
 

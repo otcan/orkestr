@@ -57,3 +57,23 @@ test("public launch docs expose the minimum launch surface", async () => {
   assert.match(example, /Codex signed in from the Orkestr setup page/);
   assert.doesNotMatch(example, /Codex workflow/);
 });
+
+test("README Docker check tells the three failures apart without risky advice", async () => {
+  const primary = await read("README.md");
+  const start = primary.indexOf("## Start V2");
+  const section = primary.slice(start, primary.indexOf("\n## ", start + 1));
+  assert.match(section, /`docker info` must print the server details/);
+  // The messages Docker 29 and older clients actually print, normalized for wrapping.
+  const flat = section.replace(/\s+/g, " ");
+  for (const message of ["command not found", "failed to connect to the docker API", "Cannot connect to the Docker daemon", "permission denied while trying to connect"]) {
+    assert.ok(flat.includes(message), message);
+  }
+  assert.match(section, /equivalent to root/);
+  assert.match(section, /docs\.docker\.com\/engine\/install\/linux-postinstall\//);
+  assert.match(section, /Orkestr is untested with it/);
+  assert.match(section, /Do not change the\s+permissions of `docker\.sock`/);
+  // No commands that widen Docker access or bypass it on the reader's host.
+  assert.doesNotMatch(section, /\bsudo\b|usermod|newgrp|chmod|chown|groupadd/);
+  // The started check stays.
+  assert.match(section, /docker ps --filter name=orkestr/);
+});
