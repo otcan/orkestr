@@ -21,7 +21,7 @@ pub(super) async fn detail_in(
     let namespace: String = row.get("namespace");
     let conversation: Option<String> = row.get("conversation_id");
     // Same rule as the admission guard: only an owner Stop revokes the grant.
-    let durable_authority: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM durable_timer_authorities a JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace AND t.generation=a.generation WHERE a.owner_id=? AND a.namespace=? AND t.state='enabled' AND NOT {}", super::input::owner_stop_after("a.owner_id", "a.conversation_id", "a.stop_sequence")))
+    let durable_authority: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM durable_timer_authorities a JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace AND t.generation=a.generation WHERE a.owner_id=? AND a.namespace=? AND t.state='enabled' AND NOT {}", super::input::stop_revoked("a.owner_id", "a.conversation_id", "a.stop_sequence")))
         .bind(owner.to_string()).bind(namespace).fetch_one(&mut **tx).await.map_err(unavailable)?;
     Ok(TimerDetail {
         durable_authority: durable_authority == 1,

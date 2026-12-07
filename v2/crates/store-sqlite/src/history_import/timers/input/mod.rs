@@ -56,15 +56,17 @@ async fn watermark(
     sqlx::query_scalar("SELECT COALESCE(max(e.sequence),0) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=?")
         .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut **tx).await.map_err(unavailable)
 }
-/// SQL predicate: an owner Stop boundary of the conversation after the cut.
+/// SQL predicate: the enable-time Stop cut no longer authorizes timer input.
 ///
 /// ORK-878: only the owner's Stop revokes a timer generation's input
 /// authority. Core records its own cuts (runtime shutdown, work deadline,
 /// budget, release train) with a `platform/` or `release_train/` request-key
 /// prefix that a public key cannot carry (`stop_origin`). A boundary without
-/// that proof, legacy rows included, still counts as the owner's Stop.
-pub(super) fn owner_stop_after(owner: &str, conversation: &str, cut: &str) -> String {
-    format!("EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND {}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL)
+/// that proof, legacy rows included, still counts as the owner's Stop. A cut
+/// ahead of every recorded boundary is not this conversation's history and
+/// stays refused, as before.
+pub(super) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
+    format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND {})) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL)
 }
 /// The generation's enable-time Stop cut while no owner Stop followed it.
 async fn current_cut(
@@ -79,9 +81,10 @@ async fn current_cut(
     let Some(stored) = stored else {
         return Ok(None);
     };
-    let revoked: i64 = sqlx::query_scalar(&format!("SELECT {}", owner_stop_after("?", "?", "?")))
-        .bind(owner.to_string())
-        .bind(conversation.to_string())
+    let (owner, conversation) = (owner.to_string(), conversation.to_string());
+    let revoked: i64 = sqlx::query_scalar(&format!("SELECT {}", stop_revoked("?1", "?2", "?3")))
+        .bind(&owner)
+        .bind(&conversation)
         .bind(stored)
         .fetch_one(&mut **tx)
         .await
