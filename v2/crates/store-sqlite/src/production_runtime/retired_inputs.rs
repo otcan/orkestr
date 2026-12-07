@@ -15,7 +15,14 @@ impl Store {
         if self.authority.is_some() || credential.is_empty() || credential.len() > 1024 {
             return Err(RuntimeStoreError::Unauthorized);
         }
-        if conversation.0.is_nil() || message.0.is_nil() || !request.is_valid() {
+        if conversation.0.is_nil()
+            || message.0.is_nil()
+            || !request.is_valid()
+            || request
+                .request_key
+                .starts_with(super::superseded_source::SUPERSEDED_SOURCE_KEY_PREFIX)
+        {
+            // ORK-844: Core's own supersede receipts keep their key namespace.
             return Err(RuntimeStoreError::InvalidInput);
         }
         let mut tx = self.begin_writer().await?;
