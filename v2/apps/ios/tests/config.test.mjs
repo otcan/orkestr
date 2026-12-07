@@ -11,7 +11,7 @@ test('the app has a placeholder id, a local start page and no preset server', ()
   assert.equal(config.appName, 'Orkestr');
   assert.match(config.appId, /^org\.example\./, 'the real bundle id is an owner decision');
   assert.equal(config.webDir, 'www');
-  assert.equal(config.server, undefined, 'no bundled or preset server URL, no cleartext');
+  assert.deepEqual(config.server, {errorPath: 'error.html'}, 'only the local error page: no preset server URL, no cleartext');
   const pkg = JSON.parse(read('package.json'));
   for (const [name, version] of Object.entries({...pkg.dependencies, ...pkg.devDependencies})) {
     assert.match(name, /^@capacitor\//);
@@ -20,12 +20,14 @@ test('the app has a placeholder id, a local start page and no preset server', ()
   assert.equal(pkg.private, true);
 });
 
-test('the start page loads only its own scripts and cannot fetch anywhere', () => {
-  const html = read('www/index.html');
-  assert.match(html, /connect-src 'none'/);
-  const scripts = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ['./app.mjs']);
-  assert.ok(!/https?:\/\/(?!orkestr\.example\.com)/.test(html.replace(/http-equiv/g, '')), 'no remote resource');
+test('the start and error pages load only their own scripts and cannot fetch anywhere', () => {
+  for (const [page, script] of [['www/index.html', './app.mjs'], ['www/error.html', './error.mjs']]) {
+    const html = read(page);
+    assert.match(html, /connect-src 'none'/, page);
+    const scripts = [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(scripts, [script], page);
+    assert.ok(!/https?:\/\/(?!orkestr\.example\.com)/.test(html.replace(/http-equiv/g, '')), `${page}: no remote resource`);
+  }
 });
 
 function files(dir) {

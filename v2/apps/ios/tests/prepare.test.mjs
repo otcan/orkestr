@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {checkProject, NATIVE_FILES, patchInfoPlist, SHORTCUT_TYPE} from '../scripts/prepare-ios.mjs';
+
+const PLIST = '<?xml version="1.0"?>\n<plist version="1.0">\n<dict>\n\t<key>CFBundleName</key>\n\t<string>App</string>\n</dict>\n</plist>\n';
+
+test('Info.plist gets export compliance and the Change server quick action, once', () => {
+  const once = patchInfoPlist(PLIST);
+  assert.match(once, /<key>ITSAppUsesNonExemptEncryption<\/key>\n\t<false\/>/);
+  assert.ok(once.includes(`<string>${SHORTCUT_TYPE}</string>`));
+  assert.ok(once.includes('<string>Change server</string>'));
+  assert.equal(patchInfoPlist(once), once, 'idempotent');
+  assert.ok(once.trimEnd().endsWith('</dict>\n</plist>'));
+});
+
+test('the generated project is checked, never edited', () => {
+  const project = (team = '""', id = 'org.example.orkestr') => [
+    ...NATIVE_FILES.map((file) => `/* ${file} in Sources */`),
+    `DEVELOPMENT_TEAM = ${team};`, `PRODUCT_BUNDLE_IDENTIFIER = ${id};`, `PRODUCT_BUNDLE_IDENTIFIER = ${id};`,
+  ].join('\n');
+  const ok = {appSwift: 'WindowGroup { CapacitorView() }', project: project(), appId: 'org.example.orkestr'};
+  assert.deepEqual(checkProject(ok), []);
+  assert.equal(checkProject({...ok, appSwift: 'WindowGroup { Other() }'}).length, 1);
+  assert.equal(checkProject({...ok, project: project('ABCDE12345')}).length, 1);
+  assert.equal(checkProject({...ok, project: project('""', 'com.other.app')}).length, 1);
+  assert.equal(checkProject({...ok, project: project().replace('/* SceneDelegate.swift in Sources */', '')}).length, 1);
+});
+
+test('the native files replace generated files and keep the plugin local-only', () => {
+  const view = readFileSync(new URL('../native/CapacitorView.swift', import.meta.url), 'utf8');
+  assert.match(view, /public struct CapacitorView: View/, 'replaces the generated CapacitorView');
+  assert.match(view, /removeData\(\s*ofTypes: WKWebsiteDataStore\.allWebsiteDataTypes\(\)/, 'web data is cleared on a server change');
+  for (const method of ['get', 'check', 'set', 'retry', 'clear']) {
+    assert.match(view, new RegExp(`@objc func ${method}\\(_ call: CAPPluginCall\\) \\{\\n\\s+local\\(call\\)`), `${method} is local-only`);
+  }
+  const scene = readFileSync(new URL('../native/SceneDelegate.swift', import.meta.url), 'utf8');
+  assert.ok(scene.includes(`"${SHORTCUT_TYPE}"`));
+});

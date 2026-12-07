@@ -8,7 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "ios:prepare": "node scripts/prepare-ios.mjs",
+    "ios:simulator": "bash scripts/build-simulator.sh"
   },
   "dependencies": {
     "@capacitor/core": "9.1.0",

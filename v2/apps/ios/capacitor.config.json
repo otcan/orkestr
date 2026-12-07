@@ -4,5 +4,8 @@
   "webDir": "www",
   "ios": {
     "contentInset": "automatic"
+  },
+  "server": {
+    "errorPath": "error.html"
   }
 }
