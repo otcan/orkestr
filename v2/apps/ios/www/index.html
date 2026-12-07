@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Orkestr</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: max(24px, env(safe-area-inset-top)) 20px 24px; background: #151d23; color: #eef2f4; }
+  h1 { font-size: 1.6rem; margin: 1.5rem 0 0.5rem; }
+  p { line-height: 1.45; color: #c7d0d6; }
+  label { display: block; margin: 1.5rem 0 0.4rem; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; font-size: 1.05rem; padding: 0.75rem; border-radius: 10px; border: 1px solid #44525c; background: #1f2a31; color: inherit; }
+  button { margin-top: 1rem; width: 100%; font-size: 1.05rem; padding: 0.8rem; border-radius: 10px; border: 0; background: #2f8f6f; color: #fff; font-weight: 600; }
+  button:disabled { opacity: 0.6; }
+  [role="status"] { min-height: 3em; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<h1>Orkestr</h1>
+<p>This app opens your own Orkestr server. It has no server of its own and sends nothing anywhere else.</p>
+<form id="connect" novalidate>
+  <label for="origin">Your Orkestr address</label>
+  <input id="origin" name="origin" type="url" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://orkestr.example.com" required>
+  <button id="go" type="submit">Connect</button>
+  <p id="status" role="status" aria-live="polite"></p>
+</form>
+<script type="module" src="./app.mjs"></script>
+</body>
+</html>

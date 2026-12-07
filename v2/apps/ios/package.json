@@ -1,0 +1,23 @@
+{
+  "name": "orkestr-ios",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Orkestr iPhone app shell (Capacitor). Opens the owner's own Orkestr server; nothing bundled.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "ios:prepare": "node scripts/prepare-ios.mjs",
+    "ios:simulator": "bash scripts/build-simulator.sh"
+  },
+  "dependencies": {
+    "@capacitor/core": "9.1.0",
+    "@capacitor/ios": "9.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.0"
+  },
+  "license": "MIT"
+}
