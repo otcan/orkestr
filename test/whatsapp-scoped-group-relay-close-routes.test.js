@@ -23,7 +23,7 @@ function fixture(t, ids = ['wa-1', 'wa-2', 'wa-3'], opts = {}) {
     return {thread: {ownerUserId: 'admin', codexModel: 'm', binding: {chatId: 'group-1', enabled: true}}};
   };
   const relay = createScopedGroupRelay({config, inboxDb, relayDb, api, formatter, env: {}, now: () => clock.ms,
-    log: e => state.logs.push(e), send: async p => { state.sent.push(p); return {ok: true, ids: [`s${state.sent.length}`]}; }});
+    log: e => state.logs.push(e), send: async p => { if (state.failNext) { state.failNext = false; throw new Error('transport_disconnected'); } state.sent.push(p); return {ok: true, ids: [`s${state.sent.length}`]}; }});
   t.after(() => { try { inboxDb.close(); relayDb.close(); } catch { /* already closed */ } });
   return {relay, state, inboxDb, relayDb, clock};
 }
@@ -44,13 +44,57 @@ test('a burst answered once under the newest input closes the older open routes'
   assert.equal(errorLines(state), 0);
 });
 
-test('a NO_REPLY final for the newest input also closes the older routes, nothing is sent', async t => {
+test('a silent NO_REPLY final does not supersede older routes', async t => {
   const {relay, state, relayDb} = fixture(t);
   await relay.tick();
   state.messages = [final('f3', msgIds(relayDb)['wa-3'], 'NO_REPLY')];
   await relay.tick();
-  assert.deepEqual(open(relayDb), []);
+  assert.deepEqual(open(relayDb), ['wa-1', 'wa-2']);
   assert.equal(state.sent.length, 0);
+});
+
+test('an input routed later but with an older WhatsApp time (offline phone) is not superseded', async t => {
+  const {relay, state, relayDb, inboxDb} = fixture(t, ['wa-1', 'wa-2']);
+  await relay.tick();
+  inboxDb.prepare('INSERT INTO group_input(id,chat_id,body,created_at) VALUES(?,?,?,?)').run('wa-late', 'group-1', 'queued', new Date(T0 - 5000).toISOString());
+  await relay.tick();
+  const m = msgIds(relayDb);
+  state.messages = [final('f2', m['wa-2'])];
+  await relay.tick();
+  assert.deepEqual(open(relayDb), ['wa-late']);
+  state.messages = [final('f2', m['wa-2']), final('fl', m['wa-late'])];
+  await relay.tick();
+  assert.equal(state.sent.length, 2);
+  assert.deepEqual(open(relayDb), []);
+});
+
+test('a superseded route still delivers its own final when it arrives later', async t => {
+  const {relay, state, relayDb, clock} = fixture(t);
+  await relay.tick();
+  const m = msgIds(relayDb);
+  state.messages = [final('f3', m['wa-3'])];
+  await relay.tick();
+  assert.deepEqual(open(relayDb), []);
+  clock.ms += 60 * 60 * 1000;
+  state.messages = [final('f3', m['wa-3']), {...final('f1', m['wa-1']), text: 'agent: first answer', createdAt: new Date(clock.ms).toISOString()}];
+  await relay.tick();
+  assert.deepEqual(state.sent.map(p => p.text), ['agent: answer', 'agent: first answer']);
+  await relay.tick();
+  assert.equal(state.sent.length, 2, 'no replay');
+});
+
+test('a route with unsent reply chunks is not superseded', async t => {
+  const {relay, state, relayDb} = fixture(t);
+  await relay.tick();
+  const m = msgIds(relayDb);
+  state.messages = [final('f1', m['wa-1']), final('f3', m['wa-3'])];
+  state.failNext = true;
+  await relay.tick();
+  assert.equal(state.sent.length, 1);
+  assert.ok(open(relayDb).includes('wa-1'), 'the failed route stays open and is retried');
+  await relay.tick();
+  assert.equal(state.sent.length, 2);
+  assert.deepEqual(open(relayDb), []);
 });
 
 test('a final under an unrelated parent closes nothing', async t => {

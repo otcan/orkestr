@@ -405,18 +405,38 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       await deliverAnswer(input, group, answer, messages);
       if (answer === progress) progressBudget.delivered(input.id, answer, localCommentary);
       routeAge.answered(input.id, answer);
-      if (['final_answer', 'final'].includes(answer.phase)) finalDelivered = true;
+      // A silent NO_REPLY sent nothing, so it never proves that an older input was answered.
+      if (['final_answer', 'final'].includes(answer.phase) && String(answer.text || '').trim() && !isSilentNoReply(answer)) finalDelivered = true;
     }
-    if (finalDelivered) supersedeOlderRoutes(input, group);
+    if (finalDelivered) supersedeOlderRoutes(input, group, messages);
   }
 
-  // A burst of inputs is answered once, under the newest one. When a later input's
-  // final has been delivered, the older open routes of the same chat and thread can
-  // no longer get an answer of their own, so they are closed.
-  function supersedeOlderRoutes(input, group) {
-    const chatInputs = readGroupInputs(inbox).filter(row => row.chat_id === input.chat_id);
-    const at = chatInputs.findIndex(row => row.id === input.id);
-    for (const older of chatInputs.slice(0, Math.max(at, 0))) routeAge.close(older.id, group.threadId, 'superseded');
+  // A burst of inputs is answered once, under the newest one. When a later-routed input's
+  // final has been delivered, the older open routes of the same chat are closed so they
+  // leave the open count and the per-pass history re-read. 'Older' is routing order (the
+  // routed rowid), never WhatsApp time: an input queued on an offline phone has an old
+  // created_at but is routed later. A superseded route stays deliverable: the late-reply
+  // path still accepts a final under its own parent. A route with unsent reply chunks is
+  // never closed. If the relay stops before this runs, the older routes close at expiry.
+  function supersedeOlderRoutes(input, group, messages) {
+    const own = db.prepare('SELECT rowid AS r FROM routed WHERE id=?').get(input.id);
+    if (!own) return;
+    const chatIds = new Set(readGroupInputs(inbox).filter(row => row.chat_id === input.chat_id).map(row => row.id));
+    const older = db.prepare('SELECT id,message_id FROM routed WHERE thread_id=? AND completed=0 AND rowid<?').all(group.threadId, own.r);
+    for (const route of older) {
+      if (!chatIds.has(route.id) || hasUnsentReply(route, messages)) continue;
+      routeAge.close(route.id, group.threadId, 'superseded');
+    }
+  }
+  function hasUnsentReply(route, messages) {
+    for (const message of messages) {
+      if (message.role !== 'assistant' || message.parentMessageId !== route.message_id) continue;
+      const saved = db.prepare('SELECT chunks FROM reply_payloads WHERE id=?').get(key(`${route.id}:${message.id}`));
+      if (!saved) continue;
+      for (let index = 0; index < JSON.parse(saved.chunks).length; index++)
+        if (!db.prepare("SELECT 1 FROM replies WHERE id=? AND state='sent'").get(`reply:${key(`${route.id}:${message.id}:${index}`)}`)) return true;
+    }
+    return false;
   }
 
   // Explicit accepted-run lineage permits a later Rust final without reopening
@@ -432,7 +452,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       const group = groups.get(chatId), newest = chatInputs.at(-1);
       if (!immediate && now() - (lastLatePoll.get(chatId) || 0) < LATE_REPLY_POLL_MS) continue;
       const candidates = completedLateRoutes({inputs: chatInputs, threadId: group.threadId, now, windowMs: LATE_REPLY_WINDOW_MS,
-        readRoute: id => db.prepare('SELECT * FROM routed WHERE id=? AND completed=1').get(id),
+        readRoute: id => { const row = db.prepare('SELECT * FROM routed WHERE id=? AND completed=1').get(id); return row && {...row, superseded: Boolean(db.prepare("SELECT 1 FROM route_closed WHERE id=? AND reason='superseded'").get(id))}; },
         fence: routeFence && fencedGroup(group) ? {read: () => routeFence.current(), routeId: config.routeControl.routeId} : null});
       if (!candidates.length) continue;
       lastLatePoll.set(chatId, now());
