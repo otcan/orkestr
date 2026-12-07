@@ -1,0 +1,4 @@
+node_modules/
+# Generated on the Mac (or by npm run ios:prepare); never commit signing settings.
+ios/
+build/
