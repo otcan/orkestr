@@ -31,6 +31,7 @@ mod automatic_reply_control;
 mod beta_config;
 mod beta_discovery_http;
 mod browser;
+mod browser_devices;
 pub mod build_identity;
 pub mod claude_execution;
 pub mod control_dispatch;
@@ -748,6 +749,8 @@ pub fn router_with_google_catalog(
         .route("/api/v2/browser/security",get(owner_password::status))
         .route("/api/v2/browser/service-credentials",get(service_credentials::list).post(service_credentials::create))
         .route("/api/v2/browser/service-credentials/{id}",delete(service_credentials::revoke))
+        .route("/api/v2/browser/devices",get(browser_devices::list))
+        .route("/api/v2/browser/devices/{id}",delete(browser_devices::revoke))
         .route("/api/v2/machine/service-session",post(service_credentials::exchange))
         .route("/api/v2/projects",get(routes::projects).post(routes::create_project))
         .route("/api/v2/resources",get(resource_health::resources))

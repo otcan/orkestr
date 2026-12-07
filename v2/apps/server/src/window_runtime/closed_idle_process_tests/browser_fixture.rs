@@ -27,7 +27,14 @@ pub(super) async fn login(state: &AppState) -> HeaderMap {
         State(state.clone()),
         Default::default(),
         h.clone(),
-        Ok(Json(credentials())),
+        Ok(Json({
+            let c = credentials();
+            browser::BrowserLogin {
+                username: c.username,
+                password: c.password,
+                remember: false,
+            }
+        })),
     )
     .await
     .unwrap_or_else(|_| panic!("ordinary login refused"));

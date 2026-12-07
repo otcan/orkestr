@@ -145,40 +145,93 @@ pub(crate) async fn body(
         global_conversation_id: state.store.global(owner).await?,
     }))
 }
+/// Browser sign-in body: the owner's credentials and an optional opt-in to
+/// stay signed in on this device. The shared `Credentials` contract (setup,
+/// machine sign-in) is unchanged.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserLogin {
+    pub(crate) username: String,
+    pub(crate) password: String,
+    #[serde(default)]
+    pub(crate) remember: bool,
+}
 pub async fn login(
     State(state): State<AppState>,
     peer: auth_limits::Peer,
     headers: HeaderMap,
-    credentials: Result<Json<Credentials>, JsonRejection>,
+    login: Result<Json<BrowserLogin>, JsonRejection>,
 ) -> Result<Response, Error> {
+    let (credentials, remember) = match login {
+        Ok(Json(login)) => (
+            Ok(Json(Credentials {
+                username: login.username,
+                password: login.password,
+            })),
+            login.remember,
+        ),
+        Err(rejection) => (Err(rejection), false),
+    };
     let (owner, verified_hash) = auth::verify_credentials(&state, peer, credentials).await?;
     let value = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    if !state
-        .store
-        .save_verified_session(&stored(&value), &owner, &verified_hash)
-        .await?
-    {
-        return Err(unauthorized());
-    }
+    // Ordinary sign-in keeps its fixed lifetime; a remembered one gets a device.
+    let ttl = if remember {
+        let policy = crate::browser_devices::policy();
+        state
+            .store
+            .save_verified_device_session(
+                &stored(&value),
+                &owner,
+                &verified_hash,
+                &crate::browser_devices::label(&headers),
+                policy,
+            )
+            .await?
+            .ok_or_else(unauthorized)?;
+        u32::try_from(policy.sliding_secs).unwrap_or(TTL)
+    } else {
+        if !state
+            .store
+            .save_verified_session(&stored(&value), &owner, &verified_hash)
+            .await?
+        {
+            return Err(unauthorized());
+        }
+        TTL
+    };
     // Rotate an existing cookie only after successful credential verification.
     if let Ok(old) = token(&headers) {
         state.store.revoke_session(&stored(&old)).await?;
     }
     Ok((
-        [(header::SET_COOKIE, cookie(&state, &value, TTL))],
+        [(header::SET_COOKIE, cookie(&state, &value, ttl))],
         body(&state, &owner, &value).await?,
     )
         .into_response())
 }
-pub async fn session(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, Error> {
+pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
     let owner = owner(&state, &headers).await?;
-    Ok((
+    let value = token(&headers)?;
+    let mut response = (
         [(header::CACHE_CONTROL, "no-store")],
-        body(&state, &owner, &token(&headers)?).await?,
-    ))
+        body(&state, &owner, &value).await?,
+    )
+        .into_response();
+    // A remembered sign-in renews here (written at most hourly) and its cookie
+    // follows the session's remaining lifetime; ordinary sessions are untouched.
+    if let Some(remaining) = state
+        .store
+        .renew_device_session(&stored(&value), crate::browser_devices::policy())
+        .await?
+        .and_then(|remaining| u32::try_from(remaining).ok())
+        .filter(|remaining| *remaining > 0)
+    {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            cookie(&state, &value, remaining).parse().unwrap(),
+        );
+    }
+    Ok(response)
 }
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
     owner(&state, &headers).await?;
