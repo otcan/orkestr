@@ -21,6 +21,22 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
     let mut checking = use_signal(|| true);
     let mut busy = use_signal(|| false);
     let mut status = use_signal(String::new);
+    // Opt-in "stay signed in": off by default, offered only when the server
+    // supports remembered devices (older servers refuse the extra field).
+    let mut remember = use_signal(|| false);
+    let mut remember_supported = use_signal(|| false);
+    use_future(move || async move {
+        if let Ok(health) =
+            transport::request::<Value>("GET", "/api/v2/health", Value::Null, "", "").await
+        {
+            remember_supported.set(
+                health
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .is_some_and(|features| features.iter().any(|f| f == "browser_devices_v1")),
+            );
+        }
+    });
     use_future(move || async move {
         if let Some(token) = crate::local_setup::take().await {
             bootstrap.set(token);
@@ -50,6 +66,12 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
                 // A handed-over token stays for a retry; a typed one is cleared.
                 if !local() { bootstrap.set(String::new()); }
                 let body = serde_json::to_value(credentials).unwrap_or(Value::Null);
+                let mut login_body = body.clone();
+                if remember() && remember_supported() && !setup() {
+                    if let Some(fields) = login_body.as_object_mut() {
+                        fields.insert("remember".into(), Value::Bool(true));
+                    }
+                }
                 let result = if setup() {
                     let path = if local_account() { "/api/v2/oss-setup/account" } else { "/api/v2/setup" };
                     match transport::request::<Value>("POST", path, body.clone(), "", &secret).await {
@@ -60,7 +82,7 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
                 } else { Ok(()) };
                 match result {
                     Err(error) => status.set(error.message),
-                    Ok(()) => match transport::request("POST", "/api/v2/browser/session", body, "", "").await {
+                    Ok(()) => match transport::request("POST", "/api/v2/browser/session", login_body, "", "").await {
                         Ok(session) => onlogin.call(session),
                         Err(error) => status.set(error.message),
                     }
@@ -78,6 +100,13 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
             input { id: "username", autocomplete: "username", required: true, value: "{username}", oninput: move |e| username.set(e.value()) }
             label { r#for: "password", "Password" }
             input { id: "password", r#type: "password", autocomplete: if setup() { "new-password" } else { "current-password" }, required: true, value: "{password}", oninput: move |e| password.set(e.value()) }
+            if !setup() && remember_supported() {
+                div { class: "remember-device",
+                    input { id: "remember", r#type: "checkbox", checked: remember(), onchange: move |e| remember.set(e.checked()) }
+                    label { r#for: "remember", "Stay signed in on this device" }
+                    p { class: "remember-help", "Only on a device you trust. Orkestr then stays signed in for 30 days after you last open it, at most 180 days; without this, sign-in lasts 12 hours. Sign this device out any time in Orkestr settings > This device." }
+                }
+            }
             if setup() && !local() {
                 label { r#for: "bootstrap", "Local operator bootstrap token" }
                 input { id: "bootstrap", r#type: "password", autocomplete: "off", required: true, value: "{bootstrap}", oninput: move |e| bootstrap.set(e.value()) }

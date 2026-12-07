@@ -109,6 +109,9 @@ try {
   const mode = await checkSurface();
   const cookies = await browser.cookies();
   const session = cookies.find(cookie => cookie.name === 'orkestr_v2_session');
+  // An ordinary sign-in (no opt-in) keeps the fixed 12 h cookie.
+  const ordinaryLife = session.expires - Date.now() / 1000;
+  assert.ok(ordinaryLife > 43_000 && ordinaryLife <= 43_260, `Ordinary cookie lifetime ${ordinaryLife}`);
   assert.ok(session?.httpOnly);
   assert.equal(session.sameSite, 'Strict');
   if (mode.kind === 'configured') {
@@ -175,6 +178,12 @@ try {
   assert.equal(refusedLogout, 1, 'Unavailable revocation scenario was not exercised');
   await page.reload({ waitUntil: 'networkidle2' });
   await page.waitForSelector('#username');
+  // Opt-in "stay signed in": offered on sign-in because the server advertises
+  // browser_devices_v1, and off by default.
+  stage = 'remember-opt-in';
+  await page.waitForSelector('#remember');
+  assert.equal(await page.$eval('#remember', element => element.checked), false, 'Stay signed in must default to off');
+  await page.click('#remember');
   // Exercise a fresh password login after server-confirmed revocation, not just resume.
   await page.type('#username', 'synthetic-admin');
   await page.type('#password', 'synthetic-password-000000');
@@ -199,6 +208,30 @@ try {
   });
   assert.ok(['prompt', 'manual'].includes(hint.state), `Unexpected install state: ${hint.state}`);
   assert.ok(!/is installed on this device/.test(hint.text), 'Install hint claimed an installation');
+  // The opted-in sign-in is a remembered device: long-lived cookie, listed
+  // without its token, and signing this browser out ends it on the next load.
+  stage = 'remembered-device';
+  const rememberedLife = replacement.expires - Date.now() / 1000;
+  assert.ok(rememberedLife > 29 * 86_400, `Remembered cookie lifetime ${rememberedLife}`);
+  const devices = await page.evaluate(async () => {
+    const reply = await fetch('/api/v2/browser/devices', { cache: 'no-store' });
+    return { status: reply.status, text: await reply.text() };
+  });
+  assert.equal(devices.status, 200);
+  assert.ok(!devices.text.includes(replacement.value), 'Device list exposed the session token');
+  const mine = JSON.parse(devices.text).devices.find(device => device.current);
+  assert.ok(mine, 'This browser is not listed as a remembered device');
+  if (mode.kind === 'configured') {
+    await page.waitForSelector('.remembered-device.current', { timeout: 15000 });
+  }
+  const revoked = await page.evaluate(async id => {
+    const session = await (await fetch('/api/v2/browser/session', { cache: 'no-store' })).json();
+    const reply = await fetch(`/api/v2/browser/devices/${id}`, { method: 'DELETE', headers: { 'x-orkestr-csrf': session.csrf_token } });
+    return reply.status;
+  }, mine.id);
+  assert.equal(revoked, 204);
+  await page.reload({ waitUntil: 'networkidle2' });
+  await page.waitForSelector('#username', { timeout: 15000 });
   assert.equal(bearerSeen, false, 'Browser sent machine authority');
   assert.deepEqual(errors, [], 'Browser rendering errors');
   console.log(mode.kind === 'configured'
