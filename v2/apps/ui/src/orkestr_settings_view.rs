@@ -40,7 +40,7 @@ pub fn OrkestrSettings(
             }
             section { class: "settings-scope-section", "aria-label": "This device",
                 h2 { "This device" }
-                p { class: "settings-scope", "Applies only to the browser you are using now." }
+                p { class: "settings-scope", "Installing applies to this browser. Remembered devices lists every browser that stays signed in to your account." }
                 crate::install_hint_view::InstallHint {}
                 crate::devices_view::RememberedDevices { csrf: csrf.clone(), onexpired }
             }

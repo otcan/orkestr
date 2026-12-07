@@ -224,6 +224,39 @@ try {
   if (mode.kind === 'configured') {
     await page.waitForSelector('.remembered-device.current', { timeout: 15000 });
   }
+  // A second remembered browser, signed out from this one, loses access at once.
+  stage = 'remembered-second-browser';
+  const otherContext = await browser.createBrowserContext();
+  try {
+    const second = await otherContext.newPage();
+    second.on('pageerror', error => errors.push(error.message));
+    await second.goto(origin, { waitUntil: 'networkidle2' });
+    await second.waitForSelector('#remember');
+    assert.equal(await second.$eval('#remember', element => element.checked), false, 'Stay signed in must default to off');
+    await second.type('#username', 'synthetic-admin');
+    await second.type('#password', 'synthetic-password-000000');
+    await second.click('#remember');
+    const signedIn = second.waitForResponse(response => response.url() === `${origin}/api/v2/browser/session`
+      && response.request().method() === 'POST', { timeout: 10000 });
+    await second.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent === 'Continue').click());
+    assert.equal((await signedIn).status(), 200);
+    await second.waitForFunction(() => !document.querySelector('#username'), { timeout: 10000 });
+    const listed = await page.evaluate(async () => (await (await fetch('/api/v2/browser/devices', { cache: 'no-store' })).json()).devices);
+    const theirs = listed.find(device => !device.current);
+    assert.ok(theirs, 'The second browser is listed as another remembered device');
+    const signedOut = await page.evaluate(async id => {
+      const session = await (await fetch('/api/v2/browser/session', { cache: 'no-store' })).json();
+      return (await fetch(`/api/v2/browser/devices/${id}`, { method: 'DELETE', headers: { 'x-orkestr-csrf': session.csrf_token } })).status;
+    }, theirs.id);
+    assert.equal(signedOut, 204);
+    const after = await second.evaluate(async () => (await fetch('/api/v2/browser/devices', { cache: 'no-store' })).status);
+    assert.equal(after, 401, 'A signed-out remembered browser kept access');
+    await second.reload({ waitUntil: 'networkidle2' });
+    await second.waitForSelector('#username', { timeout: 15000 });
+  } finally {
+    await otherContext.close();
+  }
+  stage = 'remembered-device-sign-out';
   const revoked = await page.evaluate(async id => {
     const session = await (await fetch('/api/v2/browser/session', { cache: 'no-store' })).json();
     const reply = await fetch(`/api/v2/browser/devices/${id}`, { method: 'DELETE', headers: { 'x-orkestr-csrf': session.csrf_token } });

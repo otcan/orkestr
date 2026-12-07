@@ -39,6 +39,12 @@ pub fn RememberedDevices(csrf: String, onexpired: EventHandler<()>) -> Element {
             .map(|list| (now, list.devices))
             .map_err(|error| error.status)
     });
+    // An ended sign-in (401) returns to the sign-in screen at once.
+    use_effect(move || {
+        if matches!(*listed.read(), Some(Err(401))) {
+            onexpired.call(());
+        }
+    });
     let current = listed.read().clone();
     let content = match current {
         None => rsx! { p { "Loading remembered devices…" } },
