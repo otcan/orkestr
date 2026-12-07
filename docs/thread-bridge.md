@@ -375,6 +375,32 @@ and (signed in) the connected assistants with a revoke button. The OAuth server
 also accepts Client ID Metadata Documents (HTTPS `client_id`) and returns `iss`
 in authorization responses.
 
+### Files (send_file, list_thread_files, read_thread_file)
+
+File access is a separate grant permission (`files`), offered unticked on the
+consent page; grants without it get `bridge_files_not_granted`. `send_file`
+takes one file of at most 48 KiB. `read_thread_file` without `offset`/`length`
+returns a whole file of at most 48 KiB, as before. With them it returns one range of at most 48 KiB
+of a stored file of at most 10 MiB, with `size`, `offset`, `length`, `eof` and
+the whole file's `sha256`; pass that checksum as `expected_sha256` on later
+ranges and a file that changed is refused (`bridge_file_changed`). When the
+owner's attachment encryption applies, or its registry cannot be read
+strictly, no plaintext and no checksum is returned.
+
+`examples/mcp-file-download/download-thread-file.mjs` is a client for larger
+files: it downloads in ranges into `<out>.part`, pins size and checksum in
+`<out>.part.json`, resumes after an interruption, and moves the file into place
+only after it hashed the result from disk. A changed source, a refusal or a
+bad answer removes the partial file. From the command line:
+
+```sh
+ORKESTR_MCP_TOKEN=<access token> node examples/mcp-file-download/download-thread-file.mjs \
+  --url https://<your-host>/mcp --thread <thread_id> --file <file_id> --out report.pdf
+```
+
+Not yet: uploads over 48 KiB (chunked staging) and keeping reply files over
+48 KiB from a thread delegated to Orkestr V2.
+
 ### Live events (MCP Events)
 
 - `events/list` offers `thread.message.created` (arguments: optional
