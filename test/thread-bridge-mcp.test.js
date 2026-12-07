@@ -130,7 +130,7 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
   const client = new Client({ name: "test-dot", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
   t.after(() => client.close());
-  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), ["comment_on_thread", "get_provider_quotas", "get_thread_status", "list_incoming_whatsapp_messages", "list_thread_files", "list_threads", "read_changes", "read_thread", "read_thread_file", "send_file", "send_message", "wait_for_reply"]);
+  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), ["begin_file_upload", "comment_on_thread", "finish_file_upload", "get_provider_quotas", "get_thread_status", "list_incoming_whatsapp_messages", "list_thread_files", "list_threads", "put_file_chunk", "read_changes", "read_thread", "read_thread_file", "send_file", "send_message", "wait_for_reply"]);
 
   const listed = (await client.callTool({ name: "list_threads", arguments: {} })).structuredContent;
   assert.deepEqual(listed.threads.map((thread) => thread.name).sort(), ["Jobs", "Sales"]);
@@ -175,7 +175,7 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
   const modernList = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${refreshed.access_token}`, "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: meta } }) });
   assert.equal(modernList.status, 200);
-  assert.equal((await modernList.json()).result.tools.length, 12);
+  assert.equal((await modernList.json()).result.tools.length, 15);
   const modernNoToken = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { _meta: meta } }) });
   assert.equal(modernNoToken.status, 401);

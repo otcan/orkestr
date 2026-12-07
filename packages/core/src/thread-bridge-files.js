@@ -409,3 +409,6 @@ export async function readBridgeFile(threadId, fileId, principal, env = process.
   if (await encryptionRequired(current, original, env)) fail("attachment_encryption_required", 409);
   return { threadId, ...metadata(message, original), ...answer };
 }
+
+// The same strict checks for chunked uploads (thread-bridge-uploads.js).
+export { decodeBase64 as decodeBridgeBase64, fileName as bridgeFileName, inScope as bridgeFilesInScope, mediaType as bridgeMediaType };

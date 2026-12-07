@@ -406,8 +406,24 @@ ORKESTR_MCP_TOKEN=<access token> node examples/mcp-file-download/download-thread
 with synthetic data (server, OAuth consent with file access, `/mcp`, a 10 MiB
 download, resume, revocation) and prints one JSON receipt.
 
-Not yet: uploads over 48 KiB (chunked staging) and keeping reply files over
-48 KiB from a thread delegated to Orkestr V2.
+Larger files go to a thread's agent in chunks: `begin_file_upload` (name,
+type, size, sha256; returns a server-generated `upload_id` bound to the
+connection and the thread), `put_file_chunk` (48 KiB each, any order; a
+repeated identical chunk is a no-op, a different one for the same index is
+refused) and `finish_file_upload` (text). Finish hashes the staged file from
+disk, and then sends it through the `send_file` message path: idempotency, the
+rate limit, and one more grant and encryption check right before the message
+is stored. A repeated finish returns the same message. Up to 10 MiB per file.
+Staging is private (0700/0600) under the server's home, expires after an hour,
+and is limited per connection and in total. File access, the message grant and
+the owner's encryption policy (strict) are checked on every call; losing them
+removes the staged data. Threads run by Orkestr V2 are refused
+(`bridge_upload_delegated_unsupported`). Mutations are serialized within one
+server process. `examples/mcp-file-upload/` has the client and a synthetic
+end-to-end exercise.
+
+Not yet: uploads over 48 KiB to threads delegated to Orkestr V2, and keeping
+reply files over 48 KiB from such threads.
 
 ### Live events (MCP Events)
 

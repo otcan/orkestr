@@ -237,6 +237,74 @@ export async function materializeSandboxArtifact({ thread = {}, filename = "arti
   return { path: destination, sha256: digest, reused: false };
 }
 
+// Put an already verified file (a finished chunked upload of the thread
+// bridge) into the thread's artifacts under the same content-addressed name
+// materializeSandboxArtifact uses, without reading it into memory: a hard link
+// to `sourcePath` (copy + rename when it is on another filesystem), 0600. An
+// identical file already there (same size, sha256 by a streaming read of at
+// most `size` bytes, no symlink) is reused; a different one is never replaced
+// (sandbox_artifact_materialization_conflict). The caller removes its source.
+export async function installSandboxArtifactFile({ thread = {}, filename = "artifact", sourcePath, sha256, size, env = process.env } = {}) {
+  const digest = pickString(sha256);
+  if (!/^[0-9a-f]{64}$/.test(digest) || !Number.isSafeInteger(size) || size < 1) throw new Error("sandbox_artifact_source_invalid");
+  const paths = dataPaths(env);
+  const artifactDir = path.join(paths.home, "uploads", safeThreadId(pickString(thread.id, thread.threadId)), "artifacts");
+  const storedName = `${digest}-${safeSandboxArtifactFilename(filename)}`;
+  const destination = path.join(artifactDir, storedName);
+  await fs.mkdir(artifactDir, { recursive: true, mode: 0o700 });
+  if (await fs.realpath(artifactDir) !== path.resolve(artifactDir)) throw new Error("sandbox_artifact_directory_changed");
+  await fs.chmod(artifactDir, 0o700);
+  const sameFile = async () => {
+    let handle = null;
+    try {
+      handle = await fs.open(destination, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+      const stats = await handle.stat();
+      if (!stats.isFile() || stats.size !== size) return false;
+      const hash = crypto.createHash("sha256");
+      const chunk = Buffer.alloc(64 * 1024);
+      let read = 0;
+      while (read < size) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - read), read);
+        if (!bytesRead) return false;
+        hash.update(chunk.subarray(0, bytesRead));
+        read += bytesRead;
+      }
+      return hash.digest("hex") === digest;
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  };
+  if (await fs.lstat(destination).catch(() => null)) {
+    if (await sameFile()) return { path: destination, sha256: digest, reused: true };
+    throw new Error("sandbox_artifact_materialization_conflict");
+  }
+  try {
+    await fs.link(sourcePath, destination);
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      if (await sameFile()) return { path: destination, sha256: digest, reused: true };
+      throw new Error("sandbox_artifact_materialization_conflict");
+    }
+    if (error?.code !== "EXDEV") throw error;
+    const temporary = path.join(artifactDir, `.${storedName}.${crypto.randomUUID()}.tmp`);
+    try {
+      await fs.copyFile(sourcePath, temporary, fsConstants.COPYFILE_EXCL);
+      await fs.chmod(temporary, 0o600);
+      await fs.link(temporary, destination);
+    } finally {
+      await fs.rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+  await fs.chmod(destination, 0o600).catch(() => {});
+  if (process.platform !== "win32") {
+    const directory = await fs.open(artifactDir, "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  }
+  return { path: destination, sha256: digest, reused: false };
+}
+
 export async function resolveSandboxArtifactCandidate({ candidate, thread, env, classifyPath, metadataForPath } = {}) {
   const outcome = (status, reason = "", extra = {}) => ({
     status,

@@ -10,6 +10,7 @@ import { getThread } from "./threads.js";
 import { bridgeThreadStatus, sendBridgeMessage, waitForBridgeReply } from "./thread-bridge-messaging.js";
 import { bridgeProviderQuotas } from "./thread-bridge-quota.js";
 import { bridgeWhatsAppIncoming, WHATSAPP_MAX_LIMIT } from "./thread-bridge-whatsapp.js";
+import { BRIDGE_UPLOAD_CHUNK_BYTES, BRIDGE_UPLOAD_MAX_BYTES, beginBridgeUpload, finishBridgeUpload, putBridgeUploadChunk } from "./thread-bridge-uploads.js";
 import { BRIDGE_FILE_MAX_BASE64, BRIDGE_FILE_MAX_BYTES, BRIDGE_FILE_RANGE_MAX_LENGTH, BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES, listBridgeFiles, readBridgeFile, sendBridgeFile } from "./thread-bridge-files.js";
 
 function result(value) {
@@ -149,6 +150,47 @@ const tools = {
       requestId: input.request_id || randomUUID().replace(/-/g, ""),
       deliverToWhatsApp: input.deliver_to_whatsapp,
     }, principal, env),
+  },
+  begin_file_upload: {
+    title: "Start a file upload to an Orkestr thread",
+    description: `Start sending one file of up to ${BRIDGE_UPLOAD_MAX_BYTES} bytes to a thread's agent in chunks (send_file takes at most ${BRIDGE_FILE_MAX_BYTES} bytes in one call). Needs the message grant and file access for the thread. file_name is a plain name, media_type a MIME type, size the exact byte count and sha256 the whole file's checksum (hex). Returns upload_id, chunk_size, chunks and expires_at. Then send every chunk with put_file_chunk (index 0..chunks-1; any order; repeating a chunk is safe) and call finish_file_upload. Errors: bridge_files_not_granted, attachment_encryption_required, bridge_upload_delegated_unsupported (threads run by Orkestr V2), bridge_upload_quota_exceeded, bridge_file_too_large.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file_name: z.string().min(1).max(128),
+      media_type: z.string().max(128).optional(),
+      size: z.number().int().min(1).max(BRIDGE_UPLOAD_MAX_BYTES),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => beginBridgeUpload(input.thread_id, { name: input.file_name, mediaType: input.media_type, size: input.size, sha256: input.sha256 }, principal, env),
+  },
+  put_file_chunk: {
+    title: "Send one chunk of a file upload",
+    description: `One chunk of an upload started with begin_file_upload: index (0-based) and content_base64 (standard padded base64 of exactly chunk_size bytes, ${BRIDGE_UPLOAD_CHUNK_BYTES}, the last chunk the remainder). Optional sha256 of the chunk. Sending the same chunk again is safe (duplicate: true); different bytes for a chunk already received give bridge_upload_chunk_conflict. Returns received, chunks and complete.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      upload_id: z.string().regex(/^upl_[0-9a-f]{32}$/),
+      index: z.number().int().min(0).max(Math.ceil(BRIDGE_UPLOAD_MAX_BYTES / BRIDGE_UPLOAD_CHUNK_BYTES) - 1),
+      content_base64: z.string().min(1).max(BRIDGE_FILE_MAX_BASE64 + 4),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => putBridgeUploadChunk(input.thread_id, { uploadId: input.upload_id, index: input.index, contentBase64: input.content_base64, sha256: input.sha256 }, principal, env),
+  },
+  finish_file_upload: {
+    title: "Finish a file upload and send it",
+    description: "Check the uploaded file against the size and sha256 given at begin_file_upload and send it with text to the thread's agent, like send_file (labelled as coming from you; starts work). Calling it again with the same text returns the same message (duplicate: true) and sends nothing more. Returns messageId and file {file_id, name, media_type, size, sha256}. Errors: bridge_upload_incomplete, bridge_file_checksum_mismatch (the upload is discarded), bridge_upload_not_found (unknown or expired), attachment_encryption_required, bridge_request_conflict.",
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      upload_id: z.string().regex(/^upl_[0-9a-f]{32}$/),
+      text: z.string().min(1).max(16000),
+      deliver_to_whatsapp: z.boolean().optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => finishBridgeUpload(input.thread_id, { uploadId: input.upload_id, text: input.text, deliverToWhatsApp: input.deliver_to_whatsapp }, principal, env),
   },
   list_thread_files: {
     title: "List an Orkestr thread's files",
