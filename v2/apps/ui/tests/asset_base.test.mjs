@@ -19,7 +19,7 @@ import {readFileSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join as joinPath} from 'node:path';
 import vm from 'node:vm';
-import {crc32, HEAD, icon, manifest, REGISTER, registerScript, serviceWorker, THEME, tombstoneWorker, workerEnabled, writeAssets} from '../scripts/pwa_assets.mjs';
+import {crc32, HEAD, icon, manifest, NOTICE_BODY, NOTICE_TITLE, REGISTER, registerScript, serviceWorker, THEME, tombstoneWorker, workerEnabled, writeAssets} from '../scripts/pwa_assets.mjs';
 import {createHash, webcrypto} from 'node:crypto';
 const version = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 const RELEASE_A = {js: Buffer.from('release A js'), wasm: Buffer.from('release A wasm')};
@@ -254,4 +254,54 @@ test('the install hint module still parses after the view strips its exports', (
   const run = new AsyncFunction('window', source + '\nreturn installState(environment(window));');
   return run({isSecureContext: true, navigator: {userAgent: 'iPhone'}, matchMedia: () => ({matches: false})})
     .then(state => assert.equal(state, 'ios'));
+});
+
+// Web Push (app lane A3c): payload-free notifications.
+function pushWorker(windows = []) {
+  const listeners = {}, shown = [], focused = [], opened = [];
+  const self = {
+    location: {href: 'https://example.test/sw.js'},
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    registration: {showNotification: async (title, options) => { shown.push([title, options]); }},
+    clients: {
+      matchAll: async (query) => { assert.equal(JSON.stringify(query), JSON.stringify({type: 'window', includeUncontrolled: true})); return windows; },
+      openWindow: async (url) => { opened.push(url); },
+    },
+  };
+  for (const client of windows) client.focus = async () => { focused.push(client.url); };
+  vm.runInNewContext(serviceWorker(JS, WASM), {self, caches: {}, crypto: webcrypto, Response, URL, Promise, Set, Uint8Array, fetch: async () => { throw new Error('no network'); }});
+  return {listeners, shown, focused, opened};
+}
+async function event(w, type, extra = {}) {
+  let pending; w.listeners[type]({...extra, waitUntil: (p) => { pending = p; }}); await pending;
+}
+test('a push shows one fixed notification and never reads its data', async () => {
+  const w = pushWorker();
+  const read = () => { throw new Error('push data must not be read'); };
+  const data = {json: read, text: read, arrayBuffer: read, blob: read};
+  await event(w, 'push', {data});
+  await event(w, 'push', {data: null});
+  assert.equal(w.shown.length, 2);
+  for (const [title, options] of w.shown) {
+    assert.equal(title, NOTICE_TITLE);
+    assert.equal(JSON.stringify(options), JSON.stringify({body: NOTICE_BODY, tag: 'orkestr-needs-you', renotify: true, icon: 'https://example.test/icon-192.png'}));
+  }
+  assert.equal(NOTICE_TITLE, 'Orkestr needs you');
+});
+test('a notification tap focuses this origin\'s window or opens the app root, nothing else', async () => {
+  let closed = 0;
+  const notification = {close: () => { closed += 1; }, data: {url: 'https://attacker.example.test/'}};
+  const foreign = {url: 'https://other.test/'};
+  const own = {url: 'https://example.test/?conversation=x'};
+  const focus = pushWorker([foreign, own]);
+  await event(focus, 'notificationclick', {notification});
+  assert.deepEqual([focus.focused, focus.opened], [['https://example.test/?conversation=x'], []]);
+  const open = pushWorker([foreign]);
+  await event(open, 'notificationclick', {notification});
+  assert.deepEqual([open.focused, open.opened], [[], ['https://example.test/']]);
+  assert.equal(closed, 2);
+});
+test('the tombstone worker handles no pushes', () => {
+  assert.ok(!tombstoneWorker().includes("'push'"));
+  assert.ok(!tombstoneWorker().includes('notificationclick'));
 });

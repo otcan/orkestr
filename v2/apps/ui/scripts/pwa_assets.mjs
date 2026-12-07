@@ -68,6 +68,10 @@ export function icon(size, maskable = false) {
   ]);
 }
 
+// The fixed text of every push notification (pushes carry no payload).
+export const NOTICE_TITLE = 'Orkestr needs you';
+export const NOTICE_BODY = 'Open Orkestr to see what is waiting for you.';
+
 export function serviceWorker(jsVersion, wasmVersion) {
   if (!VERSION.test(jsVersion) || !VERSION.test(wasmVersion)) throw new Error('bundle versions required');
   return `// Orkestr UI service worker (generated). Caches only this release's versioned bundle files.
@@ -105,6 +109,27 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || !URLS.has(request.url)) return;
   event.respondWith(caches.open(CACHE).then((cache) => cache.match(request.url)).then((hit) => hit || fetch(request)));
 });
+// Web Push is payload-free: a push only means "Orkestr needs you". Its data is
+// never read, so nothing about a conversation passes through a push service.
+// One tag collapses repeats into a single notification.
+self.addEventListener('push', (event) => {
+  event.waitUntil(self.registration.showNotification(${JSON.stringify(NOTICE_TITLE)}, {
+    body: ${JSON.stringify(NOTICE_BODY)},
+    tag: 'orkestr-needs-you',
+    renotify: true,
+    icon: new URL('/icon-192.png', self.location.href).href,
+  }));
+});
+// A tap focuses an open Orkestr window of this origin or opens the app root;
+// it never navigates anywhere else.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const origin = new URL(self.location.href).origin;
+  event.waitUntil(self.clients.matchAll({type: 'window', includeUncontrolled: true}).then((windows) => {
+    const open = windows.find((client) => new URL(client.url).origin === origin);
+    return open ? open.focus() : self.clients.openWindow(origin + '/');
+  }));
+});
 `;
 }
 
@@ -119,6 +144,8 @@ export function workerEnabled(environment = process.env) {
   throw new Error('ORKESTR_UI_SERVICE_WORKER must be on or off');
 }
 
+// Unregistering the worker also ends its push subscription in the browser, so
+// the kill switch stops notifications as well.
 export function tombstoneWorker() {
   return `// Orkestr UI service worker tombstone (generated): removes the UI caches and itself.
 self.addEventListener('install', () => self.skipWaiting());
