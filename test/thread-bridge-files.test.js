@@ -13,6 +13,8 @@ import { materializeSandboxArtifact } from "../packages/core/src/thread-sandbox-
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { BRIDGE_FILE_MAX_BYTES } from "../packages/core/src/thread-bridge-files.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
+import { enqueueRemoteLocalThreadInput } from "../packages/connectors/src/whatsapp-remote-local-input.js";
+import { listThreadMessages } from "../packages/core/src/threads.js";
 
 const VERSION = "2026-07-28";
 const principal = { kind: "delegated-agent", ownerUserId: "owner-a", agentId: "agent-a", grantId: "grant-a", issuer: "orkestr", authMethod: "orkestr-oauth",
@@ -24,7 +26,7 @@ async function fixture(t, { grant = {}, extraEnv = {} } = {}) {
   const env = { ORKESTR_HOME: home, ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite", ORKESTR_THREAD_BRIDGE_ENABLED: "1", ORKESTR_AUTO_RUN_THREAD_INPUT: "0", ...extraEnv };
   await fs.writeFile(path.join(home, "thread-bridge-grants.json"), JSON.stringify([{
     id: "grant-a", ownerUserId: "owner-a", agentId: "agent-a", issuer: "orkestr", authMethod: "orkestr-oauth", enabled: true,
-    expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all", ...grant,
+    expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all", files: "all", ...grant,
   }]));
   await createUser({ id: "owner-a" }, env);
   await createThread({ id: "thread-a", ownerUserId: "owner-a", name: "Project" }, env);
@@ -34,6 +36,10 @@ async function fixture(t, { grant = {}, extraEnv = {} } = {}) {
 }
 
 let ids = 0;
+async function artifacts(home, threadId = "thread-a") {
+  return fs.readdir(path.join(home, "uploads", threadId, "artifacts")).catch(() => []);
+}
+
 async function call(env, name, args, who = principal) {
   const body = { jsonrpc: "2.0", id: ++ids, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": {} } } };
   const headers = { "mcp-protocol-version": VERSION, "mcp-method": "tools/call", "mcp-name": name };
@@ -108,7 +114,7 @@ test("an assistant sends a file, the thread returns one, and both come back byte
 });
 
 test("files of another thread, missing files and threads outside the grant are refused", async (t) => {
-  const { env } = await fixture(t, { grant: { observe: ["thread-a"], message: ["thread-a"] } });
+  const { env } = await fixture(t, { grant: { observe: ["thread-a"], message: ["thread-a"], files: ["thread-a"] } });
   const bytes = Buffer.from("secret plan of thread a");
   const upload = await call(env, "send_file", { thread_id: "thread-a", text: "file", file_name: "plan.txt", media_type: "text/plain", content_base64: bytes.toString("base64") });
   const fileId = upload.value.file.file_id;
@@ -179,4 +185,131 @@ test("with the owner's attachment encryption required, no plaintext is returned"
   assert.equal(read.error, "attachment_encryption_required");
   const listed = await call(env, "list_thread_files", { thread_id: "thread-a" });
   assert.equal(listed.value.files[0].readable, false);
+});
+
+test("grants without the explicit file permission keep messages but get no file access", async (t) => {
+  // A grant as every grant before this feature: observe/reply/message, no `files`.
+  const { env, home } = await fixture(t, { grant: { files: undefined } });
+  await agentReturns(env, "thread-a", "report.csv", Buffer.from("a,b\n"));
+  for (const [name, args] of [
+    ["list_thread_files", { thread_id: "thread-a" }],
+    ["read_thread_file", { thread_id: "thread-a", file_id: "att_00000000000000000000000000000000" }],
+    ["send_file", { thread_id: "thread-a", text: "x", file_name: "a.txt", content_base64: "YQ==" }],
+  ]) assert.equal((await call(env, name, args)).error, "bridge_files_not_granted", name);
+  // Messages still work exactly as before.
+  assert.equal((await call(env, "send_message", { thread_id: "thread-a", text: "Still allowed." })).error, undefined);
+  assert.deepEqual((await artifacts(home)).filter((entry) => !entry.endsWith("report.csv")), []);
+});
+
+test("a file permission for one thread does not open another", async (t) => {
+  const { env } = await fixture(t, { grant: { files: ["thread-a"] } });
+  assert.equal((await call(env, "list_thread_files", { thread_id: "thread-b" })).error, "bridge_files_not_granted");
+  assert.equal((await call(env, "list_thread_files", { thread_id: "thread-a" })).error, undefined);
+});
+
+test("large and encrypted files are listed without reading their contents", async (t) => {
+  const { env } = await fixture(t);
+  const large = Buffer.alloc(BRIDGE_FILE_MAX_BYTES + 1000, 7);
+  await agentReturns(env, "thread-a", "large.bin", large);
+  const listed = await call(env, "list_thread_files", { thread_id: "thread-a" });
+  assert.deepEqual(listed.value.files.map((file) => [file.name, file.size, file.sha256, file.readable, file.reason]), [["large.bin", large.length, null, false, "too_large"]]);
+  const readLarge = await call(env, "read_thread_file", { thread_id: "thread-a", file_id: listed.value.files[0].file_id });
+  assert.equal(readLarge.error, "bridge_file_too_large");
+  await agentReturns(env, "thread-a", "small.txt", Buffer.from("plain text"));
+  env.ORKESTR_ATTACHMENT_ENCRYPTION_REQUIRED = "1";
+  const encrypted = await call(env, "list_thread_files", { thread_id: "thread-a" });
+  for (const file of encrypted.value.files) {
+    assert.equal(file.sha256, null, `${file.name}: no content-derived checksum under encryption`);
+    assert.equal(file.readable, false);
+    assert.equal(file.reason, "encryption_required");
+  }
+});
+
+test("a file that grows or is swapped for a link after listing is not returned", async (t) => {
+  const { env, home } = await fixture(t);
+  const message = await agentReturns(env, "thread-a", "grows.txt", Buffer.from("small"));
+  const stored = (await listThreadMessages("thread-a", env)).find((entry) => entry.id === message.id).attachments[0];
+  const listed = await call(env, "list_thread_files", { thread_id: "thread-a" });
+  assert.equal(listed.value.files[0].readable, true);
+  // Grown past the limit in place.
+  await fs.writeFile(stored.path, Buffer.alloc(BRIDGE_FILE_MAX_BYTES + 1, 1));
+  assert.equal((await call(env, "read_thread_file", { thread_id: "thread-a", file_id: stored.id })).error, "bridge_file_too_large");
+  // Replaced by a symlink to another allowed file.
+  const other = path.join(home, "uploads", "thread-a", "other.txt");
+  await fs.writeFile(other, "other");
+  await fs.rm(stored.path);
+  await fs.symlink(other, stored.path);
+  assert.equal((await call(env, "read_thread_file", { thread_id: "thread-a", file_id: stored.id })).error, "bridge_file_not_found");
+});
+
+test("a reused request_id must carry the same request, and refused sends store nothing", async (t) => {
+  const { env, home } = await fixture(t);
+  const first = Buffer.from("version one");
+  const sent = await call(env, "send_file", { thread_id: "thread-a", text: "Same text.", file_name: "a.txt", media_type: "text/plain", content_base64: first.toString("base64"), request_id: "bound-1" });
+  assert.equal(sent.error, undefined);
+  for (const change of [
+    { content_base64: Buffer.from("version two").toString("base64") },
+    { file_name: "b.txt" },
+    { media_type: "text/csv" },
+    { text: "Other text." },
+  ]) {
+    const retry = await call(env, "send_file", { thread_id: "thread-a", text: "Same text.", file_name: "a.txt", media_type: "text/plain", content_base64: first.toString("base64"), request_id: "bound-1", ...change });
+    assert.equal(retry.error, "bridge_request_conflict", JSON.stringify(change));
+  }
+  const identical = await call(env, "send_file", { thread_id: "thread-a", text: "Same text.", file_name: "a.txt", media_type: "text/plain", content_base64: first.toString("base64"), request_id: "bound-1" });
+  assert.equal(identical.value.duplicate, true);
+  assert.equal((await artifacts(home)).length, 1, "conflicting retries stored nothing");
+  // Invalid text and a thread outside the message grant store nothing.
+  assert.equal((await call(env, "send_file", { thread_id: "thread-a", text: "   ", file_name: "c.txt", content_base64: "Yw==" })).error, "bridge_message_invalid");
+  assert.equal((await call(env, "send_file", { thread_id: "thread-a", text: "x", file_name: "c.txt", content_base64: "Yw==", request_id: "bad id" })).error, "invalid_arguments");
+  assert.equal((await artifacts(home)).length, 1);
+});
+
+test("a rate-limited send stores nothing", async (t) => {
+  const limited = { ...principal, agentId: "agent-rate", grantId: "grant-rate" };
+  const { env, home } = await fixture(t, { grant: { id: "grant-rate", agentId: "agent-rate" } });
+  let refused = null;
+  for (let index = 0; index < 40 && !refused; index++) {
+    const outcome = await call(env, "send_file", { thread_id: "thread-a", text: `File ${index}.`, file_name: `f${index}.txt`, content_base64: Buffer.from(`content ${index}`).toString("base64") }, limited);
+    if (outcome.error) refused = { index, error: outcome.error };
+  }
+  assert.ok(refused, "the hourly limit applies to files too");
+  assert.match(refused.error, /rate/);
+  assert.equal((await artifacts(home)).length, refused.index, "nothing stored for the refused send");
+});
+
+test("a delegated thread gets the file's bytes only through an uploading backend", async (t) => {
+  const binding = { connector: "whatsapp", remoteThreadId: "remote-1", remoteBackend: "v2" };
+  const backend = (attachmentUpload) => JSON.stringify({ v2: { baseUrl: "http://127.0.0.1:9", token: "synthetic-token", attachmentUpload } });
+  const textOnly = await fixture(t, { extraEnv: { ORKESTR_REMOTE_THREAD_BACKENDS_JSON: backend(false) } });
+  await createThread({ id: "delegated", ownerUserId: "owner-a", name: "Delegated", binding }, textOnly.env);
+  const refused = await call(textOnly.env, "send_file", { thread_id: "delegated", text: "x", file_name: "a.txt", content_base64: "YQ==" });
+  assert.equal(refused.error, "bridge_file_delegated_text_only");
+  assert.deepEqual(await artifacts(textOnly.home, "delegated"), []);
+
+  const { env } = await fixture(t, { extraEnv: { ORKESTR_REMOTE_THREAD_BACKENDS_JSON: backend(true) } });
+  const thread = await createThread({ id: "delegated", ownerUserId: "owner-a", name: "Delegated", binding }, env);
+  const bytes = Buffer.from("for the remote agent\n");
+  const sent = await call(env, "send_file", { thread_id: "delegated", text: "Use this file.", file_name: "brief.txt", media_type: "text/plain", content_base64: bytes.toString("base64"), deliver_to_whatsapp: false });
+  assert.equal(sent.error, undefined, sent.error);
+  const message = (await listThreadMessages("delegated", env)).find((entry) => entry.id === sent.value.messageId);
+  // The real forwarding step to the remote runtime (V2 adapter), against a
+  // synthetic adapter: the file goes as bytes, the input names only its upload.
+  const posts = [];
+  const fakeAdapter = async (url, init) => {
+    const body = JSON.parse(init.body);
+    posts.push({ path: new URL(url).pathname, body, authorization: init.headers.authorization });
+    // Like the adapter: the receipt names the upload and the sha256 it staged.
+    const json = new URL(url).pathname.endsWith("/attachments") ? { upload: { uploadId: "up-1", sha256: sha256(Buffer.from(body.contentBase64, "base64")) } } : { message: { id: "remote-message-1" } };
+    return new Response(JSON.stringify(json), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  await enqueueRemoteLocalThreadInput({ thread, message, body: { text: message.text } }, env, fakeAdapter);
+  const upload = posts.find((post) => post.path === "/threads/remote-1/attachments");
+  assert.ok(Buffer.from(upload.body.contentBase64, "base64").equals(bytes));
+  assert.equal(upload.body.sha256, sha256(bytes));
+  assert.equal(upload.body.filename, "brief.txt");
+  assert.equal(upload.authorization, "Bearer synthetic-token");
+  const input = posts.find((post) => post.path === "/threads/remote-1/input");
+  assert.deepEqual(input.body.attachments, [{ uploadId: "up-1", sha256: sha256(bytes) }]);
+  assert.doesNotMatch(JSON.stringify(input.body), /uploads\/|artifacts/, "no host path reaches the remote agent");
 });

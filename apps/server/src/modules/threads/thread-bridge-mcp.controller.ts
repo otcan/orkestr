@@ -66,12 +66,13 @@ function consentPage({ request, consentId, userId, whatsappAccounts = [] }: any)
 <style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.5}button{font-size:1rem;padding:.6rem 1.2rem;margin-right:.6rem}li{margin:.3rem 0}</style></head>
 <body><h1>Connect ${escapeHtml(request.client.clientName)}</h1>
 <p>Signed in to Orkestr as <strong>${escapeHtml(userId)}</strong>. <strong>${escapeHtml(request.client.clientName)}</strong> (returns to ${escapeHtml(request.redirectHost)}) asks to:</p>
-<ul><li>read the visible messages of <strong>all your threads</strong>, including future ones, and the files attached to them (small files only, never when your attachment encryption is on);</li>
+<ul><li>read the visible messages of <strong>all your threads</strong>, including future ones;</li>
 <li>see the Codex and Claude quota readings Orkestr already shows you (remaining percentages, reset times, freshness);</li>
 ${whatsapp}<li>add comments to your threads, labelled as coming from this assistant;</li>
-<li><strong>send messages to your threads' agents</strong>, also with one small file, which then start work as if asked, labelled as coming from this assistant.</li></ul>
+<li><strong>send messages to your threads' agents</strong>, which then start work as if asked, labelled as coming from this assistant.</li></ul>
 <p>Comments are context only and are not sent to WhatsApp. Messages start work in the thread; the agent's answer is also sent through the thread's existing eligible WhatsApp binding by default, unless the assistant opts out. No other recipient can be selected, and no WhatsApp message is sent when the thread has no eligible binding. Nothing is ever sent as you. Access lasts 90 days; you can revoke it at any time.</p>
 <form method="post" action="/mcp-oauth/authorize"><input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
+<p><label><input type="checkbox" name="files" value="1"> Also let it <strong>send and read files</strong> of your threads (one small file at a time; never files your attachment encryption protects). Off unless you tick it.</label></p>
 <button type="submit" name="decision" value="approve">Allow</button><button type="submit" name="decision" value="deny">Deny</button></form></body></html>`;
 }
 
@@ -127,7 +128,7 @@ export class ThreadBridgeMcpController {
     if (!user) return response.status(401).type("text/plain").send("Sign in to Orkestr first.");
     if (!sameOrigin(request)) return response.status(403).type("text/plain").send("This approval must be submitted from the Orkestr page.");
     try {
-      const location = await decideConsent({ consentId: body.consent_id, userId: user.userId, sessionId: user.sessionId, approve: body.decision === "approve" });
+      const location = await decideConsent({ consentId: body.consent_id, userId: user.userId, sessionId: user.sessionId, approve: body.decision === "approve", files: body.files === "1" });
       return response.status(302).header("location", location).send("Redirecting.");
     } catch (error: any) {
       return response.status(400).type("text/plain").send(error?.description || "Approval failed.");

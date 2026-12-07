@@ -12,6 +12,7 @@ import { routeHeldLocalInputs } from "../../core/src/remote-runtime-held-inputs.
 import { forwardLocalInputToRemote } from "./whatsapp-remote-local-input.js";
 import { remoteParentExpectedFields, remoteParentRecoveryCandidate } from "./whatsapp-remote-parent.js";
 import { acknowledgeRemoteMirrorDeliveries, remoteMirrorAckSupported } from "./whatsapp-remote-mirror-ack.js";
+import { keepBridgeReplyFiles } from "./thread-bridge-remote-files.js";
 import { uploadRemoteInputAttachments } from "./whatsapp-remote-attachment-upload.js";
 import { materializeRemoteTimerParent, remoteTimerParentSource } from "./whatsapp-remote-timer-parent.js";
 import { remoteLayerMetadata } from "./whatsapp-remote-footer.js";
@@ -340,6 +341,9 @@ export async function syncRemoteWhatsAppThreadMessages(env = process.env, fetchI
         const parent = parentMessageId ? localMessages.find((message) => message.id === parentMessageId) ||
           localByRemoteId.get(pickString(remoteMessage.parentMessageId, remoteMessage.parentId)) || null : null;
         const appended = await appendRemoteAssistantMessage({ thread, remote, remoteMessage, parentMessageId, parent, env });
+        // Small reply files for the thread bridge (MCP), while the adapter
+        // still serves them: before the acknowledgement below.
+        await keepBridgeReplyFiles({ thread, message: appended, env, fetchImpl }).catch(() => []);
         localByRemoteId.set(remoteMessageId, appended);
         imported += 1;
       }

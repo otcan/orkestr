@@ -49,7 +49,7 @@ async function startBridgeServer(t, enabled = "1") {
   return { base, home };
 }
 
-async function connect(base) {
+async function connect(base, { files = false } = {}) {
   const registration = await (await fetch(`${base}/mcp-oauth/register`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }),
@@ -61,10 +61,13 @@ async function connect(base) {
   const page = await (await fetch(`${base}/mcp-oauth/authorize?${query}`)).text();
   assert.match(page, /all your threads/);
   assert.match(page, /Codex and Claude quota readings/);
+  // File access is an opt-in that starts unticked.
+  assert.match(page, /<input type="checkbox" name="files" value="1"> Also let it <strong>send and read files<\/strong>/);
+  assert.doesNotMatch(page, /name="files"[^>]*checked/);
   const consentId = /name="consent_id" value="([^"]+)"/.exec(page)[1];
   const decision = await fetch(`${base}/mcp-oauth/authorize`, {
     method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: "null", "sec-fetch-site": "same-origin" },
-    body: new URLSearchParams({ consent_id: consentId, decision: "approve" }),
+    body: new URLSearchParams({ consent_id: consentId, decision: "approve", ...(files ? { files: "1" } : {}) }),
   });
   assert.equal(decision.status, 302);
   const location = new URL(decision.headers.get("location"));
@@ -109,7 +112,20 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
     body: JSON.stringify({ redirect_uris: ["https://evil.example/cb"], token_endpoint_auth_method: "none" }) });
   assert.equal(badRedirect.status, 400);
 
-  const { registration, tokens, page: consent } = await connect(base);
+  // Connected without ticking file access: messages work, files do not.
+  const plain = await connect(base);
+  const plainClient = new Client({ name: "test-plain", version: "1.0.0" });
+  await plainClient.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${plain.tokens.access_token}` } } }));
+  t.after(() => plainClient.close());
+  const noFiles = await plainClient.callTool({ name: "list_thread_files", arguments: { thread_id: "thread-one" } });
+  assert.equal(noFiles.isError, true);
+  assert.match(noFiles.content[0].text, /bridge_files_not_granted/);
+  // Revoke that connection again, so the rest of this test sees one.
+  const plainPage = await (await fetch(`${base}/mcp`, { headers: { accept: "text/html" } })).text();
+  const plainGrant = /name="grant_id" value="([^"]+)"/.exec(plainPage)[1];
+  assert.equal((await fetch(`${base}/mcp-oauth/connections/revoke`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: base }, body: new URLSearchParams({ grant_id: plainGrant }) })).status, 303);
+
+  const { registration, tokens, page: consent } = await connect(base, { files: true });
   assert.doesNotMatch(consent, /WhatsApp messages/, "nothing to consent to while no WhatsApp account is enrolled");
   const client = new Client({ name: "test-dot", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
