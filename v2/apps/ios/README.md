@@ -32,8 +32,10 @@ remains the supported way to use Orkestr on a phone today.
   into and can sync back from), and checks both are empty before the new
   server opens. The same host on another port counts as another server.
   Reopening the app on the same server keeps the session. The native
-  regression (`-OrkestrCookieSelfTest`, run by `npm run ios:simulator`) has
-  **not been executed yet**: it needs the macOS build.
+  regression (`-OrkestrCookieSelfTest`, run by `npm run ios:simulator`)
+  drives the real `change(to:)` with the app's live bridge and its
+  Capacitor cookie observer; it has **not been executed yet**: it needs the
+  macOS build.
 - The native `OrkestrServer` plugin offers `get`, `check`, `set`, `retry`
   and `clear`, and answers only the app's own bundled pages, never a page of
   the remote server.

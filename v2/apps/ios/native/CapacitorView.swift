@@ -112,10 +112,13 @@ enum OrkestrServer {
     /// restarts and keeps its session. A different one (also the same host
     /// on another port, since cookies ignore ports) first loses every cookie
     /// and all web data of the old one.
-    static func change(to origin: String?) {
+    /// `completion` (after the new bridge is requested) is for the Debug
+    /// self-test only.
+    static func change(to origin: String?, completion: (() -> Void)? = nil) {
         DispatchQueue.main.async {
             if origin != nil && origin == storedOrigin() {
                 restart()
+                completion?()
                 return
             }
             OrkestrRestarts.shared.suspend()
@@ -127,6 +130,7 @@ enum OrkestrServer {
                     // try again.
                     store(empty ? origin : nil)
                     OrkestrRestarts.shared.resume()
+                    completion?()
                 }
             }
         }
@@ -176,10 +180,12 @@ enum OrkestrServer {
 /// Native regression for server changes, run in the simulator by
 /// scripts/build-simulator.sh with the launch argument
 /// `-OrkestrCookieSelfTest` (Debug builds only). It seeds both cookie stores,
-/// performs the same cleanup as `change(to:)`, then runs Capacitor's
-/// cookie sync direction (native jar -> WebKit, as
-/// CapacitorCookieManager.syncCookiesToWebView does) and inspects both
-/// stores. Prints one line: ORKESTR_COOKIE_SELFTEST PASS|FAIL <details>.
+/// runs the real `OrkestrServer.change(to:)` while the app's bridge is live
+/// (the new servers are synthetic and unreachable, so each new bridge shows
+/// the bundled error page), then runs Capacitor's cookie sync direction
+/// (native jar -> WebKit, the body of the internal
+/// CapacitorCookieManager.syncCookiesToWebView) and inspects both stores.
+/// Prints one line: ORKESTR_COOKIE_SELFTEST PASS|FAIL <details>.
 enum OrkestrCookieSelfTest {
     static let argument = "-OrkestrCookieSelfTest"
 
@@ -215,15 +221,13 @@ enum OrkestrCookieSelfTest {
         }
     }
 
-    /// Like change(to:) without the screen: clean unless it is the same server.
+    /// The real transition: OrkestrServer.change(to:) with the app's live
+    /// bridge (and its Capacitor cookie observer) on screen. Waits a moment
+    /// after the new bridge is requested, so its start-up cookie sync and
+    /// observer callbacks have run before the stores are inspected.
     static func switchTo(_ origin: String, _ then: @escaping () -> Void) {
-        if origin == OrkestrServer.storedOrigin() {
-            then()
-            return
-        }
-        OrkestrServer.forgetWebData { empty in
-            OrkestrServer.store(empty ? origin : nil)
-            then()
+        OrkestrServer.change(to: origin) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: then)
         }
     }
 
