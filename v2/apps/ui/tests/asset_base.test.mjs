@@ -161,11 +161,12 @@ async function page(script, {search = '', secure = true, worker = true} = {}) {
     register: async (...args) => { calls.register.push(args); },
     getRegistrations: async () => [{unregister: async () => { calls.unregistered++; }}, {unregister: async () => { calls.unregistered++; }}]}} : {};
   const caches = {keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
-  const window = {isSecureContext: secure};
+  const listeners = {};
+  const window = {isSecureContext: secure, addEventListener: (type, fn) => { listeners[type] = fn; }};
   vm.runInNewContext(script, {navigator, location: {search}, window, self: {caches}, caches, URLSearchParams, Promise});
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
-  return {calls, caches: [...stores.keys()]};
+  return {calls, caches: [...stores.keys()], listeners, window};
 }
 test('the page registers the worker only in a secure context and unless ?nosw=1', async () => {
   let result = await page(REGISTER);
@@ -197,4 +198,60 @@ test('a bundle built with the worker off never registers and always cleans up', 
     assert.equal(readFileSync(joinPath(directory, 'sw.js'), 'utf8'), tombstoneWorker());
   } finally { rmSync(directory, {recursive: true}); }
   assert.match(readFileSync(new URL('../scripts/bundle.sh', import.meta.url), 'utf8'), /ORKESTR_UI_SERVICE_WORKER=off/);
+});
+
+// Install hint (Settings > This device): src/install_hint.mjs.
+import {environment, installState, isIos, promptInstall} from '../src/install_hint.mjs';
+test('the page keeps the browser install prompt for Settings and forgets it once installed', async () => {
+  for (const script of [REGISTER, registerScript(false)]) {
+    const {listeners, window} = await page(script);
+    let prevented = false;
+    const event = {preventDefault: () => { prevented = true; }};
+    listeners.beforeinstallprompt(event);
+    assert.ok(prevented);
+    assert.equal(window.__orkestrInstall, event);
+    listeners.appinstalled();
+    assert.equal(window.__orkestrInstall, null);
+  }
+});
+test('install hint states: installed, insecure, prompt, iPhone/iPad steps, manual', () => {
+  const env = over => ({standalone: false, secure: true, prompt: false, ios: false, ...over});
+  assert.equal(installState(env({standalone: true, secure: false, prompt: true})), 'installed');
+  assert.equal(installState(env({secure: false, prompt: true, ios: true})), 'insecure');
+  assert.equal(installState(env({prompt: true, ios: true})), 'prompt');
+  assert.equal(installState(env({ios: true})), 'ios');
+  assert.equal(installState(env()), 'manual');
+  assert.ok(isIos('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'));
+  assert.ok(isIos('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5), 'iPadOS desktop user agent');
+  assert.ok(!isIos('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0));
+  assert.ok(!isIos('Mozilla/5.0 (Linux; Android 15)', 5));
+});
+test('install environment reads standalone mode, secure context and a kept prompt', () => {
+  const win = over => ({isSecureContext: true, navigator: {userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0}, matchMedia: () => ({matches: false}), ...over});
+  assert.deepEqual(environment(win()), {standalone: false, secure: true, prompt: false, ios: false});
+  assert.equal(environment(win({matchMedia: () => ({matches: true})})).standalone, true);
+  assert.equal(environment(win({navigator: {standalone: true, userAgent: 'iPhone'}})).standalone, true);
+  assert.equal(environment(win({matchMedia: () => { throw new Error('unsupported'); }})).standalone, false);
+  assert.equal(environment(win({isSecureContext: false})).secure, false);
+  assert.equal(environment(win({__orkestrInstall: {}})).prompt, true);
+});
+test('the install button reports only what the browser said, once', async () => {
+  let shown = 0;
+  const prompt = outcome => ({prompt: async () => { shown++; }, userChoice: Promise.resolve({outcome})});
+  const win = {__orkestrInstall: prompt('accepted')};
+  assert.equal(await promptInstall(win), 'accepted');
+  assert.equal(win.__orkestrInstall, null, 'a prompt can be shown only once');
+  assert.equal(await promptInstall(win), 'unavailable');
+  assert.equal(await promptInstall({__orkestrInstall: prompt('dismissed')}), 'dismissed');
+  assert.equal(await promptInstall({__orkestrInstall: {prompt: async () => { throw new Error('NotAllowedError'); }}}), 'unavailable');
+  assert.equal(shown, 2);
+});
+
+test('the install hint module still parses after the view strips its exports', () => {
+  // install_hint_view.rs evaluates the module text with every "export " removed.
+  const source = readFileSync(new URL('../src/install_hint.mjs', import.meta.url), 'utf8').replaceAll('export ', '');
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction('window', source + '\nreturn installState(environment(window));');
+  return run({isSecureContext: true, navigator: {userAgent: 'iPhone'}, matchMedia: () => ({matches: false})})
+    .then(state => assert.equal(state, 'ios'));
 });

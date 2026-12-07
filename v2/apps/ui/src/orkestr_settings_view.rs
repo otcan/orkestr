@@ -38,6 +38,11 @@ pub fn OrkestrSettings(
                     }, "Open sites" }
                 }
             }
+            section { class: "settings-scope-section", "aria-label": "This device",
+                h2 { "This device" }
+                p { class: "settings-scope", "Applies only to the browser you are using now." }
+                crate::install_hint_view::InstallHint {}
+            }
             // Its own heading says the sign-in is shared by the whole server.
             crate::provider_sign_in_view::ProviderSignInSection { csrf, session_scope, onexpired }
             crate::beta_settings::BetaSettings {}

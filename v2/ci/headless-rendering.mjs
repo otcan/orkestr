@@ -183,6 +183,22 @@ try {
   const replacement = (await browser.cookies()).find(cookie => cookie.name === 'orkestr_v2_session');
   assert.ok(replacement?.httpOnly);
   assert.notEqual(replacement.value, session.value, 'Login reused revoked session');
+  // Install hint on the real bundle: a secure loopback page that is not installed
+  // offers an install path and never claims an installation. Without models the
+  // app stays on the 'Models are not connected' screen, which shows the hint;
+  // configured, it is under Orkestr settings > This device (header button).
+  stage = 'install-hint';
+  if (mode.kind === 'configured') {
+    await page.waitForSelector('.global-settings', { timeout: 15000 });
+    await page.click('.global-settings');
+  }
+  await page.waitForSelector('.install-hint:not([data-install-state="checking"])', { timeout: 15000 });
+  const hint = await page.evaluate(() => {
+    const element = document.querySelector('.install-hint');
+    return { state: element.dataset.installState, text: element.textContent };
+  });
+  assert.ok(['prompt', 'manual'].includes(hint.state), `Unexpected install state: ${hint.state}`);
+  assert.ok(!/is installed on this device/.test(hint.text), 'Install hint claimed an installation');
   assert.equal(bearerSeen, false, 'Browser sent machine authority');
   assert.deepEqual(errors, [], 'Browser rendering errors');
   console.log(mode.kind === 'configured'

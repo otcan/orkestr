@@ -76,6 +76,8 @@ pub fn BetaDiscoveryGate(
         p { role: "status", "{notice}" }
         if notice() == MODELS_NOT_CONNECTED {
             p { a { id: "connect-models", href: "/setup/", "Connect models" } }
+            // A new owner lands here first: installing the app needs no models.
+            crate::install_hint_view::InstallHint {}
         }
     }
 }

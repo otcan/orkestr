@@ -28,8 +28,8 @@ pub(crate) async fn downgrade_browser_devices(store: &Store) {
         .unwrap();
 }
 
-/// Undo the two latest additive migrations after checking the historical
-/// fixture has neither attributed post effort nor desktop reservations.
+/// Restore the schema-103 indexes, view and tables. The historical fixture
+/// must have neither attributed post effort nor desktop reservations.
 /// Migration 107 is undone first.
 pub(crate) async fn downgrade_desk_reservations(store: &Store) {
     downgrade_browser_devices(store).await;
@@ -52,15 +52,24 @@ pub(crate) async fn downgrade_desk_reservations(store: &Store) {
         reservations, 0,
         "historical fixture must not erase desk reservations"
     );
-    sqlx::raw_sql(
-        "ALTER TABLE conversation_posts DROP COLUMN reasoning_effort;
+    let retirement = include_str!("../../../../migrations/0070_owner_input_retirement.sql");
+    let mut tx = store.pool.begin().await.unwrap();
+    sqlx::raw_sql(&format!(
+        "DROP VIEW ordinary_input_holds;
+         {}
+         DROP INDEX production_runs_pending_acceptance;
+         DROP INDEX execution_window_inputs_window_message;
+         DROP INDEX reasoning_inbox_active_sequence;
+         ALTER TABLE conversation_posts DROP COLUMN reasoning_effort;
          ALTER TABLE production_run_models DROP COLUMN reasoning_effort;
          DROP TABLE desktop_reservations;
-         DELETE FROM _sqlx_migrations WHERE version IN (104,105);",
-    )
-    .execute(&store.pool)
+         DELETE FROM _sqlx_migrations WHERE version IN (104,105,106);",
+        statement(retirement, "CREATE VIEW ordinary_input_holds AS"),
+    ))
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
 }
 
 /// Migration 103 down (after 104): the same copy-out, recreate and copy-back as 0103,
