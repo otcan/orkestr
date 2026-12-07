@@ -8,6 +8,7 @@
 // ~6 s per reply. A remote turn ends within its 4 h window (after a bounded
 // admission wait, 30 min by default), so past this window no answer can still
 // arrive.
+export {createRouteClosing} from './whatsapp-scoped-group-route-close.js';
 export const OPEN_ROUTE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 export function createRouteAge(db, now) {
