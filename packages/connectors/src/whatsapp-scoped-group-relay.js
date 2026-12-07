@@ -295,7 +295,9 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       if (active?.route !== config.routeControl.routeId || !Number.isFinite(Date.parse(input.created_at)) || Date.parse(input.created_at) < Date.parse(active.since)) return;
     }
     let route = db.prepare('SELECT * FROM routed WHERE id=?').get(input.id);
-    if (route?.completed || (admissionOnly && route) || (route && routeAge.expired(input))) return;
+    if (route?.completed || (admissionOnly && route)) return;
+    // Past its window no answer can still arrive: close the route quietly instead of leaving it open.
+    if (route && routeAge.expired(input)) { routeAge.close(input.id, group.threadId, 'expired'); return; }
     const {metadata, thread: routeThread} = await inputThread(input, group);
     if (!route) {
       let attachments = [];
@@ -397,12 +399,24 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     const {answers, messages} = await answersFor(group, route, suppressUpdates);
     const localCommentary = answers.filter(m => m.phase === 'commentary' && m.source !== 'rust-v2-adapter');
     const progress = progressBudget.select(input.id, localCommentary);
+    let finalDelivered = false;
     for (const answer of answers) {
       if (localCommentary.includes(answer) && answer !== progress) continue;
       await deliverAnswer(input, group, answer, messages);
       if (answer === progress) progressBudget.delivered(input.id, answer, localCommentary);
       routeAge.answered(input.id, answer);
+      if (['final_answer', 'final'].includes(answer.phase)) finalDelivered = true;
     }
+    if (finalDelivered) supersedeOlderRoutes(input, group);
+  }
+
+  // A burst of inputs is answered once, under the newest one. When a later input's
+  // final has been delivered, the older open routes of the same chat and thread can
+  // no longer get an answer of their own, so they are closed.
+  function supersedeOlderRoutes(input, group) {
+    const chatInputs = readGroupInputs(inbox).filter(row => row.chat_id === input.chat_id);
+    const at = chatInputs.findIndex(row => row.id === input.id);
+    for (const older of chatInputs.slice(0, Math.max(at, 0))) routeAge.close(older.id, group.threadId, 'superseded');
   }
 
   // Explicit accepted-run lineage permits a later Rust final without reopening
