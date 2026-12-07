@@ -29,6 +29,8 @@ async-stream = "=0.3.6"
 flate2 = "=1.1.10"
 # statvfs("/") for the host metrics panel (already in Cargo.lock).
 rustix = { version = "=1.1.6", features = ["fs", "process", "param", "net", "pipe"] }
+# Web Push VAPID signing (ES256, P-256); already in Cargo.lock via rustls.
+ring = "=0.17.14"
 
 [dev-dependencies]
 sqlx.workspace = true

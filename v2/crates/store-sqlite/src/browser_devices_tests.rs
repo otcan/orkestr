@@ -504,6 +504,11 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    // Undo 0108 (push subscriptions, A3) first: it references 0107's devices.
+    sqlx::raw_sql(crate::push_subscriptions::ROLLBACK_0108_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(ROLLBACK_0107_DDL)
         .execute(&store.pool)
         .await
@@ -515,14 +520,14 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .unwrap();
     assert_eq!(versions, (106, 1, 106));
     store.close().await;
-    // Reopening applies 0107 on top of 106: contiguous 1..=107.
+    // Reopening applies 0107 and 0108 on top of 106: contiguous 1..=108.
     let upgraded = Store::open(&root.join("core.sqlite3")).await.unwrap();
     let versions: (i64, i64, i64) =
         sqlx::query_as("SELECT count(*), min(version), max(version) FROM _sqlx_migrations")
             .fetch_one(&upgraded.pool)
             .await
             .unwrap();
-    assert_eq!(versions, (107, 1, 107));
+    assert_eq!(versions, (108, 1, 108));
     assert_eq!(
         upgraded.authenticate(&plain).await.unwrap(),
         Some(owner.clone())

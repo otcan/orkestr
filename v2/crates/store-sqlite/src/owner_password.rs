@@ -67,7 +67,13 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        // A new password ends every remembered device as well as its sessions.
+        // A new password ends every remembered device as well as its sessions,
+        // and every push subscription bound to those devices (A3).
+        sqlx::query("DELETE FROM push_subscriptions WHERE device_id IN (SELECT id FROM browser_devices WHERE owner_id=?)")
+            .bind(&owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query("UPDATE browser_devices SET revoked_at=unixepoch() WHERE owner_id=? AND revoked_at IS NULL")
             .bind(&owner)
             .execute(&mut *tx)
@@ -121,7 +127,13 @@ impl Store {
         if changed != 1 {
             return Ok(PasswordChange::CredentialsChanged);
         }
-        // A new password ends every remembered device as well as its sessions.
+        // A new password ends every remembered device as well as its sessions,
+        // and every push subscription bound to those devices (A3).
+        sqlx::query("DELETE FROM push_subscriptions WHERE device_id IN (SELECT id FROM browser_devices WHERE owner_id=?)")
+            .bind(&owner)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query("UPDATE browser_devices SET revoked_at=unixepoch() WHERE owner_id=? AND revoked_at IS NULL")
             .bind(&owner)
             .execute(&mut *tx)
