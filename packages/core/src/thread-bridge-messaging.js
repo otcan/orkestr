@@ -65,6 +65,10 @@ export async function sendBridgeMessage(threadId, input = {}, principal, env = p
       : {}),
     codexDeliveryMode: "passive",
     steerActiveTurn: false,
+    // Only sendBridgeFile (thread-bridge-files.js) passes attachments: files it
+    // stored itself inside this thread's uploads; the input path still applies
+    // the thread attachment policy to them.
+    ...(Array.isArray(input.attachments) && input.attachments.length ? { attachments: input.attachments } : {}),
   }, env);
   if (typeof options.deliver === "function") options.deliver(threadId);
   else (await import("./runtime-leases.js")).requestThreadInputDelivery(threadId, env);

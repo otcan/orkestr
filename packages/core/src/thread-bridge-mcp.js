@@ -10,6 +10,7 @@ import { getThread } from "./threads.js";
 import { bridgeThreadStatus, sendBridgeMessage, waitForBridgeReply } from "./thread-bridge-messaging.js";
 import { bridgeProviderQuotas } from "./thread-bridge-quota.js";
 import { bridgeWhatsAppIncoming, WHATSAPP_MAX_LIMIT } from "./thread-bridge-whatsapp.js";
+import { BRIDGE_FILE_MAX_BASE64, BRIDGE_FILE_MAX_BYTES, listBridgeFiles, readBridgeFile, sendBridgeFile } from "./thread-bridge-files.js";
 
 function result(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -124,6 +125,54 @@ const tools = {
     longRunning: true,
     run: (input, principal, env, context = {}) => waitForBridgeReply(input.thread_id, input.message_id, principal, { timeoutSeconds: input.timeout_seconds || 30, signal: context.signal || null }, env),
   },
+  send_file: {
+    title: "Send a file to an Orkestr thread",
+    description: `Send one small file with a message to a thread's agent (like send_message: it starts work, labelled as coming from you, and needs the message grant). file_name is a plain name (letters, digits, space, _ . -; no path), media_type a MIME type (default application/octet-stream), content_base64 the file in standard padded base64, at most ${BRIDGE_FILE_MAX_BYTES} bytes decoded. Optional sha256 (hex) is checked against the decoded bytes. Returns messageId and file {file_id, name, media_type, size, sha256}. Pass a request_id to make retries safe.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      text: z.string().min(1).max(16000),
+      file_name: z.string().min(1).max(128),
+      media_type: z.string().max(128).optional(),
+      content_base64: z.string().min(1).max(BRIDGE_FILE_MAX_BASE64 + 4),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      request_id: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/).optional(),
+      deliver_to_whatsapp: z.boolean().optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => sendBridgeFile(input.thread_id, {
+      text: input.text,
+      name: input.file_name,
+      mediaType: input.media_type,
+      contentBase64: input.content_base64,
+      sha256: input.sha256,
+      requestId: input.request_id || randomUUID().replace(/-/g, ""),
+      deliverToWhatsApp: input.deliver_to_whatsapp,
+    }, principal, env),
+  },
+  list_thread_files: {
+    title: "List an Orkestr thread's files",
+    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_MAX_BYTES} bytes). Use read_thread_file for the content.`,
+    inputSchema: { thread_id: z.string().min(1).max(128) },
+    readOnly: true,
+    run: (input, principal, env) => listBridgeFiles(input.thread_id, principal, env),
+  },
+  read_thread_file: {
+    title: "Read a file of an Orkestr thread",
+    description: `The exact bytes of one file of this thread (content_base64) with its name, media_type, size and sha256, also as an embedded resource. At most ${BRIDGE_FILE_MAX_BYTES} bytes. A file id of another thread is not found here. Errors: bridge_file_not_found, bridge_file_too_large, attachment_encryption_required.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file_id: z.string().min(1).max(160),
+    },
+    readOnly: true,
+    run: (input, principal, env) => readBridgeFile(input.thread_id, input.file_id, principal, env),
+    // The bytes also as an MCP embedded resource (blob); the uri only names
+    // the file inside this connection and is not a link anyone can open.
+    resource: (value) => ({
+      type: "resource",
+      resource: { uri: `orkestr-thread-file:${encodeURIComponent(value.threadId)}/${encodeURIComponent(value.file_id)}`, mimeType: value.media_type, blob: value.content_base64 },
+    }),
+  },
   get_provider_quotas: {
     title: "Get Codex and Claude quota readings",
     description: "Remaining subscription quota of the owner's OpenAI/Codex and Claude accounts, from the same passive readings as the WhatsApp footer and web quota display. Per usage window (five_hour, weekly): state current, stale, expired, not_reported or unavailable; used and remaining percent of the window's allowance only when current (older values are under lastObserved); reset time (UTC and owner timezone); observation time, age and source; plus warnings and blockers. Model-specific windows and API-credit balances are not collected and say so. Never contacts a provider; nothing is inferred from active runs. Optional provider filter.",
@@ -174,7 +223,10 @@ export async function callThreadBridgeTool(name, args, principal, env = process.
   if (!parsed.success) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "invalid_arguments", issues: parsed.error.issues.map((issue) => issue.message) }) }] };
   try {
     requireScope(principal, tool.scope || "threads:read");
-    return result(await tool.run(parsed.data, principal, env, context));
+    const value = await tool.run(parsed.data, principal, env, context);
+    const answer = result(value);
+    if (tool.resource) answer.content.push(tool.resource(value));
+    return answer;
   } catch (error) {
     return failure(error);
   }
