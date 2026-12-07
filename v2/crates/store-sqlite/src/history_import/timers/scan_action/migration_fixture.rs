@@ -10,9 +10,29 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
     &sql[from..from + sql[from..].find(";\n").unwrap() + 1]
 }
 
+/// Migration 107 down: drop the remembered browser devices, only while the
+/// historical fixture has none (auth_sessions itself is unchanged by 107).
+pub(crate) async fn downgrade_browser_devices(store: &Store) {
+    use crate::browser_devices::{ROLLBACK_0107_CHECK, ROLLBACK_0107_DDL};
+    let devices: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        devices, 0,
+        "historical fixture must not erase browser devices"
+    );
+    sqlx::raw_sql(ROLLBACK_0107_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+
 /// Restore the schema-103 indexes, view and tables. The historical fixture
 /// must have neither attributed post effort nor desktop reservations.
+/// Migration 107 is undone first.
 pub(crate) async fn downgrade_desk_reservations(store: &Store) {
+    downgrade_browser_devices(store).await;
     let attributed_posts: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM conversation_posts WHERE reasoning_effort IS NOT NULL)
               + (SELECT count(*) FROM production_run_models WHERE reasoning_effort IS NOT NULL)",
