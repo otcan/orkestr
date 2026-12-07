@@ -9,7 +9,7 @@
 // every check passed. Nothing outside the temporary directories is touched.
 //
 // From a checkout (see README.md):
-//   npm ci --ignore-scripts --omit=optional && npm run build:server
+//   npm ci --ignore-scripts && npm run build:server
 //   node examples/mcp-file-download/e2e-synthetic.mjs [--size-bytes 10485760]
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -62,11 +62,12 @@ async function main() {
   const { materializeSandboxArtifact } = await import(path.join(root, "packages/core/src/thread-sandbox-artifacts.js"));
   const { closeThreadMessageRegistryCache } = await import(path.join(root, "packages/storage/src/thread-message-registry.js"));
   const { httpToolCaller, downloadThreadFile } = await import(CLIENT);
-  const server = await startServer({ port: 0, host: "127.0.0.1" });
-  const base = `http://127.0.0.1:${server.address().port}`;
-  process.env.ORKESTR_MCP_PUBLIC_URL = base;
   const receipt = { commit: await headCommit(), node: process.version, sizeBytes: size };
+  let server = null;
   try {
+    server = await startServer({ port: 0, host: "127.0.0.1" });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    process.env.ORKESTR_MCP_PUBLIC_URL = base;
     // A thread whose agent returned a large synthetic PDF and a small CSV.
     await createUser({ id: "admin" }, process.env).catch(() => null);
     await createThread({ id: "e2e-thread", ownerUserId: "admin", name: "E2E synthetic" }, process.env);
@@ -156,8 +157,8 @@ async function main() {
     receipt.failure = String(error.message || error).slice(0, 200);
   } finally {
     receipt.checks = checks;
-    await new Promise((resolve) => server.close(resolve));
-    await closeThreadMessageRegistryCache();
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await closeThreadMessageRegistryCache().catch(() => {});
     await fs.rm(home, { recursive: true, force: true, maxRetries: 5 });
     await fs.rm(client, { recursive: true, force: true, maxRetries: 5 });
   }

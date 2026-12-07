@@ -16,7 +16,7 @@ used.
 ```sh
 git clone https://github.com/otcan/orkestr.git orkestr-e2e && cd orkestr-e2e
 git checkout <commit to test>
-npm ci --ignore-scripts --omit=optional
+npm ci --ignore-scripts
 npm run build:server
 node examples/mcp-file-download/e2e-synthetic.mjs
 ```
