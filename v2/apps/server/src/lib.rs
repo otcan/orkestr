@@ -93,6 +93,7 @@ mod provider_policy_http_tests;
 pub mod provider_quota_http;
 mod provider_sign_in_http;
 pub mod push_http;
+pub mod push_send;
 pub mod push_vapid;
 mod release_interruption;
 mod resource_health;

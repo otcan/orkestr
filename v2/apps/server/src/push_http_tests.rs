@@ -414,3 +414,29 @@ async fn malformed_or_foreign_subscriptions_get_fixed_codes() {
     assert_eq!(port.status, 204);
     std::fs::remove_dir_all(&case.root).unwrap();
 }
+
+#[test]
+fn the_push_contact_is_a_mailto_or_https_address() {
+    let home = std::path::Path::new("/nonexistent");
+    let push = || Push::configure(home, Some("on"), None).unwrap().unwrap();
+    assert_eq!(push().contact(), DEFAULT_CONTACT);
+    for good in [
+        "mailto:owner@example.test",
+        "https://orkestr.example.test",
+        "https://orkestr.example.test/contact",
+    ] {
+        assert_eq!(push().with_contact(Some(good)).unwrap().contact(), good);
+    }
+    for bad in [
+        "",
+        "mailto:",
+        "mailto:nobody",
+        "http://orkestr.example.test",
+        "https://",
+        "https://127.0.0.1",
+        "mailto:a b@example.test",
+        &format!("mailto:{}@example.test", "a".repeat(200)),
+    ] {
+        assert!(push().with_contact(Some(bad)).is_err(), "{bad:?}");
+    }
+}
