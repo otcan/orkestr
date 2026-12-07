@@ -69,6 +69,63 @@ and `registerPluginInstance`. On Linux, `npx cap add ios` with this
 configuration generates the project with the placeholder bundle id and no
 team. Expect small fixes on the first real build.
 
+## Signing and uploading to TestFlight (owner, on the Mac)
+
+Everything in this section happens in Xcode on the owner's Mac. Nothing it
+produces (team id, certificates, profiles) is committed.
+
+1. **Team and bundle id.** In Xcode, select the **App** target, then
+   **Signing & Capabilities**:
+   - check **Automatically manage signing** (the generated project uses
+     automatic signing);
+   - **Team**: the Taraftech UG team (sign in under Xcode > Settings >
+     Accounts first);
+   - **Bundle Identifier**: replace `org.example.orkestr` with the final id.
+     Also change `appId` in `capacitor.config.json` to the same id, so the
+     next `cap sync` does not disagree.
+2. **Export compliance.** The app uses only standard HTTPS. Add to
+   `ios/App/App/Info.plist`:
+   ```xml
+   <key>ITSAppUsesNonExemptEncryption</key>
+   <false/>
+   ```
+   App Store Connect then stops asking for each build.
+3. **Version.** Under **General**, set **Version** (`MARKETING_VERSION`,
+   generated as 1.0) and raise **Build** (`CURRENT_PROJECT_VERSION`,
+   generated as 1) for every upload.
+4. **App icon and launch screen.**
+   - Icon: `ios/App/App/Assets.xcassets/AppIcon.appiconset`. Replace
+     `AppIcon-512@2x.png` with a 1024x1024 PNG without transparency.
+   - Launch screen: `ios/App/App/Base.lproj/LaunchScreen.storyboard`, which
+     shows `ios/App/App/Assets.xcassets/Splash.imageset` (three 2732x2732
+     images). Replace those images, or edit the storyboard.
+   - These files live in the generated `ios/` folder, which is not in Git.
+     Keep the originals somewhere safe, and add them again after a fresh
+     `npx cap add ios`.
+5. **Archive and upload.**
+   - Choose **Any iOS Device (arm64)** as the destination.
+   - Run **Product > Archive**.
+   - When the Organizer opens, choose **Distribute App > App Store Connect**.
+   - For TestFlight only, choose **TestFlight Internal Only** where Xcode
+     offers it.
+   - Xcode uploads the build. It appears in App Store Connect under
+     **TestFlight** after processing (usually minutes).
+   - The App Store Connect app record (name, bundle id, privacy labels) must
+     exist first: owner gate 4.
+
+### Keeping the generated project in step
+
+- `native/` is **copied by hand**: after `npx cap add ios`, and whenever a
+  file in `native/` changes, add or replace
+  `native/OrkestrViewController.swift` and `native/OrkestrServerPlugin.swift`
+  in the App target. Make the `App.swift` change (`OrkestrRoot()`) again
+  after a fresh `cap add ios`.
+- After any change in `www/` or `capacitor.config.json`, run
+  `npx cap sync ios` before building. It copies the start page into
+  `ios/App/App/public` and the configuration into the app.
+- `npx cap sync ios` does not touch signing, the team, the icon or the
+  launch screen.
+
 ## Owner gates before any release
 
 Each is the owner's decision and action. None is prepared here.
