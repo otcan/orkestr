@@ -25,9 +25,15 @@ remains the supported way to use Orkestr on a phone today.
   again** and **Change server**. The home screen quick action **Change
   server** (press and hold the app icon) works at any time. Neither needs
   any JavaScript from the server.
-- **No leakage between servers:** changing or forgetting the server first
-  deletes all web data (cookies, storage, caches). Reopening the app on the
-  same server keeps the session.
+- **Changing servers (designed, not yet run natively):** changing or
+  forgetting the server first takes the live web view off the screen, then
+  deletes all web data and every cookie in both cookie stores (WebKit's and
+  the native `HTTPCookieStorage` that Capacitor's cookie observer mirrors
+  into and can sync back from), and checks both are empty before the new
+  server opens. The same host on another port counts as another server.
+  Reopening the app on the same server keeps the session. The native
+  regression (`-OrkestrCookieSelfTest`, run by `npm run ios:simulator`) has
+  **not been executed yet**: it needs the macOS build.
 - The native `OrkestrServer` plugin offers `get`, `check`, `set`, `retry`
   and `clear`, and answers only the app's own bundled pages, never a page of
   the remote server.
@@ -71,7 +77,9 @@ On a Mac with Xcode, the unsigned simulator build and a smoke screenshot:
 npm run ios:simulator     # xcodebuild for the iOS Simulator, CODE_SIGNING_ALLOWED=NO
 ```
 
-It writes `build/smoke.png` (the start page). On Linux it stops with
+It writes `build/smoke.png` (the start page) and runs the Debug-only
+server-change regression (`build/cookie-selftest.log`, must print
+`ORKESTR_COOKIE_SELFTEST PASS`). On Linux it stops with
 `BLOCKED: needs macOS with Xcode`. Manual checks in the simulator: the start
 page refuses `http://`, paths and non-Orkestr servers; a valid server opens;
 an outside link opens in Safari; with the server stopped, the error page

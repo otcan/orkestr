@@ -30,7 +30,14 @@ test('the generated project is checked, never edited', () => {
 test('the native files replace generated files and keep the plugin local-only', () => {
   const view = readFileSync(new URL('../native/CapacitorView.swift', import.meta.url), 'utf8');
   assert.match(view, /public struct CapacitorView: View/, 'replaces the generated CapacitorView');
-  assert.match(view, /removeData\(\s*ofTypes: WKWebsiteDataStore\.allWebsiteDataTypes\(\)/, 'web data is cleared on a server change');
+  assert.match(view, /removeData\(ofTypes: WKWebsiteDataStore\.allWebsiteDataTypes\(\)/, 'web data is cleared on a server change');
+  assert.match(view, /HTTPCookieStorage\.shared/, 'the native cookie jar is cleared too');
+  assert.match(view, /OrkestrRestarts\.shared\.suspend\(\)/, 'no live bridge during a server change');
+  assert.match(view, /store\(empty \? origin : nil\)/, 'a server never opens while old cookies remain');
+  assert.match(view, /#if DEBUG\nenum OrkestrCookieSelfTest|#if DEBUG\n\/\/\/ Native regression/, 'the native regression is Debug only');
+  const script = readFileSync(new URL('../scripts/build-simulator.sh', import.meta.url), 'utf8');
+  assert.match(script, /-OrkestrCookieSelfTest/);
+  assert.match(script, /ORKESTR_COOKIE_SELFTEST PASS/);
   for (const method of ['get', 'check', 'set', 'retry', 'clear']) {
     assert.match(view, new RegExp(`@objc func ${method}\\(_ call: CAPPluginCall\\) \\{\\n\\s+local\\(call\\)`), `${method} is local-only`);
   }

@@ -10,6 +10,12 @@ let changeServerShortcut = "orkestr.change-server"
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains(OrkestrCookieSelfTest.argument) {
+            DispatchQueue.main.async { OrkestrCookieSelfTest.run() }
+            return
+        }
+        #endif
         if connectionOptions.shortcutItem?.type == changeServerShortcut {
             OrkestrServer.change(to: nil)
         }
