@@ -401,6 +401,11 @@ ORKESTR_MCP_TOKEN=<access token> node examples/mcp-file-download/download-thread
   --url https://<your-host>/mcp --thread <thread_id> --file <file_id> --out report.pdf
 ```
 
+`examples/mcp-file-download/README.md` explains the errors and options;
+`examples/mcp-file-download/e2e-synthetic.mjs` runs the whole path locally
+with synthetic data (server, OAuth consent with file access, `/mcp`, a 10 MiB
+download, resume, revocation) and prints one JSON receipt.
+
 Not yet: uploads over 48 KiB (chunked staging) and keeping reply files over
 48 KiB from a thread delegated to Orkestr V2.
 
