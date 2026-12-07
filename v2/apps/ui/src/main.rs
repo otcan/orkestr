@@ -28,6 +28,7 @@ mod desk_owner_actions;
 mod desk_sharing_view;
 mod desktop_open_view;
 mod desktop_resource_row;
+mod devices_view;
 mod execution_panel;
 mod execution_poll;
 mod held_inputs_poll;
