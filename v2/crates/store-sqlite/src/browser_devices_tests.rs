@@ -488,16 +488,26 @@ async fn the_rollback_down_step_refuses_devices_and_drops_only_empty_tables() {
 async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
     let (root, store, owner) = fixture().await;
     let plain = token();
-    assert!(store.save_verified_session(&plain, &owner, HASH).await.unwrap());
-    let expires: i64 = sqlx::query_scalar("SELECT expires_at FROM auth_sessions WHERE token_hash=?")
-        .bind(digest(&plain))
+    assert!(store
+        .save_verified_session(&plain, &owner, HASH)
+        .await
+        .unwrap());
+    let expires: i64 =
+        sqlx::query_scalar("SELECT expires_at FROM auth_sessions WHERE token_hash=?")
+            .bind(digest(&plain))
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    // Exactly schema 106: the reviewed down-step on empty device tables.
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await
         .unwrap();
-    // Exactly schema 106: the reviewed down-step on empty device tables.
-    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK).fetch_one(&store.pool).await.unwrap();
     assert_eq!(found, 0);
-    sqlx::raw_sql(ROLLBACK_0107_DDL).execute(&store.pool).await.unwrap();
+    sqlx::raw_sql(ROLLBACK_0107_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     let versions: (i64, i64, i64) =
         sqlx::query_as("SELECT count(*), min(version), max(version) FROM _sqlx_migrations")
             .fetch_one(&store.pool)
@@ -513,13 +523,23 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .await
             .unwrap();
     assert_eq!(versions, (107, 1, 107));
-    assert_eq!(upgraded.authenticate(&plain).await.unwrap(), Some(owner.clone()));
+    assert_eq!(
+        upgraded.authenticate(&plain).await.unwrap(),
+        Some(owner.clone())
+    );
     let after: i64 = sqlx::query_scalar("SELECT expires_at FROM auth_sessions WHERE token_hash=?")
         .bind(digest(&plain))
         .fetch_one(&upgraded.pool)
         .await
         .unwrap();
-    assert_eq!(after, expires, "the ordinary 12 h session must keep its expiry");
-    assert!(upgraded.list_devices(&owner, &plain).await.unwrap().is_empty());
+    assert_eq!(
+        after, expires,
+        "the ordinary 12 h session must keep its expiry"
+    );
+    assert!(upgraded
+        .list_devices(&owner, &plain)
+        .await
+        .unwrap()
+        .is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
