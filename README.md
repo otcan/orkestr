@@ -17,7 +17,10 @@ You need:
 - [Docker Engine](https://docs.docker.com/engine/install/) on Linux x86_64 or
   arm64, or [Docker Desktop](https://docs.docker.com/desktop/) on an Apple
   Silicon Mac, with about 2 GB of memory free for the container. Intel Mac and
-  Windows Docker Desktop are untested.
+  Windows Docker Desktop are untested. Your user must be able to run Docker:
+  `docker info` must work without errors. If it reports *permission denied …
+  docker.sock*, add your user to the `docker` group and log in again (or put
+  `sudo` before each `docker` command below).
 - A ChatGPT account for the Codex sign-in. An OpenAI API key does not work.
   A Claude account is optional.
 
@@ -28,6 +31,9 @@ docker run -d --name orkestr --cap-add SYS_PTRACE -p 127.0.0.1:19822:19823 \
   -v orkestr-state:/state -v orkestr-credentials:/credentials \
   ghcr.io/otcan/orkestr:v2.0.0-beta.6
 ```
+
+Check that it started: `docker ps --filter name=orkestr` shows it `Up`, and
+`(healthy)` within about a minute.
 
 Then set it up in your browser:
 
