@@ -5,7 +5,9 @@ use crate::push_vapid::b64url;
 const PATH: &str = "/api/v2/push/subscription";
 
 fn enable(case: Case) -> Case {
-    let push = Push::configure(&case.root, None, None).unwrap().unwrap();
+    let push = Push::configure(&case.root, Some("on"), None)
+        .unwrap()
+        .unwrap();
     Case {
         state: case.state.with_push(push),
         root: case.root,
@@ -96,6 +98,10 @@ async fn off_hides_every_route_and_the_health_feature() {
 #[test]
 fn the_switch_and_host_list_are_strict() {
     let home = std::path::Path::new("/nonexistent");
+    assert!(
+        Push::configure(home, None, None).unwrap().is_none(),
+        "off by default"
+    );
     assert!(Push::configure(home, Some("off"), None).unwrap().is_none());
     assert!(Push::configure(home, Some("on"), None).unwrap().is_some());
     for switch in ["", "0", "false", "OFF", "yes"] {
@@ -122,7 +128,7 @@ fn the_switch_and_host_list_are_strict() {
             "{hosts:?}"
         );
     }
-    let push = Push::configure(home, None, None).unwrap().unwrap();
+    let push = Push::configure(home, Some("on"), None).unwrap().unwrap();
     for allowed in [
         "web.push.apple.com",
         "fcm.googleapis.com",
@@ -143,7 +149,7 @@ fn the_switch_and_host_list_are_strict() {
     }
     let own = Push::configure(
         home,
-        None,
+        Some("on"),
         Some(" push.example.test , *.relay.example.test"),
     )
     .unwrap()

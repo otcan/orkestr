@@ -2,8 +2,9 @@
 //! device subscribes to payload-free "needs you" pushes. Cookie sessions only:
 //! the shared guard enforces the exact Origin, Host and CSRF token on PUT and
 //! DELETE. Responses never carry the endpoint or its keys, and nothing here
-//! logs them. `ORKESTR_PUSH=off` turns every route off and drops `push_v1`
-//! from health. Nothing is sent yet (A3e).
+//! logs them. Off by default until the sender (A3e) is qualified:
+//! `ORKESTR_PUSH=on` opts in; otherwise every route answers `push_disabled`
+//! and health does not list `push_v1`. Nothing is sent yet.
 use super::*;
 use crate::push_vapid::{b64url_decode, Vapid};
 use axum::extract::rejection::JsonRejection;
@@ -13,7 +14,7 @@ use std::{
     sync::Mutex,
 };
 
-/// `on` (the default) or `off`.
+/// `off` (the default until the sender is qualified) or `on`.
 pub const PUSH_ENV: &str = "ORKESTR_PUSH";
 /// Operator override of the allowed push service hosts: a comma-separated
 /// list of exact host names and `*.<domain>` suffix rules.
@@ -52,13 +53,17 @@ impl Push {
         switch: Option<&str>,
         hosts: Option<&str>,
     ) -> Result<Option<Self>, &'static str> {
-        match switch {
-            None | Some("on") => {}
-            Some("off") => return Ok(None),
+        let enabled = match switch {
+            None | Some("off") => false,
+            Some("on") => true,
             Some(_) => return Err("ORKESTR_PUSH must be on or off"),
-        }
+        };
+        // Checked even when off, so a wrong list is found before it matters.
         let hosts = parse_hosts(hosts.unwrap_or(DEFAULT_HOSTS))
             .ok_or("ORKESTR_PUSH_HOSTS must list host names or *.<domain> rules")?;
+        if !enabled {
+            return Ok(None);
+        }
         Ok(Some(Self {
             home: home.to_owned(),
             hosts,

@@ -139,8 +139,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Ok("0") | Err(_) => {}
         Ok(_) => return Err("ORKESTR_V2_PASSWORD_ROTATION_READY must be 0 or 1".into()),
     }
-    // Web Push for remembered devices, on unless ORKESTR_PUSH=off. The key is
-    // created on first use and nothing is sent until a device subscribes.
+    // Web Push for remembered devices: off unless ORKESTR_PUSH=on until the
+    // sender is qualified. The key is created on first use.
     if let Some(push) = orkestr_v2_server::push_http::Push::from_env(&home)? {
         state = state.with_push(push);
     }
