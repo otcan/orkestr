@@ -1,7 +1,8 @@
 # Orkestr for iPhone (skeleton)
 
-**Status: skeleton, not built.** Nothing here has been compiled for iOS or
-signed, and there is no App Store listing. This folder prepares the native
+**Status: skeleton, not built and not accepted on a device.** The Swift has
+never been compiled (no Mac was available); nothing is signed and there is
+no App Store listing. Linux and Node tests do not compile Swift. This folder prepares the native
 iPhone app planned in the roadmap (phase 3). The installable web app (PWA)
 remains the supported way to use Orkestr on a phone today.
 
@@ -19,9 +20,17 @@ remains the supported way to use Orkestr on a phone today.
   origin and the only host the web view may open. Any other link opens in
   Safari. Signing in, notifications and everything else are the server's own
   web UI.
-- The native `OrkestrServer` plugin (`native/`) offers `get`, `check`, `set`
-  and `clear`. Only the start page and the owner's own server run inside the
-  app, so only they can call it.
+- **Recovery without the server:** if the saved server cannot be opened
+  (down, moved, bad TLS), the app shows its bundled error page with **Try
+  again** and **Change server**. The home screen quick action **Change
+  server** (press and hold the app icon) works at any time. Neither needs
+  any JavaScript from the server.
+- **No leakage between servers:** changing or forgetting the server first
+  deletes all web data (cookies, storage, caches). Reopening the app on the
+  same server keeps the session.
+- The native `OrkestrServer` plugin offers `get`, `check`, `set`, `retry`
+  and `clear`, and answers only the app's own bundled pages, never a page of
+  the remote server.
 
 ## Layout
 
@@ -29,45 +38,50 @@ remains the supported way to use Orkestr on a phone today.
 |---|---|
 | `package.json` | Capacitor 9.1.0, pinned exactly; `package-lock.json` pins the tree |
 | `capacitor.config.json` | app name, **placeholder** app id `org.example.orkestr`, `webDir` |
-| `www/` | the start page: `index.html`, `app.mjs`, `start.mjs` (address rule and flow) |
-| `native/` | Swift to add to the generated Xcode project: `OrkestrViewController.swift`, `OrkestrServerPlugin.swift` |
+| `www/` | the start page (`index.html`, `app.mjs`, `start.mjs`) and the error page (`error.html`, `error.mjs`, `recovery.mjs`) |
+| `native/` | `CapacitorView.swift` and `SceneDelegate.swift`, copied over the generated files of the same names by `scripts/prepare-ios.mjs` |
+| `scripts/` | `prepare-ios.mjs` (prepare the native project, idempotent) and `build-simulator.sh` (unsigned simulator build, macOS only) |
 | `tests/` | Node tests (`npm test`): address rule, connect flow, configuration, and a guard against signing material |
 | `HEALTHKIT.md` | the HealthKit plan; **not enabled** |
 
 The generated Xcode project (`ios/`) is not committed: it is created on the
 Mac and holds per-developer signing settings.
 
-## Building on a Mac (owner gate 1)
+## Preparing and building (one command)
 
-Needs macOS with Xcode, and Node 24.
+From a clean checkout, on any machine with Node 24:
 
 ```sh
 cd v2/apps/ios
 npm ci
-npx cap add ios          # creates ios/ from the pinned @capacitor/ios (Swift Package Manager)
-npx cap sync ios
-open ios/App/App.xcodeproj
+npm run ios:prepare
 ```
 
-Then, in Xcode:
+`ios:prepare` creates `ios/` with `cap add ios` (once), runs `cap sync ios`,
+copies `native/CapacitorView.swift` and `native/SceneDelegate.swift` over the
+generated files of the same names (they are already in the App target, so
+the Xcode project file is never edited and `App.swift` is unchanged), adds
+export compliance and the **Change server** quick action to `Info.plist`,
+and checks the template, the bundle id and that no signing team is set.
+Running it again changes nothing.
 
-1. Add `native/OrkestrViewController.swift` and
-   `native/OrkestrServerPlugin.swift` to the **App** target.
-2. In the generated `App/App.swift` (Capacitor 9 uses a SwiftUI app), replace
-   `CapacitorView()` with `OrkestrRoot()`.
-3. Build for a simulator, enter a test server address, and check: the start
-   page refuses `http://`, paths and unknown servers; a valid server opens;
-   an outside link opens in Safari; `OrkestrServer.clear()` returns to the
-   start page.
+On a Mac with Xcode, the unsigned simulator build and a smoke screenshot:
 
-These Swift files were written without a Mac and have **never been
-compiled**. They were checked by reading the pinned `@capacitor/ios` 9.1.0
-sources: `CAPBridgeViewController.instanceDescriptor()` and
-`capacitorDidLoad()` are `open`; `InstanceDescriptor.serverURL` and
-`allowedNavigationHostnames` are writable; plugins use `CAPBridgedPlugin`
-and `registerPluginInstance`. On Linux, `npx cap add ios` with this
-configuration generates the project with the placeholder bundle id and no
-team. Expect small fixes on the first real build.
+```sh
+npm run ios:simulator     # xcodebuild for the iOS Simulator, CODE_SIGNING_ALLOWED=NO
+```
+
+It writes `build/smoke.png` (the start page). On Linux it stops with
+`BLOCKED: needs macOS with Xcode`. Manual checks in the simulator: the start
+page refuses `http://`, paths and non-Orkestr servers; a valid server opens;
+an outside link opens in Safari; with the server stopped, the error page
+appears and **Change server** returns to the start page; the quick action
+does the same; a new server starts without the old server's session.
+
+What is missing for an automatic native build: a macOS machine or runner
+with Xcode 16 or newer. A CI job (for example a GitHub `macos-15` runner
+running `npm ci && npm run ios:simulator`) needs a workflow change, which
+is the owner's decision.
 
 ## Signing and uploading to TestFlight (owner, on the Mac)
 
@@ -115,16 +129,9 @@ produces (team id, certificates, profiles) is committed.
 
 ### Keeping the generated project in step
 
-- `native/` is **copied by hand**: after `npx cap add ios`, and whenever a
-  file in `native/` changes, add or replace
-  `native/OrkestrViewController.swift` and `native/OrkestrServerPlugin.swift`
-  in the App target. Make the `App.swift` change (`OrkestrRoot()`) again
-  after a fresh `cap add ios`.
-- After any change in `www/` or `capacitor.config.json`, run
-  `npx cap sync ios` before building. It copies the start page into
-  `ios/App/App/public` and the configuration into the app.
-- `npx cap sync ios` does not touch signing, the team, the icon or the
-  launch screen.
+Run `npm run ios:prepare` after any change in `native/`, `www/` or
+`capacitor.config.json`, and after a fresh checkout. It does not touch
+signing, the team, the icon or the launch screen.
 
 ## Owner gates before any release
 
@@ -150,7 +157,8 @@ Each is the owner's decision and action. None is prepared here.
 ## Tests
 
 ```sh
-cd v2/apps/ios && node --test tests/*.test.mjs
+cd v2/apps/ios && npm test
 ```
 
-They need no dependencies installed, and need no Mac.
+They need no dependencies installed and no Mac, and they do not compile
+Swift.
