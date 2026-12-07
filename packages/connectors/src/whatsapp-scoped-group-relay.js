@@ -414,17 +414,21 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   // A burst of inputs is answered once, under the newest one. When a later-routed input's
   // final has been delivered, the older open routes of the same chat are closed so they
   // leave the open count and the per-pass history re-read. 'Older' is routing order (the
-  // routed rowid), never WhatsApp time: an input queued on an offline phone has an old
+  // recorded routing time), never WhatsApp time: an input queued on an offline phone has an old
   // created_at but is routed later. A superseded route stays deliverable: the late-reply
-  // path still accepts a final under its own parent. A route with unsent reply chunks is
+  // path still accepts a final under its own parent. A route with unsent reply chunks and an operator-held input are
   // never closed. If the relay stops before this runs, the older routes close at expiry.
   function supersedeOlderRoutes(input, group, messages) {
-    const own = db.prepare('SELECT rowid AS r FROM routed WHERE id=?').get(input.id);
+    // Order by the recorded routing time (rowid only breaks ties: it can be renumbered by a VACUUM
+    // or restore). A route with no routing record is never treated as older.
+    const rank = 'SELECT r.rowid AS r,o.opened_ms AS ms FROM routed r JOIN route_opened o ON o.id=r.id WHERE r.id=?';
+    const own = db.prepare(rank).get(input.id);
     if (!own) return;
     const chatIds = new Set(readGroupInputs(inbox).filter(row => row.chat_id === input.chat_id).map(row => row.id));
-    const older = db.prepare('SELECT id,message_id FROM routed WHERE thread_id=? AND completed=0 AND rowid<?').all(group.threadId, own.r);
+    const older = db.prepare(`SELECT r.id,r.message_id FROM routed r JOIN route_opened o ON o.id=r.id WHERE r.thread_id=? AND r.completed=0
+      AND (o.opened_ms<? OR (o.opened_ms=? AND r.rowid<?))`).all(group.threadId, own.ms, own.ms, own.r);
     for (const route of older) {
-      if (!chatIds.has(route.id) || hasUnsentReply(route, messages)) continue;
+      if (heldInputIds.has(route.id) || !chatIds.has(route.id) || hasUnsentReply(route, messages)) continue;
       routeAge.close(route.id, group.threadId, 'superseded');
     }
   }

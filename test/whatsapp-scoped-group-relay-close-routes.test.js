@@ -141,3 +141,12 @@ test('closed routes persist across a relay restart and are not reopened', async 
   assert.equal(second.state.posts, 0);
   assert.equal(second.state.sent.length, 0);
 });
+
+test('older is the recorded routing time, not the row order', async t => {
+  const {relay, state, relayDb} = fixture(t);
+  await relay.tick();
+  relayDb.prepare("UPDATE route_opened SET opened_ms=opened_ms+1000 WHERE id='wa-1'").run();
+  state.messages = [final('f3', msgIds(relayDb)['wa-3'])];
+  await relay.tick();
+  assert.deepEqual(open(relayDb), ['wa-1']);
+});
