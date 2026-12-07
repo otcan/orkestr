@@ -300,16 +300,17 @@ pub(crate) async fn agent_timer_by_label(
 ///
 /// The instruction of a timer generation is immutable, and a new generation
 /// fences every unfinished input of the old one (`ordinary_input_holds`), so:
-/// - no Stop since the timer was enabled and the instruction is unchanged: the
+/// - no owner Stop since the timer was enabled (a platform or release-train
+///   Stop does not count, ORK-878) and the instruction is unchanged: the
 ///   schedule is edited in place in the same generation (a fired one-shot is
 ///   armed again). This is safe from the timer's own running turn.
-/// - no Stop since then and a new instruction while one of the timer's runs
+/// - no owner Stop since then and a new instruction while one of the timer's runs
 ///   is still queued or running: the same in-place edit, and the new text is
 ///   recorded for this generation's next firing (`instruction_update`). That
 ///   run is untouched and keeps the text it started with.
 /// - otherwise the timer is disabled, edited and enabled again under a new
 ///   generation with the new instruction, which is refused (`Busy`) while
-///   one of its runs is still queued or running (a Stop already invalidated
+///   one of its runs is still queued or running (an owner Stop already invalidated
 ///   this generation, so it cannot be edited in place). A firing the Stop
 ///   held is neither: it never runs, so it does not block the new generation.
 pub(crate) async fn agent_timer_reschedule(
@@ -349,12 +350,9 @@ pub(crate) async fn agent_timer_reschedule(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| AgentTimerRefusal::Unavailable)?;
-    let guard: Option<i64> = sqlx::query_scalar("SELECT stop_sequence FROM dormant_timer_input_guards WHERE owner_id=? AND namespace=? AND generation=? AND conversation_id=?")
-        .bind(owner.to_string()).bind(namespace.to_string()).bind(generation).bind(conversation.to_string())
-        .fetch_optional(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
-    let stop: i64 = sqlx::query_scalar("SELECT COALESCE(max(e.sequence),0) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=?")
-        .bind(owner.to_string()).bind(conversation.to_string())
-        .fetch_one(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+    // No owner Stop since this generation's enable; a system Stop does not count.
+    let stop_current =
+        super::input::stop_current(tx, owner, namespace, generation, conversation).await?;
     // Runs of this timer still in progress, in any generation. A held firing
     // (an owner Stop, a retirement, a cancelled claim) never runs again, so it
     // is not in progress: counting it made the timer busy for good (ORK-795).
@@ -374,7 +372,7 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
-    if guard == Some(stop) && (same_instruction || (unfinished && has_authority)) {
+    if stop_current && (same_instruction || (unfinished && has_authority)) {
         let schedule_unchanged =
             state == TimerState::Enabled && current.get::<String, _>("schedule_json") == encoded;
         if same_instruction && schedule_unchanged {

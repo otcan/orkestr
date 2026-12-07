@@ -81,6 +81,7 @@ impl Store {
         self.commit_inbox(tx, &result.claim.conversation_id)
             .await
             .map_err(|_| HistoryError::Unavailable)?;
+        crate::history_import::timers::input::report_system_stop_crossing(&result);
         Ok(result)
     }
 }
