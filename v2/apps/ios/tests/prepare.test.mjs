@@ -34,7 +34,15 @@ test('the native files replace generated files and keep the plugin local-only', 
   assert.match(view, /HTTPCookieStorage\.shared/, 'the native cookie jar is cleared too');
   assert.match(view, /OrkestrRestarts\.shared\.suspend\(\)/, 'no live bridge during a server change');
   assert.match(view, /store\(empty \? origin : nil\)/, 'a server never opens while old cookies remain');
-  assert.match(view, /#if DEBUG\nenum OrkestrCookieSelfTest|#if DEBUG\n\/\/\/ Native regression/, 'the native regression is Debug only');
+  assert.match(view, /#if DEBUG\n\/\/\/ Debug-only record of bridge generations/, 'the native regression is Debug only');
+  // The regression drives the production transition and waits for observable
+  // lifecycle facts, with a deadline, never a fixed delay.
+  assert.match(view, /OrkestrServer\.change\(to: origin\)\n\s+wait\(/);
+  assert.match(view, /override func viewDidDisappear[\s\S]*OrkestrLifecycle\.shared\.retired/);
+  assert.match(view, /override func webViewConfiguration[\s\S]*OrkestrLifecycle\.shared\.observerAttached/);
+  assert.match(view, /finish\(\["timeout waiting for/);
+  assert.doesNotMatch(view, /asyncAfter\(deadline: \.now\(\) \+ 1\.5/);
+  assert.doesNotMatch(view, /static func change\(to origin: String\?, completion/, 'no test hook in the production transition');
   const script = readFileSync(new URL('../scripts/build-simulator.sh', import.meta.url), 'utf8');
   assert.match(script, /-OrkestrCookieSelfTest/);
   assert.match(script, /ORKESTR_COOKIE_SELFTEST PASS/);

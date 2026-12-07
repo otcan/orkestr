@@ -80,7 +80,28 @@ class OrkestrViewController: CAPBridgeViewController {
 
     override func capacitorDidLoad() {
         bridge?.registerPluginInstance(OrkestrServerPlugin())
+        #if DEBUG
+        generation = OrkestrLifecycle.shared.loaded(origin: bridge?.config.serverURL.absoluteString ?? "")
+        #endif
     }
+
+    #if DEBUG
+    /// Debug lifecycle record for the native self-test (OrkestrLifecycle).
+    private var generation = 0
+
+    override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
+        // Capacitor attaches its cookie observer (CapacitorWKCookieObserver)
+        // to the data store here.
+        let configuration = super.webViewConfiguration(for: instanceConfiguration)
+        OrkestrLifecycle.shared.observerAttached()
+        return configuration
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        OrkestrLifecycle.shared.retired(generation)
+    }
+    #endif
 }
 
 enum OrkestrServer {
@@ -112,13 +133,10 @@ enum OrkestrServer {
     /// restarts and keeps its session. A different one (also the same host
     /// on another port, since cookies ignore ports) first loses every cookie
     /// and all web data of the old one.
-    /// `completion` (after the new bridge is requested) is for the Debug
-    /// self-test only.
-    static func change(to origin: String?, completion: (() -> Void)? = nil) {
+    static func change(to origin: String?) {
         DispatchQueue.main.async {
             if origin != nil && origin == storedOrigin() {
                 restart()
-                completion?()
                 return
             }
             OrkestrRestarts.shared.suspend()
@@ -130,7 +148,6 @@ enum OrkestrServer {
                     // try again.
                     store(empty ? origin : nil)
                     OrkestrRestarts.shared.resume()
-                    completion?()
                 }
             }
         }
@@ -177,17 +194,59 @@ enum OrkestrServer {
 }
 
 #if DEBUG
+/// Debug-only record of bridge generations, for the native self-test: each
+/// OrkestrViewController that finished loading gets a generation with the
+/// origin it serves; it is retired when its view leaves the screen.
+final class OrkestrLifecycle {
+    static let shared = OrkestrLifecycle()
+    struct Bridge {
+        let generation: Int
+        let origin: String
+        var live: Bool
+    }
+    private(set) var bridges: [Bridge] = []
+    private(set) var observers = 0
+    private var next = 0
+
+    func loaded(origin: String) -> Int {
+        next += 1
+        bridges.append(Bridge(generation: next, origin: origin, live: true))
+        return next
+    }
+
+    func retired(_ generation: Int) {
+        if let index = bridges.firstIndex(where: { $0.generation == generation }) {
+            bridges[index].live = false
+        }
+    }
+
+    func observerAttached() {
+        observers += 1
+    }
+
+    var live: [Bridge] { bridges.filter(\.live) }
+
+    var summary: String {
+        bridges.map { "#\($0.generation) \($0.origin) \($0.live ? "live" : "retired")" }.joined(separator: ", ")
+            + "; observers \(observers)"
+    }
+}
+
 /// Native regression for server changes, run in the simulator by
 /// scripts/build-simulator.sh with the launch argument
-/// `-OrkestrCookieSelfTest` (Debug builds only). It seeds both cookie stores,
-/// runs the real `OrkestrServer.change(to:)` while the app's bridge is live
-/// (the new servers are synthetic and unreachable, so each new bridge shows
-/// the bundled error page), then runs Capacitor's cookie sync direction
-/// (native jar -> WebKit, the body of the internal
-/// CapacitorCookieManager.syncCookiesToWebView) and inspects both stores.
+/// `-OrkestrCookieSelfTest` (Debug builds only). Every step goes through the
+/// production `OrkestrServer.change(to:)` and waits (bounded) for observable
+/// lifecycle facts before any cookie assertion: the previous bridge is
+/// retired and exactly one newer bridge is live with the intended origin.
+/// A timeout fails with the lifecycle record. Cookie checks run Capacitor's
+/// sync direction (native jar -> WebKit, the body of the internal
+/// CapacitorCookieManager.syncCookiesToWebView) and inspect both stores.
+/// The synthetic servers are unreachable, so each new bridge shows the
+/// bundled error page; its origin is still the saved server.
 /// Prints one line: ORKESTR_COOKIE_SELFTEST PASS|FAIL <details>.
 enum OrkestrCookieSelfTest {
     static let argument = "-OrkestrCookieSelfTest"
+    static let local = "capacitor://localhost"
 
     static func cookie(_ host: String, _ name: String) -> HTTPCookie {
         HTTPCookie(properties: [
@@ -221,19 +280,47 @@ enum OrkestrCookieSelfTest {
         }
     }
 
-    /// The real transition: OrkestrServer.change(to:) with the app's live
-    /// bridge (and its Capacitor cookie observer) on screen. Waits a moment
-    /// after the new bridge is requested, so its start-up cookie sync and
-    /// observer callbacks have run before the stores are inspected.
-    static func switchTo(_ origin: String, _ then: @escaping () -> Void) {
-        OrkestrServer.change(to: origin) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: then)
+    static func finish(_ failures: [String]) {
+        print("ORKESTR_COOKIE_SELFTEST \(failures.isEmpty ? "PASS" : "FAIL") \(failures) lifecycle: \(OrkestrLifecycle.shared.summary)")
+        fflush(stdout)
+        exit(failures.isEmpty ? 0 : 1)
+    }
+
+    /// Poll (every 0.1 s, at most `seconds`) until `ready`; otherwise fail.
+    static func wait(_ label: String, seconds: Double = 15, _ ready: @escaping () -> Bool,
+                     _ then: @escaping () -> Void) {
+        let deadline = Date().addingTimeInterval(seconds)
+        func poll() {
+            if ready() {
+                then()
+            } else if Date() > deadline {
+                finish(["timeout waiting for \(label)"])
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
+            }
         }
+        poll()
+    }
+
+    /// The production transition, then: the bridge that was live is retired
+    /// and exactly one newer bridge is live, serving `origin`.
+    static func transition(_ label: String, to origin: String, expecting served: String,
+                           _ then: @escaping () -> Void) {
+        guard let before = OrkestrLifecycle.shared.live.last else {
+            finish(["\(label): no live bridge before the change"])
+            return
+        }
+        OrkestrServer.change(to: origin)
+        wait("\(label): bridge #\(before.generation) retired and a new one on \(served)", {
+            let live = OrkestrLifecycle.shared.live
+            let retired = !OrkestrLifecycle.shared.bridges.contains { $0.generation == before.generation && $0.live }
+            return retired && live.count == 1 && live[0].generation > before.generation
+                && live[0].origin.hasPrefix(served)
+        }, then)
     }
 
     static func run() {
         var failures: [String] = []
-        let a = "https://a.example.test", b = "https://b.example.test", aPort = "https://a.example.test:8443"
         func expect(_ label: String, web: [String], jar: [String], _ next: @escaping () -> Void) {
             sync {
                 names { gotWeb, gotJar in
@@ -244,30 +331,35 @@ enum OrkestrCookieSelfTest {
                 }
             }
         }
-        OrkestrServer.forgetWebData { _ in
-            OrkestrServer.store(a)
-            // A -> B: nothing of A survives, also after a sync.
-            seed("a.example.test", "session-a") {
-                switchTo(b) {
-                    expect("A->B", web: [], jar: []) {
-                        // A -> B -> A: nothing of B (or old A) survives.
-                        seed("b.example.test", "session-b") {
-                            switchTo(a) {
-                                expect("A->B->A", web: [], jar: []) {
-                                    // Same host, other port: still another server.
-                                    seed("a.example.test", "session-a") {
-                                        switchTo(aPort) {
-                                            expect("A->A:8443", web: [], jar: []) {
-                                                // Same server: the session stays.
+        let a = "https://a.example.test", b = "https://b.example.test", aPort = "https://a.example.test:8443"
+        // A fresh install: one live bridge on the bundled start page, with
+        // Capacitor's cookie observer attached.
+        wait("the first bridge", {
+            OrkestrLifecycle.shared.live.count == 1 && OrkestrLifecycle.shared.observers >= 1
+        }) {
+            transition("start -> A", to: a, expecting: a) {
+                seed("a.example.test", "session-a") {
+                    // Same server again: a new bridge, the session stays.
+                    transition("A reopen", to: a, expecting: a) {
+                        let kept = ["a.example.test/session-a"]
+                        expect("A reopen", web: kept, jar: kept) {
+                            // A -> B: nothing of A survives, also after a sync.
+                            transition("A -> B", to: b, expecting: b) {
+                                expect("A -> B", web: [], jar: []) {
+                                    // A -> B -> A: nothing of B survives.
+                                    seed("b.example.test", "session-b") {
+                                        transition("B -> A", to: a, expecting: a) {
+                                            expect("A -> B -> A", web: [], jar: []) {
+                                                // Same host, other port: another server.
                                                 seed("a.example.test", "session-a2") {
-                                                    switchTo(aPort) {
-                                                        let kept = ["a.example.test/session-a2"]
-                                                        expect("A:8443 reopen", web: kept, jar: kept) {
+                                                    transition("A -> A:8443", to: aPort, expecting: aPort) {
+                                                        expect("A -> A:8443", web: [], jar: []) {
+                                                            if OrkestrLifecycle.shared.observers < OrkestrLifecycle.shared.bridges.count {
+                                                                failures.append("observer attached \(OrkestrLifecycle.shared.observers) times for \(OrkestrLifecycle.shared.bridges.count) bridges")
+                                                            }
                                                             OrkestrServer.forgetWebData { _ in
                                                                 OrkestrServer.store(nil)
-                                                                print("ORKESTR_COOKIE_SELFTEST \(failures.isEmpty ? "PASS" : "FAIL") \(failures)")
-                                                                fflush(stdout)
-                                                                exit(failures.isEmpty ? 0 : 1)
+                                                                finish(failures)
                                                             }
                                                         }
                                                     }

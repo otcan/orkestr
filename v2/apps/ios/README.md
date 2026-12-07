@@ -34,8 +34,11 @@ remains the supported way to use Orkestr on a phone today.
   Reopening the app on the same server keeps the session. The native
   regression (`-OrkestrCookieSelfTest`, run by `npm run ios:simulator`)
   drives the real `change(to:)` with the app's live bridge and its
-  Capacitor cookie observer; it has **not been executed yet**: it needs the
-  macOS build.
+  Capacitor cookie observer, waits (bounded) until the old bridge is retired
+  and one new bridge serves the intended origin, and fails with the
+  lifecycle record on a timeout. It covers a same-server reopen (session
+  kept) and A -> B, A -> B -> A and A -> A:8443 (nothing kept). It has **not
+  been executed yet**: it needs the macOS build.
 - The native `OrkestrServer` plugin offers `get`, `check`, `set`, `retry`
   and `clear`, and answers only the app's own bundled pages, never a page of
   the remote server.
