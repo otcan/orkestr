@@ -305,3 +305,117 @@ test('the tombstone worker handles no pushes', () => {
   assert.ok(!tombstoneWorker().includes("'push'"));
   assert.ok(!tombstoneWorker().includes('notificationclick'));
 });
+
+// Notifications opt-in (Settings > This device): src/push_optin.mjs, with a
+// synthetic PushManager and server. No real push service is involved.
+import {pushState, pushSupported, turnOff, turnOn} from '../src/push_optin.mjs';
+const PUBLIC_KEY = Buffer.from([4, ...Array(64).fill(7)]).toString('base64url');
+function pushWindow({features = ['push_v1'], server = {remembered: true, subscribed: false}, statuses = {}, permission = 'default',
+  answer = 'granted', registered = true, existingKey = null, secure = true} = {}) {
+  const log = {fetches: [], asked: 0, subscribed: [], unsubscribed: 0};
+  let current = null;
+  const subscription = (key) => {
+    const sub = {
+      options: {applicationServerKey: key.buffer},
+      toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/synthetic', expirationTime: null, keys: {p256dh: 'synthetic-p256dh', auth: 'synthetic-auth'}}),
+      unsubscribe: async () => { log.unsubscribed += 1; current = null; return true; },
+    };
+    return sub;
+  };
+  if (existingKey) current = subscription(existingKey);
+  const pushManager = {
+    getSubscription: async () => current,
+    subscribe: async (options) => { log.subscribed.push(options); current = subscription(options.applicationServerKey); return current; },
+  };
+  const respond = (status, body) => ({status, ok: status >= 200 && status < 300, json: async () => body});
+  const win = {
+    isSecureContext: secure,
+    navigator: {serviceWorker: {getRegistration: async (scope) => { assert.equal(scope, '/'); return registered ? {pushManager} : undefined; }}},
+    PushManager: function PushManager() {},
+    Notification: {permission, requestPermission: async () => { log.asked += 1; win.Notification.permission = answer; return answer; }},
+    fetch: async (path, init) => {
+      log.fetches.push([init.method, path, init.headers['x-orkestr-csrf'] ?? null, init.body ?? null]);
+      assert.equal(init.credentials, 'same-origin');
+      const key = `${init.method} ${path}`;
+      if (statuses[key]) return respond(statuses[key], {code: 'synthetic'});
+      if (key === 'GET /api/v2/health') return respond(200, {features});
+      if (key === 'GET /api/v2/push/subscription') return respond(200, server);
+      if (key === 'GET /api/v2/push/vapid-key') return respond(200, {public_key: PUBLIC_KEY});
+      if (key === 'PUT /api/v2/push/subscription' || key === 'DELETE /api/v2/push/subscription') return respond(204, null);
+      throw new Error(`unexpected ${key}`);
+    },
+  };
+  return {win, log, current: () => current};
+}
+test('the opt-in reports the honest state and never asks for permission on its own', async () => {
+  const cases = [
+    [{features: []}, 'disabled'],
+    [{statuses: {'GET /api/v2/push/subscription': 404}}, 'disabled'],
+    [{secure: false}, 'unsupported'],
+    [{registered: false}, 'unsupported'],
+    [{statuses: {'GET /api/v2/push/subscription': 401}}, 'expired'],
+    [{server: {remembered: false, subscribed: false}}, 'not_remembered'],
+    [{permission: 'denied'}, 'denied'],
+    [{}, 'off'],
+    [{server: {remembered: true, subscribed: true}}, 'off'],
+    [{existingKey: Uint8Array.from(Buffer.from(PUBLIC_KEY, 'base64url'))}, 'off'],
+    [{server: {remembered: true, subscribed: true}, existingKey: Uint8Array.from(Buffer.from(PUBLIC_KEY, 'base64url'))}, 'on'],
+    [{statuses: {'GET /api/v2/health': 500}}, 'disabled'],
+    [{statuses: {'GET /api/v2/push/subscription': 500}}, 'error'],
+  ];
+  for (const [options, expected] of cases) {
+    const {win, log} = pushWindow(options);
+    assert.equal(await pushState(win), expected, JSON.stringify(options));
+    assert.equal(log.asked, 0, 'no permission prompt without a tap');
+    assert.ok(log.fetches.every(([method]) => method === 'GET'));
+  }
+  const disabled = pushWindow({features: []});
+  await pushState(disabled.win);
+  assert.deepEqual(disabled.log.fetches.map(([, path]) => path), ['/api/v2/health']);
+  assert.equal(pushSupported({isSecureContext: true, navigator: {}}), false);
+});
+test('turning on asks once, subscribes with the server key and stores it with CSRF', async () => {
+  const {win, log, current} = pushWindow();
+  assert.equal(await turnOn(win, 'synthetic-csrf'), 'on');
+  assert.equal(log.asked, 1);
+  assert.equal(log.subscribed.length, 1);
+  assert.equal(log.subscribed[0].userVisibleOnly, true);
+  assert.deepEqual([...log.subscribed[0].applicationServerKey], [...Buffer.from(PUBLIC_KEY, 'base64url')]);
+  const put = log.fetches.find(([method]) => method === 'PUT');
+  assert.deepEqual(put.slice(0, 3), ['PUT', '/api/v2/push/subscription', 'synthetic-csrf']);
+  assert.equal(JSON.parse(put[3]).endpoint, 'https://fcm.googleapis.com/fcm/send/synthetic');
+  assert.ok(current());
+});
+test('a refused or dismissed permission subscribes nothing', async () => {
+  for (const [answer, expected] of [['denied', 'denied'], ['default', 'off']]) {
+    const {win, log} = pushWindow({answer});
+    assert.equal(await turnOn(win, 'synthetic-csrf'), expected);
+    assert.deepEqual([log.subscribed.length, log.fetches.length], [0, 0]);
+  }
+});
+test('a subscription made with another key is replaced, and a refused store is undone', async () => {
+  const other = pushWindow({existingKey: Uint8Array.from([4, ...Array(64).fill(1)])});
+  assert.equal(await turnOn(other.win, 'synthetic-csrf'), 'on');
+  assert.deepEqual([other.log.unsubscribed, other.log.subscribed.length], [1, 1]);
+  for (const [status, expected] of [[403, 'not_remembered'], [401, 'expired'], [400, 'error']]) {
+    const {win, log, current} = pushWindow({statuses: {'PUT /api/v2/push/subscription': status}});
+    assert.equal(await turnOn(win, 'synthetic-csrf'), expected);
+    assert.equal(log.unsubscribed, 1);
+    assert.equal(current(), null);
+  }
+});
+test('turning off unsubscribes in the browser and deletes on the server with CSRF', async () => {
+  const {win, log, current} = pushWindow({server: {remembered: true, subscribed: true}, existingKey: Uint8Array.from(Buffer.from(PUBLIC_KEY, 'base64url'))});
+  assert.equal(await turnOff(win, 'synthetic-csrf'), 'off');
+  assert.equal(log.unsubscribed, 1);
+  assert.equal(current(), null);
+  assert.deepEqual(log.fetches.map((call) => call.slice(0, 3)), [['DELETE', '/api/v2/push/subscription', 'synthetic-csrf']]);
+  const expired = pushWindow({statuses: {'DELETE /api/v2/push/subscription': 401}});
+  assert.equal(await turnOff(expired.win, 'x'), 'expired');
+});
+test('push_optin_view.rs can evaluate the module without its exports', async () => {
+  const source = readFileSync(new URL('../src/push_optin.mjs', import.meta.url), 'utf8').replaceAll('export ', '');
+  const {win} = pushWindow();
+  const run = new Function('window', `${source}\nreturn pushState(window);`);
+  assert.equal(await run(win), 'off');
+});
