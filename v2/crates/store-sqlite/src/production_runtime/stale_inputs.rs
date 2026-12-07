@@ -12,8 +12,7 @@
 //! - still queued after its own Fast run finished (Fast once ran on every
 //!   input). A result with any run is never queued again.
 //!
-//! The owner retire route refuses both, correctly for ordinary input: one is
-//! claimed, the other has a run. This route settles exactly these shapes
+//! This route settles both automatic-result shapes, including the lapsed claim,
 //! with the ordinary immutable retirement receipt (reason
 //! [`STALE_INPUT_SETTLEMENT_REASON`]), so they stop counting as eligible
 //! input (`/held-inputs`, conversation status, steering order). It needs the

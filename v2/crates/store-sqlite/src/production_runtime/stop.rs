@@ -1,4 +1,5 @@
 //! Session-bound browser and trusted internal boundaries for guarded Stop.
+use super::stop_origin::StopMode;
 use super::*;
 use orkestr_v2_contracts::{
     ConversationId, ExecutionControlRequest, ExecutionStopOutcome, ExecutionStopReceipt,
@@ -50,17 +51,40 @@ impl Store {
     }
 
     /// `stop_execution_control_authenticated`, where the server decides
-    /// whether the Stop holds queued inputs behind its boundary. It passes
-    /// `false` only while the owner's terminal holds this conversation's
-    /// native session (native-attach hold): the hold already queues them and
-    /// they run after release. Core reads no hold itself. A replay keeps the
-    /// first request's decision.
+    /// whether to cut a queue boundary during native attach.
     pub async fn stop_execution_control_authenticated_holding(
         &self,
         credential: &str,
         conversation: &ConversationId,
         input: &ExecutionControlRequest,
         hold_inputs: bool,
+    ) -> Result<(ExecutionStopReceipt, CancelReceipt)> {
+        let mode = if hold_inputs {
+            StopMode::Hold
+        } else {
+            StopMode::PreserveQueue
+        };
+        self.stop_execution_with_mode(credential, conversation, input, mode)
+            .await
+    }
+
+    /// Release train Stop requires a current interactive owner browser session.
+    pub async fn stop_execution_for_release_train_authenticated(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionControlRequest,
+    ) -> Result<(ExecutionStopReceipt, CancelReceipt)> {
+        self.stop_execution_with_mode(credential, conversation, input, StopMode::ReleaseTrain)
+            .await
+    }
+
+    async fn stop_execution_with_mode(
+        &self,
+        credential: &str,
+        conversation: &ConversationId,
+        input: &ExecutionControlRequest,
+        mode: StopMode,
     ) -> Result<(ExecutionStopReceipt, CancelReceipt)> {
         if credential.is_empty() || credential.len() > 1024 {
             return Err(RuntimeStoreError::Unauthorized);
@@ -73,14 +97,8 @@ impl Store {
         #[cfg(feature = "fixture-test-controls")]
         self.production_checkpoint("stop-after-authentication")
             .await?;
-        self.stop_execution_control_guarded(
-            &owner,
-            conversation,
-            input,
-            Some(credential),
-            hold_inputs,
-        )
-        .await
+        self.stop_execution_control_guarded(&owner, conversation, input, Some(credential), mode)
+            .await
     }
 
     pub(super) async fn stop_execution_guarded(
@@ -91,7 +109,7 @@ impl Store {
         credential: Option<&str>,
     ) -> Result<ExecutionStopReceipt> {
         Ok(self
-            .stop_execution_control_guarded(owner, conversation, input, credential, true)
+            .stop_execution_control_guarded(owner, conversation, input, credential, StopMode::Hold)
             .await?
             .0)
     }
@@ -102,7 +120,7 @@ impl Store {
         conversation: &ConversationId,
         input: &ExecutionControlRequest,
         credential: Option<&str>,
-        hold_inputs: bool,
+        mode: StopMode,
     ) -> Result<(ExecutionStopReceipt, CancelReceipt)> {
         if !input.is_valid() || !valid(&input.request_key) || conversation.0.is_nil() {
             return Err(RuntimeStoreError::InvalidInput);
@@ -118,7 +136,7 @@ impl Store {
                     input.expected_control_revision,
                 )),
                 credential,
-                hold_inputs,
+                mode,
             )
             .await?;
         let outcome = match (receipt.state, receipt.inflight_status) {

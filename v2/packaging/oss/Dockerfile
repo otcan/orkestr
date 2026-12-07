@@ -13,6 +13,10 @@ RUN { test ${#SOURCE_COMMIT} -eq 40 \
        esac
 
 FROM source-check AS source
+# Re-declared: the classic builder (Docker without buildx, e.g. Ubuntu's
+# docker.io) does not pass a parent stage's ARG on, and an empty commit
+# would fetch the default branch.
+ARG SOURCE_COMMIT
 RUN git init /src && git -C /src fetch https://github.com/otcan/orkestr.git "$SOURCE_COMMIT" \
     && git -C /src checkout --detach FETCH_HEAD \
     && test "$(git -C /src rev-parse HEAD)" = "$SOURCE_COMMIT"

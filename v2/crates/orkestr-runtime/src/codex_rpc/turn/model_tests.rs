@@ -49,9 +49,34 @@ fn unreported_or_unconfirmed_override_is_not_inferred_as_an_answer() {
     answer(&mut stream, "first");
     assert!(stream.take_model_observation().is_none());
 }
+#[test]
+fn terminal_native_context_attaches_effort_to_the_answer_already_observed() {
+    let mut stream = active(Some("native-model"));
+    assert_eq!(
+        stream.take_model_observation().unwrap().source,
+        ExecutionModelSource::Resolved
+    );
+    answer(&mut stream, "first");
+    assert_eq!(
+        stream.take_model_observation().unwrap().reasoning_effort,
+        None
+    );
+    stream
+        .receive(
+            &json!({"method":"turn/completed","params":{"threadId":"thread-owned",
+        "turn":{"id":"turn-owned","status":"completed"},"answerModelEvidence":{
+            "model":"native-model","reasoningEffort":"high"}}})
+            .to_string(),
+        )
+        .unwrap();
+    let actual = stream.take_model_observation().unwrap();
+    assert_eq!(actual.source, ExecutionModelSource::Answer);
+    assert_eq!(actual.model, "native-model");
+    assert_eq!(actual.reasoning_effort.as_deref(), Some("high"));
+}
 fn observed() -> Value {
     json!({"method":"model/observed","params":{"threadId":"thread-owned",
-        "requestId":1,"model":"native-confirmed-model"}})
+        "requestId":1,"model":"native-confirmed-model","reasoningEffort":"high"}})
 }
 #[test]
 fn broker_confirmed_override_before_ack_reports_answer_only_after_native_text() {
@@ -73,9 +98,45 @@ fn broker_confirmed_override_before_ack_reports_answer_only_after_native_text() 
     let actual = stream.take_model_observation().unwrap();
     assert_eq!(actual.source, ExecutionModelSource::Answer);
     assert_eq!(actual.model, "native-confirmed-model");
+    assert_eq!(actual.reasoning_effort.as_deref(), Some("high"));
     stream.receive(&observed().to_string()).unwrap();
     assert!(stream.take_model_observation().is_none());
     assert!(stream.terminal().is_none());
+}
+#[test]
+fn acknowledged_native_effort_never_carries_over_to_a_rerouted_answer() {
+    let mut stream = TurnStream::new("thread-owned", 1).unwrap();
+    stream
+        .receive(
+            &json!({"id":1,"result":{"model":"native-model","reasoningEffort":"high",
+        "turn":{"id":"turn-owned","status":"inProgress"}}})
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        stream.take_model_observation().unwrap().source,
+        ExecutionModelSource::Resolved
+    );
+    answer(&mut stream, "first");
+    assert_eq!(
+        stream
+            .take_model_observation()
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("high")
+    );
+    stream
+        .receive(
+            &json!({"method":"model/rerouted","params":{"threadId":"thread-owned",
+        "turnId":"turn-owned","toModel":"rerouted-model"}})
+            .to_string(),
+        )
+        .unwrap();
+    answer(&mut stream, "second");
+    let actual = stream.take_model_observation().unwrap();
+    assert_eq!(actual.model, "rerouted-model");
+    assert_eq!(actual.reasoning_effort, None);
 }
 #[test]
 fn optional_confirmation_is_ignored_when_foreign_malformed_terminal_or_cancelled() {

@@ -34,7 +34,13 @@ pub fn start() {
     let _ = document::eval("globalThis.orkestrLive?.start(); return null;");
 }
 
-fn script(path: &str, since: Option<u64>, legacy_ms: u32, cancellable: bool) -> String {
+fn script(
+    path: &str,
+    since: Option<u64>,
+    legacy_ms: u32,
+    cancellable: bool,
+    conversation: bool,
+) -> String {
     let path = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".into());
     let since = since.map_or_else(|| "null".to_string(), |v| v.to_string());
     let stop = if cancellable {
@@ -42,10 +48,11 @@ fn script(path: &str, since: Option<u64>, legacy_ms: u32, cancellable: bool) -> 
     } else {
         "const stop=new AbortController();"
     };
+    let healthy_ms = if conversation { legacy_ms } else { 0 };
     format!(
         "{stop}const live=globalThis.orkestrLive;\
          if(!live){{await new Promise(r=>{{const t=setTimeout(r,{legacy_ms});stop.signal.addEventListener('abort',()=>{{clearTimeout(t);r();}});}});return {{reason:'legacy',version:0,live:false,state:'off'}};}}\
-         const wake=await live.wait({path},{since},{legacy_ms},stop.signal);\
+         const wake=await live.wait({path},{since},{legacy_ms},stop.signal,{healthy_ms});\
          return {{...wake,state:live.status().state}};"
     )
 }
@@ -57,19 +64,22 @@ pub async fn wait(path: &str, since: Option<u64>, legacy_ms: u32) -> Wake {
     wait_for(path, since, legacy_ms, false).await
 }
 
-/// Like [`wait`], but also ends with reason `recovered` when the channel is
-/// healthy again (for a reader that shows the channel's state).
-pub async fn wait_or_recovered(path: &str, since: Option<u64>, legacy_ms: u32) -> Wake {
+/// Chat history also wakes when a connection recovers or its catch-up
+/// interval elapses, even if the channel is healthy. A snapshot watch can
+/// still be waiting on its own read budget or a first fingerprint.
+pub async fn wait_conversation(path: &str, since: Option<u64>, legacy_ms: u32) -> Wake {
     wait_for(path, since, legacy_ms, true).await
 }
 
-async fn wait_for(path: &str, mut since: Option<u64>, legacy_ms: u32, recovered: bool) -> Wake {
+async fn wait_for(path: &str, mut since: Option<u64>, legacy_ms: u32, conversation: bool) -> Wake {
     loop {
-        match document::eval(&script(path, since, legacy_ms, false))
+        match document::eval(&script(path, since, legacy_ms, false, conversation))
             .join::<Wake>()
             .await
         {
-            Ok(wake) if wake.reason == "timeout" || (!recovered && wake.reason == "recovered") => {
+            Ok(wake)
+                if !conversation && matches!(wake.reason.as_str(), "timeout" | "recovered") =>
+            {
                 since = Some(wake.version)
             }
             Ok(wake) => return wake,
@@ -87,5 +97,5 @@ async fn wait_for(path: &str, mut since: Option<u64>, legacy_ms: u32, recovered:
 /// Like [`wait`], as an eval the caller can end early by sending it any
 /// message (a manual refresh); then the wake reason is `aborted`.
 pub fn waiting(path: &str, since: Option<u64>, legacy_ms: u32) -> document::Eval {
-    document::eval(&script(path, since, legacy_ms, true))
+    document::eval(&script(path, since, legacy_ms, true, false))
 }

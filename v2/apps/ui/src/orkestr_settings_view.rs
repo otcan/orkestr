@@ -38,6 +38,12 @@ pub fn OrkestrSettings(
                     }, "Open sites" }
                 }
             }
+            section { class: "settings-scope-section", "aria-label": "This device",
+                h2 { "This device" }
+                p { class: "settings-scope", "Installing applies to this browser. Remembered devices lists every browser that stays signed in to your account." }
+                crate::install_hint_view::InstallHint {}
+                crate::devices_view::RememberedDevices { csrf: csrf.clone(), onexpired }
+            }
             // Its own heading says the sign-in is shared by the whole server.
             crate::provider_sign_in_view::ProviderSignInSection { csrf, session_scope, onexpired }
             crate::beta_settings::BetaSettings {}

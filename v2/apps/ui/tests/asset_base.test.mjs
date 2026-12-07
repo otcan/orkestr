@@ -13,3 +13,245 @@ test('an asset namespace cannot select another origin, API, filesystem or parent
   for(const value of ['https://other.test/','//other.test/','/api/','/_ui/../','file:///tmp/','/_ui/'+('a'.repeat(63))+'/'])assert.throws(()=>uiAssetUrl('encrypted_upload.js',document(value),origin));
   for(const name of ['..','.','../helper.js','/helper.js','api/x.js','file.js?x'])assert.throws(()=>uiAssetUrl(name,document(null),origin));
 });
+
+// Installable web app assets (scripts/pwa_assets.mjs, written by bundle.sh).
+import {readFileSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join as joinPath} from 'node:path';
+import vm from 'node:vm';
+import {crc32, HEAD, icon, manifest, REGISTER, registerScript, serviceWorker, THEME, tombstoneWorker, workerEnabled, writeAssets} from '../scripts/pwa_assets.mjs';
+import {createHash, webcrypto} from 'node:crypto';
+const version = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+const RELEASE_A = {js: Buffer.from('release A js'), wasm: Buffer.from('release A wasm')};
+const RELEASE_B = {js: Buffer.from('release B js'), wasm: Buffer.from('release B wasm')};
+const JS = version(RELEASE_A.js), WASM = version(RELEASE_A.wasm);
+test('manifest makes the UI installable as one standalone app at the root', () => {
+  const value = manifest();
+  assert.deepEqual([value.name, value.start_url, value.scope, value.id, value.display, value.theme_color], ['Orkestr', '/', '/', '/', 'standalone', THEME]);
+  assert.deepEqual(value.icons.map(i => [i.src, i.sizes, i.purpose]), [['/icon-192.png', '192x192', 'any'], ['/icon-512.png', '512x512', 'any'], ['/icon-maskable-512.png', '512x512', 'maskable']]);
+});
+test('icons are valid PNGs of the stated size', () => {
+  for (const [size, maskable] of [[180, false], [192, false], [512, false], [512, true]]) {
+    const png = icon(size, maskable);
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
+    for (let at = 8; at < png.length;) {
+      const length = png.readUInt32BE(at);
+      assert.equal(png.readUInt32BE(at + 8 + length), crc32(png.subarray(at + 4, at + 8 + length)));
+      at += 12 + length;
+    }
+  }
+  assert.notDeepEqual(icon(512, true), icon(512));
+  assert.throws(() => icon(4096));
+});
+// Like static_ui.rs: any ?v= is answered with the release the server currently holds.
+function server(release, calls = []) {
+  return async (request, init) => {
+    const url = typeof request === 'string' ? new URL(request, 'https://example.test/sw.js').href : request.url;
+    calls.push([url, init?.cache]);
+    if (release === 'down') throw new TypeError('network down');
+    const path = new URL(url).pathname;
+    const body = path === '/orkestr_v2_ui.js' ? release.js : path === '/orkestr_v2_ui_bg.wasm' ? release.wasm : Buffer.from('other');
+    return new Response(body, {headers: {'Content-Type': path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript'}});
+  };
+}
+function worker(release, jsVersion = JS, wasmVersion = WASM, stores = new Map([['orkestr-ui-old', new Map()], ['other-app', new Map()]])) {
+  const listeners = {}, calls = [];
+  const self = {location: {href: 'https://example.test/sw.js'}, addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: async () => {}, clients: {claim: async () => {}}};
+  const caches = {
+    open: async key => { if (!stores.has(key)) stores.set(key, new Map()); const map = stores.get(key);
+      return {put: async (url, response) => { map.set(url, response); }, match: async url => map.get(url)}; },
+    keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
+  vm.runInNewContext(serviceWorker(jsVersion, wasmVersion), {self, caches, crypto: webcrypto, Response, URL, Promise, Set, Uint8Array, fetch: server(release, calls)});
+  return {listeners, stores, calls, key: `orkestr-ui-${jsVersion}-${wasmVersion}`};
+}
+async function lifecycle(w, type) { let pending; w.listeners[type]({waitUntil: p => { pending = p; }}); await pending; }
+async function fire(w, request) {
+  let response; w.listeners.fetch({request, respondWith: value => { response = value; }});
+  return response && Buffer.from(await (await response).arrayBuffer()).toString();
+}
+const at = path => `https://example.test/${path}`;
+test('service worker caches this release only after checking its bytes, and leaves everything else alone', async () => {
+  const w = worker(RELEASE_A);
+  await lifecycle(w, 'install');
+  assert.deepEqual([...w.stores.get(w.key).keys()], [at(`orkestr_v2_ui.js?v=${JS}`), at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)]);
+  assert.ok(w.calls.every(([, cache]) => cache === 'no-store'));
+  assert.equal(w.stores.get(w.key).get(at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)).headers.get('Content-Type'), 'application/wasm');
+  await lifecycle(w, 'activate');
+  assert.deepEqual([...w.stores.keys()].sort(), [w.key, 'other-app'].sort());
+  assert.equal(await fire(w, {method: 'GET', url: at(`orkestr_v2_ui_bg.wasm?v=${WASM}`)}), 'release A wasm');
+  for (const request of [{method: 'GET', url: at('api/v2/health')}, {method: 'GET', url: at('api/v2/conversations/x/events')}, {method: 'GET', url: at('')},
+    {method: 'GET', url: at('index.html')}, {method: 'GET', url: at('encrypted_upload.js')}, {method: 'GET', url: at('manifest.json')},
+    {method: 'GET', url: at('orkestr_v2_ui_bg.wasm?v=0000000000000000')}, {method: 'POST', url: at(`orkestr_v2_ui.js?v=${JS}`)},
+    {method: 'GET', url: `https://other.test/orkestr_v2_ui.js?v=${JS}`}])
+    assert.equal(await fire(w, request), undefined, request.url);
+  assert.throws(() => serviceWorker('x', WASM));
+});
+test('an upgrade racing installation never stores the other release under this version', async () => {
+  // Worker A installs while the server already holds release B (A -> B upgrade).
+  const w = worker(RELEASE_B);
+  await lifecycle(w, 'install');
+  assert.equal(w.stores.get(w.key).size, 0, 'mismatched bytes were cached');
+  // Requests for A's files then go to the network instead of a poisoned cache.
+  assert.equal(await fire(w, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), 'release B js');
+  assert.equal(w.stores.get(w.key).size, 0);
+});
+test('after a rollback the old worker never serves its release for the restored one', async () => {
+  // Worker B is installed and controlling; the server is rolled back to release A.
+  const stores = new Map();
+  const b = worker(RELEASE_B, version(RELEASE_B.js), version(RELEASE_B.wasm), stores);
+  await lifecycle(b, 'install');
+  assert.equal(stores.get(b.key).size, 2);
+  // A page of release A asks for A's versioned files: B's worker does not handle them.
+  assert.equal(await fire(b, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), undefined);
+  // The next worker (A) installs against the rolled-back server and replaces B's cache.
+  const a = worker(RELEASE_A, JS, WASM, stores);
+  await lifecycle(a, 'install');
+  await lifecycle(a, 'activate');
+  assert.deepEqual([...stores.keys()], [a.key]);
+  assert.equal(await fire(a, {method: 'GET', url: at(`orkestr_v2_ui.js?v=${JS}`)}), 'release A js');
+});
+test('an unreachable server during installation caches nothing', async () => {
+  const w = worker('down');
+  await lifecycle(w, 'install');
+  assert.equal(w.stores.get(w.key).size, 0);
+});
+test('bundle head links the manifest and registers the worker only in a secure context', () => {
+  assert.match(HEAD, /<link rel="manifest" href="\/manifest.json">/);
+  assert.match(HEAD, /<link rel="apple-touch-icon" href="\/icon-180.png">/);
+  assert.match(REGISTER, /window\.isSecureContext/);
+  const bundle = readFileSync(new URL('../scripts/bundle.sh', import.meta.url), 'utf8');
+  assert.match(bundle, /\$pwa_head<\/head>/);
+  assert.match(bundle, /<script>\$pwa_register<\/script>/);
+  assert.match(bundle, /pwa_assets\.mjs" "\$UI_BUNDLE_DIR" "\$js_version" "\$wasm_version"/);
+});
+test('assets are written once into the bundle directory', () => {
+  const directory = mkdtempSync(joinPath(tmpdir(), 'pwa-assets-'));
+  try {
+    writeAssets(directory, JS, WASM);
+    assert.deepEqual(readdirSync(directory).sort(), ['icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'manifest.json', 'sw.js']);
+    assert.throws(() => writeAssets(directory, JS, WASM));
+  } finally { rmSync(directory, {recursive: true}); }
+});
+
+// Kill switch: ORKESTR_UI_SERVICE_WORKER=off and ?nosw=1.
+test('the service worker setting accepts only on or off', () => {
+  assert.equal(workerEnabled({}), true);
+  assert.equal(workerEnabled({ORKESTR_UI_SERVICE_WORKER: 'on'}), true);
+  assert.equal(workerEnabled({ORKESTR_UI_SERVICE_WORKER: 'off'}), false);
+  for (const value of ['0', 'false', 'OFF', ' off']) assert.throws(() => workerEnabled({ORKESTR_UI_SERVICE_WORKER: value}));
+});
+test('the tombstone worker deletes the UI caches, unregisters itself and handles no requests', async () => {
+  const listeners = {}, stores = new Map([['orkestr-ui-aaaa-bbbb', 1], ['orkestr-ui-old', 1], ['other-app', 1]]);
+  let skipped = false, unregistered = false;
+  const self = {addEventListener: (type, fn) => { listeners[type] = fn; }, skipWaiting: () => { skipped = true; },
+    registration: {unregister: async () => { unregistered = true; return true; }}};
+  const caches = {keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
+  vm.runInNewContext(tombstoneWorker(), {self, caches, Promise});
+  listeners.install({});
+  assert.ok(skipped);
+  let pending; listeners.activate({waitUntil: p => { pending = p; }}); await pending;
+  assert.deepEqual([...stores.keys()], ['other-app']);
+  assert.ok(unregistered);
+  assert.equal(listeners.fetch, undefined);
+});
+async function page(script, {search = '', secure = true, worker = true} = {}) {
+  const calls = {register: [], unregistered: 0}, stores = new Map([['orkestr-ui-x-y', 1], ['other-app', 1]]);
+  const navigator = worker ? {serviceWorker: {
+    register: async (...args) => { calls.register.push(args); },
+    getRegistrations: async () => [{unregister: async () => { calls.unregistered++; }}, {unregister: async () => { calls.unregistered++; }}]}} : {};
+  const caches = {keys: async () => [...stores.keys()], delete: async key => stores.delete(key)};
+  const listeners = {};
+  const window = {isSecureContext: secure, addEventListener: (type, fn) => { listeners[type] = fn; }};
+  vm.runInNewContext(script, {navigator, location: {search}, window, self: {caches}, caches, URLSearchParams, Promise});
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  return {calls, caches: [...stores.keys()], listeners, window};
+}
+test('the page registers the worker only in a secure context and unless ?nosw=1', async () => {
+  let result = await page(REGISTER);
+  assert.equal(JSON.stringify(result.calls.register), JSON.stringify([['/sw.js', {scope: '/'}]]));
+  assert.equal(result.calls.unregistered, 0);
+  result = await page(REGISTER, {secure: false});
+  assert.deepEqual(result.calls.register, []);
+  result = await page(REGISTER, {search: '?nosw=0'});
+  assert.equal(result.calls.register.length, 1);
+  result = await page(REGISTER, {worker: false});
+  assert.deepEqual(result.calls.register, []);
+});
+test('?nosw=1 unregisters every worker and deletes the UI caches instead of registering', async () => {
+  const result = await page(REGISTER, {search: '?x=1&nosw=1'});
+  assert.deepEqual(result.calls.register, []);
+  assert.equal(result.calls.unregistered, 2);
+  assert.deepEqual(result.caches, ['other-app']);
+});
+test('a bundle built with the worker off never registers and always cleans up', async () => {
+  for (const search of ['', '?nosw=0']) {
+    const result = await page(registerScript(false), {search});
+    assert.deepEqual(result.calls.register, []);
+    assert.equal(result.calls.unregistered, 2);
+    assert.deepEqual(result.caches, ['other-app']);
+  }
+  const directory = mkdtempSync(joinPath(tmpdir(), 'pwa-assets-off-'));
+  try {
+    writeAssets(directory, JS, WASM, false);
+    assert.equal(readFileSync(joinPath(directory, 'sw.js'), 'utf8'), tombstoneWorker());
+  } finally { rmSync(directory, {recursive: true}); }
+  assert.match(readFileSync(new URL('../scripts/bundle.sh', import.meta.url), 'utf8'), /ORKESTR_UI_SERVICE_WORKER=off/);
+});
+
+// Install hint (Settings > This device): src/install_hint.mjs.
+import {environment, installState, isIos, promptInstall} from '../src/install_hint.mjs';
+test('the page keeps the browser install prompt for Settings and forgets it once installed', async () => {
+  for (const script of [REGISTER, registerScript(false)]) {
+    const {listeners, window} = await page(script);
+    let prevented = false;
+    const event = {preventDefault: () => { prevented = true; }};
+    listeners.beforeinstallprompt(event);
+    assert.ok(prevented);
+    assert.equal(window.__orkestrInstall, event);
+    listeners.appinstalled();
+    assert.equal(window.__orkestrInstall, null);
+  }
+});
+test('install hint states: installed, insecure, prompt, iPhone/iPad steps, manual', () => {
+  const env = over => ({standalone: false, secure: true, prompt: false, ios: false, ...over});
+  assert.equal(installState(env({standalone: true, secure: false, prompt: true})), 'installed');
+  assert.equal(installState(env({secure: false, prompt: true, ios: true})), 'insecure');
+  assert.equal(installState(env({prompt: true, ios: true})), 'prompt');
+  assert.equal(installState(env({ios: true})), 'ios');
+  assert.equal(installState(env()), 'manual');
+  assert.ok(isIos('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'));
+  assert.ok(isIos('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5), 'iPadOS desktop user agent');
+  assert.ok(!isIos('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0));
+  assert.ok(!isIos('Mozilla/5.0 (Linux; Android 15)', 5));
+});
+test('install environment reads standalone mode, secure context and a kept prompt', () => {
+  const win = over => ({isSecureContext: true, navigator: {userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0}, matchMedia: () => ({matches: false}), ...over});
+  assert.deepEqual(environment(win()), {standalone: false, secure: true, prompt: false, ios: false});
+  assert.equal(environment(win({matchMedia: () => ({matches: true})})).standalone, true);
+  assert.equal(environment(win({navigator: {standalone: true, userAgent: 'iPhone'}})).standalone, true);
+  assert.equal(environment(win({matchMedia: () => { throw new Error('unsupported'); }})).standalone, false);
+  assert.equal(environment(win({isSecureContext: false})).secure, false);
+  assert.equal(environment(win({__orkestrInstall: {}})).prompt, true);
+});
+test('the install button reports only what the browser said, once', async () => {
+  let shown = 0;
+  const prompt = outcome => ({prompt: async () => { shown++; }, userChoice: Promise.resolve({outcome})});
+  const win = {__orkestrInstall: prompt('accepted')};
+  assert.equal(await promptInstall(win), 'accepted');
+  assert.equal(win.__orkestrInstall, null, 'a prompt can be shown only once');
+  assert.equal(await promptInstall(win), 'unavailable');
+  assert.equal(await promptInstall({__orkestrInstall: prompt('dismissed')}), 'dismissed');
+  assert.equal(await promptInstall({__orkestrInstall: {prompt: async () => { throw new Error('NotAllowedError'); }}}), 'unavailable');
+  assert.equal(shown, 2);
+});
+
+test('the install hint module still parses after the view strips its exports', () => {
+  // install_hint_view.rs evaluates the module text with every "export " removed.
+  const source = readFileSync(new URL('../src/install_hint.mjs', import.meta.url), 'utf8').replaceAll('export ', '');
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction('window', source + '\nreturn installState(environment(window));');
+  return run({isSecureContext: true, navigator: {userAgent: 'iPhone'}, matchMedia: () => ({matches: false})})
+    .then(state => assert.equal(state, 'ios'));
+});

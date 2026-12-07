@@ -110,11 +110,19 @@ impl InitialAuthority {
                 // provider handoff explicitly authorizes fresh native bindings.
                 // Durable state selects this port, never a recovery refusal.
                 *state = State::Attempted;
-                WindowAuthority::Initial(
-                    store
-                        .rebootstrap_execution_window_authenticated(browser, conversation, config)
-                        .await?,
-                )
+                match store
+                    .rebootstrap_execution_window_authenticated(browser, conversation, config)
+                    .await
+                {
+                    Ok(authority) => WindowAuthority::Initial(authority),
+                    Err(RuntimeStoreError::Busy) => {
+                        // The issuer committed nothing. Its unissued
+                        // predecessor may become replaceable after the lease.
+                        *state = State::Fresh;
+                        return Err(RuntimeStoreError::Busy);
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 // Read-only discovery of an already committed retirement: it
                 // issues nothing, so a refusal (for example a stale request

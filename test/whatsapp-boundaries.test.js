@@ -53,7 +53,7 @@ test("WhatsApp debug footer covers replies mirrored from a remote runtime", () =
   const withModel = appendWhatsAppDebugFooter("Done", {
     env, thread, message: { ...base, remoteProvider: "codex", remoteModel: "example-model" },
   });
-  assert.match(withModel, /\n🤖 codex example-model · msg:\*final\*\n/);
+  assert.match(withModel, /\n🤖 codex example-model · Agent · msg:\*final\*\n/);
 
   // A configured backend source without remote ids still gets the footer.
   const bySource = appendWhatsAppDebugFooter("Done", {
@@ -114,7 +114,8 @@ test("WhatsApp debug footer is gated and marks progress as update", () => {
     message: { source: "codex-app-server", phase: "final_answer" },
     thread: { runtimeKind: "codex-app-server", codexServiceTier: "priority", codexModeLive: "plan" },
   });
-  assert.match(fast, /\ndbg: codex\/gpt-test · rt:api · mode:plan · fast:on · msg:\*final\*\n/);
+  assert.match(fast, /\ndbg: codex\/gpt-test · rt:api · mode:plan · msg:\*final\*\n/);
+  assert.doesNotMatch(fast, /fast/i);
 
   const apiRuntime = appendWhatsAppDebugFooter("Done", {
     env: { ORKESTR_WHATSAPP_DEBUG_FOOTER: "1" },

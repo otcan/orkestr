@@ -1,16 +1,22 @@
 """Opt-in first-owner creation for a loopback-published Docker install.
 
 The operator enables this with ORKESTR_OSS_LOCAL_SETUP=1 and publishes only
-127.0.0.1:19822:19823. Docker's proxy obscures the original peer, so Host is
+on 127.0.0.1 (runtime.py refuses it unless ORKESTR_PUBLIC_URL is loopback). Docker's proxy obscures the original peer, so Host is
 not proof of locality: the explicit deployment opt-in is the trust boundary.
 The bootstrap credential stays server-side. The ordinary server remains the
 authority for rate limits, password validation and atomic first-owner creation.
 """
 import json
+import os
+from pathlib import Path
+import sys
 import urllib.error
 
-AUTHORITY = '127.0.0.1:19822'
-ORIGIN = 'http://' + AUTHORITY
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from public_origin import authority, public_origin
+
+ORIGIN = public_origin(os.environ)
+AUTHORITY = authority(ORIGIN)
 
 
 def account(handler, method, bootstrap, server):

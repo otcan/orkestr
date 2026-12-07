@@ -6,7 +6,9 @@
 //! learned how to hand the owner a file and answered with links to host paths
 //! that nobody can open. A Deep turn without that line now starts with this
 //! note: no links to host paths, and this conversation's reply attachment
-//! command (`v2/tools/reply_attach.py`). A turn that carries chat rules is
+//! command (`v2/tools/reply_attach.py`). The note also names the scoped timer
+//! tool so web conversations can discover supported schedules and check access.
+//! A turn that carries chat rules is
 //! unchanged (its rules file has its own section), and so are Fast and Worker
 //! turns and read-only parallel Deep slots. The note is added only while the
 //! whole turn still fits the providers' 32 KiB input bound; a turn too large
@@ -36,6 +38,7 @@ const READ_ONLY_SLOT: &str = "[Parallel read-only turn.";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeepHouseRules {
     pub reply_attach_tool: String,
+    pub agent_timer_tool: String,
     pub v2_url: String,
     /// The agent's view of the grant directory.
     pub grant_dir: String,
@@ -62,6 +65,7 @@ pub(crate) fn configured() -> Option<&'static DeepHouseRules> {
 pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
     let DeepHouseRules {
         reply_attach_tool,
+        agent_timer_tool: _,
         v2_url,
         grant_dir,
         local_files_tool,
@@ -72,7 +76,7 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
         .unwrap_or_default();
     format!(
         "- Never answer with a Markdown link, a sandbox: link or a path to a file on this host: the owner can open none of them, in the web app or on WhatsApp.
-- To give the owner a file, put it inside your working directory and attach it yourself during this Deep turn (never through a Root request, sudo or another user: the grant works only for you):
+- To give the owner a file, put it inside your working directory and attach it yourself during this turn (never through a Root request, sudo or another user: the grant works only for you):
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {reply_attach_tool} --v2-url {v2_url} --conversation {conversation} --workspace \"$PWD\" attach \"<file>\"
   End your reply with the [orkestr-attachment ...] lines it prints, unchanged, each on its own line, and name the files in your text without their paths.
 - If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}"
@@ -85,7 +89,7 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
 fn local_files_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &str) -> String {
     format!(
         "
-- Files on the owner's computer: only the ones he asks about, in the folder he connected for this conversation in the Orkestr web app (\"Connect folder\", Chrome or Edge). Run the local folder tool yourself in your own shell during this Deep turn, never through a Root request, host.exec, sudo or another user (its grant works only for you):
+- Files on the owner's computer: only the ones he asks about, in the folder he connected for this conversation in the Orkestr web app (\"Connect folder\", Chrome or Edge). Run the local folder tool yourself in your own shell during this turn, never through a Root request, host.exec, sudo or another user (its grant works only for you):
   ORKESTR_V2_LOCAL_FILES_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} <list [\"<dir>\"] | read \"<path>\" | hash \"<path>\" ... | package \"<path>\" ... | write \"<path>\" --from-file <file>>
   Paths are relative to his folder. While his folder is connected a write applies on its own, with no approval step, and he sees it in his Folder activity; at most 1 MiB per file, and several writes are applied in order. Keep the command running and read its output until it ends. A write is done only when the tool printed \"Wrote\"; anything else (`expired`, `permission_denied`, ...) means nothing was written. Exit 5 means no folder is connected: ask him to open this conversation in Chrome on his computer and press \"Connect folder\"."
     )
@@ -93,8 +97,15 @@ fn local_files_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &s
 
 fn note(rules: &DeepHouseRules, conversation: &str) -> String {
     format!(
-        "[House rules for this Deep turn (V2 conversation {conversation}):\n{}]",
-        files_rules(rules, conversation)
+        "[House rules for this turn (conversation {conversation}):
+{files}
+- For reminders or recurring checks in this conversation, read the timer tool's instructions before judging which schedules are supported:
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {timer_tool} --v2-url {v2_url} --conversation {conversation} instructions
+  Use `list` in place of `instructions` to check timer access. Treat a refusal as scoped to this conversation or operation. If the requested schedule is unsupported, explain the limit and ask before choosing another schedule. Report a timer as set only after the tool confirms it.]",
+        files = files_rules(rules, conversation),
+        grant_dir = rules.grant_dir,
+        timer_tool = rules.agent_timer_tool,
+        v2_url = rules.v2_url,
     )
 }
 
@@ -129,6 +140,7 @@ mod tests {
     fn rules() -> DeepHouseRules {
         DeepHouseRules {
             reply_attach_tool: "/opt/synthetic/reply_attach.py".into(),
+            agent_timer_tool: "/opt/synthetic/agent_timer.py".into(),
             v2_url: "http://127.0.0.1:19822".into(),
             grant_dir: "/srv/synthetic/agent-grants".into(),
             local_files_tool: Some("/opt/synthetic/local_files.py".into()),
@@ -136,11 +148,27 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_web_turn_can_find_the_scoped_timer_tool() {
+        let input = "Check the weather every minute and post here when it changes.";
+        let text = deep_text(Some(&rules()), CONVERSATION, input);
+        let (note, rest) = text.split_once("\n\n").unwrap();
+        assert_eq!(rest, input);
+        assert!(note.contains(&format!(
+            "ORKESTR_V2_AGENT_TIMER_GRANT_DIR=/srv/synthetic/agent-grants \
+PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B /opt/synthetic/agent_timer.py \
+--v2-url http://127.0.0.1:19822 --conversation {CONVERSATION} instructions"
+        )));
+        assert!(note.contains("Use `list` in place of `instructions` to check timer access"));
+        assert!(note.contains("Report a timer as set only after the tool confirms it"));
+        assert!(!files_rules(&rules(), CONVERSATION).contains("agent_timer.py"));
+    }
+
+    #[test]
     fn a_turn_without_chat_rules_learns_the_attach_command_and_no_host_links() {
         let text = deep_text(Some(&rules()), CONVERSATION, "zip the report for me");
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, "zip the report for me", "the input follows unchanged");
-        assert!(note.starts_with("[House rules for this Deep turn (V2 conversation "));
+        assert!(note.starts_with("[House rules for this turn (conversation "));
         assert!(note.ends_with(']'));
         assert!(note.contains("Never answer with a Markdown link, a sandbox: link or a path"));
         assert!(note.contains(&format!(
@@ -179,7 +207,7 @@ python3 -I -S -B /opt/synthetic/local_files.py --v2-url http://127.0.0.1:19822 \
         ] {
             assert!(!note.contains(gone), "no approval wording left: {gone}");
         }
-        assert!(note.ends_with("press \"Connect folder\".]"));
+        assert!(note.contains("press \"Connect folder\"."));
         assert!(
             !note.contains("--grant-file"),
             "the grant dir, never a host grant path"

@@ -3,15 +3,19 @@
 //! External transcript paths are parsed away and never reach the browser.
 use super::*;
 use orkestr_v2_contracts::{
-    HostLiveMap, HostLiveMapStatus, LiveAgent, LiveConversation, LiveDelegation, LiveMap, LiveRole,
-    LiveSession, LiveView, LiveWindow, LiveWorker, LIVE_MAP_MAX_AGENTS, LIVE_MAP_MAX_CONVERSATIONS,
-    LIVE_MAP_MAX_SESSIONS, LIVE_MAP_MAX_TEXT, LIVE_MAP_MAX_VIEWS,
+    HostLiveMap, HostLiveMapStatus, LiveAgent, LiveConversation, LiveDelegation, LiveMap,
+    LiveSession, LiveView, LIVE_MAP_MAX_AGENTS, LIVE_MAP_MAX_SESSIONS, LIVE_MAP_MAX_TEXT,
+    LIVE_MAP_MAX_VIEWS,
 };
 use std::{
+    future::Future,
     io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[path = "live_map_native.rs"]
+pub(crate) mod native;
 
 /// Server-side environment key naming the external live-map JSON file.
 pub const LIVE_MAP_ENV: &str = "ORKESTR_V2_LIVE_MAP";
@@ -46,15 +50,37 @@ pub(crate) async fn read(
         "live_map_unconfigured",
         "Live map is not configured",
     ))?;
-    let host = tokio::task::spawn_blocking(move || read_host_cached(&path, MAX_FILE_BYTES))
-        .await
-        .map_err(|_| unavailable())?;
-    let (conversations, truncated) = native(&state, &owner, &credential).await?;
+    let host = async {
+        let started = std::time::Instant::now();
+        let host = tokio::task::spawn_blocking(move || read_host_cached(&path, MAX_FILE_BYTES))
+            .await
+            .map_err(|_| unavailable());
+        crate::observability::span("host_map", started);
+        host
+    };
+    respond(&state, &owner, &credential, host).await
+}
+
+async fn respond(
+    state: &AppState,
+    owner: &OwnerId,
+    credential: &str,
+    host: impl Future<Output = Result<HostLiveMap, Error>>,
+) -> Result<Response, Error> {
+    let (host, (conversations, truncated)) =
+        tokio::try_join!(host, native::read(state, owner, credential))?;
+    // The host file can finish after the authenticated Core snapshot.
+    if state.store.authenticate(credential).await?.as_ref() != Some(owner) {
+        return Err(unauthorized());
+    }
+    let started = std::time::Instant::now();
     let map = merge(host, conversations, truncated, now_ms());
     if !map.is_valid() {
         return Err(unavailable());
     }
-    Ok(Json(map).into_response())
+    let response = Json(map).into_response();
+    crate::observability::span("map_response", started);
+    Ok(response)
 }
 
 fn unavailable() -> Error {
@@ -97,123 +123,6 @@ pub(crate) fn merge(
         host,
         conversations,
         conversations_truncated: truncated,
-    }
-}
-
-async fn native(
-    state: &AppState,
-    owner: &OwnerId,
-    credential: &str,
-) -> Result<(Vec<LiveConversation>, bool), Error> {
-    let page = state
-        .store
-        .conversations_authenticated(credential, 0, LIVE_MAP_MAX_CONVERSATIONS as u32)
-        .await
-        .map_err(|error| match error {
-            orkestr_v2_application::runtime::RuntimeStoreError::Unauthorized => unauthorized(),
-            _ => unavailable(),
-        })?;
-    let truncated = page.next_cursor.is_some();
-    let mut out = Vec::with_capacity(page.conversations.len());
-    for summary in page.conversations {
-        out.push(conversation(state, owner, credential, summary).await);
-    }
-    Ok((out, truncated))
-}
-
-pub(crate) async fn conversation(
-    state: &AppState,
-    owner: &OwnerId,
-    credential: &str,
-    summary: ConversationSummary,
-) -> LiveConversation {
-    let id = summary.conversation_id;
-    let mut partial = false;
-    // Durable window row only: observation never sweeps or reconciles windows.
-    let window = match state
-        .store
-        .execution_window_status_authenticated(credential, &id)
-        .await
-    {
-        Ok(window) => window.map(|w| LiveWindow {
-            window_id: w.window_id,
-            generation: w.generation,
-            state: w.state,
-            opened_at_ms: w.opened_at_ms,
-            work_deadline_ms: w.work_deadline_ms,
-            expires_at_ms: w.expires_at_ms,
-        }),
-        Err(_) => {
-            partial = true;
-            None
-        }
-    };
-    let role = |status: ExecutionStatus| LiveRole {
-        run_id: status.run_id,
-        phase: status.phase,
-        observed_at_ms: status.observed_at_ms,
-    };
-    let deep = match state.store.execution_status(owner, &id).await {
-        Ok(status) => status.filter(|s| s.is_valid()).map(role),
-        Err(_) => {
-            partial = true;
-            None
-        }
-    };
-    let fast = match state.fast_execution_scope(owner, &id).await {
-        Ok(Some(scope)) => match scope
-            .store
-            .execution_fast_status_authenticated(credential, &id)
-            .await
-        {
-            Ok(status) => status.filter(|s| s.is_valid()).map(role),
-            Err(_) => {
-                partial = true;
-                None
-            }
-        },
-        Ok(None) => None,
-        Err(_) => {
-            partial = true;
-            None
-        }
-    };
-    let workers = match state.execution_scope(owner, &id).await {
-        Ok(Some(scope)) => match scope
-            .store
-            .worker_executions_authenticated(credential, &id, None, 100)
-            .await
-        {
-            Ok(page) if page.is_valid() && page.conversation_id == id => page
-                .workers
-                .into_iter()
-                .map(|w| LiveWorker {
-                    run_id: w.run_id,
-                    session_id: w.session_id,
-                    parent_run_id: w.parent_run_id,
-                    state: w.state,
-                    recovery: w.recovery,
-                })
-                .collect(),
-            _ => {
-                partial = true;
-                Vec::new()
-            }
-        },
-        Ok(None) => Vec::new(),
-        Err(_) => {
-            partial = true;
-            Vec::new()
-        }
-    };
-    LiveConversation {
-        conversation_id: id,
-        name: summary.name,
-        window,
-        fast,
-        deep,
-        workers,
-        partial,
     }
 }
 

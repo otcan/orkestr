@@ -32,13 +32,14 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from local_account import account
+from public_origin import public_origin
 
 STATE = Path('/state')
 SETUP = STATE / 'setup'
 SOCKET = SETUP / 'setup.sock'
 PROVIDERS = Path('/opt/orkestr/providers')
 SERVER = 'http://127.0.0.1:19822'
-ORIGIN = 'http://127.0.0.1:19822'
+ORIGIN = public_origin(os.environ)  # ORKESTR_PUBLIC_URL, already validated by runtime.py
 PREFIX = '/api/v2/oss-setup/'
 LOGIN_SECONDS = 15 * 60
 START_INTERVAL = 30          # seconds between login starts, per provider

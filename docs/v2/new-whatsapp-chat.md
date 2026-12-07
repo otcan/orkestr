@@ -1,5 +1,7 @@
 # New WhatsApp chat from the Rust UI
 
+> Operator reference. Stage and field names below are internal identifiers (the server and relay still use the older "V1" and "V2" names); the owner and the chat agents are shown plain wording only.
+
 "New WhatsApp chat" is the Rust UI counterpart of V1's
 `orkestr create "<name>" --wa-participant …`. It creates a native V2
 conversation and a WhatsApp group with the owner's numbers. The group's V1
@@ -53,17 +55,17 @@ Every new binding gets the same setup as a hand-onboarded chat:
 
 | Field | Value |
 | --- | --- |
-| `fast_reply_policy` | `owner_only` (config `fast_reply_policy`) |
+| `fast_reply_policy` | `owner_only` (config `fast_reply_policy`); a retired compatibility field, still stored and sent unchanged. It is not shown to the owner or written into the chat rules |
 | `max_outstanding_inputs` | 24 (config `max_outstanding_inputs`) |
 | `participants` | `[]`: only the owner instructs the chat |
 | `owner_only_verified` | `false` |
 | `instructions_path` | the generated rules file, when `rules_dir` is configured |
 
-The generated rules file names the conversation, V1 thread and group. It says
+The generated rules file names the conversation, thread and group. It says
 that no desktop is granted yet, that desktops, grants and shares come from
 Root, that desk-login needs Root's setup first, and that timers do not go
-through V1. With `agent_timers` its Timers section is the chat's own agent
-timer command (`docs/v2/agent-timers.md`), so the Deep can list, pause,
+through the older timer API. With `agent_timers` its Timers section is the chat's own agent
+timer command (`docs/v2/agent-timers.md`), so the chat's agent can list, pause,
 resume, skip and cancel this chat's timers from the first message; without
 it, Root changes timers. A retry never overwrites it, so operators extend it in place: a
 desktop section after granting a desktop, desk-login, business rules.

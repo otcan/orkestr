@@ -48,7 +48,7 @@ HELP = ("Model switch (owner only, handled without a model turn):\n"
         "/switch back: undo the latest switch of this chat; /switch back all: the latest fallback switch\n"
         "/switch yes: confirm a provider switch within 2 minutes\n"
         "Example: /switch gpt-6.1-sol high")
-RETIRED_FAST = "Fast has been retired. Use /switch <model> or /switch codex|claude for this chat's agent."
+RETIRED_FAST = "That option is no longer available. Use /switch <model> or /switch codex|claude for this chat."
 
 
 class Invalid(ValueError):
@@ -56,7 +56,7 @@ class Invalid(ValueError):
 
 
 def command_text(text):
-    """The message without V1's `[WhatsApp: <group>]` header, or None."""
+    """The message without the relay's `[WhatsApp: <group>]` header, or None."""
     if not isinstance(text, str):
         return None
     body = split_header(text)[1].strip()
@@ -148,7 +148,7 @@ def status_text(status, conversation):
         lines.append("This chat (%s):" % (row.get("name") or "?"))
         lines.append("Agent: %s %s, effort %s" % (provider, model, row.get("effort") or "default"))
     else:
-        lines.append("This chat has no live V2 settings row.")
+        lines.append("This chat has no live settings row.")
     count = lambda d: ", ".join("%s ×%s" % kv for kv in sorted((d or {}).items(), key=lambda kv: -kv[1])) or "none"
     lines.append("")
     lines.append("All live chats: %s" % count(status.get("deep")))
@@ -186,7 +186,7 @@ def provider_args(cmd, conversation, status):
     """`/switch claude|codex`: (args, None) or (None, reply)."""
     row = chat_row(status, conversation)
     if not row:
-        return None, "This chat has no live V2 settings row."
+        return None, "This chat has no live settings row."
     current = row.get("provider") or "codex"
     if cmd["layer"] == "fast":
         return None, RETIRED_FAST
@@ -212,7 +212,7 @@ def back_args(conversation, status, history):
     that still holds; None args when there is nothing to undo."""
     row = chat_row(status, conversation)
     if not row:
-        return None, False, "This chat has no live V2 settings row."
+        return None, False, "This chat has no live settings row."
     current = {"deep": {"provider": row.get("provider") or "codex", "model": row.get("model"), "effort": row.get("effort")}}
     for record in history:
         if record.get("kind") != "switch" or record.get("layer") != "deep":
@@ -379,7 +379,7 @@ def mark(ledger, data, state, **extra):
 
 
 def reply(ledger, data, text):
-    """Export the command's one reply as its final answer (V1 delivers it as usual)."""
+    """Export the command's one reply as its final answer (the server delivers it as usual)."""
     with ledger.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         message = {"id": str(uuid.uuid5(NAMESPACE, data["remote_id"])), "role": "assistant", "state": "completed",

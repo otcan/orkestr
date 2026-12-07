@@ -26,6 +26,45 @@ use sqlx::{Sqlite, Transaction};
 /// Proposals accepted per pass at most; later ones wait for the next pass.
 const MAX_PER_PASS: i64 = 16;
 
+// Start with the small set of pending runs. A reorderable join can start at
+// events and walk the conversation's observations even with no proposals.
+const PENDING: &str = "SELECT r.id,o.event_id FROM production_runs r
+    CROSS JOIN production_observations o ON o.run_id=r.id
+    CROSS JOIN events e ON e.id=o.event_id
+    WHERE r.owner_id=?1 AND r.conversation_id=?2 AND r.state='awaiting_acceptance'
+      AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance'
+      AND e.kind='provider_observed' AND e.schema_version=5
+      AND e.owner_id=r.owner_id AND e.conversation_id=r.conversation_id
+      AND EXISTS(SELECT 1 FROM execution_window_inputs i
+        WHERE i.window_id=?3 AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id
+          AND i.message_id=r.message_id)
+    ORDER BY CASE r.role WHEN 'worker' THEN 0 WHEN 'fast' THEN 1 ELSE 2 END,r.scope_sequence,r.id LIMIT ?4";
+
+const MEMBER: &str = "SELECT count(*) FROM production_runs r
+    WHERE r.id=?1 AND r.owner_id=?2 AND r.conversation_id=?3
+      AND EXISTS(SELECT 1 FROM execution_window_inputs i
+        WHERE i.window_id=?4 AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id
+          AND i.message_id=r.message_id)";
+
+#[cfg(test)]
+#[tokio::test]
+async fn auto_acceptance_seeks_pending_runs_before_history() {
+    use crate::query_plan_tests::assert_indexed;
+    let membership = "execution_window_inputs_window_message (window_id=? AND message_id=?)";
+    assert_indexed(
+        PENDING,
+        4,
+        &[
+            "production_runs_pending_acceptance (owner_id=? AND conversation_id=?)",
+            "sqlite_autoindex_production_observations_2 (run_id=?)",
+            "sqlite_autoindex_events_1 (id=?)",
+            membership,
+        ],
+    )
+    .await;
+    assert_indexed(MEMBER, 4, &[membership]).await;
+}
+
 pub(super) struct AutoAuthority {
     window: String,
     context: String,
@@ -73,9 +112,14 @@ pub(super) async fn authorize(
         Some(row) if row.get::<i64, _>("review_before_accepting") == 0 => row.get("revision"),
         Some(_) => return Err(RuntimeStoreError::Unauthorized),
     };
-    let member: i64 = sqlx::query_scalar("SELECT count(*) FROM production_runs r WHERE r.id=? AND r.owner_id=? AND r.conversation_id=? AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i WHERE i.window_id=? AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id)")
-        .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string()).bind(&window)
-        .fetch_one(&mut **tx).await.map_err(db)?;
+    let member: i64 = sqlx::query_scalar(MEMBER)
+        .bind(run.to_string())
+        .bind(owner.to_string())
+        .bind(conversation.to_string())
+        .bind(&window)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
     if member != 1 {
         return Err(RuntimeStoreError::Fenced);
     }
@@ -97,6 +141,40 @@ impl AutoAuthority {
 }
 
 impl Store {
+    /// Discover proposals across the owner's local windows in one pass. The
+    /// existing partial index limits this to occupied sessions and avoids
+    /// traversing the event journal or runs that already succeeded.
+    /// Discovery grants no authority; the window store still selects and
+    /// authorizes proposals in `auto_accept_window_proposals`.
+    pub async fn pending_auto_accept_conversations(
+        &self,
+        owner: &OwnerId,
+    ) -> Result<Vec<ConversationId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT r.conversation_id
+             FROM production_runs r INDEXED BY production_occupied_session
+             WHERE r.state NOT IN ('cancelled','succeeded')
+               AND r.state='awaiting_acceptance' AND r.owner_id=?
+               AND NOT EXISTS (
+                   SELECT 1 FROM conversation_settings s
+                   WHERE s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
+                     AND s.review_before_accepting=1
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM worker_provider_delegations d
+                   JOIN production_runs child ON child.worker_delegation_id=d.id
+                   WHERE d.parent_run_id=r.id AND child.state NOT IN ('cancelled','succeeded')
+               )",
+        )
+        .bind(owner.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|id| id.parse().map(ConversationId).map_err(db))
+            .collect()
+    }
+
     /// Accept every pending proposal of this window's inputs on the owner's
     /// behalf, Workers first so a decided Worker never holds its Deep parent,
     /// then Fast, then Deep. Requires a Store bound by the window credential.
@@ -131,10 +209,16 @@ impl Store {
             }
             w.get::<String, _>("id")
         };
-        let pending = sqlx::query("SELECT r.id,o.event_id FROM production_runs r JOIN production_observations o ON o.run_id=r.id JOIN events e ON e.id=o.event_id WHERE r.owner_id=? AND r.conversation_id=? AND r.state='awaiting_acceptance' AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance' AND e.kind='provider_observed' AND e.schema_version=5 AND e.owner_id=r.owner_id AND e.conversation_id=r.conversation_id AND r.message_id IN (SELECT i.message_id FROM execution_window_inputs i WHERE i.window_id=? AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id) ORDER BY CASE r.role WHEN 'worker' THEN 0 WHEN 'fast' THEN 1 ELSE 2 END,r.scope_sequence,r.id LIMIT ?")
-            .bind(owner.to_string()).bind(conversation.to_string()).bind(&window).bind(MAX_PER_PASS)
-            .fetch_all(&self.pool).await.map_err(db)?;
+        let pending = sqlx::query(PENDING)
+            .bind(owner.to_string())
+            .bind(conversation.to_string())
+            .bind(&window)
+            .bind(MAX_PER_PASS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
         let mut receipts = Vec::new();
+        let mut revision_moved = false;
         for row in pending {
             let run = RunId(row.get::<String, _>("id").parse().map_err(db)?);
             let completion = EventId(row.get::<String, _>("event_id").parse().map_err(db)?);
@@ -156,16 +240,21 @@ impl Store {
                 .await
             {
                 Ok(receipt) => receipts.push(receipt),
-                // A Worker still running (Busy), a sibling moving the revision
-                // (Conflict) or a fenced run: try again on a later pass.
+                // Retry a moving revision even if the write that moved it
+                // (such as a lease renewal) did not wake the dispatcher.
+                Err(RuntimeStoreError::Conflict) => revision_moved = true,
+                // A Worker still running or a fenced run needs another
+                // authority change, not repeated acceptance attempts.
                 Err(
                     RuntimeStoreError::Busy
-                    | RuntimeStoreError::Conflict
                     | RuntimeStoreError::Fenced
                     | RuntimeStoreError::StaleLease,
                 ) => {}
                 Err(error) => return Err(error),
             }
+        }
+        if revision_moved && receipts.is_empty() {
+            return Err(RuntimeStoreError::Conflict);
         }
         Ok(receipts)
     }

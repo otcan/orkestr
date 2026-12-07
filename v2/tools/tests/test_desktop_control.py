@@ -43,7 +43,9 @@ class FramebufferTests(unittest.TestCase):
 
     def test_actual_rfb_frames_send_native_click_and_keys_then_capture(self):
         module = load('desktop_framebuffer')
-        client, server = socket.socketpair()
+        with socket.create_server(('127.0.0.1', 0)) as listener:  # TCP, like the real framebuffer
+            client = socket.create_connection(listener.getsockname())
+            server, _ = listener.accept()
         server.settimeout(3)
         observed, errors = [], []
         def read(size):

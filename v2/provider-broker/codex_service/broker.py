@@ -8,7 +8,7 @@ from codex_bounded.broker import modules, pump_type
 from .contract import require
 from .identity import provider_privileges
 from .package import Package, conversation_workspace_paths
-from .profile import Configuration
+from .profile import Configuration, fast_home, host_codex_home
 
 # 218..223: the native ended on its own (EOF) and this broker, as subreaper,
 # then reaped its whole owned tree to ECHILD. +0..5 keeps the diagnostic
@@ -86,6 +86,11 @@ def main(root, role="deep"):
                     # A sandbox-created thread lives in this role's private
                     # state; the host native reads the real CODEX_HOME.
                     config.host_resume(expected_native)
+            rollout_sessions = None
+            if getattr(config, "host_full_access", False) is True:
+                home = (fast_home(config.profile, config.host_environment) if role == "fast"
+                        else host_codex_home(config.host_environment))
+                rollout_sessions = home / "sessions"
             pump = pump_type(Pump, subreaper)(config,
                 Channel(config.workspace, expected_native=expected_native,
                         quota_observer=quota_observer(package, config),
@@ -96,6 +101,7 @@ def main(root, role="deep"):
                         conversation_workspaces=conversation_workspace_paths(getattr(package, "beta", {}))
                         if not worker and getattr(config, "host_full_access", False) is True else (),
                         fast_only=role == "fast",
+                        rollout_sessions=rollout_sessions,
                         desk_login=role=='deep' and getattr(package,'identity_split',False) and 'desk_login' in getattr(package,'runtime',{})
                         and not getattr(package,'runtime',{}).get('managed_operations')),
                 handoff=handoff,

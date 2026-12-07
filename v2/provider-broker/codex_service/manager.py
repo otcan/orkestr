@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import sqlite3
@@ -18,6 +19,7 @@ from .contract import BIND_REPLY_SECONDS, DRAIN_SECONDS, Refused, require
 from .custody import OwnedSocket, StateLock
 from .egress import Endpoint, Window
 from .ledger import Ledger
+from .manager_launch_release import forget_window, prune as prune_launch_releases, released as launch_released
 from .package import Package
 
 # Idle pace of the control loop. A waiting control request is accepted at once;
@@ -25,6 +27,8 @@ from .package import Package
 # deadlines) runs at most once per TICK_S instead of on every 50 ms accept
 # timeout, which kept the manager at a quarter of a core while idle.
 TICK_S = 0.25
+# Control requests served back to back before custody housekeeping may run again.
+CONTROL_BATCH = 16
 # A busy ledger (sqlite "database is locked" past its 0.5 s timeout) only delays
 # custody housekeeping: the next pass re-reads the ledger and repeats. It is
 # tolerated this long before the manager stops as before.
@@ -37,6 +41,10 @@ def report(event, error):
     sys.stderr.write("manager %s: %s: %s\n" % (event, type(error).__name__, str(error)[:200]))
     traceback.print_exception(error, file=sys.stderr)
     sys.stderr.flush()
+
+
+class UnexpectedServerExit(Refused):
+    """The original Core child exited before ordered shutdown."""
 
 
 class Manager:
@@ -53,6 +61,7 @@ class Manager:
         self.guard = threading.RLock()
         self.failed = self.closed = False
         self.launcher = None
+        self.released_launch_windows = set()  # See manager_launch_release.
         self.desk = None
         self.provider_login = None
         self.workspace_projects = None
@@ -286,7 +295,11 @@ class Manager:
         if operation == "uncertain":
             self.ledger.uncertain(request["window_id"], request["generation"], request["reason"])
             if window is not None:
-                self._terminate(window)
+                # Same short wait as a refused bind: the killed broker is the
+                # waiting server's child and is reaped only after this reply, so
+                # a longer wait only stalls every other window's control request
+                # (the caller gives up after 2 s). Reconcile re-checks the reap.
+                self._terminate(window, wait=0.25)
             return {"ok": True, "receipt": self.ledger.status(request["conversation_id"])}
         if operation == "reconcile":
             require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -323,9 +336,7 @@ class Manager:
             require(not getattr(self,'custody_fault',False),'manager_custody_fault')
             receipt = self.ledger.reconcile(request)
             if window is not None:
-                with self.guard:
-                    self.windows.pop(window.window, None)
-                window.children.close()
+                forget_window(self, window)
             return {"ok": True, "receipt": receipt}
         require(operation == "retire", "operation")
         require(not getattr(self,'workspace_commands',None) or self.workspace_commands.window_clean(request['window_id']),'workspace_cleanup_unknown')
@@ -340,9 +351,7 @@ class Manager:
         require(not getattr(self,'custody_fault',False),'manager_custody_fault')
         receipt = self.ledger.retire(request)
         if window is not None:
-            with self.guard:
-                self.windows.pop(window.window, None)
-            window.children.close()
+            forget_window(self, window)
         return {"ok": True, "receipt": receipt}
 
     @staticmethod
@@ -392,9 +401,30 @@ class Manager:
         if self.adopted.records:
             require(self.adopted.drain(known),'adopted_children_not_reaped')
 
+    def _server_lost(self):
+        self.failed = True  # Even exit 0 is unexpected outside close().
+        self._uncertain_all("server_lost")
+        raise UnexpectedServerExit("unexpected_server_exit") from None
+
     def tick(self):
-        if not self.closed and getattr(self, "qualification", None) is not None:
-            self.qualification.observe(self.identity)
+        require(self.child is not None, "server_not_started")
+        if not self.closed:
+            if self.child.poll() is not None:
+                self._server_lost()
+            if getattr(self, "qualification", None) is not None:
+                from .qualification import CoreUnavailable
+                try:
+                    self.qualification.observe(self.identity)
+                except CoreUnavailable:
+                    # procfs can fail while Core is still alive. Confirm exit
+                    # before preventing retirement during ordered shutdown.
+                    try:
+                        self.child.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self._server_lost()
+                    raise
         if getattr(self,'workspace_commands',None):self.workspace_commands.tick(self._desk_window_active)
         if getattr(self,'desk',None):self.desk.tick(self._desk_window_active)
         if getattr(self,'provider_login',None):self.provider_login.tick()
@@ -403,19 +433,14 @@ class Manager:
             tick(self.managed);self.managed.tick()
         self._capture_orphans()
         if getattr(self, "launcher", None) is not None:
-            def released(window_id, generation, broker):
-                window=self.windows.get(window_id)
-                return bool(window and window.generation==generation and window.children.released_broker(broker))
-            for window_id,generation in self.launcher.poll(released):
+            for window_id,generation in self.launcher.poll(lambda *handle: launch_released(self, *handle)):
                 window=self.windows.get(window_id)
                 if window and window.generation==generation:
                     self._uncertain(window_id,generation,"runtime_refused")
                     self._terminate(window,wait=.25)
-        require(self.child is not None, "server_not_started")
-        if self.child.poll() is not None and not self.closed:
-            self.failed = True  # Even exit0 is unexpected outside close().
-            self._uncertain_all("server_lost")
-            raise Refused("unexpected_server_exit")
+            prune_launch_releases(self)
+        if not self.closed and self.child.poll() is not None:
+            self._server_lost()
         for window in list(self.windows.values()):
             try:
                 window.children.observe()
@@ -477,10 +502,27 @@ class Manager:
     def once(self):
         if self.due():
             self.guarded_tick()
-        try:
-            connection, _ = self.control.socket.accept()
-        except socket.timeout:
-            return
+        # Serve every request already queued before housekeeping can run again:
+        # a pass that is slower than TICK_S (a busy host, many windows) used to
+        # answer one request per tick, so a short stall left every window's
+        # control call past its deadline. The first accept keeps the idle pace.
+        for served in range(CONTROL_BATCH):
+            if served and not self._control_queued():
+                return
+            try:
+                connection, _ = self.control.socket.accept()
+            except socket.timeout:
+                return
+            self._serve(connection)
+
+    def _control_queued(self):
+        """Whether another control connection already waits, without blocking."""
+        listener = self.control.socket
+        if not hasattr(listener, "fileno"):
+            return False
+        return bool(select.select([listener], [], [], 0)[0])
+
+    def _serve(self, connection):
         with connection:
             # A foreign same-UID process receives no parser or status oracle.
             if not self.peer.accepts(connection):
@@ -555,6 +597,10 @@ def main(root, expected):
         manager.start()
         while not stopped.is_set():
             manager.once()
+    except UnexpectedServerExit as error:
+        print(f"manager stopping after: server process gone ({error})",
+              file=sys.stderr, flush=True)
+        failed = True
     except Exception as error:
         # The cause of an unplanned stop: without it every crash read only as
         # the server's "timer controller failed during shutdown".

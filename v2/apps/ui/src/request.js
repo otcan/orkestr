@@ -6,7 +6,8 @@ const route = /^\/api\/v2\/(?:setup|browser\/session|projects|conversations\/[0-
 const manage = /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\/(?:settings|fast\/settings|execution|messages\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/revisions|provider-handoffs(?:\/[A-Za-z0-9._:-]{1,128})?|timers|desktops(?:\/[a-z0-9_.-]{1,128}\/open)?|desktop-binding|message-times\?after=[0-9]{1,18}&limit=200|posts\?limit=50)$/;
 // Sidebar observation, read marks, linked V1 history and input, old V1 deep links.
 const sidebar = /^\/api\/v2\/(?:sidebar(?:\/read|\?include_hidden=true)?|v1-threads\/[A-Za-z0-9._:-]{1,200}\/(?:messages(?:\?before=[0-9]{1,18})?|uploads)|v1-links\/thr_[A-Za-z0-9_-]{22}\?instance=ins_[A-Za-z0-9_-]{22}|whatsapp-chats|v1-threads\/[A-Za-z0-9._:-]{1,200}\/(?:settings|whatsapp|desktops|timers(?:\/[A-Za-z0-9._:-]{1,200}(?:\/(?:pause|resume))?)?))$/;
-const security = /^\/api\/v2\/browser\/(?:security|password|service-credentials(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/;
+// Remembered devices: the owner's list, and one device by its id (revoke).
+const security = /^\/api\/v2\/browser\/(?:security|password|(?:service-credentials|devices)(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/;
 // Owner vault (ORK-784): status, items, edits, import, audit. The sealed form
 // is fetched only by vault_reveal.js, never through this bridge.
 const vault = /^\/api\/v2\/vault(?:\/(?:items(?:\/vi_[A-Za-z0-9_-]{6,64}(?:\/(?:login|grants))?)?|import|audit))?$/;
@@ -17,7 +18,7 @@ const credentials = /^\/api\/v2\/credentials(?:\/(?:vi_[A-Za-z0-9_-]{6,64}|[a-z0
 // and only the fixed owner lifecycle verbs and freeing a reservation apply to
 // a desk without one. The owner's desk sharing switch is one fixed path, read
 // and replaced whole.
-const deskRequest = (input.method === 'GET' && input.path === '/api/v2/desktops') ||
+const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/desktops?refresh=true'].includes(input.path)) ||
     (['GET', 'PUT'].includes(input.method) && input.path === '/api/v2/desktop-sharing') ||
     (input.method === 'POST' && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:acquire|release|reset)$/.test(input.path)) ||
     (input.method === 'POST' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:start|stop|link)$/.test(input.path)) ||
@@ -37,7 +38,8 @@ const appLinks = input.method === "GET" && input.path === "/api/v2/app-links";
 const workspace = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/workspace(?:\/preview)?\?path=[A-Za-z0-9%._~-]{0,12288}$/.test(input.path);
 // Every interim update of the chat's runs: one fixed page shape, GET only.
 const updates = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/updates\?(?:after_sequence|before_sequence)=[0-9]{1,19}&limit=100$/.test(input.path);
-if (!deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
+const intelligence = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/intelligence$/.test(input.path);
+if (!intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
 const headers = {"Content-Type": "application/json"};
 if (localAccount) headers["x-orkestr-local-setup"] = "1";
 if (input.csrf && !["GET", "HEAD"].includes(input.method)) headers["x-orkestr-csrf"] = input.csrf;

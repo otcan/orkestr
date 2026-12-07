@@ -25,6 +25,8 @@ struct Burst {
     /// Every read fails with this error (a persistent Store fault).
     store_down: Option<RuntimeStoreError>,
     reads: AtomicUsize,
+    /// Scheduler polls begun (`observe` runs once at the top of each).
+    polls: AtomicUsize,
     retry_budget: Duration,
     _directory: Directory,
 }
@@ -74,6 +76,7 @@ impl Burst {
             store_errors: Mutex::new(std::collections::VecDeque::new()),
             store_down: None,
             reads: AtomicUsize::new(0),
+            polls: AtomicUsize::new(0),
             retry_budget: crate::owned_execution::fast_eligibility::RETRY_BUDGET,
             _directory: Directory(directory),
         })
@@ -129,6 +132,23 @@ impl Burst {
         }
         begin.elapsed()
     }
+
+    /// Returns once the scheduler began a poll after this call: every poll
+    /// in flight at the call, with its gate reads, has finished by then.
+    async fn next_poll(&self) {
+        // Pairs with the fence in `observe`: a poll this load does not count
+        // reads the lineage state stored before this call.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let seen = self.polls.load(Ordering::Acquire);
+        let begin = Instant::now();
+        while self.polls.load(Ordering::Acquire) <= seen {
+            assert!(
+                begin.elapsed() < Duration::from_secs(2),
+                "scheduler stalled"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
 
 impl SlotHost for Burst {
@@ -140,6 +160,10 @@ impl SlotHost for Burst {
     }
     fn admit_one(&self) -> bool {
         self.headroom.load(Ordering::Acquire)
+    }
+    fn observe(&self) {
+        self.polls.fetch_add(1, Ordering::AcqRel);
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
     async fn extra_slots_enabled(&self) -> bool {
         self.parallel.load(Ordering::Acquire)
@@ -297,6 +321,9 @@ async fn no_extra_slot_without_host_headroom_or_while_the_lineage_is_idle() {
     );
     // A ready, idle lineage takes the next input itself.
     burst.companion.set_primary_idle(true);
+    // A poll may have read the lineage busy just before this and still be on
+    // its way to the headroom gate; let it finish under pressure first.
+    burst.next_poll().await;
     burst.headroom.store(true, Ordering::Release);
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(burst.started(), 1);

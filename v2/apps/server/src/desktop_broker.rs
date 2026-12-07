@@ -2,6 +2,7 @@
 //! the lease authority; this client only forwards acquire/heartbeat/release
 //! for the bound V1 thread and reads that thread's V1 desktop grants. The
 //! operator credential comes from a private file and is never logged.
+use crate::desktop_inventory_cache::{mutates_inventory, InvalidateOnDrop, InventoryCache};
 use orkestr_v2_store_sqlite::V1LeaseGrant;
 use serde_json::{json, Value};
 use std::{net::SocketAddrV4, path::Path, time::Duration};
@@ -51,6 +52,7 @@ struct FileConfig {
 }
 
 pub(crate) struct Broker {
+    pub(crate) inventory: InventoryCache,
     address: SocketAddrV4,
     host: String,
     token: String,
@@ -87,6 +89,7 @@ impl Broker {
             return Err("desktop broker token invalid");
         }
         Ok(Self {
+            inventory: InventoryCache::default(),
             host: address.to_string(),
             address,
             token,
@@ -349,6 +352,8 @@ impl Broker {
         body: Option<Value>,
         cap: usize,
     ) -> Result<(u16, Value), BrokerError> {
+        let _invalidate =
+            mutates_inventory(method, path).then(|| InvalidateOnDrop(&self.inventory));
         let started = std::time::Instant::now();
         let body = body.map(|b| ("application/json", b.to_string().into_bytes()));
         let result = self.exchange_once(method, path, body, cap).await;

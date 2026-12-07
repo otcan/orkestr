@@ -7,6 +7,7 @@ import { mkdir } from 'node:fs/promises';
 import { providerHandoff } from './headless-provider-handoff.mjs';
 import { trackerScenario } from './headless-tracker.mjs';
 import { virtualDesksAndAccountSettings } from './headless-virtual-desks-settings.mjs';
+import { expiredDeviceSession, signOutDevices } from './headless-remembered-devices.mjs';
 import { credentialsPage } from './headless-credentials.mjs';
 import { sitesPage } from './headless-sites.mjs';
 import { appsPage } from './headless-apps.mjs';
@@ -598,7 +599,19 @@ export const scenarios = [
     await page.waitForSelector('#composer');
     await noHorizontalScroll();
   }],
+  ['single-agent-settings', async label => {
+    const requestStart = state.requests.length;
+    await openDrawer(label);
+    await choose('Assistant');
+    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'synthetic-model · medium');
+    await page.$eval('.heading-models', button => button.click());
+    await page.waitForSelector('.model-summary[aria-label="Model"]');
+    assert.doesNotMatch(await text('.model-summary'), /Deep|Fast/);
+    assert.equal(await page.$('#fast-model'), null);
+    assert.equal(state.requests.slice(requestStart).some(request => request.includes('/fast/settings')), false);
+  }],
   ['chat-settings', async label => {
+    state.fastConversation = A;
     await openDrawer(label);
     await choose('Assistant');
     await page.waitForSelector('#composer');
@@ -609,17 +622,17 @@ export const scenarios = [
     await providerSignIn({page,state,clickWithin,waitText,screenshot,label});
     await clickText('Back to chat');
     await page.waitForFunction(() => [...document.querySelectorAll('.conversation-nav button')].some(b => b.textContent.trim() === 'Chat settings'), {timeout:15000});
-    // The heading names the chat's Deep and Fast models and opens chat settings.
-    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'Deep synthetic-model · medium | Fast gpt-6-luna', {timeout:15000});
-    assert.match(await page.$eval('.heading-models', n => n.title), /^Deep: codex, model synthetic-model, effort medium\. Fast: codex, model gpt-6-luna \(default\), effort low \(default\)\./);
+    // The heading names the chat's model and opens chat settings; a stored Fast configuration adds nothing.
+    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'synthetic-model · medium', {timeout:15000});
+    assert.match(await page.$eval('.heading-models', n => n.title), /^codex, model synthetic-model, reasoning effort medium\./);
     await page.$eval('.heading-models', b => b.click());
     await page.waitForSelector('#settings-model');
     assert.equal(new URL(page.url()).hash, `#conversation/${A}/settings`);
     assert.equal(await page.$eval('#settings-model', n => n.value), 'synthetic-model');
     assert.deepEqual(await page.$$eval('#settings-models option', o => o.map(n => n.value)).then(v => v[0]), 'gpt-6.1-sol', 'Sol is the first Deep suggestion');
-    const facts = role => page.$eval(`.model-role[aria-label="${role} model"]`, n => [...n.querySelectorAll('dd')].map(d => d.textContent));
-    assert.deepEqual(await facts('Deep'), ['codex', 'synthetic-model', 'medium', 'not reported yet']);
-    assert.deepEqual(await facts('Fast'), ['codex', 'gpt-6-luna (default)', 'low (default)']);
+    const facts = () => page.$eval('.model-summary[aria-label="Model"]', n => [...n.querySelectorAll('dd')].map(d => d.textContent));
+    assert.deepEqual(await facts(), ['codex', 'synthetic-model', 'medium', 'not reported yet']);
+    assert.equal(await page.$('#fast-model'), null);
     await page.select('#settings-effort', 'high');
     await page.$eval('#settings-prefix', n => { n.value = ''; });
     await page.type('#settings-prefix', 'synthetic-new:');
@@ -629,18 +642,10 @@ export const scenarios = [
     await waitText('Saved (revision 3)');
     assert.deepEqual(state.settingsPuts.at(-1), { expected_revision: 2, provider: 'codex', model: 'synthetic-model', reasoning_effort: 'high',
       honor_no_reply: true, reply_prefix: 'synthetic-new:', reply_footer: null, review_before_accepting: false });
-    // The model summary follows the saved Deep effort.
-    await page.waitForFunction(() => document.querySelector('.model-role[aria-label="Deep model"]')?.textContent.includes('high'), {timeout:15000});
-    // Fast has its own model and effort (FAST_ROLE_SETTINGS.md); the change
-    // leaves the parallel-replies switch as it is.
-    await page.type('#fast-model', 'gpt-6-sol');
-    await page.select('#fast-effort', 'medium');
-    await clickText('Save Fast model');
-    await waitText('Fast model saved (revision 1)');
-    assert.deepEqual(state.fastSettingsPuts.at(-1), { expected_revision: 0, model: 'gpt-6-sol', reasoning_effort: 'medium' });
-    assert.equal(state.fastSettings.parallel_replies, false);
-    await page.waitForFunction(() => document.querySelector('.model-role[aria-label="Fast model"]')?.textContent.includes('gpt-6-sol'), {timeout:15000});
-    assert.equal(await page.$eval('#fast-model', n => n.value), 'gpt-6-sol');
+    // The model summary follows the saved effort; there is no Fast form.
+    await page.waitForFunction(() => document.querySelector('.model-summary[aria-label="Model"]')?.textContent.includes('high'), {timeout:15000});
+    assert.equal(await page.$('#fast-model'), null);
+    assert.equal(state.fastSettingsPuts.length, 0);
     // Desktops of the chat: binding and current lease.
     await waitText('synthetic-desk');
     await clickWithin('[aria-label="Available desktops"]', 'Open desktop');
@@ -1096,10 +1101,14 @@ try {
     if (label === 'phone') await openDrawer(label);
     await screenshot(label, 'sidebar-dark');
     await page.emulateMediaFeatures([]);
+    // Last on this page: remembered devices sign the browser out (A2).
+    stage = `${label}:remembered-devices`;
+    if (label === 'desktop') await signOutDevices({ page, state, origin, screenshot, label });
+    else await expiredDeviceSession({ page, state });
     await page.close();
   }
   assert.deepEqual(errors, [], 'Browser rendering errors');
-  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}) at desktop and phone widths; synthetic API only, no provider qualification`);
+  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}, remembered devices) at desktop and phone widths; synthetic API only, no provider qualification`);
 } catch (error) {
   const view = await page?.evaluate(() => ({ hash: location.hash, heading: document.querySelector('.heading-title')?.textContent,
     tabs: [...document.querySelectorAll('.v1-tabs button')].map(n => ({ text: n.textContent, current: n.getAttribute('aria-current') })),

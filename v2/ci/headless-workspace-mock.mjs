@@ -10,6 +10,7 @@ import { localFilesMock } from './headless-local-files-mock.mjs';
 import { liveAnswerApi } from './headless-live-answer.mjs';
 import { agentAttachmentApi, markedPayload } from './headless-agent-attachments.mjs';
 import { credentialsApi } from './headless-credentials-mock.mjs';
+import { devicesApi, deviceState } from './headless-devices-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
 import { appLinksApi } from './headless-apps-mock.mjs';
 import { workspaceFilesApi } from './headless-workspace-files-mock.mjs';
@@ -54,7 +55,7 @@ export function createState() {
   const queued = { [C]: [{ conversation_id: C, request_key: 'synthetic-queued', input_message_id: uuid(301), input_event_id: uuid(302),
     input_request_key: 'synthetic-input', state: 'queued', position: 2, queued_at_ms: 2000, window_id: null, withdrawal: null }] };
   // windowMode: 'accept' admits; 'uncertain' answers 503 after the request is seen.
-  return { archived, messages, window, queued, trackers: {}, requests: [], intake: {}, intakePosts: [], intakeLoseNext: false, windowPosts: [], windowMode: 'accept', windowDelayMs: 0, marks: [],
+  return { ...deviceState(), archived, messages, window, queued, trackers: {}, requests: [], intake: {}, intakePosts: [], intakeLoseNext: false, windowPosts: [], windowMode: 'accept', windowDelayMs: 0, marks: [],
     // v1Posts: every POST seen; v1Inputs: admitted once per key. The first post's answer is lost (504).
     v1Posts: [], v1Inputs: [], v1LoseFirst: true, v1Polls: 0, uploads: [],
     // ORK-786: a conversation's execution status as the test sets it
@@ -68,6 +69,7 @@ export function createState() {
     settings: { schema_version: 1, conversation_id: A, revision: 2, provider: 'codex', model: 'synthetic-model', reasoning_effort: 'medium',
       honor_no_reply: true, reply_prefix: 'synthetic:', reply_footer: null, provider_generation: 0, updated_at_ms: 1 },
     // Its Fast model choice (unset: the Codex Fast defaults apply).
+    fastConversation: null,
     fastSettings: { schema_version: 1, conversation_id: A, revision: 0, model: null, reasoning_effort: null, parallel_replies: false, updated_at_ms: null }, fastSettingsPuts: [],
     desktopActions: [], deskReserved: false, deskRuntime: { 'idle-desk': 'inactive', 'held-desk': 'active', 'unbound-desk': 'unknown' }, deskOwnerActions: [], deskStopConflict: false, deskStartFailure: false,
     deskSharing: { schema_version: 1, share_all_desks: false, revision: 0, updated_at_ms: null }, sharingPuts: [], settingsPuts: [], bindingPuts: [], signInPosts: [], signIn: { codex: { signed_in: false, method: null, login: null } }, desktopBindings: {}, timerCalls: [], timerPause: null, chatTimerPause: null,
@@ -281,6 +283,7 @@ async function api(state, req, res, url) {
   });
   if (await trackerApi(state, req, res, url, { json, body })) return;
   if (await credentialsApi(state, req, res, url, { json, body })) return;
+  if (await devicesApi(state, req, res, url, { json })) return;
   if (await sitesApi(state, req, res, url, { json })) return;
   if (await appLinksApi(state, req, res, url, { json })) return;
   if (path === '/api/v2/desktops' && req.method === 'GET') return json(res,200,{
@@ -321,7 +324,10 @@ async function api(state, req, res, url) {
     state.deskRuntime[slug] = 'active';
     return json(res, 200, { started: true, state: 'active' });
   }
-  if (path === '/api/v2/browser/session' && req.method === 'GET') return json(res, 200, { csrf_token: 'synthetic-csrf', global_conversation_id: A });
+  if (path === '/api/v2/browser/session' && req.method === 'GET') {
+    if (state.signedOut) return json(res, 401, { code: 'unauthorized', message: 'Sign in again' });
+    return json(res, 200, { csrf_token: 'synthetic-csrf', global_conversation_id: A });
+  }
   if (path === '/api/v2/beta') {
     const id = q.get('conversation_id') ?? A;
     if (!names[id]) return missing(res);
@@ -467,7 +473,7 @@ async function api(state, req, res, url) {
     const role = (configured, steer, max) => ({ configured, available: false, stop: configured,
       steer: configured && steer, accept: configured, max_parallel: configured ? max : 0 });
     return json(res, 200, { schema_version: 1, conversation_id: id,
-      deep: role(true, true, 1), fast: role(false, false, 1), worker: role(true, false, 4) });
+      deep: role(true, true, 1), fast: role(state.fastConversation === id, false, 1), worker: role(true, false, 4) });
   }
   if (rest === '' && req.method === 'GET') {
     const after = Number(q.get('after') ?? 0), rows = state.messages[id].filter(x => x.sequence > after);

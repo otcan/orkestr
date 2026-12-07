@@ -4,9 +4,11 @@
 mod retired_history_tests;
 use super::*;
 mod projection;
+mod stop_request;
 use axum::extract::{rejection::QueryRejection, Path, Query};
 use orkestr_v2_application::runtime::RuntimeStoreError;
 pub(crate) use projection::current_status;
+use stop_request::{DeepStopRequest, StopOrigin};
 
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,17 +232,21 @@ async fn status_for(
     }
 }
 
-/// Browser-only durable intent. A receipt is never provider interruption proof.
+/// Owner-authenticated durable intent. A receipt is never interruption proof.
 pub(crate) async fn stop(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    body: Result<
-        Json<orkestr_v2_contracts::ExecutionControlRequest>,
-        axum::extract::rejection::JsonRejection,
-    >,
+    body: Result<Json<DeepStopRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, Error> {
-    stop_for(state, headers, id, body, false).await
+    stop_for(
+        state,
+        headers,
+        id,
+        body.map(|Json(input)| input.into_control()),
+        false,
+    )
+    .await
 }
 
 pub(crate) async fn fast_stop(
@@ -249,14 +255,21 @@ pub(crate) async fn fast_stop(
     Path(id): Path<String>,
     body: Result<Json<ExecutionControlRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, Error> {
-    stop_for(state, headers, id, body, true).await
+    stop_for(
+        state,
+        headers,
+        id,
+        body.map(|Json(input)| (input, StopOrigin::Owner)),
+        true,
+    )
+    .await
 }
 
 async fn stop_for(
     state: AppState,
     headers: HeaderMap,
     id: String,
-    body: Result<Json<ExecutionControlRequest>, axum::extract::rejection::JsonRejection>,
+    body: Result<(ExecutionControlRequest, StopOrigin), axum::extract::rejection::JsonRejection>,
     fast: bool,
 ) -> Result<Response, Error> {
     let owner = browser::owner(&state, &headers).await?;
@@ -274,7 +287,7 @@ async fn stop_for(
             "Invalid conversation ID",
         )
     })?);
-    let Json(input) = body.map_err(|_| {
+    let (input, origin) = body.map_err(|_| {
         Error(
             StatusCode::BAD_REQUEST,
             "invalid_input",
@@ -288,7 +301,16 @@ async fn stop_for(
             "Invalid Stop request",
         ));
     }
-    let receipt = stop_run(&state, &headers, &owner, &conversation, &input, fast).await?;
+    let receipt = stop_run(
+        &state,
+        &headers,
+        &owner,
+        &conversation,
+        &input,
+        fast,
+        origin,
+    )
+    .await?;
     Ok(Json(receipt).into_response())
 }
 
@@ -301,6 +323,7 @@ async fn stop_run(
     conversation: &ConversationId,
     input: &ExecutionControlRequest,
     fast: bool,
+    origin: StopOrigin,
 ) -> Result<orkestr_v2_contracts::ExecutionStopReceipt, Error> {
     let (owner, conversation) = (owner.clone(), conversation.clone());
     let scope = if fast {
@@ -338,14 +361,28 @@ async fn stop_run(
             "Stop unavailable",
         ));
     }
-    // While the owner's terminal holds this native session its inputs are
-    // queued already: the Stop holds none of them (`orkestr attach --interrupt`).
-    let boundary = fast || !state.native_attach_held(&conversation);
-    let (receipt, issued_control) = scope
-        .store
-        .stop_execution_control_authenticated_holding(&credential, &conversation, input, boundary)
-        .await
-        .map_err(stop_error)?;
+    // The release train interrupts the run so it can resume after deployment.
+    // A native-attach interrupt leaves the queue for after the terminal releases it.
+    let (receipt, issued_control) = match origin {
+        StopOrigin::ReleaseTrain => {
+            scope
+                .store
+                .stop_execution_for_release_train_authenticated(&credential, &conversation, input)
+                .await
+        }
+        StopOrigin::Owner => {
+            scope
+                .store
+                .stop_execution_control_authenticated_holding(
+                    &credential,
+                    &conversation,
+                    input,
+                    fast || !state.native_attach_held(&conversation),
+                )
+                .await
+        }
+    }
+    .map_err(stop_error)?;
     if !receipt.is_valid()
         || receipt.conversation_id != conversation
         || receipt.run_id != input.run_id
@@ -458,7 +495,17 @@ pub(crate) async fn parallel_stop(
             // key with another run.
             request_key: key_for_run,
         };
-        match stop_run(&state, &headers, &owner, &conversation, &request, false).await {
+        match stop_run(
+            &state,
+            &headers,
+            &owner,
+            &conversation,
+            &request,
+            false,
+            StopOrigin::Owner,
+        )
+        .await
+        {
             Ok(receipt) => receipts.push(receipt),
             // A turn that ended (or was stopped) meanwhile refuses its Stop:
             // nothing to do.

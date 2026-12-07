@@ -394,6 +394,61 @@ async fn a_revoked_session_ends_the_channel() {
     case.finish().await;
 }
 
+#[tokio::test]
+async fn a_revoked_remembered_device_ends_its_channel() {
+    let case = case().await;
+    let owner = case
+        .state
+        .store
+        .credentials("synthetic-owner")
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    let remembered = "e".repeat(64);
+    let device = case
+        .state
+        .store
+        .save_verified_device_session(
+            &format!("browser:{remembered}"),
+            &owner,
+            "synthetic-hash",
+            "Synthetic browser",
+            orkestr_v2_store_sqlite::browser_devices::DevicePolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let (address, server) = serve(&case.state).await;
+    let cookie = format!("Cookie: orkestr_v2_session={remembered}");
+    let origin = format!("Origin: {ORIGIN}");
+    let mut ws = websocket(address, "/api/v2/live", &[&cookie, &origin])
+        .await
+        .unwrap();
+    ws.until("hello").await;
+    // Revoking the device (from another browser) ends this open channel at
+    // its next heartbeat check, not only the next request.
+    assert!(case
+        .state
+        .store
+        .revoke_device(&owner, &device)
+        .await
+        .unwrap());
+    ws.until("expired").await;
+    loop {
+        match ws.frame().await {
+            None | Some((8, _)) => break,
+            Some(_) => {}
+        }
+    }
+    eventually("the revoked device's channel is freed", || {
+        case.state.live.open() == 0
+    })
+    .await;
+    server.abort();
+    case.finish().await;
+}
+
 #[test]
 fn the_oldest_channel_is_replaced_beyond_the_limit() {
     let hub = Arc::new(Hub::default());
@@ -409,4 +464,87 @@ fn the_oldest_channel_is_replaced_beyond_the_limit() {
     assert_eq!(hub.open(), 1);
     drop(newest);
     assert_eq!(hub.open(), 0);
+}
+
+#[tokio::test]
+async fn a_slow_global_read_cannot_hold_up_a_message_watch() {
+    use super::protocol::{ClientFrame, Frame};
+    use axum::{routing::get, Json};
+    use tokio::sync::Notify;
+
+    let case = case().await;
+    let sidebar = "/api/v2/sidebar";
+    let messages = case.path("?after=0&limit=100");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let router = Router::new()
+        .route(
+            sidebar,
+            get({
+                let started = started.clone();
+                let release = release.clone();
+                move || async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Json(json!({"sidebar": []}))
+                }
+            }),
+        )
+        .route(
+            "/api/v2/conversations/{id}",
+            get(|| async { Json(json!({"messages": [], "last_sequence": 0})) }),
+        );
+    let hub = Arc::new(Hub::default());
+    let (_registration, closing) = hub.register();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HOST.parse().unwrap());
+    headers.insert(
+        header::COOKIE,
+        format!("orkestr_v2_session={}", case.cookie)
+            .parse()
+            .unwrap(),
+    );
+    let opening = Opening {
+        headers,
+        channel: "synthetic".into(),
+        transport: "websocket",
+        paths: vec![sidebar.into()],
+        lifetime: PATIENCE,
+        resumed: false,
+    };
+    let (inbound, client) = mpsc::channel(8);
+    let (out, mut frames) = mpsc::channel(8);
+    let task = tokio::spawn(
+        Session::new(case.state.clone(), hub, opening)
+            .with_router(router)
+            .run(client, out, closing),
+    );
+    tokio::time::timeout(PATIENCE, started.notified())
+        .await
+        .unwrap();
+    inbound
+        .send(ClientFrame::Watch {
+            add: vec![messages.clone()],
+            remove: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let first = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(frame) = frames.recv().await {
+            if let Frame::Watching { paths, .. } = frame {
+                return paths;
+            }
+        }
+        panic!("channel closed before a watch was read");
+    })
+    .await;
+    release.notify_one();
+    assert_eq!(
+        first.expect("the message watch must be read while the sidebar is blocked")[0].path,
+        messages
+    );
+    drop(inbound);
+    assert_eq!(task.await.unwrap(), "client");
+    case.finish().await;
 }

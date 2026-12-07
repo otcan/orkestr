@@ -7,6 +7,7 @@ use orkestr_v2_contracts::{
 
 fn model(source: ExecutionModelSource, name: &str) -> ExecutionModelObservation {
     ExecutionModelObservation {
+        reasoning_effort: None,
         source,
         model: name.into(),
     }
@@ -69,14 +70,22 @@ async fn model_evidence_is_replay_stable_and_does_not_advance_canonical_run_stat
         .append_provider_event(&f.owner, &p, &input(&p, 1, ProviderEvent::Started))
         .await
         .unwrap();
+    let answer = ExecutionModelObservation {
+        reasoning_effort: Some("high".into()),
+        ..model(ExecutionModelSource::Answer, "answer-model")
+    };
     f.handle
-        .observe_provider_model(
-            &p,
-            &model(ExecutionModelSource::Answer, "answer-model"),
-            "model:2",
-        )
+        .observe_provider_model(&p, &answer, "model:2")
         .await
         .unwrap();
+    let mut changed_effort = answer.clone();
+    changed_effort.reasoning_effort = Some("low".into());
+    assert_eq!(
+        f.handle
+            .observe_provider_model(&p, &changed_effort, "model:2")
+            .await,
+        Err(RuntimeStoreError::Conflict)
+    );
     f.handle
         .append_provider_event(
             &f.owner,
@@ -92,10 +101,9 @@ async fn model_evidence_is_replay_stable_and_does_not_advance_canonical_run_stat
         .unwrap()
         .unwrap();
     assert_eq!(final_status.phase, ExecutionPhase::AwaitingAcceptance);
-    assert_eq!(
-        final_status.models.unwrap().actual_model.as_deref(),
-        Some("answer-model")
-    );
+    let models = final_status.models.unwrap();
+    assert_eq!(models.actual_model.as_deref(), Some("answer-model"));
+    assert_eq!(models.actual_reasoning_effort.as_deref(), Some("high"));
     assert!(f
         .handle
         .observe_provider_model(&p, &resolved, "too-late")

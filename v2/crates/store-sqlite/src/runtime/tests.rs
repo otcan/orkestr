@@ -1,6 +1,7 @@
 use super::*;
 use orkestr_v2_application::IntakeStore;
 use orkestr_v2_contracts::MessageInput;
+use sqlx::Connection;
 use std::path::PathBuf;
 
 async fn fixture() -> (Store, PathBuf, OwnerId, ConversationId) {
@@ -15,6 +16,27 @@ async fn fixture() -> (Store, PathBuf, OwnerId, ConversationId) {
         .unwrap();
     let (owner, _) = store.credentials("synthetic-owner").await.unwrap().unwrap();
     (store, root, owner, conversation)
+}
+
+#[tokio::test]
+async fn empty_inbox_probe_seeks_active_ranges_without_reading_history() {
+    let (store, root, _, conversation) = fixture().await;
+    let steps: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {ACTIVE_INBOX}"))
+        .bind(conversation.to_string())
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("detail"))
+        .collect();
+    assert!(
+        steps.iter().any(|step| {
+            step.contains("COVERING INDEX inbox_lease") && step.contains("state=?")
+        }),
+        "{steps:?}"
+    );
+    store.close().await;
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -150,20 +172,25 @@ async fn writer_contention_leaves_the_input_unclaimed_and_retryable() {
         )
         .await
         .unwrap();
-    // Exercise a real SQLite writer conflict without a five-second fixture
-    // delay. Production keeps its existing busy timeout.
+    // Give the fixture writer time to acquire the lock while keeping the
+    // contended claim's wait short.
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(root.join("test.sqlite3"))
+        .foreign_keys(true);
     store.pool.close().await;
     store.pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(2)
-        .connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(root.join("test.sqlite3"))
-                .foreign_keys(true)
-                .busy_timeout(Duration::from_millis(25)),
-        )
+        .max_connections(1)
+        .connect_with(options.clone().busy_timeout(Duration::from_millis(25)))
         .await
         .unwrap();
-    let writer = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut writer_connection =
+        sqlx::SqliteConnection::connect_with(&options.busy_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap();
+    let writer = writer_connection
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
     assert_eq!(
         store
             .claim_next(
@@ -185,6 +212,7 @@ async fn writer_contention_leaves_the_input_unclaimed_and_retryable() {
     .unwrap();
     assert_eq!(unchanged, ("queued".into(), 0, None));
     writer.rollback().await.unwrap();
+    writer_connection.close().await.unwrap();
     let claim = store
         .claim_next(
             &owner,

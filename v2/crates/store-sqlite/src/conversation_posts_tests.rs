@@ -9,6 +9,7 @@ fn request(key: &str, text: &str) -> ConversationPostRequest {
         text: text.into(),
         provider: Some("claude".into()),
         model: Some("synthetic-model".into()),
+        reasoning_effort: None,
     }
 }
 
@@ -32,6 +33,7 @@ async fn posts_are_idempotent_placed_listed_and_delivered_without_inputs() {
     assert_eq!(first.post.label, "Coordinator");
     assert_eq!(first.post.after_sequence, 7);
     assert_eq!(first.post.delivered_ms, None);
+    assert_eq!(first.post.reasoning_effort, None);
     // Same key and body (an explicit default label is the same body).
     let mut explicit = request("k1", "Hello");
     explicit.label = Some("Coordinator".into());
@@ -51,6 +53,10 @@ async fn posts_are_idempotent_placed_listed_and_delivered_without_inputs() {
         },
         ConversationPostRequest {
             model: None,
+            ..request("k1", "Hello")
+        },
+        ConversationPostRequest {
+            reasoning_effort: Some("high".into()),
             ..request("k1", "Hello")
         },
     ] {
@@ -74,6 +80,15 @@ async fn posts_are_idempotent_placed_listed_and_delivered_without_inputs() {
         },
         ConversationPostRequest {
             provider: Some("bad provider".into()),
+            ..request("k2", "x")
+        },
+        ConversationPostRequest {
+            model: None,
+            reasoning_effort: Some("high".into()),
+            ..request("k2", "x")
+        },
+        ConversationPostRequest {
+            reasoning_effort: Some("unknown".into()),
             ..request("k2", "x")
         },
     ] {
@@ -185,6 +200,28 @@ async fn posts_are_idempotent_placed_listed_and_delivered_without_inputs() {
             .is_err()
     );
     case.finish().await;
+}
+
+#[tokio::test]
+async fn post_reasoning_effort_round_trips() {
+    let case = Case::new().await;
+    let input = ConversationPostRequest {
+        reasoning_effort: Some("high".into()),
+        ..request("with-effort", "Hello")
+    };
+    let receipt = case
+        .store
+        .create_conversation_post(&case.token, &case.owner, &case.conversation, &input)
+        .await
+        .unwrap();
+    assert_eq!(receipt.post.reasoning_effort.as_deref(), Some("high"));
+    let replay = case
+        .store
+        .create_conversation_post(&case.token, &case.owner, &case.conversation, &input)
+        .await
+        .unwrap();
+    assert!(!replay.created);
+    assert_eq!(receipt.post, replay.post);
 }
 
 #[tokio::test]

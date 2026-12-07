@@ -123,9 +123,10 @@ mod tests {
             State(state.clone()),
             auth_limits::Peer::default(),
             HeaderMap::new(),
-            Ok(Json(Credentials {
+            Ok(Json(browser::BrowserLogin {
                 username: "synthetic-owner".into(),
                 password: old.into(),
+                remember: false,
             })),
         )
         .await

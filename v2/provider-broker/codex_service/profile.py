@@ -183,7 +183,11 @@ def import_rollout(state_root, codex_home, native):
 # an unknown name makes the native refuse to start (fail closed).
 # Re-verify on every native upgrade (see README "Codex native upgrade"): the
 # test suite fails until this matches packaging/desktop/codex-pins.json.
-FAST_FEATURES_VERIFIED_FOR = "0.163.0"
+# 0.173.0 (2026-12-02): every name below is still listed. `worktrees` is now a
+# removed compatibility flag (accepted, no effect); its create/list worktree
+# tools are TUI dynamic tools that this broker never registers. No new stable
+# feature adds a model tool family; the new ones are under development (off).
+FAST_FEATURES_VERIFIED_FOR = "0.173.0"
 FAST_DISABLED_FEATURES = (
     "apps", "plugins", "remote_plugin", "browser_use", "browser_use_external",
     "browser_use_full_cdp_access", "computer_use", "in_app_browser",

@@ -155,17 +155,26 @@ impl AppState {
         owner: &OwnerId,
         conversation: &ConversationId,
     ) -> Result<Option<ExecutionScope>, Error> {
-        if let Some(controller) = &self.window_controller {
-            if let Some(scope) = controller.fast_snapshot(owner, conversation) {
-                return Ok(Some(scope));
-            }
-        }
-        if let Some(scope) = self.fast_executions.get(owner, conversation) {
-            return Ok(Some(scope.clone()));
+        if let Some(scope) = self.registered_fast_execution_scope(owner, conversation) {
+            return Ok(Some(scope));
         }
         // Authenticate the canonical conversation without selecting a Deep
         // runtime as a fallback for an unconfigured Fast role.
         self.execution_scope(owner, conversation).await?;
         Ok(None)
+    }
+
+    /// Retained Fast scope for an already authenticated, owner-scoped row.
+    pub(crate) fn registered_fast_execution_scope(
+        &self,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+    ) -> Option<ExecutionScope> {
+        if let Some(controller) = &self.window_controller {
+            if let Some(scope) = controller.fast_snapshot(owner, conversation) {
+                return Some(scope);
+            }
+        }
+        self.fast_executions.get(owner, conversation).cloned()
     }
 }

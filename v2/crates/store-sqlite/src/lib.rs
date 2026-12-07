@@ -23,6 +23,7 @@ pub use conversation_resources::{
 };
 mod change_feed;
 pub use change_feed::ChangeFeed;
+pub use runtime::InboxPoll;
 mod conversation_export;
 pub mod conversation_posts;
 pub use conversation_posts::{PostListing, PostReceipt};
@@ -46,10 +47,13 @@ mod intake;
 mod message_retries;
 mod message_revisions;
 pub use message_revisions::MessageRevisionError;
+pub mod browser_devices;
 pub mod owner_password;
 mod paths;
 mod preflight;
 mod production_runtime;
+#[cfg(test)]
+mod query_plan_tests;
 pub use production_runtime::MetadataFenceDiagnostics;
 mod replay;
 mod runtime;
@@ -170,6 +174,12 @@ impl Store {
         paths::validate(path)?;
         let created = preflight::prepare(path).await?;
         Self::connect_validated(path, created, true).await
+    }
+    /// After `open` failed: `Some((recorded, known))` when the database records
+    /// more schema migrations than this version knows, so it was written by a
+    /// newer Orkestr. Reads only an expendable copy of the database.
+    pub async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
+        preflight::newer_schema(path).await
     }
     /// Open an existing exact-current Core without running any migration.
     /// The caller controls the stopped namespace and excludes other writers.
@@ -315,12 +325,34 @@ impl Store {
         Ok(())
     }
     /// Revoke one exact hashed session; browser and machine tokens use distinct inputs.
+    /// Signing out of a remembered device also revokes that device.
     pub async fn revoke_session(&self, token: &str) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let device: Option<String> =
+            sqlx::query_scalar("SELECT device_id FROM browser_device_sessions WHERE token_hash=?")
+                .bind(digest(token))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .flatten();
+        if let Some(device) = &device {
+            sqlx::query("UPDATE browser_devices SET revoked_at=unixepoch() WHERE id=? AND revoked_at IS NULL")
+                .bind(device)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            sqlx::query("DELETE FROM auth_sessions WHERE token_hash IN (SELECT token_hash FROM browser_device_sessions WHERE device_id=?)")
+                .bind(device)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         sqlx::query("DELETE FROM auth_sessions WHERE token_hash=?")
             .bind(digest(token))
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(())
     }
     pub async fn authenticate(&self, token: &str) -> Result<Option<OwnerId>> {
@@ -335,7 +367,9 @@ impl Store {
     }
 }
 
-pub use production_runtime::{ConversationStatusSnapshot, WindowQueueSnapshot};
+pub use production_runtime::{
+    ConversationStatusSnapshot, LiveMapConversationSnapshot, WindowQueueSnapshot,
+};
 
 pub use production_runtime::{
     CodexSteeringAuthority, ConsumedSteering, SteeringConsumption, SteeringReservation,

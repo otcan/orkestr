@@ -15,6 +15,7 @@ META_KEY = "chat_language"
 RECENT = 8
 # Roles whose text reflects the language people use in the chat.
 CHAT_ROLES = (None, "owner", "member", "v1_owner", "v1_external")
+SILENT_FINAL_ACKNOWLEDGEMENT = "Noted."
 
 # Notice wording rules (owner review, 2026-10-26): never blame the person or
 # push work onto them, say honestly what happened, and follow the chat's
@@ -109,6 +110,11 @@ TEMPLATES = {
         "tr": "↩ %(label)s için yanıt (istek Orkestr üzerinden)",
         "de": "↩ Antwort an %(label)s (Anfrage über Orkestr)",
     },
+    "connected_assistant_reply_header": {
+        "en": "↩ Reply to a connected assistant%(label)s, relayed, not typed by the owner",
+        "tr": "↩ Bağlı asistana%(label)s yanıt. İstek aktarıldı, sohbet sahibi yazmadı.",
+        "de": "↩ Antwort an einen verbundenen Assistenten%(label)s, weitergeleitet, nicht vom Inhaber getippt",
+    },
     "local_reply_files": {
         "en": "\U0001f4ce In the Orkestr app: %(files)s",
         "tr": "\U0001f4ce Orkestr uygulamasında: %(files)s",
@@ -145,11 +151,11 @@ TEMPLATES = {
     },
     "policy": {
         "en": "The model provider declined this message under its content policy (%(model)s), so there is "
-              "no answer to it. No other model was used.",
+              "no answer to it.",
         "tr": "Model sağlayıcısı bu mesajı içerik politikası gereği yanıtlamayı reddetti (%(model)s), bu "
-              "yüzden bir yanıt yok. Başka bir model kullanılmadı.",
+              "yüzden bir yanıt yok.",
         "de": "Der Modellanbieter hat diese Nachricht wegen seiner Inhaltsrichtlinie abgelehnt "
-              "(%(model)s), daher gibt es keine Antwort. Es wurde kein anderes Modell verwendet.",
+              "(%(model)s), daher gibt es keine Antwort.",
     },
     "activity_running": {
         "en": "Still working on it, %(minutes)d minutes so far. No new progress in the last 10 minutes.",

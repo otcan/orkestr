@@ -250,7 +250,6 @@ pub(crate) async fn reset_native(
     if !request.is_valid() {
         return Err(invalid());
     }
-    native_attach_free(&state, &conversation)?;
     let controller = state.window_controller.clone().ok_or(Error(
         StatusCode::SERVICE_UNAVAILABLE,
         "window_unavailable",
@@ -269,12 +268,13 @@ pub(crate) async fn reset_native(
             "Native reset outcome is uncertain",
         )
     })?
-    .map_err(|_| {
-        Error(
+    .map_err(|error| match error {
+        window_runtime::NativeResetError::AttachHeld => native_attach_conflict(),
+        window_runtime::NativeResetError::Refused => Error(
             StatusCode::CONFLICT,
             "native_reset_conflict",
             "Reconcile and retire the exact window before resetting Claude native continuity",
-        )
+        ),
     })?;
     Ok(Json(receipt).into_response())
 }
@@ -311,7 +311,6 @@ pub(crate) async fn handoff_provider(
             "Restricted conversations cannot change native window providers",
         ));
     }
-    native_attach_free(&state, &conversation)?;
     let controller = state.window_controller.clone().ok_or(Error(
         StatusCode::SERVICE_UNAVAILABLE,
         "window_unavailable",
@@ -331,6 +330,12 @@ pub(crate) async fn handoff_provider(
         )
     })?
     .map_err(|error| match error {
+        crate::window_runtime::HandoffError::AttachHeld => native_attach_conflict(),
+        crate::window_runtime::HandoffError::OperatorPolicy => Error(
+            StatusCode::CONFLICT,
+            "provider_handoff_operator_policy",
+            "A standing operator policy can route the next input away from this provider. Choose a provider switch or let policy route the next input.",
+        ),
         crate::window_runtime::HandoffError::Uncertain => Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "provider_handoff_uncertain",
@@ -366,18 +371,12 @@ pub(crate) async fn handoff_receipt(
     Ok(Json(receipt).into_response())
 }
 
-/// Refuses while the owner works in this conversation's native session from
-/// a terminal (`orkestr attach`): neither a handoff nor a reset may replace
-/// or reset a native session that has another writer.
-fn native_attach_free(state: &AppState, conversation: &ConversationId) -> Result<(), Error> {
-    if state.native_attach_held(conversation) {
-        return Err(Error(
-            StatusCode::CONFLICT,
-            "native_attach_held",
-            "The owner works in this native session from a terminal; retry after release",
-        ));
-    }
-    Ok(())
+fn native_attach_conflict() -> Error {
+    Error(
+        StatusCode::CONFLICT,
+        "native_attach_held",
+        "The owner works in this native session from a terminal; retry after release",
+    )
 }
 
 fn conversation(id: &str) -> Result<ConversationId, Error> {

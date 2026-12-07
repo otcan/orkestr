@@ -204,7 +204,12 @@ impl Store {
                 .map_err(unavailable)?;
         }
         let after = current(&mut tx, conversation).await?;
-        tx.commit().await.map_err(unavailable)?;
+        self.commit_inbox(tx, conversation)
+            .await
+            .map_err(unavailable)?;
+        if before.review_before_accepting && !after.review_before_accepting {
+            self.changes.wake_acceptance();
+        }
         Ok(after)
     }
 }

@@ -52,7 +52,9 @@ to loopback only. On a remote server, use an SSH port forward to the same URL.
 **Unreleased source changes:** checkouts containing the
 [local account setup change](../docs/v2/local-docker-account-setup.md) open
 directly at **Create your account**, with no setup token to copy. The published
-beta.6 instructions above still use a token.
+beta.6 instructions above still use a token. They can also be opened at
+another port, through a tunnel or behind a TLS reverse proxy with one setting,
+`ORKESTR_PUBLIC_URL`. See [another address](../docs/v2/public-address.md).
 
 Requires Docker Engine with Compose v2 on Linux x86_64 or arm64 (aarch64), or
 Docker Desktop on an Apple Silicon Mac (see below), public registry access,
@@ -128,7 +130,22 @@ docker compose -f v2/packaging/oss/compose.yaml exec --user 10001:10001 orkestr 
 ```
 
 This is a local Orkestr account, separate from your provider accounts. Sign in
-after creating it. Until provider setup completes, the UI and saved conversations
+after creating it.
+
+**Unreleased source change:** without the browser form (a headless server, or
+automation whose browser will not type passwords into a plain-http page),
+create the account from a terminal. The command reads the token inside the
+container and asks for the password twice:
+
+```sh
+docker compose -f v2/packaging/oss/compose.yaml exec orkestr orkestr-beta create-owner
+# or, for the one-command docker run install:
+docker exec -it orkestr orkestr-beta create-owner
+```
+
+For scripts, `--username <name> --password-stdin` reads the password from the
+first line of standard input (use `exec -T` with Compose or `docker exec -i`
+without `-t`). It refuses once an owner exists. Until provider setup completes, the UI and saved conversations
 work and container logs report `provider_login_required`.
 
 ### Connect your own providers

@@ -226,6 +226,7 @@ async fn start(
     let broker = broker(&state)?;
     let row = inventory_row(broker, &slug).await?;
     if !DesktopRuntime::from_state(&row.state).can_start() {
+        broker.inventory.invalidate();
         return Err(conflict(
             "desktop_start_not_applicable",
             "This desk is not stopped; refresh the list",
@@ -254,16 +255,18 @@ async fn stop(
     match check_stop(DesktopRuntime::from_state(&row.state), &lease, &request) {
         StopCheck::Proceed => {}
         StopCheck::AlreadyStopped => {
+            broker.inventory.invalidate();
             return Err(conflict(
                 "desktop_stop_not_applicable",
                 "This desk is already stopped; refresh the list",
-            ))
+            ));
         }
         StopCheck::ReservationChanged => {
+            broker.inventory.invalidate();
             return Err(conflict(
                 "desktop_reservation_changed",
                 "This desk's reservation changed since the list was loaded; review it and confirm again",
-            ))
+            ));
         }
         StopCheck::ConfirmationRequired => {
             return Err(conflict(

@@ -8,6 +8,10 @@ use orkestr_v2_contracts::{
     ConversationId, ConversationProvider, ExecutionAcceptanceRequest, InputAuthor, MessageInput,
     RunId, SourceReceiptQuery,
 };
+use stop_fixture::{stop_source, SourceStop};
+
+#[path = "stop_fixture.rs"]
+mod stop_fixture;
 
 async fn fixture() -> (Case, ProviderAdmission, MessageInput, SourceReceiptQuery) {
     let root = std::env::temp_dir().join(format!("source-receipt-{}", Uuid::new_v4()));
@@ -573,31 +577,6 @@ async fn release_record_never_applies_to_a_run_that_was_not_cut() {
     close(f).await;
 }
 
-// A real release cut: the train's Stop request, then the provider's stopped
-// observation, which cancels the run, records its terminal evidence and
-// releases the binding to `ready` one generation ahead in one transaction.
-async fn stopped_for_release(f: &Case, source: &ProviderAdmission) {
-    f.handle
-        .append_provider_event(&f.owner, source, &input(source, 1, ProviderEvent::Started))
-        .await
-        .unwrap();
-    let cancel = f
-        .handle
-        .request_cancel(&f.owner, &source.run.run_id, "release-cut")
-        .await
-        .unwrap();
-    let mut control = source.clone();
-    control.run = cancel.new_fenced_admission;
-    f.handle
-        .append_provider_event(
-            &f.owner,
-            &control,
-            &input(&control, 2, ProviderEvent::Stopped),
-        )
-        .await
-        .unwrap();
-}
-
 // 2026-11-13: two force-cut chats had host-tool results admitted (fenced to the
 // running Deep run) shortly before the cut. Those fences consumed the release
 // continuation, so the adapter's continuation got 409 and the chats stayed
@@ -611,7 +590,7 @@ async fn release_continuation_ignores_results_admitted_before_the_cut() {
         text: "Synthetic host tool result".into(),
     };
     let live = admit(&f, &host, &query).await.unwrap();
-    stopped_for_release(&f, &source).await;
+    stop_source(&f, &source, "release-cut", SourceStop::ReleaseTrain).await;
     let terminal: i64 =
         sqlx::query_scalar("SELECT count(*) FROM production_terminal_evidence WHERE run_id=?")
             .bind(source.run.run_id.to_string())

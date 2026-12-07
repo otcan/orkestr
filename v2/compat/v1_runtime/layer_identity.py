@@ -29,6 +29,9 @@ def post_identity(db, record, identity=None):
             result['sourceInputId'] = record['sourceInputId']
         return result
     result = {k:record[k] for k in ('provider', 'model') if record.get(k)}
+    effort = record.get('reasoning_effort')
+    if result.get('provider') and result.get('model') and effort in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+        result['observedReasoningEffort'] = effort
     result['identitySource'] = 'post'
     if record.get('author') == 'coordinator':
         result['layer'] = 'coordinator'

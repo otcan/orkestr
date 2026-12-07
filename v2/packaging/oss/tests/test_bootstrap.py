@@ -159,12 +159,28 @@ class LocalOriginTests(unittest.TestCase):
         sys.path.insert(0, str(HERE.parent / 'service'))
         from prepare import settings
         base = (Path('/srv/example/home'), Path('/srv/example/package'))
-        for origin in ('http://127.0.0.1:19822', 'https://example.test'):
+        # Another 127.0.0.1 port is the browser address of a remapped port or
+        # an SSH tunnel (ORKESTR_PUBLIC_URL); the server still binds 19822.
+        for origin in ('http://127.0.0.1:19822', 'http://127.0.0.1:19823', 'https://example.test'):
             settings(base[0], origin, 19822, 10001, base[1])
-        for origin in ('http://127.0.0.1:19823', 'http://example.test',
+        for origin in ('http://example.test', 'http://127.0.0.1:80', 'http://localhost:19822',
                        'http://127.0.0.1:19822/', 'http://127.0.0.1:19822?x=1'):
             with self.assertRaises(RuntimeError):
                 settings(base[0], origin, 19822, 10001, base[1])
+
+    def test_every_stage_using_a_build_arg_declares_it(self):
+        # The classic builder (no buildx) scopes ARG to the stage that declares
+        # it, even for FROM <earlier stage>; BuildKit is more lenient. A stage
+        # that reads $SOURCE_COMMIT without its own ARG fetched the default branch.
+        import re
+        stages = re.split(r'(?m)^FROM ', (HERE / 'Dockerfile').read_text())[1:]
+        self.assertGreater(len(stages), 3)
+        for stage in stages:
+            name = stage.split('\n', 1)[0]
+            declared = set(re.findall(r'(?m)^ARG ([A-Z_]+)', stage))
+            used = set(re.findall(r'\$\{?(SOURCE_COMMIT|BUILD_JOBS)\b', stage))
+            with self.subTest(stage=name):
+                self.assertLessEqual(used, declared)
 
     def test_compose_needs_commit_only_for_builds(self):
         compose = (HERE / 'compose.yaml').read_text()

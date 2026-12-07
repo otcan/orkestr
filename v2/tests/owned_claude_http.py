@@ -39,10 +39,10 @@ class ClaudeCase(ordinary.Case):
         execution.chmod(0o600)
         (self.workspace / "claude-mode").write_text(mode)
 
-    def rows(self, query):
+    def rows(self, query, args=()):
         self.trace()
         with sqlite3.connect(f"file:{self.home / 'core.sqlite3'}?mode=ro", uri=True) as db:
-            return db.execute(query).fetchall()
+            return db.execute(query, args).fetchall()
 
     def native_ready(self):
         rows = self.rows("SELECT requested_native_id,observed_run_id,observed_event_key FROM production_requested_native")

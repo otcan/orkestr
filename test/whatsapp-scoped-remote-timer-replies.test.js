@@ -208,6 +208,22 @@ test('a long V2 timer reply is one message plus the full text as a Markdown docu
   assert.equal(state.sent.length, 2);
 });
 
+test('a long V2 timer reply within the budget is numbered parts, reported together', async t => {
+  const {state, options} = fixture(t);
+  state.messages[1].text = Array.from({length: 3}, (_, i) => `Brief ${i}. ${'Morning paragraph. '.repeat(180).trim()}`).join('\n\n');
+  const notifier = createScopedTimerNotifications({...options, env: {}});
+  t.after(() => notifier.close());
+  assert.equal((await notifier.tick()).sent, 3);
+  assert.deepEqual(state.sent.map(sent => sent.text.split('\n')[0]), ['(1/3)', '(2/3)', '(3/3)']);
+  assert.match(state.sent[0].text, /^\(1\/3\)\n⏰ Morning brief\nBrief 0\. Morning paragraph\./);
+  assert.ok(state.sent.every(sent => typeof sent.text === 'string' && sent.text.length <= 4000));
+  assert.equal(state.reports.length, 1);
+  assert.equal(state.reports[0].body.requestIds.length, 3);
+  assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1', 'sent-2', 'sent-3']);
+  const resumed = createScopedTimerNotifications({...options, env: {}}); await resumed.tick(); resumed.close();
+  assert.equal(state.sent.length, 3, 'no part repeats after a restart');
+});
+
 // A V2 Quick reply for an input whose Deep final V1 already has was withdrawn
 // by the V2 adapter's ordering fence: it must never go out late, neither on a
 // first pass nor when a prepared send resumes after a relay restart.
@@ -294,16 +310,16 @@ test('each V2 pseudo-timer reply kind carries its agent and message type in the 
   const quota = '\ncodex: no data\nclaude: no data\nq:0 · ';
   const cases = [
     ['scheduled timer answer', {text: 'Scheduled timer: Morning brief', timerId: '00000000-0000-4000-8000-000000000001'}, agent,
-      /^⏰ Morning brief\nGood morning\.\n\n🤖 codex example-model · msg:\*final\*\n/],
-    ['adapter status line', {text: 'Status', timerId: 'status'}, agent, /^Good morning\.\n\n🤖 codex example-model · msg:\*update\*\n/],
+      /^⏰ Morning brief\nGood morning\.\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
+    ['adapter status line', {text: 'Status', timerId: 'status'}, agent, /^Good morning\.\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
     ['status line without a verified run', {text: 'Status', timerId: 'status'}, {}, /^Good morning\.\n\n🤖 Agent · msg:\*update\*\n/],
-    ['web progress note', {text: 'Web progress: excerpt', timerId: 'web-progress'}, agent, /\n\n🤖 codex example-model · msg:\*update\*\n/],
-    ['task progress note', {text: 'Task update', timerId: 'task-update-progress'}, agent, /\n\n🤖 codex example-model · msg:\*update\*\n/],
-    ['web answer', {text: 'Web answer: excerpt', timerId: 'web'}, agent, /\n\n🤖 codex example-model · msg:\*final\*\n/],
-    ['task answer', {text: 'Task update', timerId: 'task-update'}, agent, /\n\n🤖 codex example-model · msg:\*final\*\n/],
+    ['web progress note', {text: 'Web progress: excerpt', timerId: 'web-progress'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
+    ['task progress note', {text: 'Task update', timerId: 'task-update-progress'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
+    ['web answer', {text: 'Web answer: excerpt', timerId: 'web'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
+    ['task answer', {text: 'Task update', timerId: 'task-update'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
     ['coordinator post', {text: 'Coordinator', timerId: 'post', postAuthor: 'coordinator'},
       {remoteProvider: 'claude', remoteModel: 'example-opus', remoteLayer: 'coordinator', remoteIdentitySource: 'post'},
-      /\n\n🤖 claude example-opus · msg:\*final\*\n/],
+      /\n\n🤖 claude example-opus · Coordinator · msg:\*final\*\n/],
   ];
   for (const [name, parent, identity, footer] of cases) {
     const {notifier, state} = fixture(t, {footer: true});

@@ -118,7 +118,8 @@ impl ConfiguredExecution {
                     Box::pin(managed.cancel()).await?;
                 }
                 run_control.disable();
-                self.request_cancel_for(&run, "isolated-runtime-shutdown")
+                self.store
+                    .request_platform_cancel(&self.owner, &run, "isolated-runtime-shutdown")
                     .await
                     .map_err(|_| "Claude shutdown fence requires reconciliation")?;
                 // Drop the owned live session into cleanup without asserting a
@@ -199,7 +200,8 @@ impl ConfiguredExecution {
                         // Budget expiry uses the same issued control as
                         // owner Stop; no status-derived receipt is constructed.
                         let receipt = self
-                            .request_cancel_for(&run, key)
+                            .store
+                            .request_platform_cancel(&self.owner, &run, key)
                             .await
                             .map_err(|_| "Claude shutdown fence requires reconciliation")?;
                         run_control.disable();

@@ -10,6 +10,23 @@ use orkestr_v2_contracts::{EventId, InputAuthor, MessageInput, QueuedWindowWithd
 /// A result for `source`, admitted while it runs and joined to its window,
 /// as the queue dispatcher does.
 async fn handed_back(w: &Window, source: &ProviderAdmission, key: &str) -> ExecutionWindowRequest {
+    let request = ExecutionWindowRequest {
+        window_id: Some(w.status.window_id),
+        ..queued_source(w, source, key, InputAuthor::V1Agent).await
+    };
+    w.f.store
+        .admit_execution_window_authenticated(&w.browser_credential, &w.f.conversation, &request)
+        .await
+        .unwrap();
+    request
+}
+
+async fn queued_source(
+    w: &Window,
+    source: &ProviderAdmission,
+    key: &str,
+    author: InputAuthor,
+) -> ExecutionWindowRequest {
     let receipt =
         w.f.store
             .admit_authenticated_attributed(
@@ -23,26 +40,21 @@ async fn handed_back(w: &Window, source: &ProviderAdmission, key: &str) -> Execu
                 None,
                 Some(0),
                 Some(&source.run.run_id),
-                Some(InputAuthor::V1Agent),
+                Some(author),
                 None,
             )
             .await
             .unwrap()
             .receipt;
-    let request = ExecutionWindowRequest {
+    ExecutionWindowRequest {
         request_key: format!("source-continuation:{}", receipt.event_id.0),
         input_message_id: receipt.message_id,
         input_event_id: receipt.event_id,
         input_request_key: key.into(),
         expected_generation: 1,
-        window_id: Some(w.status.window_id),
+        window_id: None,
         predecessor_window_id: None,
-    };
-    w.f.store
-        .admit_execution_window_authenticated(&w.browser_credential, &w.f.conversation, &request)
-        .await
-        .unwrap();
-    request
+    }
 }
 
 async fn queue(store: &Store, event: &EventId) -> (String, String, Option<String>) {
@@ -208,3 +220,182 @@ async fn released_results_of_an_abandoned_turn_are_retired_not_stranded() {
 
 #[path = "stale_input_settlement_tests.rs"]
 mod stale_settlement;
+
+#[tokio::test]
+async fn withdrawal_retires_a_result_held_by_a_recorded_platform_cut_only_after_its_fence_fails() {
+    withdraw_after_cross_run_cut(Cut::RecordedPlatform).await;
+}
+
+#[tokio::test]
+async fn withdrawal_preserves_a_result_held_by_an_unmarked_deadline() {
+    withdraw_after_cross_run_cut(Cut::UnmarkedDeadline).await;
+}
+
+#[tokio::test]
+async fn withdrawal_preserves_a_result_held_by_an_unmarked_release_shaped_owner_stop() {
+    withdraw_after_cross_run_cut(Cut::UnmarkedOwner).await;
+}
+
+enum Cut {
+    RecordedPlatform,
+    UnmarkedDeadline,
+    UnmarkedOwner,
+}
+
+async fn withdraw_after_cross_run_cut(cut: Cut) {
+    let w = Window::open().await;
+    w.activate().await;
+    let store = &w.f.store;
+    let (browser, conversation) = (&w.browser_credential, &w.f.conversation);
+    let source = deep_dispatch(&w, "legacy-source").await.provider().clone();
+    let done = propose(&w, &source).await;
+    let revision = store
+        .execution_status(&w.f.owner, conversation)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    store
+        .accept_execution_authenticated(
+            browser,
+            conversation,
+            &ExecutionAcceptanceRequest {
+                run_id: source.run.run_id.clone(),
+                completion_event_id: done,
+                expected_revision: revision,
+                request_key: "accept-legacy-source".into(),
+            },
+        )
+        .await
+        .unwrap();
+    handed_back(&w, &source, "first-handback").await;
+    let successor = deep_dispatch(&w, "legacy-successor")
+        .await
+        .provider()
+        .clone();
+    let still_current = queued_source(&w, &source, "current-handback", InputAuthor::V1Agent).await;
+    let superseded = queued_source(&w, &source, "late-handback", InputAuthor::V1Agent).await;
+    let owner = queued_source(&w, &source, "typed-followup", InputAuthor::Owner).await;
+    let note = input(&w.f, "ordinary-owner-note").await;
+    store
+        .enqueue_execution_window_authenticated(browser, conversation, &note)
+        .await
+        .unwrap();
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &successor,
+            &observation(&successor, 1, ProviderEvent::Started),
+        )
+        .await
+        .unwrap();
+    let cancel = if matches!(cut, Cut::UnmarkedOwner) {
+        let revision = store
+            .execution_status(&w.f.owner, conversation)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        let key = format!("release-0123456789ab-{}", successor.run.run_id);
+        let cancel = w
+            .bound
+            .stop_execution_control_authenticated(
+                browser,
+                conversation,
+                &orkestr_v2_contracts::ExecutionControlRequest {
+                    run_id: successor.run.run_id.clone(),
+                    expected_revision: revision,
+                    expected_control_revision: None,
+                    request_key: key.clone(),
+                },
+            )
+            .await
+            .unwrap()
+            .1;
+        let recorded: (String, Option<i64>) = sqlx::query_as(
+            "SELECT request_key,request_revision FROM production_cancellations WHERE run_id=?",
+        )
+        .bind(successor.run.run_id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, (key, Some(revision)));
+        cancel
+    } else {
+        // Reproduce a deadline from before platform cuts stopped holding the queue.
+        let cancel = w
+            .bound
+            .request_cancel(
+                &w.f.owner,
+                &successor.run.run_id,
+                "execution-window-work-deadline",
+            )
+            .await
+            .unwrap();
+        if matches!(cut, Cut::RecordedPlatform) {
+            // Exercise a result with an existing hold and recorded cut provenance.
+            sqlx::query("UPDATE production_cancellations SET request_key='platform/' || request_key WHERE run_id=?")
+                .bind(successor.run.run_id.to_string())
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+        cancel
+    };
+    let withdraw = |request: &ExecutionWindowRequest| {
+        let key = request.request_key.clone();
+        async move {
+            store
+                .withdraw_queued_execution_window_authenticated(
+                    browser,
+                    conversation,
+                    key.as_str(),
+                    QueuedWindowWithdrawal::InputUnavailable,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    // Cancellation was requested, but the live binding still accepts handbacks
+    // from the original source. The withdrawal must leave this input alone.
+    withdraw(&still_current).await;
+    let mut stopped = successor;
+    stopped.run = cancel.new_fenced_admission;
+    w.bound
+        .append_provider_event(
+            &w.f.owner,
+            &stopped,
+            &observation(&stopped, 2, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
+    for input in [&superseded, &owner, &note] {
+        withdraw(input).await;
+    }
+    for (input, expected) in [
+        (&still_current, ("queued", None)),
+        (
+            &superseded,
+            if matches!(cut, Cut::RecordedPlatform) {
+                ("retired", Some("source_superseded"))
+            } else {
+                ("queued", None)
+            },
+        ),
+        (&owner, ("queued", None)),
+        (&note, ("queued", None)),
+    ] {
+        let actual: (String, Option<String>, String) = sqlx::query_as(
+            "SELECT i.state,r.reason,b.run_id FROM reasoning_inbox i
+             JOIN production_held_inputs p ON p.event_id=i.event_id
+             JOIN production_stop_boundaries b ON b.event_id=p.boundary_event_id
+             LEFT JOIN owner_input_retirements r ON r.event_id=i.event_id WHERE i.event_id=?",
+        )
+        .bind(input.input_event_id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!((actual.0.as_str(), actual.1.as_deref()), expected);
+        assert_eq!(actual.2, stopped.run.run_id.to_string());
+    }
+}

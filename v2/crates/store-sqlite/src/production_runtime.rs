@@ -72,6 +72,7 @@ mod held_inputs;
 mod native_attach_note;
 pub(crate) mod retired_inputs;
 mod stale_inputs;
+mod stop_origin;
 mod superseded_source;
 pub use fast::FastAdmissionInput;
 mod fast_source;
@@ -124,7 +125,9 @@ mod retirement;
 mod retirement_tests;
 mod status;
 mod status_projection;
-pub use execution_window::{ConversationStatusSnapshot, WindowQueueSnapshot};
+pub use execution_window::{
+    ConversationStatusSnapshot, LiveMapConversationSnapshot, WindowQueueSnapshot,
+};
 mod stop;
 mod stopped_metadata;
 mod terminal_restart;

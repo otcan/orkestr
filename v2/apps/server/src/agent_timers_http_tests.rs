@@ -323,4 +323,8 @@ fn refusal_codes_map_to_statuses() {
         let Error(actual, actual_code, _) = failure(ResourceError::Conflict(code));
         assert_eq!((actual.as_u16(), actual_code), (status, code));
     }
+    // The refusal names the floor the store enforces.
+    let Error(_, _, message) = failure(ResourceError::Conflict("agent_timer_too_frequent"));
+    let minutes = orkestr_v2_contracts::AGENT_TIMER_MIN_INTERVAL_MS / 60_000;
+    assert!(message.ends_with(&format!("at most every {minutes} minutes")));
 }

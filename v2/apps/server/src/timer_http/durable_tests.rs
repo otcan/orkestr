@@ -7,6 +7,9 @@ use orkestr_v2_store_sqlite::history_import::timers::{
     authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
 };
 
+#[path = "durable/pass_deferral_tests.rs"]
+mod pass_deferral_tests;
+
 const MACHINE: &str = "abababababababababababababababababababababababababababababababab";
 const BROWSER: &str = "browser:synthetic-timer-creator";
 async fn fixture() -> (
@@ -219,7 +222,7 @@ async fn actual_store_clock_due_once_is_not_readmitted_after_controller_restart(
 }
 
 #[tokio::test]
-async fn trusted_controller_start_renews_current_service_and_retires_exact_context() {
+async fn trusted_controller_start_renews_current_service() {
     let (store, _other, _, _, _, dir) = fixture().await;
     let bound = store.authorize_timer_supervisor(MACHINE).await.unwrap();
     let changed = std::process::Command::new("python3")
@@ -237,6 +240,7 @@ async fn trusted_controller_start_renews_current_service_and_retires_exact_conte
         .arg("import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True); n=c.execute('SELECT max(expires_at)-unixepoch() FROM auth_sessions').fetchone()[0]; assert 43199<=n<=43200; c.close()")
         .arg(dir.join("core.sqlite3")).status().unwrap();
     assert!(checked.success());
+    bound.retire_timer_supervisor().await.unwrap();
     assert!(bound.timer_scheduler_candidates(None, 1).await.is_err());
     let successor = store.authorize_timer_supervisor(MACHINE).await.unwrap();
     successor.retire_timer_supervisor().await.unwrap();
@@ -377,26 +381,28 @@ async fn deploy_drain_defers_a_due_fire_until_resume() {
 // ORK: a locked store must not read as a revoked credential.
 #[test]
 fn only_authority_loss_stops_the_supervisor() {
-    // Transient infrastructure: the lease is still valid, so the controller holds.
-    for transient in [RuntimeStoreError::Busy, RuntimeStoreError::Unavailable] {
-        assert!(
-            !supervisor_authority_lost(&transient),
-            "{transient:?} is a locked or unavailable store, not lost authority"
-        );
-    }
-    // Authority actually gone, or a context that no longer matches: still fatal.
-    for fatal in [
-        RuntimeStoreError::Unauthorized,
-        RuntimeStoreError::Fenced,
-        RuntimeStoreError::Expired,
-        RuntimeStoreError::StaleLease,
-        RuntimeStoreError::Conflict,
-        RuntimeStoreError::NotFound,
-        RuntimeStoreError::InvalidInput,
+    use RuntimeStoreError::*;
+    for error in [
+        InvalidInput,
+        NotFound,
+        Unauthorized,
+        Busy,
+        StaleLease,
+        Fenced,
+        Conflict,
+        Expired,
+        Unavailable,
     ] {
-        assert!(
-            supervisor_authority_lost(&fatal),
-            "{fatal:?} must still stop the controller"
+        let expected = match error {
+            InvalidInput | NotFound | Unauthorized | StaleLease | Fenced | Conflict | Expired => {
+                true
+            }
+            Busy | Unavailable => false,
+        };
+        assert_eq!(
+            supervisor_authority_lost(&error),
+            expected,
+            "wrong supervisor authority classification for {error:?}"
         );
     }
     // Spending at most half the 60 s lease keeps a margin against the Store's own deadline.

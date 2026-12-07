@@ -40,6 +40,37 @@ and no inherited credential variables. No thread, turn, auth or model request.
 Reference: [official app-server protocol](https://developers.openai.com/codex/app-server/).
 Installed behavior takes precedence over newer documentation.
 
+Codex 0.173.0 (2026-12-02, pinned upgrade): `probe_codex.py` behaviour is
+unchanged (initialize returns the same four field names). The app-server JSON
+schemas of 0.163.0 and 0.173.0 (`codex app-server generate-json-schema`) were
+compared: no method, notification, server request or definition was removed.
+The request shapes the runtime and broker send (initialize, thread
+start/resume, turn start/steer/interrupt), their response and notification
+envelopes, `TurnError`, agent-message deltas and dynamic tool calls are
+unchanged. `ThreadItem`, which turn responses and item and turn notifications
+embed, gained additive fields: optional timing and, on agent messages, a
+`moderation` instruction. Other changes are additive as well:
+`ItemCompleted.contentTokenCount`, account `userId`, two new `PlanType` values
+in rate-limit updates (not parsed), new typed error kinds and UI-only methods.
+A completed final answer whose `moderation.display.mode` is `hide` or `block`
+(or whose instruction is malformed or missing while `moderated` is true) must
+not be shown: the broker drops that item and ends the turn `failed` with the
+closed class `policy`. Runtime records `FailedWith(Policy)`, and the adapter
+sends its provider-policy notice in the chat's language, so the owner sees why
+there is no answer and can resend. Codex sends `item/started` before any delta,
+and with that lifecycle Runtime delivers an answer only from its completed
+item, so no streamed text of such an answer becomes a message.
+One authenticated exchange in the runtime's frame shapes (initialize,
+`model/list`, an ephemeral `thread/start`, one `turn/start` on `gpt-6.2-sol`)
+ended `turn/completed` with status `completed`. Every name in `FAST_DISABLED_FEATURES` and
+`HOST_DISABLED_FEATURES` is still accepted; `worktrees` is now a removed
+compatibility flag without effect (its worktree tools are TUI dynamic tools
+the broker never registers). Unlike 0.163.0, 0.173.0 can drop the
+initialize reply when stdin closes while that request is in flight (1 of 10
+runs), so the probe retries only that case, up to three times, each in a
+fresh child with the same bounds; the broker keeps stdin open for the whole
+session.
+
 Claude Code 2.1.295: version/help only, with `CLAUDE_CONFIG_DIR` unset. Help
 advertises stream-json input/output, resume, session ID and fork support.
 No structured process, inference, account or auth check was attempted.

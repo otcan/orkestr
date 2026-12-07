@@ -13,7 +13,7 @@ MAX_RUNTIME_WINDOWS = 12
 from .role_profiles import ROLE_FILES, bind as bind_roles
 
 MODULES_SERVICE = ("__init__.py", "contract.py", "ledger.py", "budget.py", "custody.py",
-                   "channel.py", "package.py", "ownership.py", "egress.py", "manager.py", "manager_shutdown.py", "manager_uncertain.py", "resource_contract.py", "resource_namespace.py", "resource_receipt.py", "resource_probe.py", "resource_mount.py", "resource_projects.py", "resource_timers.py",
+                   "channel.py", "package.py", "ownership.py", "egress.py", "manager.py", "manager_shutdown.py", "manager_launch_release.py", "manager_uncertain.py", "resource_contract.py", "resource_namespace.py", "resource_receipt.py", "resource_probe.py", "resource_mount.py", "resource_projects.py", "resource_timers.py",
                    "server_child.py", "manager_service_peer.py", "broker.py", "profile.py", "entry.py", "role_profiles.py",
                    "claude_broker.py", "identity.py", "launch.py", "launch_child.py", "proxy.py", "attachment_exports.py",
                    "password_recovery.py", "managed_resume.py", "managed_host.py", "native_io.py", "desk_operations.py", "desk_anchor.py", "provider_login.py", "provider_login_files.py", "provider_login_anchor.py",
@@ -103,6 +103,20 @@ def live_map_path(value):
             and "\0" not in value and ".." not in Path(value).parts
             and not any(ord(c) < 32 for c in value), "live_map_path")
     return value
+
+
+
+def trusted_origin(origin):
+    """The browser origin the server trusts: https, or plain http on loopback.
+
+    Plain http is accepted for 127.0.0.1 only: the server's own port, or
+    another loopback port the owner publishes (ORKESTR_PUBLIC_URL in Docker).
+    """
+    loopback = type(origin) is str and re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", origin)
+    require(type(origin) is str and (origin.startswith("https://") or
+            bool(loopback) and int(loopback.group(1)) <= 65535) and len(origin) <= 512
+            and not any(ord(c) < 33 for c in origin) and not origin.endswith("/"), "trusted_origin")
+    return origin
 
 
 class Package:
@@ -263,10 +277,7 @@ class Package:
         self.control = endpoints / "control.sock"
         self.endpoint = endpoints / "egress.sock"
         require(max(len(bytes(self.control)), len(bytes(self.endpoint))) < 100, "endpoint_bound")
-        origin = value["trusted_origin"]
-        require(type(origin) is str and (origin.startswith("https://") or
-                origin == f"http://127.0.0.1:{value['port']}") and len(origin) <= 512
-                and not any(ord(c) < 33 for c in origin) and not origin.endswith("/"), "trusted_origin")
+        trusted_origin(value["trusted_origin"])
         beta = self.beta
         require(set(beta) - {"roles", "legacy_companions", "workspace_exec", "additional_workspace_exec", "max_active_windows",
                              "window_max_minutes", "conversation_window_max_minutes",
