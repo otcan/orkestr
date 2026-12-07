@@ -300,8 +300,8 @@ pub(crate) async fn agent_timer_by_label(
 ///
 /// The instruction of a timer generation is immutable, and a new generation
 /// fences every unfinished input of the old one (`ordinary_input_holds`), so:
-/// - no owner Stop since the timer was enabled (a platform or release-train
-///   Stop does not count, ORK-878) and the instruction is unchanged: the
+/// - no owner Stop since the timer was enabled (a runtime, release-train or
+///   operator Stop does not count, ORK-878) and the instruction is unchanged: the
 ///   schedule is edited in place in the same generation (a fired one-shot is
 ///   armed again). This is safe from the timer's own running turn.
 /// - no owner Stop since then and a new instruction while one of the timer's runs

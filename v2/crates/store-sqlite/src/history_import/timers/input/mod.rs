@@ -17,8 +17,9 @@ pub struct TimerInputReceipt {
     /// across; reported once after commit (`report_system_stop_crossing`).
     pub system_stop_crossing: Option<SystemStopCrossing>,
 }
-/// Platform or release-train Stop boundaries after a timer generation's
-/// enable cut and after its previous input (ORK-878). They do not revoke it.
+/// Stop boundaries not made by the owner (runtime, release-train or operator
+/// Stops) after a timer generation's enable cut and after its previous input
+/// (ORK-878). They do not revoke it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemStopCrossing {
     /// The Stop sequence the owner's enable captured.
@@ -59,14 +60,18 @@ async fn watermark(
 /// SQL predicate: the enable-time Stop cut no longer authorizes timer input.
 ///
 /// ORK-878: only the owner's Stop revokes a timer generation's input
-/// authority. Core records its own cuts (runtime shutdown, work deadline,
-/// budget, release train) with a `platform/` or `release_train/` request-key
-/// prefix that a public key cannot carry (`stop_origin`). A boundary without
-/// that proof, legacy rows included, still counts as the owner's Stop. A cut
-/// ahead of every recorded boundary is not this conversation's history and
-/// stays refused, as before.
+/// authority. A Stop is not the owner's when its cancellation is:
+/// - unguarded: a server runtime Stop (shutdown, deadline, budget). Only the
+///   public Stop route records `request_revision`, so this cannot be forged;
+/// - a Core-recorded `platform/` or `release_train/` cut (`stop_origin`);
+/// - a release-train or operator Stop by its request key
+///   (`source_context::stop_origin`).
+///
+/// Every other boundary still counts as the owner's Stop, unknown keys
+/// included. A cut ahead of every recorded boundary is not this
+/// conversation's history and stays refused, as before.
 pub(super) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
-    format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND {})) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL)
+    format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND ({} OR {}))) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL, crate::source_context::NOT_OWNER_STOP_SQL)
 }
 /// The generation's enable-time Stop cut while no owner Stop followed it.
 async fn current_cut(
