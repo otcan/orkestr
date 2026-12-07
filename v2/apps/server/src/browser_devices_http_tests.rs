@@ -454,3 +454,38 @@ fn device_labels_come_from_browser_family_and_platform_only() {
     assert_eq!(label("curl/8"), "Browser");
     assert_eq!(super::label(&HeaderMap::new()), "Browser");
 }
+
+#[tokio::test]
+async fn a_password_change_ends_every_remembered_device() {
+    let case = case().await;
+    let (first, csrf, _) = login(&case, Some(true)).await;
+    let (second, _, _) = login(&case, Some(true)).await;
+    let body = serde_json::json!({
+        "username": "synthetic-owner",
+        "current_password": PASSWORD,
+        "new_password": "synthetic-password-1111",
+    })
+    .to_string();
+    let changed = send(
+        &case.state,
+        "POST",
+        "/api/v2/browser/password",
+        &[cookie(&first), origin(), format!("x-orkestr-csrf: {csrf}")],
+        &body,
+    )
+    .await;
+    assert!(changed.status < 300, "{} {}", changed.status, changed.body);
+    for value in [&first, &second] {
+        assert_eq!(send(&case.state, "GET", "/api/v2/browser/session", &[cookie(value)], "").await.status, 401);
+        assert_eq!(send(&case.state, "GET", "/api/v2/browser/devices", &[cookie(value)], "").await.status, 401);
+    }
+    std::fs::remove_dir_all(&case.root).unwrap();
+}
+
+#[tokio::test]
+async fn health_advertises_browser_devices() {
+    let case = case().await;
+    let health = send(&case.state, "GET", "/api/v2/health", &[], "").await.json();
+    assert!(health["features"].as_array().unwrap().iter().any(|f| f == "browser_devices_v1"));
+    std::fs::remove_dir_all(&case.root).unwrap();
+}
