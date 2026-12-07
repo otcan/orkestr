@@ -25,7 +25,18 @@ function clickButton(page, text) {
 export async function pushOptIn({ page, state, screenshot, label }) {
   state.pushOffered = true;
   await page.evaluate(() => {
-    const push = window.__syntheticPush = { asked: 0, keys: [], unsubscribed: 0, current: null };
+    const push = window.__syntheticPush = { asked: 0, keys: [], unsubscribed: 0, current: null, failUnsubscribe: 0, loseNextStoreAnswer: 0 };
+    // The server stores the subscription, but its answer never reaches the
+    // page (a network failure after the store).
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (init?.method === 'PUT' && String(input).endsWith('/api/v2/push/subscription') && push.loseNextStoreAnswer > 0) {
+        push.loseNextStoreAnswer -= 1;
+        throw new TypeError('synthetic network failure after the store');
+      }
+      return response;
+    };
     Object.defineProperty(window, 'Notification', { configurable: true, value: {
       permission: 'default',
       requestPermission: async () => { push.asked += 1; window.Notification.permission = 'granted'; return 'granted'; },
@@ -40,7 +51,10 @@ export async function pushOptIn({ page, state, screenshot, label }) {
           options: { applicationServerKey: key.buffer },
           toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/headless-synthetic', expirationTime: null,
             keys: { p256dh: 'headless-p256dh', auth: 'headless-auth' } }),
-          unsubscribe: async () => { push.unsubscribed += 1; push.current = null; return true; },
+          unsubscribe: async () => {
+            if (push.failUnsubscribe > 0) { push.failUnsubscribe -= 1; throw new Error('synthetic unsubscribe failure'); }
+            push.unsubscribed += 1; push.current = null; return true;
+          },
         };
         return push.current;
       },
@@ -50,19 +64,33 @@ export async function pushOptIn({ page, state, screenshot, label }) {
   await page.$eval('.global-settings', button => button.click());
   await page.waitForSelector('.push-optin[data-push-state="off"]', { timeout: 15000 });
   assert.equal(await page.evaluate(() => window.__syntheticPush.asked), 0, 'permission asked before the tap');
+  // The first store is kept by the server but its answer is lost: the page
+  // must not claim on or off, and Try again repeats the same store.
+  await page.evaluate(() => { window.__syntheticPush.loseNextStoreAnswer = 1; });
   await clickButton(page, 'Notify me when Orkestr needs me');
+  await page.waitForSelector('.push-optin[data-push-state="pending"]', { timeout: 8000 });
+  assert.equal(await page.evaluate(() => window.__syntheticPush.unsubscribed), 0, 'an ambiguous store dropped the subscription');
+  await clickButton(page, 'Try again');
   await page.waitForSelector('.push-optin[data-push-state="on"]', { timeout: 8000 });
   const synthetic = await page.evaluate(() => window.__syntheticPush);
-  assert.equal(synthetic.asked, 1);
+  assert.equal(synthetic.asked, 1, 'the retry asked for permission again');
   assert.deepEqual(synthetic.keys, [[...Buffer.from(PUSH_PUBLIC_KEY, 'base64url')]]);
-  assert.equal(state.pushPuts.length, 1);
+  assert.equal(state.pushPuts.length, 2);
+  assert.deepEqual(state.pushPuts[1], state.pushPuts[0], 'the retry stores the same subscription');
   assert.equal(state.pushPuts[0].endpoint, 'https://fcm.googleapis.com/fcm/send/headless-synthetic');
   assert.ok(!(await page.content()).includes('headless-synthetic'), 'the endpoint is shown on the page');
   await screenshot(label, 'push-optin-on');
+  // The browser cleanup fails once: the server delete still happens and the
+  // page says what is left; Try again finishes it.
+  await page.evaluate(() => { window.__syntheticPush.failUnsubscribe = 1; });
   await clickButton(page, 'Turn off notifications');
+  await page.waitForSelector('.push-optin[data-push-state="off_cleanup"]', { timeout: 8000 });
+  assert.equal(state.pushDeletes, 1, 'the server delete was skipped');
+  assert.equal(state.pushSubscribed, false);
+  await clickButton(page, 'Try again');
   await page.waitForSelector('.push-optin[data-push-state="off"]', { timeout: 8000 });
   assert.equal(await page.evaluate(() => window.__syntheticPush.unsubscribed), 1);
-  assert.equal(state.pushDeletes, 1);
+  assert.equal(state.pushDeletes, 2);
   state.pushOffered = false;
   await backToChat(page);
 }

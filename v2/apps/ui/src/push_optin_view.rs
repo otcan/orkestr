@@ -59,6 +59,18 @@ pub fn PushOptIn(csrf: String, onexpired: EventHandler<()>) -> Element {
                     p { "Get a notification on this device when Orkestr needs you. Nothing from your conversations is sent in it." }
                     button { r#type: "button", disabled: busy(), onclick: act("turnOn"), "Notify me when Orkestr needs me" }
                 },
+                // The store did not answer: the server may or may not have it.
+                // Trying again repeats the same store (no new permission prompt).
+                "pending" => rsx! {
+                    p { role: "status", "Orkestr could not confirm notifications with the server. They may not be on yet." }
+                    button { r#type: "button", disabled: busy(), onclick: act("turnOn"), "Try again" }
+                },
+                // The server sends nothing any more; only the browser's own
+                // cleanup is left.
+                "off_cleanup" => rsx! {
+                    p { role: "status", "Notifications are off. This browser could not remove its notification subscription; nothing is sent to it." }
+                    button { r#type: "button", disabled: busy(), onclick: act("turnOff"), "Try again" }
+                },
                 "denied" => rsx! { p { role: "status", "Notifications for Orkestr are blocked in this browser. Allow them in the browser's site settings, then come back here." } },
                 "not_remembered" => rsx! { p { "To get notifications on this device, sign out and sign in again with Stay signed in on this device." } },
                 "unsupported" => rsx! { p { "This browser cannot show notifications from Orkestr here. Installed apps and https addresses usually can." } },

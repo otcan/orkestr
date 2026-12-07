@@ -58,9 +58,17 @@ export async function pushState(win) {
   }
 }
 
+// Turn on after the owner's tap. A network failure while storing is
+// ambiguous (the server may have stored it): the browser subscription is
+// kept and the state is "pending"; trying again repeats the same idempotent
+// store. A definite refusal removes only a subscription made by this call,
+// so an earlier valid one stays.
 export async function turnOn(win, csrf) {
+  let created = null;
+  const undo = async () => { if (created) await created.unsubscribe().catch(() => {}); };
   try {
-    const permission = await win.Notification.requestPermission();
+    // Already granted (a retry): no second prompt.
+    const permission = win.Notification.permission === 'granted' ? 'granted' : await win.Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
     const keyResponse = await pushApi(win, 'GET', '/api/v2/push/vapid-key');
     if (keyResponse.status === 401) return 'expired';
@@ -70,33 +78,49 @@ export async function turnOn(win, csrf) {
     if (!registration) return 'unsupported';
     let subscription = await registration.pushManager.getSubscription();
     if (subscription && !sameBytes(subscription.options && subscription.options.applicationServerKey, key)) {
+      // Made for another server key: it can never be used again.
       await subscription.unsubscribe();
       subscription = null;
     }
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+      created = subscription;
     }
-    const stored = await pushApi(win, 'PUT', '/api/v2/push/subscription', csrf, subscription.toJSON());
+    let stored;
+    try {
+      stored = await pushApi(win, 'PUT', '/api/v2/push/subscription', csrf, subscription.toJSON());
+    } catch {
+      return 'pending';
+    }
     if (stored.status === 204) return 'on';
-    await subscription.unsubscribe().catch(() => {});
+    await undo();
     if (stored.status === 401) return 'expired';
     if (stored.status === 403) return 'not_remembered';
     return 'error';
   } catch {
+    await undo();
     return 'error';
   }
 }
 
+// Turn off: the server stops sending first in importance, so its delete is
+// attempted even when the browser cleanup fails. "off_cleanup" means the
+// server sends nothing any more but this browser still holds a subscription.
 export async function turnOff(win, csrf) {
+  let localFailed = false;
   try {
     const registration = await workerRegistration(win);
     const subscription = registration && await registration.pushManager.getSubscription();
     if (subscription) await subscription.unsubscribe();
+  } catch {
+    localFailed = true;
+  }
+  try {
     const removed = await pushApi(win, 'DELETE', '/api/v2/push/subscription', csrf);
-    if (removed.status === 204) return 'off';
     if (removed.status === 401) return 'expired';
-    return 'error';
+    if (removed.status !== 204) return 'error';
   } catch {
     return 'error';
   }
+  return localFailed ? 'off_cleanup' : 'off';
 }

@@ -311,14 +311,20 @@ test('the tombstone worker handles no pushes', () => {
 import {pushState, pushSupported, turnOff, turnOn} from '../src/push_optin.mjs';
 const PUBLIC_KEY = Buffer.from([4, ...Array(64).fill(7)]).toString('base64url');
 function pushWindow({features = ['push_v1'], server = {remembered: true, subscribed: false}, statuses = {}, permission = 'default',
-  answer = 'granted', registered = true, existingKey = null, secure = true} = {}) {
-  const log = {fetches: [], asked: 0, subscribed: [], unsubscribed: 0};
+  answer = 'granted', registered = true, existingKey = null, secure = true, failures = {}} = {}) {
+  // failures: {unsubscribe: n, registration: n, 'PUT before': n, 'PUT after': n, 'DELETE before': n}
+  // makes the next n such calls reject ("after": the server stored it first).
+  const log = {fetches: [], asked: 0, subscribed: [], unsubscribed: 0, stored: [], deleted: 0};
+  const fail = (name) => { if (failures[name] > 0) { failures[name] -= 1; return true; } return false; };
   let current = null;
   const subscription = (key) => {
     const sub = {
       options: {applicationServerKey: key.buffer},
       toJSON: () => ({endpoint: 'https://fcm.googleapis.com/fcm/send/synthetic', expirationTime: null, keys: {p256dh: 'synthetic-p256dh', auth: 'synthetic-auth'}}),
-      unsubscribe: async () => { log.unsubscribed += 1; current = null; return true; },
+      unsubscribe: async () => {
+        if (fail('unsubscribe')) throw new Error('synthetic unsubscribe failure');
+        log.unsubscribed += 1; current = null; return true;
+      },
     };
     return sub;
   };
@@ -330,7 +336,11 @@ function pushWindow({features = ['push_v1'], server = {remembered: true, subscri
   const respond = (status, body) => ({status, ok: status >= 200 && status < 300, json: async () => body});
   const win = {
     isSecureContext: secure,
-    navigator: {serviceWorker: {getRegistration: async (scope) => { assert.equal(scope, '/'); return registered ? {pushManager} : undefined; }}},
+    navigator: {serviceWorker: {getRegistration: async (scope) => {
+      assert.equal(scope, '/');
+      if (fail('registration')) throw new Error('synthetic registration failure');
+      return registered ? {pushManager} : undefined;
+    }}},
     PushManager: function PushManager() {},
     Notification: {permission, requestPermission: async () => { log.asked += 1; win.Notification.permission = answer; return answer; }},
     fetch: async (path, init) => {
@@ -341,7 +351,17 @@ function pushWindow({features = ['push_v1'], server = {remembered: true, subscri
       if (key === 'GET /api/v2/health') return respond(200, {features});
       if (key === 'GET /api/v2/push/subscription') return respond(200, server);
       if (key === 'GET /api/v2/push/vapid-key') return respond(200, {public_key: PUBLIC_KEY});
-      if (key === 'PUT /api/v2/push/subscription' || key === 'DELETE /api/v2/push/subscription') return respond(204, null);
+      if (key === 'PUT /api/v2/push/subscription') {
+        if (fail('PUT before')) throw new TypeError('synthetic network failure');
+        log.stored.push(init.body);
+        if (fail('PUT after')) throw new TypeError('synthetic network failure after the store');
+        return respond(204, null);
+      }
+      if (key === 'DELETE /api/v2/push/subscription') {
+        if (fail('DELETE before')) throw new TypeError('synthetic network failure');
+        log.deleted += 1;
+        return respond(204, null);
+      }
       throw new Error(`unexpected ${key}`);
     },
   };
@@ -418,4 +438,45 @@ test('push_optin_view.rs can evaluate the module without its exports', async () 
   const {win} = pushWindow();
   const run = new Function('window', `${source}\nreturn pushState(window);`);
   assert.equal(await run(win), 'off');
+});
+
+test('a store that fails on the network keeps the subscription, says pending and retries to on', async () => {
+  for (const when of ['PUT before', 'PUT after']) {
+    const {win, log, current} = pushWindow({failures: {[when]: 1}});
+    assert.equal(await turnOn(win, 'synthetic-csrf'), 'pending', when);
+    assert.ok(current(), `${when}: the browser subscription is kept`);
+    assert.equal(log.unsubscribed, 0, when);
+    assert.equal(log.stored.length, when === 'PUT after' ? 1 : 0, when);
+    // Try again: no new permission prompt answer needed, same subscription, same body.
+    assert.equal(await turnOn(win, 'synthetic-csrf'), 'on', when);
+    assert.equal(log.asked, 1, `${when}: the retry asks no second time`);
+    assert.equal(log.subscribed.length, 1, `${when}: no second subscription`);
+    assert.ok(log.stored.length >= 1 && log.stored.every((body) => body === log.stored[0]), `${when}: the same subscription is stored`);
+  }
+});
+test('a definite refusal keeps an earlier valid subscription and removes only a new one', async () => {
+  const key = Uint8Array.from(Buffer.from(PUBLIC_KEY, 'base64url'));
+  const kept = pushWindow({existingKey: key, statuses: {'PUT /api/v2/push/subscription': 500}});
+  assert.equal(await turnOn(kept.win, 'synthetic-csrf'), 'error');
+  assert.deepEqual([kept.log.unsubscribed, kept.log.subscribed.length], [0, 0]);
+  assert.ok(kept.current(), 'the earlier subscription stays');
+  const fresh = pushWindow({statuses: {'PUT /api/v2/push/subscription': 500}});
+  assert.equal(await turnOn(fresh.win, 'synthetic-csrf'), 'error');
+  assert.deepEqual([fresh.log.unsubscribed, fresh.current()], [1, null]);
+});
+test('turning off deletes on the server even when the browser cleanup fails, and says so', async () => {
+  const key = Uint8Array.from(Buffer.from(PUBLIC_KEY, 'base64url'));
+  for (const failure of ['unsubscribe', 'registration']) {
+    const {win, log, current} = pushWindow({server: {remembered: true, subscribed: true}, existingKey: key, failures: {[failure]: 1}});
+    assert.equal(await turnOff(win, 'synthetic-csrf'), 'off_cleanup', failure);
+    assert.equal(log.deleted, 1, `${failure}: the server delete still happened`);
+    assert.ok(current(), `${failure}: the browser subscription is still there`);
+    assert.equal(await turnOff(win, 'synthetic-csrf'), 'off', `${failure}: retry`);
+    assert.equal(current(), null);
+  }
+  const {win, log} = pushWindow({server: {remembered: true, subscribed: true}, existingKey: key, failures: {'DELETE before': 1}});
+  assert.equal(await turnOff(win, 'synthetic-csrf'), 'error');
+  assert.equal(log.deleted, 0);
+  assert.equal(await turnOff(win, 'synthetic-csrf'), 'off');
+  assert.equal(log.deleted, 1);
 });
