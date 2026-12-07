@@ -457,7 +457,9 @@ fn device_labels_come_from_browser_family_and_platform_only() {
 
 #[tokio::test]
 async fn a_password_change_ends_every_remembered_device() {
-    let case = case().await;
+    let mut case = case().await;
+    // As in owner_password's own tests: this installation may rotate passwords.
+    case.state = case.state.clone().with_password_rotation_ready();
     let (first, csrf, _) = login(&case, Some(true)).await;
     let (second, _, _) = login(&case, Some(true)).await;
     let body = serde_json::json!({
@@ -476,8 +478,30 @@ async fn a_password_change_ends_every_remembered_device() {
     .await;
     assert!(changed.status < 300, "{} {}", changed.status, changed.body);
     for value in [&first, &second] {
-        assert_eq!(send(&case.state, "GET", "/api/v2/browser/session", &[cookie(value)], "").await.status, 401);
-        assert_eq!(send(&case.state, "GET", "/api/v2/browser/devices", &[cookie(value)], "").await.status, 401);
+        assert_eq!(
+            send(
+                &case.state,
+                "GET",
+                "/api/v2/browser/session",
+                &[cookie(value)],
+                ""
+            )
+            .await
+            .status,
+            401
+        );
+        assert_eq!(
+            send(
+                &case.state,
+                "GET",
+                "/api/v2/browser/devices",
+                &[cookie(value)],
+                ""
+            )
+            .await
+            .status,
+            401
+        );
     }
     std::fs::remove_dir_all(&case.root).unwrap();
 }
@@ -485,7 +509,13 @@ async fn a_password_change_ends_every_remembered_device() {
 #[tokio::test]
 async fn health_advertises_browser_devices() {
     let case = case().await;
-    let health = send(&case.state, "GET", "/api/v2/health", &[], "").await.json();
-    assert!(health["features"].as_array().unwrap().iter().any(|f| f == "browser_devices_v1"));
+    let health = send(&case.state, "GET", "/api/v2/health", &[], "")
+        .await
+        .json();
+    assert!(health["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "browser_devices_v1"));
     std::fs::remove_dir_all(&case.root).unwrap();
 }
