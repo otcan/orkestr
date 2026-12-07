@@ -47,6 +47,7 @@ mod intake;
 mod message_retries;
 mod message_revisions;
 pub use message_revisions::MessageRevisionError;
+pub mod browser_devices;
 pub mod owner_password;
 mod paths;
 mod preflight;
@@ -322,12 +323,34 @@ impl Store {
         Ok(())
     }
     /// Revoke one exact hashed session; browser and machine tokens use distinct inputs.
+    /// Signing out of a remembered device also revokes that device.
     pub async fn revoke_session(&self, token: &str) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let device: Option<String> =
+            sqlx::query_scalar("SELECT device_id FROM browser_device_sessions WHERE token_hash=?")
+                .bind(digest(token))
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .flatten();
+        if let Some(device) = &device {
+            sqlx::query("UPDATE browser_devices SET revoked_at=unixepoch() WHERE id=? AND revoked_at IS NULL")
+                .bind(device)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            sqlx::query("DELETE FROM auth_sessions WHERE token_hash IN (SELECT token_hash FROM browser_device_sessions WHERE device_id=?)")
+                .bind(device)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         sqlx::query("DELETE FROM auth_sessions WHERE token_hash=?")
             .bind(digest(token))
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(())
     }
     pub async fn authenticate(&self, token: &str) -> Result<Option<OwnerId>> {
