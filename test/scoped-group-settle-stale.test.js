@@ -21,7 +21,7 @@ function setup(t) {
 
 test('dry run reports stale open routes and changes nothing', t => {
   const s = setup(t);
-  assert.deepEqual(settleStaleRoutes({...s, olderThanDays: 14}), {before: 3, stale: 2, settled: 0, after: 3, backup: ''});
+  assert.deepEqual(settleStaleRoutes({...s, olderThanDays: 14}), {before: 3, stale: 2, unparsable: 0, settled: 0, after: 3, backup: ''});
 });
 
 test('apply backs up first, settles only old open routes and reports before and after', t => {
@@ -36,4 +36,17 @@ test('apply backs up first, settles only old open routes and reports before and 
 
 test('apply without a backup path is refused', t => {
   assert.throws(() => settleStaleRoutes({...setup(t), olderThanDays: 14, apply: true}), /settle_backup_required/);
+});
+
+test('an empty journal or an unparsable time never settles a route', t => {
+  const s = setup(t);
+  const j = new DatabaseSync(s.journalDb);
+  j.exec("UPDATE group_input SET created_at='garbage' WHERE id='old'"); j.close();
+  const res = settleStaleRoutes({...s, olderThanDays: 14, apply: true, backupPath: path.join(s.dir, 'b.sqlite')});
+  assert.equal(res.unparsable, 1);
+  const open = new DatabaseSync(s.relayDb).prepare('SELECT id FROM routed WHERE completed=0 ORDER BY id').all().map(r => r.id);
+  assert.deepEqual(open, ['new', 'old']);
+  const e = setup(t), j2 = new DatabaseSync(e.journalDb); j2.exec('DELETE FROM group_input'); j2.close();
+  assert.throws(() => settleStaleRoutes({...e, olderThanDays: 14, apply: true, backupPath: path.join(e.dir, 'b.sqlite')}), /settle_journal_empty/);
+  assert.equal(new DatabaseSync(e.relayDb).prepare('SELECT count(*) n FROM routed WHERE completed=0').get().n, 3);
 });
