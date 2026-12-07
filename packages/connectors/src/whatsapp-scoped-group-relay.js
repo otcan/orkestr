@@ -79,16 +79,10 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   const dynamic = validateDynamicGroups(config);
   const groups = dynamic ? createDynamicGroupView(inbox, {static: staticGroups, now}) : staticGroups;
   const fencedGroup = group => Boolean(group) && (fencedThreads?.has(group.threadId) || (Boolean(routeFence) && group.dynamic === true));
-  const errors = new Map();
+  const errors = new Map(); let blockedLogged = false; // blocked state is logged once per change
   const inputSerial = createKeyedSerial(), outboundSerial = createKeyedSerial();
   const deliveryBlocked = () => Boolean(inbox.prepare("SELECT 1 FROM group_send WHERE state IN ('sending','uncertain') LIMIT 1").get());
-  // Logs the blocked state once per change, not once per input and tick.
-  let blockedLogged = false;
-  const noteDeliveryBlocked = (known = false) => {
-    const blocked = known || deliveryBlocked();
-    if (blocked !== blockedLogged) { blockedLogged = blocked; log({event: blocked ? 'group_delivery_blocked' : 'group_delivery_unblocked'}); }
-    return blocked;
-  };
+  const noteDeliveryBlocked = (blocked = deliveryBlocked()) => { if (blocked !== blockedLogged) log({event: blocked ? 'group_delivery_blocked' : 'group_delivery_unblocked'}); blockedLogged = blocked; return blocked; };
   const acknowledgements = createScopedAcknowledgements({config, inbox, db, groups, now, key, serial: outboundSerial,
     blocked: deliveryBlocked, send, log,
     inspect: async (input, group) => {
@@ -484,13 +478,10 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
         if (heldInputIds.has(input.id)) { held++; continue; }
         const group = groups.get(input.chat_id);
         if (!group) { excluded++; continue; }
-        // A send that starts mid-tick blocks delivery for every remaining input:
-        // stop the pass once instead of failing and logging each input.
-        if (noteDeliveryBlocked()) break;
         try { await routeInput(input, group); errors.delete(input.id); }
         catch (error) {
           const code = errorCode(error);
-          if (code === 'group_delivery_requires_review') { noteDeliveryBlocked(true); break; }
+          if (code === 'group_delivery_requires_review') { noteDeliveryBlocked(true); break; } // a send started mid-tick: stop the pass once
           if (errors.get(input.id) !== code) log({event: 'group_relay_error', threadId: group.threadId, code});
           errors.set(input.id, code);
         }
