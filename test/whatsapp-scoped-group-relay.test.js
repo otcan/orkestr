@@ -599,7 +599,7 @@ test('an open route past the late-reply window is no longer re-read on every pas
   assert.equal(state.posts.length, 2, 'a new input is still routed');
   // The new route reads the history once and the late-reply poll once; the stale route is not read.
   assert.equal(state.messageReads - reads, 2);
-  assert.equal(status.completed, 1);
+  assert.equal(status.completed, 2, 'the stale route is closed, not left open');
   // The age counts from routing, not from the WhatsApp time of a late-arriving message.
   inboxDb.exec(`INSERT INTO group_input(id,chat_id,body,created_at) VALUES('wa-offline','group-2','queued on a phone','2025-12-01T00:00:00.000Z')`);
   await relay.tick();
