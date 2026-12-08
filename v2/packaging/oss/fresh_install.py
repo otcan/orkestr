@@ -21,6 +21,8 @@ def main():
     p.add_argument('--source', required=True)
     p.add_argument('--report', required=True, type=Path)
     p.add_argument('--local-setup', action='store_true', help='test password-only loopback account setup')
+    p.add_argument('--keep-on-failure', action='store_true',
+                   help='keep this run\'s container and volumes when a check fails (for review); removed only after a pass')
     a = p.parse_args()
     name = 'orkestr-fresh-' + secrets.token_hex(6)
     volumes = [name + '-state', name + '-credentials']
@@ -343,9 +345,12 @@ finally:
         report['provider_acceptance'] = 'requires manual owner CLI login and first-answer acceptance'
     finally:
         # Exact resources created by this invocation only. Never global prune/down -v.
-        subprocess.run(['docker', 'rm', '--force', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for volume in created:
-            subprocess.run(['docker', 'volume', 'rm', volume], check=True, stdout=subprocess.DEVNULL)
+        if report['passed'] or not a.keep_on_failure:
+            subprocess.run(['docker', 'rm', '--force', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for volume in created:
+                subprocess.run(['docker', 'volume', 'rm', volume], check=True, stdout=subprocess.DEVNULL)
+        else:
+            report['preserved'] = {'container': name, 'volumes': created}
         a.report.parent.mkdir(parents=True, exist_ok=True)
         a.report.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))

@@ -1,0 +1,69 @@
+name: V2 iOS unsigned simulator
+# Unsigned iOS Simulator build of v2/apps/ios on the exact GitHub-hosted
+# macos-15 image (docs/ci-workflow-policy.md, "V2 unsigned iOS runner
+# exception"). No secrets, signing, provisioning, TestFlight or App Store.
+on:
+  pull_request:
+    branches: [integration]
+    paths: ['v2/apps/ios/**', '.github/workflows/v2-ios.yml']
+  push:
+    branches: [integration]
+    paths: ['v2/apps/ios/**', '.github/workflows/v2-ios.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: v2/apps/ios
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Assert exact candidate
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          node --version
+          xcrun simctl list runtimes
+      - name: Install pinned packages
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: App tests
+        run: npm test
+      - name: Prepare the native project twice (must not change)
+        run: |
+          npm run ios:prepare
+          first=$(find ios -type f -not -path '*/xcuserdata/*' -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256)
+          npm run ios:prepare
+          second=$(find ios -type f -not -path '*/xcuserdata/*' -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256)
+          echo "first  $first"; echo "second $second"
+          test "$first" = "$second"
+      - name: Unsigned simulator build, launch, screenshot and cookie regression
+        run: npm run ios:simulator
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: v2-ios-simulator-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            v2/apps/ios/build/smoke.png
+            v2/apps/ios/build/cookie-selftest.log
+          if-no-files-found: warn
+          retention-days: 14
