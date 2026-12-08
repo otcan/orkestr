@@ -55,10 +55,14 @@ What each step does:
 
 - **`archive-check`** checks the archive's sha256, the image ID inside it, its
   platform, and that its environment holds no provider secrets.
-- **`synthetic`** loads the archive (the loaded image must be exactly
-  `--image-id`) and runs `fresh_install.py --keep-on-failure` with the exact
+- **`synthetic`** loads the archive. Exactly one image must load, under
+  `--image-id` (classic image store) or under a manifest digest from the
+  archive's `index.json`. That digest must be verified to point at
+  `--image-id`; with the containerd image store, Docker reports this digest.
+  The runner then runs `fresh_install.py --keep-on-failure` with the exact
   source. On a pass it removes only the loaded image, and the engine must be
-  empty afterwards. On a failure everything is kept for review.
+  empty afterwards. On a failure or a timeout everything is kept, and the
+  report names what is there.
 - **`owner-handoff`** starts the documented container: loopback
   `127.0.0.1:19822` only, named volumes, and a label with the run id. It waits
   for the exact source in health. The container keeps running for the owner,
@@ -66,7 +70,9 @@ What each step does:
   - The runner never reads the setup token, signs in or calls a provider.
   - **Access to the loopback port is a separate step owned by the coordinator**:
     an SSH port forward, or a private HTTPS route, never public.
-- **`cleanup`** removes only the container, volumes and image of that run.
+- **`cleanup`** removes only the container, volumes and image of that run. It
+  also handles a handoff that stopped part way, using the run id from the
+  failure report.
 
 Every report is JSON. It contains the state, a fixed refusal reason, the
 inputs, the checks and the sha256 of the three scripts, and never secrets.

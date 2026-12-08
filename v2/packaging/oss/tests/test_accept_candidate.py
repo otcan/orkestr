@@ -17,8 +17,9 @@ import accept_candidate as runner  # noqa: E402
 SOURCE = 'a' * 40
 
 
-def save_archive(path, arch='amd64', env=None, images=1, manifest=True):
-    """A minimal `docker save` archive; returns (sha256 of the file, image id)."""
+def save_archive(path, arch='amd64', env=None, images=1, manifest=True, oci=False, oci_config=None, big_manifest=False):
+    """A minimal `docker save` archive; returns (sha256 of the file, image id).
+    With `oci`, also index.json and an OCI manifest blob (as Docker 25+ writes)."""
     config = json.dumps({'os': 'linux', 'architecture': arch,
                          'config': {'Env': env or ['PATH=/usr/bin']}}).encode()
     image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
@@ -31,7 +32,15 @@ def save_archive(path, arch='amd64', env=None, images=1, manifest=True):
         add('blobs/sha256/' + 'b' * 64, b'layer')
         if manifest:
             entry = {'Config': 'blobs/sha256/' + image_id[7:], 'RepoTags': None, 'Layers': ['blobs/sha256/' + 'b' * 64]}
-            add('manifest.json', json.dumps([entry] * images).encode())
+            data = json.dumps([entry] * images).encode()
+            add('manifest.json', data + (b' ' * (1024 * 1024) if big_manifest else b''))
+        if oci:
+            oci_manifest = json.dumps({'mediaType': 'application/vnd.oci.image.manifest.v1+json',
+                                       'config': {'digest': oci_config or image_id}}).encode()
+            digest = 'sha256:' + hashlib.sha256(oci_manifest).hexdigest()
+            add('blobs/sha256/' + digest[7:], oci_manifest)
+            add('index.json', json.dumps({'manifests': [{'digest': digest}]}).encode())
+            save_archive.manifest_digest = digest
     return hashlib.sha256(Path(path).read_bytes()).hexdigest(), image_id
 
 
@@ -112,6 +121,21 @@ class ArchiveIdentity(unittest.TestCase):
         self.assertEqual(runner.check_archive(self.dir / 'a.tar.gz', gz_sha, image, 'linux/arm64')['image_id'], image)
         with self.assertRaisesRegex(runner.Refusal, 'archive_sha256_mismatch'):
             runner.check_archive(self.dir / 'a.tar.gz', sha, image, 'linux/arm64')
+
+    def test_containerd_store_ids_are_accepted_only_for_a_verified_manifest_of_this_image(self):
+        sha, image = save_archive(self.dir / 'o.tar', oci=True)
+        manifest = save_archive.manifest_digest
+        self.assertEqual(runner.check_archive(self.dir / 'o.tar', sha, image, 'linux/amd64')['accepted_loaded_ids'],
+                         sorted([image, manifest]))
+        # A manifest for another config is not accepted.
+        other_sha, other_image = save_archive(self.dir / 'x.tar', oci=True, oci_config='sha256:' + 'c' * 64)
+        self.assertEqual(runner.check_archive(self.dir / 'x.tar', other_sha, other_image, 'linux/amd64')['accepted_loaded_ids'],
+                         [other_image])
+
+    def test_an_oversized_manifest_is_refused_unread(self):
+        sha, image = save_archive(self.dir / 'big.tar', big_manifest=True)
+        with self.assertRaisesRegex(runner.Refusal, 'archive_format_unsupported'):
+            runner.check_archive(self.dir / 'big.tar', sha, image, 'linux/amd64')
 
     def test_identity_platform_secret_and_format_refusals(self):
         sha, image = save_archive(self.dir / 'a.tar')
@@ -343,8 +367,8 @@ class Modes(Base):
         def image_rm(args):
             removed['done'] = True
             return ''
-        docker, calls = self.engine({'container ls': ls, 'volume ls': ls, 'image ls': lambda args: '' if removed.get('done') else 'x',
-                                     'image rm': image_rm})
+        docker, calls = self.engine({'container ls': ls, 'volume ls': ls,
+                                     'image ls': lambda args: '' if removed.get('done') else self.image_id, 'image rm': image_rm})
         with docker:
             self.assertEqual(runner.main(self.args('cleanup', run_id=run_id)), 0)
         self.assertIn(('rm', '--force', 'c1'), calls)
@@ -379,3 +403,70 @@ class FreshInstallKeepOnFailure(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Fixes(Base):
+    def test_load_accepts_the_containerd_manifest_digest_and_refuses_anything_else(self):
+        self.archive_sha, self.image_id = save_archive(self.archive, oci=True)
+        manifest = save_archive.manifest_digest
+        for loaded, code in [(manifest, 0), (self.image_id, 0), ('sha256:' + 'e' * 64, 2), (manifest + '\n' + self.image_id, 2)]:
+            docker, calls = self.engine({'image ls --all --quiet --no-trunc': loaded})
+            with docker, patch.object(runner.mac, 'command', return_value=''), \
+                    patch.object(runner, 'start_for_owner',
+                                 side_effect=lambda args, report, used, run_id, name: report.update(state='awaiting_owner', used=used, passed=True) or report):
+                self.assertEqual(runner.main(self.args('owner-handoff')), code, loaded)
+            if code == 0:
+                self.assertEqual(self.report()['used'], loaded, 'the container uses the id Docker reports')
+            else:
+                self.assertEqual(self.report()['reason'], 'loaded_image_identity_mismatch_state_preserved')
+
+    def test_a_fresh_install_timeout_names_what_it_left_and_keeps_it(self):
+        state = {'loaded': False}
+
+        def image_ls(args):
+            return self.image_id if state['loaded'] else ''
+
+        def command(args, timeout=30):
+            state['loaded'] = True
+            return ''
+        docker, calls = self.engine({'image ls': image_ls, 'container ls --all --format': 'orkestr-fresh-0a1b2c',
+                                     'volume ls --format': 'orkestr-fresh-0a1b2c-state\norkestr-fresh-0a1b2c-credentials'})
+        with docker, patch.object(runner.mac, 'command', side_effect=command), \
+                patch.object(runner.subprocess, 'run', side_effect=runner.subprocess.TimeoutExpired('fresh_install.py', 1800)):
+            self.assertEqual(runner.main(self.args('synthetic')), 2)
+        report = self.report()
+        self.assertEqual(report['reason'], 'synthetic_fresh_install_timed_out_state_preserved')
+        self.assertEqual(report['preserved'], {'containers': ['orkestr-fresh-0a1b2c'],
+                                               'volumes': ['orkestr-fresh-0a1b2c-state', 'orkestr-fresh-0a1b2c-credentials'],
+                                               'images': [self.image_id]})
+        self.assertFalse(any('rm' in call for call in calls))
+
+    def test_a_partly_failed_handoff_reports_its_run_id_and_cleanup_removes_what_exists(self):
+        names = {}
+
+        def volume_create(args):
+            names['volumes'] = names.get('volumes', []) + [args[-1]]
+            return args[-1]
+        docker, calls = self.engine({'image ls --all --quiet --no-trunc': self.image_id, 'volume create': volume_create,
+                                     'run': lambda args: (_ for _ in ()).throw(runner.Refusal('command_failed'))})
+        with docker, patch.object(runner.mac, 'command', return_value=''):
+            self.assertEqual(runner.main(self.args('owner-handoff')), 2)
+        report = self.report()
+        self.assertEqual(report['reason'], 'command_failed')
+        run_id = report['run_id']
+        self.assertTrue(report['container'].endswith(run_id))
+        self.assertFalse(any('rm' in call for call in calls), 'kept for review')
+        # cleanup: no container, two labelled volumes, the loaded image.
+        removed = {}
+
+        def ls(args):
+            if '--filter' in args:
+                return '' if args[0] == 'container' else 'v1\nv2'
+            return '' if removed.get('done') else 'x'
+        docker, calls = self.engine({'container ls': ls, 'volume ls': ls, 'image rm': lambda args: removed.update(done=True) or '',
+                                     'image ls': lambda args: '' if removed.get('done') else self.image_id})
+        with docker:
+            self.assertEqual(runner.main(self.args('cleanup', run_id=run_id)), 0)
+        self.assertIn(('volume', 'rm', 'v1', 'v2'), calls)
+        self.assertFalse(any(call[:2] == ('rm', '--force') for call in calls))
+        self.assertIn(('image', 'rm', self.image_id), calls)

@@ -92,27 +92,84 @@ def validate_inputs(args):
         raise Refusal('image_archive_not_a_regular_file')
 
 
+MAX_INDEX_BYTES = 1024 * 1024
+MAX_CONFIG_BYTES = 4 * 1024 * 1024
+
+
+def read_member(archive, name, limit):
+    """A small regular file of the archive, or a refusal (never more than `limit`)."""
+    try:
+        member = archive.getmember(name)
+    except KeyError:
+        raise Refusal('archive_format_unsupported') from None
+    if not member.isfile() or member.size > limit:
+        raise Refusal('archive_format_unsupported')
+    return archive.extractfile(member).read()
+
+
+def manifest_ids(archive, image_id):
+    """Digests Docker may report for this image after `docker load` with the
+    containerd image store: OCI manifests listed in index.json (or in one
+    nested index) whose own bytes hash to their digest and whose config is
+    the verified image. The classic store reports the config digest itself."""
+    try:
+        index = json.loads(read_member(archive, 'index.json', MAX_INDEX_BYTES))
+    except Refusal:
+        return set()
+    except ValueError:
+        raise Refusal('archive_format_unsupported') from None
+    accepted = set()
+
+    def blob(digest):
+        if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            return None
+        try:
+            raw = read_member(archive, 'blobs/sha256/' + digest[7:], MAX_INDEX_BYTES)
+        except Refusal:
+            return None
+        if 'sha256:' + hashlib.sha256(raw).hexdigest() != digest:
+            raise Refusal('archive_blob_digest_mismatch')
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
+
+    for entry in (index.get('manifests') or []) if isinstance(index, dict) else []:
+        digest = entry.get('digest') if isinstance(entry, dict) else None
+        value = blob(digest)
+        if not isinstance(value, dict):
+            continue
+        if (value.get('config') or {}).get('digest') == image_id:
+            accepted.add(digest)
+        for nested in value.get('manifests') or []:
+            inner_digest = nested.get('digest') if isinstance(nested, dict) else None
+            inner = blob(inner_digest)
+            if isinstance(inner, dict) and (inner.get('config') or {}).get('digest') == image_id:
+                accepted.update({digest, inner_digest})
+    return accepted
+
+
 def check_archive(path, archive_sha256, image_id, expected_platform):
-    """Identity of a `docker save` archive without Docker."""
+    """Identity of a `docker save` archive (plain or gzip) without Docker."""
     if sha256_file(path) != archive_sha256:
         raise Refusal('archive_sha256_mismatch')
     try:
         with tarfile.open(path, 'r') as archive:
             try:
-                manifest = json.load(archive.extractfile('manifest.json'))
-            except (KeyError, AttributeError, ValueError):
+                manifest = json.loads(read_member(archive, 'manifest.json', MAX_INDEX_BYTES))
+            except ValueError:
                 raise Refusal('archive_format_unsupported') from None
             if not isinstance(manifest, list) or len(manifest) != 1 or not isinstance(manifest[0], dict):
                 raise Refusal('archive_must_hold_exactly_one_image')
             config_name = manifest[0].get('Config')
-            member = archive.getmember(config_name) if isinstance(config_name, str) else None
-            if member is None or not member.isfile() or member.size > 4 * 1024 * 1024:
+            if not isinstance(config_name, str):
                 raise Refusal('archive_format_unsupported')
-            raw = archive.extractfile(member).read()
-    except (tarfile.TarError, OSError, KeyError):
+            raw = read_member(archive, config_name, MAX_CONFIG_BYTES)
+            if 'sha256:' + hashlib.sha256(raw).hexdigest() != image_id:
+                raise Refusal('archive_image_identity_mismatch')
+            accepted = {image_id} | manifest_ids(archive, image_id)
+    except (tarfile.TarError, OSError, EOFError):
         raise Refusal('archive_format_unsupported') from None
-    if 'sha256:' + hashlib.sha256(raw).hexdigest() != image_id:
-        raise Refusal('archive_image_identity_mismatch')
     try:
         config = json.loads(raw)
     except ValueError:
@@ -122,7 +179,8 @@ def check_archive(path, archive_sha256, image_id, expected_platform):
     environment = (config.get('config') or {}).get('Env') or []
     if SECRET_ENV & {str(item).split('=', 1)[0] for item in environment}:
         raise Refusal('archive_contains_secret_environment')
-    return {'archive_sha256': archive_sha256, 'image_id': image_id, 'image_platform': expected_platform}
+    return {'archive_sha256': archive_sha256, 'image_id': image_id, 'image_platform': expected_platform,
+            'accepted_loaded_ids': sorted(accepted)}
 
 
 def check_host(expected_platform, approved_host):
@@ -158,11 +216,32 @@ def check_engine(expected_platform):
         raise Refusal('loopback_port_19822_in_use')
 
 
-def load_exact(archive, image_id):
+def loaded_images():
+    return sorted(set(mac.docker('image', 'ls', '--all', '--quiet', '--no-trunc').split()))
+
+
+def load_exact(archive, accepted):
+    """Load the archive; exactly one image, reported under the config digest
+    (classic store) or a verified manifest digest (containerd store)."""
     mac.command(['docker', 'load', '--input', str(archive)], timeout=1200)
-    loaded = sorted(set(mac.docker('image', 'ls', '--all', '--quiet', '--no-trunc').split()))
-    if loaded != [image_id]:
-        raise Refusal('loaded_image_identity_mismatch_state_preserved')
+    loaded = loaded_images()
+    if len(loaded) != 1 or loaded[0] not in accepted:
+        raise refusal('loaded_image_identity_mismatch_state_preserved', loaded_image_ids=loaded)
+    return loaded[0]
+
+
+def refusal(reason, **details):
+    """A Refusal that carries names/ids for the report (never secrets)."""
+    error = Refusal(reason)
+    error.details = details
+    return error
+
+
+def leftovers():
+    """Everything on the engine (empty at preflight, so all of it is this run's)."""
+    return {'containers': mac.docker('container', 'ls', '--all', '--format', '{{.Names}}').split(),
+            'volumes': mac.docker('volume', 'ls', '--format', '{{.Name}}').split(),
+            'images': loaded_images()}
 
 
 def health_exact(source, seconds=90):
@@ -231,27 +310,33 @@ def run(args):
     if args.mode == 'preflight':
         report.update(state='eligible_not_run', passed=True)
         return report
-    load_exact(Path(args.image_archive), args.image_id)
+    loaded = load_exact(Path(args.image_archive), set(report['accepted_loaded_ids']))
+    report['loaded_image_id'] = loaded
     report['checks'].append('loaded_image_is_exactly_the_archive_image')
     if args.mode == 'synthetic':
-        return synthetic(args, report)
-    return owner_handoff(args, report)
+        return synthetic(args, report, loaded)
+    return owner_handoff(args, report, loaded)
 
 
-def synthetic(args, report):
+def synthetic(args, report, loaded):
     fresh = args.report.with_name(args.report.stem + '-fresh-install.json')
-    result = subprocess.run([sys.executable, '-I', '-B', str(HERE / 'fresh_install.py'), '--image', args.image_id,
-                             '--source', args.source, '--report', str(fresh), '--keep-on-failure'],
-                            env=mac.child_environment(), capture_output=True, text=True, timeout=1800)
+    try:
+        result = subprocess.run([sys.executable, '-I', '-B', str(HERE / 'fresh_install.py'), '--image', loaded,
+                                 '--source', args.source, '--report', str(fresh), '--keep-on-failure'],
+                                env=mac.child_environment(), capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        # fresh_install.py was stopped before its own cleanup or report: keep
+        # everything and name it (the engine was empty at preflight).
+        raise refusal('synthetic_fresh_install_timed_out_state_preserved', preserved=leftovers()) from None
     try:
         inner = json.loads(fresh.read_text())
     except (OSError, ValueError):
         inner = {}
     report['fresh_install'] = {key: inner.get(key) for key in ('passed', 'checks', 'preserved', 'local_setup')}
     if result.returncode != 0 or inner.get('passed') is not True:
-        raise Refusal('synthetic_fresh_install_failed_state_preserved')
+        raise refusal('synthetic_fresh_install_failed_state_preserved', preserved=leftovers())
     report['checks'].append('fresh_install_synthetic_owner_exact_source')
-    mac.docker('image', 'rm', args.image_id)
+    mac.docker('image', 'rm', loaded)
     if mac.docker('container', 'ls', '--all', '--quiet') or mac.docker('volume', 'ls', '--quiet') \
             or mac.docker('image', 'ls', '--all', '--quiet'):
         raise Refusal('cleanup_not_empty')
@@ -260,15 +345,24 @@ def synthetic(args, report):
     return report
 
 
-def owner_handoff(args, report):
+def owner_handoff(args, report, loaded):
     run_id = secrets.token_hex(6)
     name = 'orkestr-candidate-' + run_id
+    try:
+        return start_for_owner(args, report, loaded, run_id, name)
+    except Refusal as error:
+        # Keep what was created for review; `cleanup --run-id` removes it.
+        details = getattr(error, 'details', {}) or {}
+        raise refusal(str(error), run_id=run_id, container=name, **details) from None
+
+
+def start_for_owner(args, report, loaded, run_id, name):
     for volume in (name + '-state', name + '-credentials'):
         mac.docker('volume', 'create', '--label', f'{LABEL}={run_id}', volume)
     cid = mac.docker('run', '--detach', '--name', name, '--label', f'{LABEL}={run_id}', '--cap-add', 'SYS_PTRACE',
                      '--publish', f'127.0.0.1:{PORT}:19823',
                      '--mount', f'type=volume,src={name}-state,dst=/state',
-                     '--mount', f'type=volume,src={name}-credentials,dst=/credentials', args.image_id)
+                     '--mount', f'type=volume,src={name}-credentials,dst=/credentials', loaded)
     if not re.fullmatch('[a-f0-9]{64}', cid):
         raise Refusal('unexpected_container_identity_state_preserved')
     validate_mounts(json.loads(mac.docker('container', 'inspect', '--format', '{{json .Mounts}}', cid)), name)
@@ -288,11 +382,17 @@ def cleanup(args, report):
         raise Refusal('run_id_required')
     containers = mac.docker('container', 'ls', '--all', '--quiet', '--filter', f'label={LABEL}={run_id}').split()
     volumes = mac.docker('volume', 'ls', '--quiet', '--filter', f'label={LABEL}={run_id}').split()
-    if len(containers) != 1 or len(volumes) != 2:
+    images = [image for image in loaded_images() if image in set(report['accepted_loaded_ids'])]
+    # A run creates at most one container and two volumes; a partly failed
+    # handoff may have fewer. Anything else is not this run's to remove.
+    if len(containers) > 1 or len(volumes) > 2 or not (containers or volumes or images):
         raise Refusal('owned_resources_not_found_exactly')
-    mac.docker('rm', '--force', containers[0])
-    mac.docker('volume', 'rm', *volumes)
-    mac.docker('image', 'rm', args.image_id)
+    for container in containers:
+        mac.docker('rm', '--force', container)
+    if volumes:
+        mac.docker('volume', 'rm', *volumes)
+    for image in images:
+        mac.docker('image', 'rm', image)
     if mac.docker('container', 'ls', '--all', '--quiet') or mac.docker('volume', 'ls', '--quiet') \
             or mac.docker('image', 'ls', '--all', '--quiet'):
         raise Refusal('cleanup_not_empty')
@@ -318,7 +418,7 @@ def main(argv=None):
         code = 0
     except Refusal as error:
         report = {'mode': args.mode, 'state': 'refused_or_failed', 'passed': False, 'reason': str(error),
-                  'source': args.source, 'no_automatic_retry': True}
+                  'source': args.source, 'no_automatic_retry': True, **(getattr(error, 'details', None) or {})}
         code = 2
     except Exception:
         report = {'mode': args.mode, 'state': 'failed', 'passed': False, 'reason': 'unexpected_error_details_withheld',
