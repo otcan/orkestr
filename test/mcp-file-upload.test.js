@@ -79,3 +79,71 @@ test("the client refuses links, directories, empty and oversized files before an
   }
   assert.equal(calls, 0);
 });
+
+const userMessages = async (env) => (await listThreadMessages("thread-a", env)).filter((message) => message.role === "user");
+
+test("a finish whose answer was lost is recovered by resuming the same upload, with one dispatch", async (t) => {
+  const { env, home, callTool } = await fixture(t);
+  const file = path.join(home, "report.bin");
+  await fs.writeFile(file, Buffer.alloc(150_000, 5));
+  // The server commits the finish; its answer never reaches the client.
+  const losing = async (name, args) => {
+    const answer = await callTool(name, args);
+    if (name === "finish_file_upload") throw new Error("connection reset");
+    return answer;
+  };
+  const lost = await uploadThreadFile({ callTool: losing, threadId: "thread-a", filePath: file, text: "Please review." }).catch((error) => error);
+  assert.equal(lost.code, "upload_interrupted");
+  assert.match(String(lost.uploadId), /^upl_[0-9a-f]{32}$/);
+  const [sent] = await userMessages(env);
+  assert.ok(sent, "the server had finished and dispatched once");
+  // Resume with the same upload id: no new upload, the original receipt.
+  const calls = [];
+  const recording = async (name, args) => { calls.push(name); return callTool(name, args); };
+  const resumed = await uploadThreadFile({ callTool: recording, threadId: "thread-a", filePath: file, text: "Please review.", uploadId: lost.uploadId });
+  assert.equal(resumed.uploadId, lost.uploadId);
+  assert.equal(resumed.messageId, sent.id);
+  assert.equal(resumed.duplicate, true);
+  assert.equal(resumed.fileId, sent.attachments[0].id);
+  assert.deepEqual(calls, ["put_file_chunk", "finish_file_upload"], "stops at the first finished chunk, never begins a new upload");
+  assert.equal((await userMessages(env)).length, 1, "exactly one dispatch");
+});
+
+test("resuming an unfinished upload sends the rest and finishes once", async (t) => {
+  const { env, home, callTool } = await fixture(t);
+  const file = path.join(home, "partial.bin");
+  await fs.writeFile(file, Buffer.alloc(200_000, 6));
+  let puts = 0;
+  const dropping = async (name, args) => {
+    if (name === "put_file_chunk" && ++puts > 2) throw new Error("offline");
+    return callTool(name, args);
+  };
+  const cut = await uploadThreadFile({ callTool: dropping, threadId: "thread-a", filePath: file, text: "Here." }).catch((error) => error);
+  assert.equal(cut.code, "upload_interrupted");
+  assert.equal((await userMessages(env)).length, 0);
+  const resumed = await uploadThreadFile({ callTool, threadId: "thread-a", filePath: file, text: "Here.", uploadId: cut.uploadId });
+  assert.deepEqual([resumed.uploadId, resumed.duplicate], [cut.uploadId, false]);
+  assert.equal((await userMessages(env)).length, 1);
+});
+
+test("a resume that does not match the finished upload, or another refusal, fails without a new upload", async (t) => {
+  const { env, home, callTool } = await fixture(t);
+  const file = path.join(home, "first.bin");
+  await fs.writeFile(file, Buffer.alloc(120_000, 7));
+  const first = await uploadThreadFile({ callTool, threadId: "thread-a", filePath: file, text: "First." });
+  const calls = [];
+  const recording = async (name, args) => { calls.push(name); return callTool(name, args); };
+  // Other text for the finished upload: the server's conflict stands.
+  await assert.rejects(uploadThreadFile({ callTool: recording, threadId: "thread-a", filePath: file, text: "Other text.", uploadId: first.uploadId }),
+    (error) => error.code === "bridge_request_conflict");
+  // Other bytes (same upload id): the receipt is not this file's.
+  const other = path.join(home, "other.bin");
+  await fs.writeFile(other, Buffer.alloc(120_000, 8));
+  await assert.rejects(uploadThreadFile({ callTool: recording, threadId: "thread-a", filePath: other, text: "First.", uploadId: first.uploadId }),
+    (error) => error.code === "upload_protocol_error");
+  // An unknown upload id is refused as such.
+  await assert.rejects(uploadThreadFile({ callTool: recording, threadId: "thread-a", filePath: file, text: "First.", uploadId: "upl_" + "0".repeat(32) }),
+    (error) => error.code === "bridge_upload_not_found");
+  assert.ok(!calls.includes("begin_file_upload"), "never starts a new upload");
+  assert.equal((await userMessages(env)).length, 1, "still the one original message");
+});

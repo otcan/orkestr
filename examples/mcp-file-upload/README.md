@@ -68,7 +68,7 @@ The output is one JSON line:
 
 | `error` | Meaning | What to do |
 |---|---|---|
-| `upload_interrupted` | Network or HTTP problem (`reason`, e.g. `http_401`). | Run the same command with `--upload-id <upload_id>` within the hour. On `http_401`, reconnect first. |
+| `upload_interrupted` | Network or HTTP problem (`reason`, e.g. `http_401`). | Run the same command with `--upload-id <upload_id>` within the hour. On `http_401`, reconnect first. If the server had already finished the upload and only its answer was lost, the resume returns that original receipt (`duplicate: true`) without sending the message again. |
 | `bridge_upload_not_found` | Unknown or expired upload (uploads expire after an hour), or it belongs to another connection or thread. | Start again without `--upload-id`. |
 | `bridge_file_checksum_mismatch` | The bytes received do not match the file's SHA-256 (for example, the file changed during the upload). The upload is discarded. | Start again. |
 | `attachment_encryption_required` | The owner's attachment encryption applies, so no plaintext is accepted. | — |

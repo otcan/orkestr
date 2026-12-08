@@ -22,7 +22,9 @@
 // An interruption (network, HTTP) fails with upload_interrupted and prints the
 // upload_id; run the same command with --upload-id <id> to continue: chunks
 // the server already has are accepted again as no-ops, and finish sends the
-// message once. The file is read in 48 KiB pieces (never whole into memory);
+// message once. If the server had already finished the upload (only its
+// answer was lost), the resume skips the chunks and gets that finish's
+// original receipt: the same message, no second dispatch. The file is read in 48 KiB pieces (never whole into memory);
 // its sha256 is computed first and the server refuses the upload if the bytes
 // it received do not match (for example when the file changed meanwhile).
 import { createHash } from "node:crypto";
@@ -104,18 +106,31 @@ export async function uploadThreadFile({ callTool, threadId, filePath, text, nam
       chunkSize = 48 * 1024;
       chunks = Math.ceil(size / chunkSize);
     }
+    const resuming = Boolean(uploadId);
     const buffer = Buffer.alloc(chunkSize);
     for (let index = 0; index < chunks; index += 1) {
       const length = Math.min(chunkSize, size - index * chunkSize);
       const { bytesRead } = await handle.read(buffer, 0, length, index * chunkSize);
       if (bytesRead !== length) throw new UploadError("upload_source_changed", { uploadId: current });
       const piece = buffer.subarray(0, length);
-      const answer = await invoke("put_file_chunk", { thread_id: threadId, upload_id: current, index, content_base64: piece.toString("base64"),
-        sha256: createHash("sha256").update(piece).digest("hex") });
+      let answer;
+      try {
+        answer = await invoke("put_file_chunk", { thread_id: threadId, upload_id: current, index, content_base64: piece.toString("base64"),
+          sha256: createHash("sha256").update(piece).digest("hex") });
+      } catch (error) {
+        // Resuming an upload the server already finished (the answer to the
+        // earlier finish was lost): no more chunks; the finish below is
+        // idempotent and returns that original receipt, checked as usual.
+        // Any other refusal stands, and a new upload is never started.
+        if (resuming && error.code === "bridge_upload_finished") break;
+        throw error;
+      }
       await onProgress({ uploadId: current, index, chunks, received: answer.received });
     }
     const done = await invoke("finish_file_upload", { thread_id: threadId, upload_id: current, text, deliver_to_whatsapp: deliverToWhatsApp });
-    if (done.file?.sha256 !== sha256 || done.file?.size !== size) throw new UploadError("upload_protocol_error", { uploadId: current });
+    if ((done.upload_id !== undefined && done.upload_id !== current) || done.file?.sha256 !== sha256 || done.file?.size !== size) {
+      throw new UploadError("upload_protocol_error", { uploadId: current });
+    }
     return { uploadId: current, messageId: done.messageId, fileId: done.file.file_id, size, sha256, calls, duplicate: done.duplicate === true };
   } finally {
     await handle.close().catch(() => {});
