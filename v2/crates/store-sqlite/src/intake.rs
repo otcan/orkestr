@@ -147,38 +147,92 @@ impl Store {
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
     ) -> Result<Admission> {
-        if expected_provider_generation.is_some_and(|generation| generation < 0) {
-            return Err(StoreError::Invalid);
-        }
-        if continuation_source_run_id.is_some() && expected_provider_generation.is_none() {
-            return Err(StoreError::Invalid);
-        }
-        if reply_to.is_some_and(|r| !r.valid()) {
+        if !admission_arguments_valid(
+            reply_to,
+            expected_provider_generation,
+            continuation_source_run_id,
+        ) {
             return Err(StoreError::Invalid);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let source = if let Some(credential) = credential {
-            let hash = digest(credential);
-            let row = sqlx::query("SELECT kind,service_credential_id FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()")
+        let admission = admit_with_request_source_in(
+            &mut tx,
+            owner,
+            conversation,
+            input,
+            reply_to,
+            expected_provider_generation,
+            continuation_source_run_id,
+            author,
+            credential,
+            released,
+        )
+        .await?;
+        tx.commit().await.map_err(db)?;
+        if !admission.duplicate {
+            self.changes.wake_inbox(conversation);
+        }
+        Ok(admission)
+    }
+}
+
+fn admission_arguments_valid(
+    reply_to: Option<&ReplyTo>,
+    expected_provider_generation: Option<i64>,
+    continuation_source_run_id: Option<&orkestr_v2_contracts::RunId>,
+) -> bool {
+    !(expected_provider_generation.is_some_and(|generation| generation < 0)
+        || (continuation_source_run_id.is_some() && expected_provider_generation.is_none())
+        || reply_to.is_some_and(|r| !r.valid()))
+}
+
+/// The authenticated, attributed admission inside the caller's write
+/// transaction: message, request source, source fence, author, reply-to and
+/// (for a fenced continuation with a credential) the Core-owned
+/// `source-continuation:<event>` window intent. On `Err` the caller must roll
+/// back (or drop) the transaction; the caller commits and wakes the inbox.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_with_request_source_in(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    input: &MessageInput,
+    reply_to: Option<&ReplyTo>,
+    expected_provider_generation: Option<i64>,
+    continuation_source_run_id: Option<&orkestr_v2_contracts::RunId>,
+    author: Option<InputAuthor>,
+    credential: Option<&str>,
+    released: Option<&crate::source_context::ReleasedContinuation>,
+) -> Result<Admission> {
+    if !admission_arguments_valid(
+        reply_to,
+        expected_provider_generation,
+        continuation_source_run_id,
+    ) {
+        return Err(StoreError::Invalid);
+    }
+    let source = if let Some(credential) = credential {
+        let hash = digest(credential);
+        let row = sqlx::query("SELECT kind,service_credential_id FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()")
                 .bind(&hash).bind(owner.to_string()).fetch_optional(&mut *tx).await.map_err(db)?
                 .ok_or(StoreError::NotFound)?;
-            Some((
-                hash,
-                row.get::<String, _>("kind"),
-                row.get::<Option<String>, _>("service_credential_id"),
-            ))
-        } else {
-            None
-        };
-        let admission = admit_in_transaction(&mut tx, owner, conversation, input).await?;
-        if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
-            sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id) VALUES(?,?,?,?,?)")
+        Some((
+            hash,
+            row.get::<String, _>("kind"),
+            row.get::<Option<String>, _>("service_credential_id"),
+        ))
+    } else {
+        None
+    };
+    let admission = admit_in_transaction(&mut *tx, owner, conversation, input).await?;
+    if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
+        sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id) VALUES(?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
                 .bind(kind).bind(hash).bind(service).execute(&mut *tx).await.map_err(db)?;
-        }
-        if !admission.duplicate {
-            if let Some(expected) = expected_provider_generation {
-                let current: Option<i64> = sqlx::query_scalar(
+    }
+    if !admission.duplicate {
+        if let Some(expected) = expected_provider_generation {
+            let current: Option<i64> = sqlx::query_scalar(
                     "SELECT provider_generation FROM conversation_settings WHERE conversation_id=? AND owner_id=?",
                 )
                 .bind(conversation.to_string())
@@ -186,87 +240,82 @@ impl Store {
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
-                if current.unwrap_or(0) != expected {
-                    // Dropping this transaction rolls back message, event,
-                    // inbox, outbox and conversation watermark together.
-                    return Err(StoreError::ProviderGenerationMismatch);
-                }
+            if current.unwrap_or(0) != expected {
+                // Dropping this transaction rolls back message, event,
+                // inbox, outbox and conversation watermark together.
+                return Err(StoreError::ProviderGenerationMismatch);
             }
-            if let Some(run) = continuation_source_run_id {
-                // Every provider handoff retires prior Fast/Deep bindings. This
-                // also fences an away-and-back handoff before the adapter froze
-                // the current generation: provider names alone cannot prove it.
-                let current = crate::source_context::source_binding_is_current(
-                    &mut tx,
-                    owner,
-                    conversation,
-                    run,
-                )
-                .await?;
-                // ORK-792: one continuation of a run a recorded release cut.
-                let released = match released {
-                    Some(grant)
-                        if !current
-                            && &grant.source_run_id == run
-                            && Some(grant.provider_generation) == expected_provider_generation =>
-                    {
-                        crate::source_context::source_binding_released_once(
-                            &mut tx,
-                            owner,
-                            conversation,
-                            run,
-                            None,
-                        )
-                        .await?
-                    }
-                    _ => false,
-                };
-                if !current && !released {
-                    // ORK-843: its own code, not provider_generation_changed:
-                    // the provider generation matched; the source run did not.
-                    return Err(StoreError::SourceSuperseded);
+        }
+        if let Some(run) = continuation_source_run_id {
+            // Every provider handoff retires prior Fast/Deep bindings. This
+            // also fences an away-and-back handoff before the adapter froze
+            // the current generation: provider names alone cannot prove it.
+            let current = crate::source_context::source_binding_is_current(
+                &mut *tx,
+                owner,
+                conversation,
+                run,
+            )
+            .await?;
+            // ORK-792: one continuation of a run a recorded release cut.
+            let released = match released {
+                Some(grant)
+                    if !current
+                        && &grant.source_run_id == run
+                        && Some(grant.provider_generation) == expected_provider_generation =>
+                {
+                    crate::source_context::source_binding_released_once(
+                        &mut *tx,
+                        owner,
+                        conversation,
+                        run,
+                        None,
+                    )
+                    .await?
                 }
-                // This is original-transaction evidence, not a later adapter's
-                // claim. A duplicate POST must never acquire missing fences.
-                sqlx::query("INSERT INTO source_admission_fences(message_id,expected_provider_generation,source_run_id,source_native_session_id,source_provider,source_binding_generation) SELECT ?,?,r.id,r.native_session_id,r.provider_kind,r.binding_generation FROM production_runs r WHERE r.id=? AND r.owner_id=? AND r.conversation_id=?")
+                _ => false,
+            };
+            if !current && !released {
+                // ORK-843: its own code, not provider_generation_changed:
+                // the provider generation matched; the source run did not.
+                return Err(StoreError::SourceSuperseded);
+            }
+            // This is original-transaction evidence, not a later adapter's
+            // claim. A duplicate POST must never acquire missing fences.
+            sqlx::query("INSERT INTO source_admission_fences(message_id,expected_provider_generation,source_run_id,source_native_session_id,source_provider,source_binding_generation) SELECT ?,?,r.id,r.native_session_id,r.provider_kind,r.binding_generation FROM production_runs r WHERE r.id=? AND r.owner_id=? AND r.conversation_id=?")
                     .bind(admission.receipt.message_id.to_string()).bind(expected_provider_generation)
                     .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string())
                     .execute(&mut *tx).await.map_err(db)?;
-            }
         }
-        if let (Some(author), false) = (author, admission.duplicate) {
-            sqlx::query("INSERT OR IGNORE INTO message_authors(message_id,author) VALUES (?,?)")
-                .bind(admission.receipt.message_id.to_string())
-                .bind(author.as_str())
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        if let Some(reply_to) = reply_to {
-            // First writer wins; a retry of the same input never rewrites it.
-            sqlx::query("INSERT OR IGNORE INTO message_reply_to(message_id,reply_to) VALUES (?,?)")
-                .bind(admission.receipt.message_id.to_string())
-                .bind(serde_json::to_string(reply_to).map_err(|_| StoreError::Invalid)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
-        if !admission.duplicate && credential.is_some() && continuation_source_run_id.is_some() {
-            crate::source_continuation::enqueue(
-                &mut tx,
-                owner,
-                conversation,
-                input,
-                &admission.receipt,
-            )
-            .await?;
-        }
-        tx.commit().await.map_err(db)?;
-        if !admission.duplicate {
-            self.changes.wake_inbox(conversation);
-        }
-        Ok(admission)
     }
+    if let (Some(author), false) = (author, admission.duplicate) {
+        sqlx::query("INSERT OR IGNORE INTO message_authors(message_id,author) VALUES (?,?)")
+            .bind(admission.receipt.message_id.to_string())
+            .bind(author.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    if let Some(reply_to) = reply_to {
+        // First writer wins; a retry of the same input never rewrites it.
+        sqlx::query("INSERT OR IGNORE INTO message_reply_to(message_id,reply_to) VALUES (?,?)")
+            .bind(admission.receipt.message_id.to_string())
+            .bind(serde_json::to_string(reply_to).map_err(|_| StoreError::Invalid)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    if !admission.duplicate && credential.is_some() && continuation_source_run_id.is_some() {
+        crate::source_continuation::enqueue(
+            &mut *tx,
+            owner,
+            conversation,
+            input,
+            &admission.receipt,
+        )
+        .await?;
+    }
+    Ok(admission)
 }
 impl IntakeStore for Store {
     async fn admit(

@@ -7,6 +7,7 @@
 use super::command::{
     cancel_continuations, cancel_requests, check_revision, shift_continuations, Ctx, Shift,
 };
+use super::retire::{settle_queued, Settle, CANCELLED};
 use super::rows::{load_task, ref_of_task};
 use super::*;
 
@@ -34,10 +35,12 @@ pub(super) async fn task_control(
         TaskControlOp::Cancel => cancel(c, ctx, &task, owner_authority).await?,
         TaskControlOp::Reopen => reopen(c, ctx, &task, owner_authority).await?,
     };
-    if let Err(note) = applied {
-        receipt.note = Some(note.into());
-    } else {
-        receipt.applied = true;
+    match applied {
+        Err(note) => receipt.note = Some(note.into()),
+        Ok(note) => {
+            receipt.applied = true;
+            receipt.note = note.map(Into::into);
+        }
     }
     ctx.link(c, task.id).await?;
     let task = load_task(c, &ctx.owner, task.id.0).await?;
@@ -45,8 +48,9 @@ pub(super) async fn task_control(
     Ok(receipt)
 }
 
-/// `Ok(Err(note))`: nothing to change (not applied, with its note).
-type Outcome = Result<std::result::Result<(), &'static str>>;
+/// `Ok(Err(note))`: nothing to change (not applied, with its note);
+/// `Ok(Ok(note))`: applied, with a note when a queued input stays.
+type Outcome = Result<std::result::Result<Option<&'static str>, &'static str>>;
 
 async fn bump(
     c: &mut Conn,
@@ -114,9 +118,17 @@ async fn pause(
         run: None,
         message: None,
     };
-    let open = "state IN ('pending','queued')";
-    shift_continuations(c, &ctx.log(), task, open, held, "continuation.held").await?;
-    Ok(Ok(()))
+    shift_continuations(
+        c,
+        &ctx.log(),
+        task,
+        "state='pending'",
+        held,
+        "continuation.held",
+    )
+    .await?;
+    // A queued one is held only once its input is retired (`retire.rs`).
+    Ok(Ok(settle_queued(c, ctx, task, Settle::Pause).await?))
 }
 
 async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
@@ -170,7 +182,7 @@ async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
     };
     let held = "state='held' AND hold='paused'";
     shift_continuations(c, &ctx.log(), task, held, shift, event).await?;
-    Ok(Ok(()))
+    Ok(Ok(None))
 }
 
 async fn cancel(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
@@ -183,10 +195,8 @@ async fn cancel(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
         _ => {}
     }
     bump(c, ctx, task, "lifecycle='cancelled'", "task.cancelled").await?;
-    let log = ctx.log();
-    cancel_requests(c, &log, task).await?;
-    cancel_continuations(c, &log, task).await?;
-    Ok(Ok(()))
+    cancel_requests(c, &ctx.log(), task).await?;
+    Ok(Ok(cancel_continuations(c, ctx, task, CANCELLED).await?))
 }
 
 async fn reopen(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
@@ -204,5 +214,5 @@ async fn reopen(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
         "task.reopened",
     )
     .await?;
-    Ok(Ok(()))
+    Ok(Ok(None))
 }

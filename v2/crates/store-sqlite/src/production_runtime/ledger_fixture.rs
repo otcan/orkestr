@@ -94,3 +94,25 @@ impl LedgerCase {
         let _ = std::fs::remove_dir_all(&self.0.root);
     }
 }
+
+/// A Deep turn the continuation tests drive to its end (ORK-886).
+pub(crate) struct LedgerTurn(orkestr_v2_application::runtime::ProviderAdmission);
+impl LedgerTurn {
+    pub(crate) fn run(&self) -> Uuid {
+        self.0.run.run_id.0
+    }
+}
+impl LedgerCase {
+    /// Like `running_turn`, keeping the turn so the test can finish it.
+    pub(crate) async fn started_turn(&self, c: &ConversationId, key: &str) -> LedgerTurn {
+        LedgerTurn(asking_turn(&self.0, c, key).await.1)
+    }
+    /// The next Deep turn of `c`: it claims and admits the next queued input.
+    pub(crate) async fn next_turn(&self, c: &ConversationId, key: &str) -> LedgerTurn {
+        LedgerTurn(super::thread_asks::tests::next_turn(&self.0, c, key).await)
+    }
+    /// Complete and accept a turn: its run succeeds.
+    pub(crate) async fn finish_turn(&self, c: &ConversationId, turn: &LedgerTurn, key: &str) {
+        super::thread_asks::tests::finish(&self.0, c, &turn.0, "synthetic reply", key).await;
+    }
+}

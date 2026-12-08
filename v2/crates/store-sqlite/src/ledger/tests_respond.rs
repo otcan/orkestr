@@ -224,7 +224,7 @@ async fn an_approval_binds_to_its_exact_action_digest() {
     assert_eq!(current.request.unwrap().state, RequestState::Satisfied);
     assert_eq!(
         current.continuation.unwrap().state,
-        ContinuationState::Pending
+        ContinuationState::Queued
     );
     // A thread-scoped approval declined: declined, and the thread replans.
     let t = lab.open("appr-3", approval("publish", None, 'c')).await;
@@ -280,7 +280,7 @@ async fn two_blockers_give_exactly_one_continuation() {
         .await
         .unwrap();
     assert!(last.remaining_blockers.is_empty());
-    assert_eq!(last.continuation.unwrap().state, ContinuationState::Pending);
+    assert_eq!(last.continuation.unwrap().state, ContinuationState::Queued);
     let detail = lab.detail(task).await;
     assert_eq!(detail.continuations.len(), 1);
     assert_eq!(

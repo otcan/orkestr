@@ -83,10 +83,9 @@ async fn several_tasks_in_one_thread_stay_independent() {
         .unwrap();
     assert!(answered.applied);
     let continuation = answered.continuation.unwrap();
-    assert_eq!(
-        (continuation.state, continuation.message_id),
-        (ContinuationState::Pending, None)
-    );
+    // The web answer queued the owner's input with its window intent.
+    assert_eq!(continuation.state, ContinuationState::Queued);
+    assert!(continuation.message_id.is_some());
     assert!(lab.detail(b).await.continuations.is_empty());
     let detail = lab.detail(a).await;
     assert_eq!(detail.continuations.len(), 1);
@@ -213,6 +212,8 @@ async fn completion_needs_no_open_blocker_stores_evidence_and_links_the_run() {
         .unwrap();
     let done = lab.agent("done-2", complete(task)).await.unwrap();
     assert!(done.applied);
+    // The owner's queued answer input stays: an agent never retires it.
+    assert_eq!(done.note.as_deref(), Some("already_queued"));
     assert_eq!(
         done.task.as_ref().unwrap().lifecycle,
         TaskLifecycle::Completed
@@ -231,12 +232,13 @@ async fn completion_needs_no_open_blocker_stores_evidence_and_links_the_run() {
         detail.runs[0].run_state.as_deref(),
         Some("starting" | "running")
     ));
-    // The continuation of the answered blocker and the unanswered
-    // non-blocking request close with the task.
+    // The unanswered non-blocking request closes with the task; the
+    // answer's continuation keeps its queued owner input (the observer
+    // follows its run, which sees the task completed).
     assert!(detail
         .continuations
         .iter()
-        .all(|k| k.state == ContinuationState::Cancelled));
+        .all(|k| k.state == ContinuationState::Queued));
     let side = detail.requests.iter().find(|r| r.id == side.id).unwrap();
     assert_eq!(side.state, RequestState::Cancelled);
     assert_eq!(

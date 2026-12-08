@@ -312,6 +312,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let execution = execution.map(ConfiguredExecutions::start);
     let restricted = restricted_state.start_restricted();
+    // Task Ledger: follows queued continuations to their runs (ORK-886).
+    let ledger_observer = orkestr_v2_server::ledger_observer::start(store.clone());
     let mut timers = timer_supervisor
         .map(|(supervisor, bootstrap)| timer_state.start_timers(supervisor, bootstrap));
     let (shutdown, mut requested) = tokio::sync::watch::channel(false);
@@ -345,6 +347,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(restricted) = restricted {
         restricted.shutdown().await;
     }
+    ledger_observer.shutdown().await;
     let beta_cleanup = beta_state.shutdown_beta_window().await;
     let timer_cleanup = match timers {
         Some(timers) => timers.shutdown().await,

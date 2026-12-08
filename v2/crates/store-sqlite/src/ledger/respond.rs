@@ -181,6 +181,11 @@ async fn bind_checks(
 ) -> Result<Recorder> {
     let conversation = request.conversation_id.to_string();
     let found = owner_message(c, &ctx.owner, &conversation, message).await?;
+    // The input a web answer admitted already is that answer: it never
+    // answers another request.
+    if is_ledger_input(c, message).await? {
+        return Err(ResourceError::Conflict("ledger_source_is_answer"));
+    }
     let revised: i64 = sqlx::query_scalar("SELECT coalesce(max(occurred_ms),?) FROM ledger_events WHERE owner_id=? AND entity='request' AND entity_id=? AND event IN ('request.opened','request.revised')")
         .bind(request.updated_ms).bind(&ctx.owner).bind(request.id.to_string())
         .fetch_one(&mut *c).await.map_err(unavailable)?;
@@ -204,6 +209,17 @@ async fn bind_checks(
         source_message: Some(message),
         binding: Some(MessageBinding::AgentProposed),
     })
+}
+
+async fn is_ledger_input(c: &mut Conn, message: Uuid) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messages WHERE id=? AND substr(request_key,1,7)='ledger:'",
+    )
+    .bind(message.to_string())
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
+    Ok(n != 0)
 }
 
 /// Whether `text` names the request reference as a word (case-insensitive).

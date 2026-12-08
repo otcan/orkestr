@@ -14,18 +14,26 @@
 //! `ledger_command_conflict` otherwise. Scopes: `owner`, `agent:<conversation>`
 //! and `message:<message>` (an owner caller acting on its own message).
 //!
-//! A continuation row is a correlation record, never a launcher: M1 records
-//! `pending` (a web answer; PR-B adds the owner input and window intent in the
-//! same transaction), `carried` (the owner's own message or the running turn
-//! carries it) or `held`.
+//! A continuation row is a correlation record, never a launcher: `carried`
+//! (the owner's own message or the running turn carries it), `held`, or for
+//! a web answer `queued`: the owner-authored input and its Core-owned window
+//! intent commit with the answer (`continue_web.rs`); the existing window
+//! dispatcher is the only launcher. `observe.rs` follows the runs.
 mod command;
+mod continue_web;
 mod control;
+mod observe;
 mod query;
 mod request;
 mod respond;
+mod retire;
 mod rows;
 #[cfg(test)]
 mod tests_auth;
+#[cfg(test)]
+mod tests_continue;
+#[cfg(test)]
+mod tests_continue_control;
 #[cfg(test)]
 mod tests_control;
 #[cfg(test)]
@@ -382,7 +390,10 @@ impl Store {
         Ok(value)
     }
 
-    /// One owner command from the web (owner session).
+    /// One owner command from the web (owner session). An answer or resume
+    /// that leaves a continuation pending admits the owner's input and its
+    /// window intent in the same transaction, before the receipt is stored,
+    /// so a replay returns the final continuation state.
     pub async fn ledger_owner_command(
         &self,
         credential: &str,
@@ -399,8 +410,24 @@ impl Store {
             source_message: None,
             binding: None,
         };
-        let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
+        let (receipt, woken) = match command::apply_unstored(&mut tx, &caller, envelope).await? {
+            command::Applied::Replay(receipt) => (receipt, Vec::new()),
+            command::Applied::Fresh(mut fresh) => {
+                let woken = continue_web::continue_web(
+                    &mut tx,
+                    credential,
+                    owner,
+                    &envelope.command,
+                    &mut fresh,
+                )
+                .await?;
+                (fresh.store(&mut tx).await?, woken)
+            }
+        };
         tx.commit().await.map_err(unavailable)?;
+        for conversation in &woken {
+            self.changes.wake_inbox(conversation);
+        }
         Ok(receipt)
     }
 
