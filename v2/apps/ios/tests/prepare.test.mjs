@@ -38,7 +38,13 @@ test('the native files replace generated files and keep the plugin local-only', 
   // The regression drives the production transition and waits for observable
   // lifecycle facts, with a deadline, never a fixed delay.
   assert.match(view, /OrkestrServer\.change\(to: origin\)\n\s+wait\(/);
-  assert.match(view, /override func viewDidDisappear[\s\S]*OrkestrLifecycle\.shared\.retired/);
+  // SwiftUI's removal (dismantle) is the retirement signal; viewDidDisappear
+  // is not guaranteed then and only repeats it.
+  assert.match(view, /static func dismantleUIViewController[\s\S]*?\.retire\(\)[\s\S]*?bridgeRemoved\(\)/);
+  assert.match(view, /override func viewDidDisappear[\s\S]*?retire\(\)/);
+  assert.match(view, /func retire\(\) \{[\s\S]*?guard !removed else \{ return \}/);
+  // The wipe starts only once no bridge is left (bounded; fails closed).
+  assert.match(view, /OrkestrRestarts\.shared\.suspend\(\)[\s\S]*?whenNoBridge \{ gone in[\s\S]*?guard gone else \{\s*store\(nil\)/);
   assert.match(view, /override func webViewConfiguration[\s\S]*OrkestrLifecycle\.shared\.observerAttached/);
   assert.match(view, /finish\(\["timeout waiting for/);
   // The wipe always ends (deadline, exactly one completion) and fails closed
@@ -47,7 +53,7 @@ test('the native files replace generated files and keep the plugin local-only', 
   assert.match(view, /DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ wipeDeadline\)[\s\S]*finish\(false\)/);
   assert.match(view, /guard !finished else \{ return \}/);
   assert.match(view, /seconds: OrkestrServer\.wipeDeadline \+ 15/);
-  assert.match(view, /the wipe did not reach empty/);
+  assert.match(view, /the server change failed closed/);
   const simulator = readFileSync(new URL('../scripts/build-simulator.sh', import.meta.url), 'utf8');
   assert.match(simulator, /seq 1 180/, 'the script waits for the bounded regression');
   assert.doesNotMatch(view, /asyncAfter\(deadline: \.now\(\) \+ 1\.5/);

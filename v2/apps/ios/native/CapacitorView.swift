@@ -45,10 +45,19 @@ public struct CapacitorView: View {
 
 struct OrkestrBridgeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> CAPBridgeViewController {
-        OrkestrViewController()
+        OrkestrRestarts.shared.bridgeCreated()
+        return OrkestrViewController()
     }
 
     func updateUIViewController(_ controller: CAPBridgeViewController, context: Context) {}
+
+    /// SwiftUI calls this whenever it removes the bridge (a server change or a
+    /// restart); viewDidDisappear is not guaranteed then, so this is the
+    /// signal that the old bridge is gone.
+    static func dismantleUIViewController(_ controller: CAPBridgeViewController, coordinator: ()) {
+        (controller as? OrkestrViewController)?.retire()
+        OrkestrRestarts.shared.bridgeRemoved()
+    }
 }
 
 final class OrkestrRestarts: ObservableObject {
@@ -68,6 +77,35 @@ final class OrkestrRestarts: ObservableObject {
         suspended = false
         count += 1
     }
+
+    /// Bridges SwiftUI has created and not yet removed (not published: it
+    /// changes during view updates and drives no view).
+    private(set) var liveBridges = 0
+
+    func bridgeCreated() {
+        liveBridges += 1
+    }
+
+    func bridgeRemoved() {
+        liveBridges = max(0, liveBridges - 1)
+    }
+
+    /// After suspend(): `done(true)` once SwiftUI has removed every bridge
+    /// (checked every 0.05 s), `done(false)` if one is still there after
+    /// `seconds`.
+    func whenNoBridge(seconds: TimeInterval = 3, _ done: @escaping (Bool) -> Void) {
+        let deadline = Date().addingTimeInterval(seconds)
+        func check() {
+            if liveBridges == 0 {
+                done(true)
+            } else if Date() > deadline {
+                done(false)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+            }
+        }
+        check()
+    }
 }
 
 class OrkestrViewController: CAPBridgeViewController {
@@ -84,12 +122,24 @@ class OrkestrViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(OrkestrServerPlugin())
         #if DEBUG
         generation = OrkestrLifecycle.shared.loaded(origin: bridge?.config.serverURL.absoluteString ?? "")
+        if removed { OrkestrLifecycle.shared.retired(generation) }
+        #endif
+    }
+
+    /// Called once SwiftUI removed this bridge (OrkestrBridgeView.dismantle);
+    /// viewDidDisappear calls it too. Idempotent.
+    func retire() {
+        #if DEBUG
+        guard !removed else { return }
+        removed = true
+        OrkestrLifecycle.shared.retired(generation)
         #endif
     }
 
     #if DEBUG
     /// Debug lifecycle record for the native self-test (OrkestrLifecycle).
     private var generation = 0
+    private var removed = false
 
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         // Capacitor attaches its cookie observer (CapacitorWKCookieObserver)
@@ -101,7 +151,7 @@ class OrkestrViewController: CAPBridgeViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        OrkestrLifecycle.shared.retired(generation)
+        retire()
     }
     #endif
 }
@@ -142,8 +192,18 @@ enum OrkestrServer {
                 return
             }
             OrkestrRestarts.shared.suspend()
-            // Next turn: SwiftUI has removed the old bridge by then.
-            DispatchQueue.main.async {
+            // Wipe only once SwiftUI has really removed the old bridge, so it
+            // cannot write cookies back during the wipe. If it is still there
+            // after a while, fail closed: no server, the start page.
+            OrkestrRestarts.shared.whenNoBridge { gone in
+                #if DEBUG
+                OrkestrLifecycle.shared.wiped(gone ? "old bridge removed" : "old bridge still live")
+                #endif
+                guard gone else {
+                    store(nil)
+                    OrkestrRestarts.shared.resume()
+                    return
+                }
                 forgetWebData { empty in
                     // Never open a server while old cookies remain: then
                     // the app returns to the start page and the owner can
@@ -359,8 +419,8 @@ enum OrkestrCookieSelfTest {
         wait("\(label): bridge #\(before.generation) retired and a new one on \(served)",
              seconds: OrkestrServer.wipeDeadline + 15, failed: {
             let steps = OrkestrLifecycle.shared.wipes.dropFirst(wipesBefore)
-            return steps.contains("not empty") || steps.contains("deadline")
-                ? "the wipe did not reach empty (\(steps.joined(separator: ", ")))" : nil
+            return steps.contains("not empty") || steps.contains("deadline") || steps.contains("old bridge still live")
+                ? "the server change failed closed (\(steps.joined(separator: ", ")))" : nil
         }, {
             let live = OrkestrLifecycle.shared.live
             let retired = !OrkestrLifecycle.shared.bridges.contains { $0.generation == before.generation && $0.live }
