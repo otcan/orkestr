@@ -25,7 +25,6 @@
 use super::*;
 use crate::agent_timers_http::grant;
 use crate::archived_history_http::owner_credential;
-use crate::conversation_resources_http::conversation;
 use axum::extract::{
     rejection::{JsonRejection, QueryRejection},
     Path, Query,
@@ -88,6 +87,15 @@ fn failure(error: ResourceError) -> Error {
 
 fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, Error> {
     value.map(|Json(v)| v).map_err(|_| invalid())
+}
+
+/// A canonical, non-nil conversation id; anything else is `ledger_invalid`.
+fn conversation(value: &str) -> Result<ConversationId, Error> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|id| !id.is_nil() && id.hyphenated().to_string() == value)
+        .map(ConversationId)
+        .ok_or_else(invalid)
 }
 
 fn task_id(value: &str) -> Result<LedgerTaskId, Error> {
@@ -211,12 +219,13 @@ async fn owner_command(
         .map_err(failure)?;
     // A web answer committed an owner input and a Core-owned window intent
     // together with the ledger response: wake the existing dispatcher, which
-    // stays the only launcher and re-checks everything at admission.
-    if !receipt.duplicate
-        && receipt
-            .continuation
-            .as_ref()
-            .is_some_and(|c| c.state == ContinuationState::Queued)
+    // stays the only launcher and re-checks everything at admission. Also on a
+    // replay: the first caller may have disconnected before its wake, and a
+    // wake is idempotent.
+    if receipt
+        .continuation
+        .as_ref()
+        .is_some_and(|c| c.state == ContinuationState::Queued)
     {
         if let Some(controller) = &state.window_controller {
             controller.wake_source_continuation(&credential);
@@ -229,6 +238,13 @@ async fn owner_command(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Enrollment {
     enrolled: bool,
+}
+
+/// `PUT` answer: the resulting state and whether this call changed it.
+#[derive(serde::Serialize)]
+struct EnrollmentChange {
+    enrolled: bool,
+    changed: bool,
 }
 
 async fn enrollment(
@@ -253,12 +269,16 @@ async fn enroll(
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
     let request = body(request)?;
-    let enrolled = state
+    let changed = state
         .store
         .ledger_enroll(&credential, &owner, &conversation(&id)?, request.enrolled)
         .await
         .map_err(failure)?;
-    Ok(Json(Enrollment { enrolled }).into_response())
+    Ok(Json(EnrollmentChange {
+        enrolled: request.enrolled,
+        changed,
+    })
+    .into_response())
 }
 
 async fn agent_snapshot(

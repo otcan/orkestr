@@ -63,17 +63,21 @@ async fn grant_header(case: &Case) -> String {
     )
 }
 
-async fn enroll(case: &Case) {
+async fn put_enrollment(case: &Case, enrolled: bool) -> (u16, Value) {
     let headers = browser(case);
     let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
-    let (status, value) = send(
+    send(
         &case.state,
         "PUT",
         &case.path("/ledger/enrollment"),
         &headers,
-        r#"{"enrolled":true}"#,
+        &json!({ "enrolled": enrolled }).to_string(),
     )
-    .await;
+    .await
+}
+
+async fn enroll(case: &Case) {
+    let (status, value) = put_enrollment(case, true).await;
     assert_eq!(
         (status, value["enrolled"].as_bool()),
         (200, Some(true)),
@@ -244,4 +248,46 @@ async fn malformed_commands_and_listings_are_invalid() {
     let (status, value) = send(&case.state, "GET", "/api/v2/ledger/tasks", &[&auth], "").await;
     assert_eq!(status, 200);
     assert_eq!(value["tasks"].as_array().map(Vec::len), Some(0));
+}
+
+#[tokio::test]
+async fn enrollment_answers_the_resulting_state_and_whether_it_changed() {
+    let case = fixture::running(false).await;
+    let read = |case: &Case| {
+        let path = case.path("/ledger/enrollment");
+        let auth = case.auth();
+        let state = case.state.clone();
+        async move { send(&state, "GET", &path, &[&auth], "").await }
+    };
+    assert_eq!(read(&case).await.1["enrolled"], Value::Bool(false));
+    for (enrolled, changed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (status, value) = put_enrollment(&case, enrolled).await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["enrolled"], Value::Bool(enrolled), "{value}");
+        assert_eq!(value["changed"], Value::Bool(changed), "{value}");
+        assert_eq!(read(&case).await.1["enrolled"], Value::Bool(enrolled));
+    }
+    // A machine bearer reads but never changes enrollment; ids are canonical.
+    let (status, _) = send(
+        &case.state,
+        "PUT",
+        &case.path("/ledger/enrollment"),
+        &[&case.auth()],
+        r#"{"enrolled":true}"#,
+    )
+    .await;
+    assert_eq!(status, 401);
+    let upper = case.conversation.to_string().to_uppercase();
+    let (status, value) = send(
+        &case.state,
+        "GET",
+        &format!("/api/v2/conversations/{upper}/ledger/enrollment"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (status, value["code"].as_str()),
+        (400, Some("ledger_invalid"))
+    );
 }
