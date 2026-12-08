@@ -7,6 +7,7 @@
 //! request remains: one continuation per eligibility epoch, carried by the
 //! owner's own message when there is one, otherwise pending (web).
 use super::bind::{bind_checks, Recorder};
+use super::binding::bound_answer;
 use super::command::{blockers, Ctx};
 use super::rows::{
     continuation, load_request, load_task, ref_of_continuation, ref_of_request, ref_of_task,
@@ -50,10 +51,25 @@ pub(super) async fn respond(
                 value: None,
             },
         ),
-        (Caller::Agent { .. }, Some(message)) => (
-            "request.bind_message",
-            bind_checks(c, ctx, &request, message, answer.value).await?,
-        ),
+        (Caller::Agent { .. }, Some(message)) => {
+            let recorder = bind_checks(c, ctx, &request, message, answer.value).await?;
+            // The reply binder already answered this request with this
+            // message: the agent's binding is that answer, not a new one.
+            if let Some(response) = bound_answer(c, &ctx.owner, message, request.id).await? {
+                let mut receipt = ctx.receipt("request.bind_message");
+                receipt.duplicate = true;
+                receipt.note = Some("already_bound".into());
+                receipt.response = Some(response);
+                receipt.continuation = applied_continuation(c, &ctx.owner, &request).await?;
+                if let Some(task) = request.task_id {
+                    ctx.link(c, task).await?;
+                    receipt.task = Some(ref_of_task(&load_task(c, &ctx.owner, task.0).await?));
+                }
+                receipt.request = Some(ref_of_request(&request));
+                return Ok(receipt);
+            }
+            ("request.bind_message", recorder)
+        }
         _ => return Err(ResourceError::Invalid),
     };
     if !answer.value.fits(request.kind) {

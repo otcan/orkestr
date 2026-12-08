@@ -19,7 +19,13 @@
 //! a web answer `queued`: the owner-authored input and its Core-owned window
 //! intent commit with the answer (`continue_web.rs`); the existing window
 //! dispatcher is the only launcher. `observe.rs` follows the runs.
+//!
+//! `binding.rs` (ORK-888) binds the owner's own WhatsApp and web replies to
+//! the requests they name, once per message, under the same owner rules.
 mod bind;
+mod binding;
+mod binding_pass;
+mod binding_text;
 mod command;
 mod continue_web;
 mod control;
@@ -33,6 +39,14 @@ mod rows;
 mod tests_auth;
 #[cfg(test)]
 mod tests_bind;
+#[cfg(test)]
+mod tests_binding;
+#[cfg(test)]
+mod tests_binding_approval;
+#[cfg(test)]
+mod tests_binding_edits;
+#[cfg(test)]
+mod tests_binding_rules;
 #[cfg(test)]
 mod tests_continue;
 #[cfg(test)]
