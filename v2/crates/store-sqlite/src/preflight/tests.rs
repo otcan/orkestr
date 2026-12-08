@@ -561,6 +561,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_command_receipts",
         "ledger_message_links",
         "ledger_binding_cursors",
+        "push_subscriptions",
         "ledger_dependencies",
         "ledger_system_continuations",
     ] {

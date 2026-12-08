@@ -43,10 +43,24 @@ pub(crate) async fn downgrade_task_ledger(store: &Store) {
 
 /// Migration 107 down: drop the remembered browser devices, only while the
 /// historical fixture has none (auth_sessions itself is unchanged by 107).
-/// Migration 109 is undone first.
+/// Migrations 110, 109 and then 108 are undone first.
 pub(crate) async fn downgrade_browser_devices(store: &Store) {
     use crate::browser_devices::{ROLLBACK_0107_CHECK, ROLLBACK_0107_DDL};
+    use crate::push_subscriptions::{ROLLBACK_0108_CHECK, ROLLBACK_0108_DDL};
     downgrade_task_ledger(store).await;
+    // Then migration 0108 (push subscriptions).
+    let subscriptions: i64 = sqlx::query_scalar(ROLLBACK_0108_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        subscriptions, 0,
+        "historical fixture must not erase push subscriptions"
+    );
+    sqlx::raw_sql(ROLLBACK_0108_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     let devices: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await

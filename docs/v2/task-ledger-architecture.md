@@ -658,7 +658,28 @@ Can approved continuation without a fresh owner message on 8 December 2026 at 13
 
 Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `ledger_responses`, `ledger_task_runs`, `ledger_continuations`, `ledger_events`, `ledger_command_receipts`, `ledger_message_links` and `ledger_binding_cursors` (the reply binder's per-conversation read position). It is additive only. The DDL-only down-step `ROLLBACK_0109_DDL` drops exactly these tables. Task lifecycle, task control, request state, request delivery, run links and continuation state live in separate columns or tables. Responses, events and command receipts are immutable.
 
-### 15.5 Bounded system continuation as built (M2, ORK-896)
+### 15.5 M1 as built (pull requests #763, #772, #769, #764 and #765)
+
+- **Who can write.**
+  - Owner writes need the owner's own browser session; reads also accept an owner bearer.
+  - Agent writes need the conversation's agent grant while a Deep turn runs, and only in enrolled conversations.
+  - An agent can never answer or approve for the owner.
+  - An agent can relay or bind only an owner-authored message that its current turn is serving. The recorded answer is then the owner's own words.
+- **WhatsApp answers.** An owner reply binds when it names the request (`R-n`), either in its text or through a quote of the card.
+  - An approval needs the explicit form `R-n approve` or `R-n decline` in the owner's own words. The digest is always taken from the request.
+  - Edited or deleted messages never bind, and an ambiguous reply is recorded as ambiguous.
+  - The owner's message is itself the continuation (`carried`).
+- **Web answers.** The owner-authored input and a Core-owned source-continuation intent commit with the answer.
+  - The input is fenced to the current Deep run of the same provider session.
+  - A real handoff, a restricted chat or a full queue holds it visibly. The owner's Resume retries any hold.
+- **Pause, cancel and completion by the owner** retire an unstarted ledger input. An observer follows inputs to their runs. A finished run never completes a task.
+- **Interfaces.** The web page "Needs you" is at `#ledger`, linked from Apps; a header entry needs the shell-navigation layout check updated first. The agent tool is `v2/tools/ledger.py`, opted in through `agent_timers.ledger_tool`.
+- **Known limits.**
+  - `task.control` relays treat the served owner message as the instruction; the agent interprets it.
+  - Provider-id message links and request-card delivery state are L4b.
+  - Unattended dispatch after a restart relies on the next authenticated window call, which in production is the WhatsApp adapter's machine credential. It is proven only by the L6 pilot.
+
+### 15.6 Bounded system continuation as built (M2, ORK-896)
 
 - **Cause.** Migration 0110 adds `ledger_dependencies` (typed `scheduled_time`, `task_outcome` and `fact` conditions, with who satisfied them, the run, the system continuation that run served, the upstream version, evidence and the reason) and `ledger_system_continuations` (cause, dependency, parent, hop, owner Stop cut, due time, deferral and admission). It is additive, with the DDL-only down-step `ROLLBACK_0110_DDL`. Agents use `task.wait` (a next check at most 90 days ahead), `dependency.record` (own conversation, acyclic) and `dependency.satisfy` (with evidence and a reason).
 - **Admission.** The durable timer pass admits due continuations under the timer supervisor lease: one transaction per continuation rechecks the task, the owner Stop cut, pause, enrollment, restriction or archive, the conversation's timer pause and agent grant, the caps (6 per hour, 24 per day) and the window queue, then admits an unattributed `ledger-system:` input (origin `ledger`) with a Core-owned `ledger-window:` intent. A deferred continuation stays scheduled with a retry time. A released `ledger-window:` intent is queued again once, like a timer's.

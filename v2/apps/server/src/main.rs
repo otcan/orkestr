@@ -139,6 +139,16 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         Ok("0") | Err(_) => {}
         Ok(_) => return Err("ORKESTR_V2_PASSWORD_ROTATION_READY must be 0 or 1".into()),
     }
+    // Web Push for remembered devices: off unless ORKESTR_PUSH=on until the
+    // sender is qualified. The key is created on first use.
+    if let Some(push) = orkestr_v2_server::push_http::Push::from_env(&home)? {
+        // Subscriptions of expired devices, or made under a key this home no
+        // longer has, are removed before anything is sent.
+        orkestr_v2_server::push_http::startup(&store, &home).await?;
+        state = state.with_push(push);
+    }
+    // "Needs you" pushes for pending approvals; only when push is on.
+    state.start_push_notifier(&home)?;
     // Operator deploy drain: `<home>/deploy-drain.request` pauses admission.
     let deploy_drain = state.deploy_drain();
     deploy_drain.bind(&home);
@@ -312,10 +322,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let execution = execution.map(ConfiguredExecutions::start);
     let restricted = restricted_state.start_restricted();
-    // Task Ledger: follows queued continuations to their runs (ORK-886).
-    let ledger_observer = orkestr_v2_server::ledger_observer::start(store.clone());
     // Task Ledger (ORK-888): binds the owner's own replies to ledger requests.
     let ledger_binding = orkestr_v2_server::ledger_binding_task::start(store.clone());
+    // Task Ledger: follows queued continuations to their runs (ORK-886).
+    let ledger_observer = orkestr_v2_server::ledger_observer::start(store.clone());
     let mut timers = timer_supervisor
         .map(|(supervisor, bootstrap)| timer_state.start_timers(supervisor, bootstrap));
     let (shutdown, mut requested) = tokio::sync::watch::channel(false);
