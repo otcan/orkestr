@@ -33,6 +33,21 @@ the message scope. Then it runs these checks:
 It prints one JSON line (never the token) and exits 1 if any check failed.
 `--size-bytes <n>` picks another size, up to 10485760.
 
+## Threads run by Orkestr V2 (delegated)
+
+When the thread's backend takes attachment uploads, the finished file is
+forwarded by the existing delegated input path. The adapter's protocol sends
+each file as one bounded JSON request (base64), so the file is read into memory
+once for that, at most 16 MiB per input. The adapter's receipt (upload id,
+sha256, size) is checked, and the input is keyed by the message id, so a
+repeated finish or a re-sent input adds nothing. To check this against the
+adapter itself (`v2/compat/v1_runtime` on `v2/rust-rewrite`, Python 3.11+
+standard library):
+
+```sh
+node examples/mcp-file-upload/e2e-delegated-adapter.mjs --adapter-root <checkout of v2/rust-rewrite>
+```
+
 ## Use it against your Orkestr
 
 Connect an assistant with file access ticked and the message scope, then:
@@ -55,12 +70,14 @@ The output is one JSON line:
 | `bridge_file_checksum_mismatch` | The bytes received do not match the file's SHA-256 (for example, the file changed during the upload). The upload is discarded. | Start again. |
 | `attachment_encryption_required` | The owner's attachment encryption applies, so no plaintext is accepted. | — |
 | `bridge_files_not_granted` | The connection has no file access for this thread. | Reconnect with file access ticked. |
-| `bridge_upload_delegated_unsupported` | The thread runs on Orkestr V2. Uploads over 48 KiB are not supported there yet. | Use `send_file` (≤ 48 KiB). |
+| `bridge_file_delegated_text_only` | The thread runs on Orkestr V2 and its backend does not take attachment uploads (the same refusal as `send_file`). | — |
+| `bridge_upload_target_changed` | The thread's delegation (backend or remote thread) or the backend's upload capability changed during the upload. The upload is removed. | Start again. |
 | `bridge_upload_quota_exceeded` | Too many unfinished uploads for this connection or in total. | Finish or let them expire. |
 | `bridge_message_rate_limited` | The bridge's message limit (30 per hour per connection). | Retry later with `--upload-id`. |
 
 Server limits, which the operator can change: uploads expire after 1 hour
-(`ORKESTR_BRIDGE_UPLOAD_TTL_MS`). Open uploads are limited to 3 and 20 MiB
+(`ORKESTR_BRIDGE_UPLOAD_TTL_MS`). An expired upload is removed by the next
+upload call (any connection), not at the moment it expires. Open uploads are limited to 3 and 20 MiB
 declared per connection (`ORKESTR_BRIDGE_UPLOAD_MAX_PER_GRANT`,
 `ORKESTR_BRIDGE_UPLOAD_MAX_BYTES_PER_GRANT`), and to 16 and 64 MiB in total
 (`ORKESTR_BRIDGE_UPLOAD_MAX_TOTAL`, `ORKESTR_BRIDGE_UPLOAD_MAX_BYTES_TOTAL`).

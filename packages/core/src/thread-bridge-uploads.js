@@ -16,8 +16,17 @@
 // (attachmentEncryptionPolicyStrict: a missing registry means no policy; an
 // unreadable or malformed one means it applies). When encryption applies, no
 // plaintext is staged or published and an existing staged upload is removed.
-// Threads delegated to a remote runtime (Orkestr V2) are refused at begin
-// (bridge_upload_delegated_unsupported): nothing is staged for them.
+// Threads delegated to a remote runtime (Orkestr V2) are accepted only when
+// their backend takes attachment uploads (attachmentUpload), like send_file:
+// otherwise bridge_file_delegated_text_only (or bridge_file_delegated_unavailable
+// when the backend is not configured), before anything is staged. The upload
+// is bound to that target (backend and remote thread): if the thread's binding
+// or the backend's upload capability changes before finish, the upload is
+// removed (bridge_upload_target_changed). After finish the stored message is
+// forwarded by the existing delegated input path (whatsapp-remote-local-input:
+// the file through the adapter's attachments route with a checked receipt,
+// then one input keyed by the message id); finish itself never contacts the
+// remote runtime, so a repeated finish cannot deliver a second input.
 //
 // Staging: <home>/bridge-uploads/<upload_id>/ (0700) with data.part and
 // meta.json (0600). The id is server-generated (upl_ + 128 random bits) and
@@ -47,7 +56,8 @@
 // in-process queue); several server processes sharing one home are not
 // coordinated. The checks are not atomic with the owner's changes: a grant or
 // policy change after the last check before the message is stored applies to
-// the next call. A revoked grant's staged uploads are removed when that grant
+// the next call. Expired uploads are removed lazily, by the next upload call
+// (any connection), not at the moment they expire. A revoked grant's staged uploads are removed when that grant
 // next calls for them, and otherwise when they expire; every call re-checks
 // the grant, so they cannot be used in between.
 import { createHash, randomBytes } from "node:crypto";
@@ -62,6 +72,7 @@ import { sendBridgeMessage } from "./thread-bridge-messaging.js";
 import { getThreadMessage } from "./threads.js";
 import { installSandboxArtifactFile } from "./thread-sandbox-artifacts.js";
 import { remoteWhatsAppRuntimeBinding } from "./thread-remote-runtime-binding.js";
+import { backendForBinding } from "./remote-runtime-http.js";
 
 export const BRIDGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const BRIDGE_UPLOAD_CHUNK_BYTES = BRIDGE_FILE_MAX_BYTES;
@@ -163,6 +174,38 @@ async function access(threadId, principal, env) {
   return { grant, thread, encrypted: await encryptionApplies(thread, env) };
 }
 
+// Where a finished upload is delivered: null for a local thread, else the
+// remote backend and thread, which must accept attachment uploads.
+function deliveryTarget(thread, env) {
+  const remote = remoteWhatsAppRuntimeBinding(thread, env);
+  if (!remote) return null;
+  let backend = null;
+  try { backend = backendForBinding(remote.binding || thread.binding || {}, env); } catch { fail("bridge_file_delegated_unavailable", 409); }
+  if (backend?.attachmentUpload !== true) fail("bridge_file_delegated_text_only", 409);
+  return { backendId: String(remote.backendId || ""), remoteThreadId: String(remote.remoteThreadId || "") };
+}
+
+// The upload's target is still the thread's target (or the upload goes).
+async function assertSameTarget(meta, thread, env) {
+  let current;
+  try { current = deliveryTarget(thread, env); } catch { current = { changed: true }; }
+  const expected = meta.target || null;
+  const same = expected === null ? current === null
+    : current !== null && current.backendId === expected.backendId && current.remoteThreadId === expected.remoteThreadId;
+  if (!same) {
+    await removeUpload(env, meta.id);
+    fail("bridge_upload_target_changed", 409);
+  }
+}
+
+// Tests: hold the upload queue until the returned function is called.
+export function holdBridgeUploadQueueForTest(env = process.env) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  exclusive(env, () => held);
+  return release;
+}
+
 function bound(meta, grant, principal, thread) {
   return meta && meta.grantId === grant.id && meta.agentId === principal.agentId && meta.threadId === thread.id;
 }
@@ -198,6 +241,7 @@ async function openUpload(threadId, uploadId, principal, env) {
     await removeUpload(env, uploadId);
     fail("attachment_encryption_required", 409);
   }
+  await assertSameTarget(meta, thread, env);
   return { grant, thread, dir, meta };
 }
 
@@ -208,10 +252,15 @@ export async function beginBridgeUpload(threadId, input = {}, principal, env = p
   if (!Number.isSafeInteger(size) || size < 1) fail("bridge_upload_invalid");
   if (size > BRIDGE_UPLOAD_MAX_BYTES) fail("bridge_file_too_large", 413);
   if (typeof input.sha256 !== "string" || !SHA256.test(input.sha256)) fail("bridge_upload_invalid");
-  const { grant, thread, encrypted } = await access(threadId, principal, env);
-  if (remoteWhatsAppRuntimeBinding(thread, env)) fail("bridge_upload_delegated_unsupported", 409);
-  if (encrypted) fail("attachment_encryption_required", 409);
+  // A quick check before waiting for the queue, and the real one inside it,
+  // right before anything is staged.
+  const early = await access(threadId, principal, env);
+  deliveryTarget(early.thread, env);
+  if (early.encrypted) fail("attachment_encryption_required", 409);
   return exclusive(env, async () => {
+    const { grant, thread, encrypted } = await access(threadId, principal, env);
+    const target = deliveryTarget(thread, env);
+    if (encrypted) fail("attachment_encryption_required", 409);
     const limits = bridgeUploadLimits(env);
     const open = (await sweep(env)).filter((meta) => meta.state === "open");
     const mine = open.filter((meta) => meta.grantId === grant.id);
@@ -225,7 +274,7 @@ export async function beginBridgeUpload(threadId, input = {}, principal, env = p
     const now = Date.now();
     const meta = {
       version: 1, id, state: "open", grantId: grant.id, agentId: principal.agentId, ownerUserId: grant.ownerUserId, threadId: thread.id,
-      name, mediaType, size, sha256: input.sha256, chunkSize: BRIDGE_UPLOAD_CHUNK_BYTES, chunks: Math.ceil(size / BRIDGE_UPLOAD_CHUNK_BYTES),
+      target, name, mediaType, size, sha256: input.sha256, chunkSize: BRIDGE_UPLOAD_CHUNK_BYTES, chunks: Math.ceil(size / BRIDGE_UPLOAD_CHUNK_BYTES),
       received: {}, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + limits.ttlMs).toISOString(),
     };
     await writeMeta(dir, meta);
@@ -316,6 +365,7 @@ export async function finishBridgeUpload(threadId, input = {}, principal, env = 
           await removeUpload(env, meta.id);
           fail("attachment_encryption_required", 409);
         }
+        await assertSameTarget(meta, current.thread, env);
         installed = await installSandboxArtifactFile({ thread, filename: meta.name, sourcePath: dataPath, sha256: meta.sha256, size: meta.size, env });
         return [{ path: installed.path, name: meta.name, filename: meta.name, mimetype: meta.mediaType, size: meta.size }];
       },

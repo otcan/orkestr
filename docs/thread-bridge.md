@@ -416,14 +416,19 @@ rate limit, and one more grant and encryption check right before the message
 is stored. A repeated finish returns the same message. Up to 10 MiB per file.
 Staging is private (0700/0600) under the server's home, expires after an hour,
 and is limited per connection and in total. File access, the message grant and
-the owner's encryption policy (strict) are checked on every call; losing them
-removes the staged data. Threads run by Orkestr V2 are refused
-(`bridge_upload_delegated_unsupported`). Mutations are serialized within one
-server process. `examples/mcp-file-upload/` has the client and a synthetic
+the owner's encryption policy (strict) are checked on every call (at begin
+once more inside the upload queue, right before staging); losing them
+removes the staged data. Expired uploads are removed by the next upload call,
+not when they expire. Threads run by Orkestr V2 need a backend with attachment
+uploads (else `bridge_file_delegated_text_only`, as for `send_file`); the
+upload is bound to that backend and remote thread (a change gives
+`bridge_upload_target_changed`), and after finish the existing delegated input
+path forwards the file (one bounded JSON upload per file, receipt checked:
+upload id, sha256, size) and one input keyed by the message id. Mutations are
+serialized within one server process. `examples/mcp-file-upload/` has the client and a synthetic
 end-to-end exercise.
 
-Not yet: uploads over 48 KiB to threads delegated to Orkestr V2, and keeping
-reply files over 48 KiB from such threads.
+Not yet: keeping reply files over 48 KiB from threads delegated to Orkestr V2.
 
 ### Live events (MCP Events)
 

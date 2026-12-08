@@ -308,14 +308,15 @@ test("open uploads are limited per grant and in total", async (t) => {
   assert.equal((await fake("b1.bin", who("b"))).error, "bridge_upload_quota_exceeded", "8 MiB > 7 MiB in total");
 });
 
-test("threads run by a remote runtime are refused before anything is staged", async (t) => {
+test("threads run by a remote runtime without attachment uploads are refused before anything is staged", async (t) => {
   const binding = { connector: "whatsapp", chatId: "example-chat@g.us", responderAccountId: "example-account",
     remoteBackend: "example-backend", remoteThreadId: "example-remote-thread", remoteRuntimeEnabled: true, mirrorToWhatsApp: false };
   const { env, home } = await fixture(t, {
     threads: { "thread-b": { binding } },
-    extraEnv: { ORKESTR_REMOTE_THREAD_BACKENDS_JSON: JSON.stringify({ "example-backend": { baseUrl: "http://adapter.example.test", token: "public-test-token", attachmentUpload: true } }) },
+    extraEnv: { ORKESTR_REMOTE_THREAD_BACKENDS_JSON: JSON.stringify({ "example-backend": { baseUrl: "http://adapter.example.test", token: "public-test-token", attachmentUpload: false } }) },
   });
-  assert.equal((await begin(env, synthetic(70_000), { threadId: "thread-b" })).error, "bridge_upload_delegated_unsupported");
+  // (With attachment uploads the delegated route is used: thread-bridge-uploads-delegated.test.js.)
+  assert.equal((await begin(env, synthetic(70_000), { threadId: "thread-b" })).error, "bridge_file_delegated_text_only");
   assert.deepEqual(await staged(home), []);
 });
 
