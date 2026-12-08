@@ -1,19 +1,70 @@
 //! The Task Ledger page (`#ledger`, ORK-889): what needs the owner, and his
-//! tasks. Polls every 5 s while it is open; the page unmounts when another
-//! view opens, which ends the polling.
+//! tasks. One loop reads, waits and reads again while the page is open and
+//! the tab is visible; the page unmounts when another view opens, which ends
+//! it. Sends run here, not in the cards, so a poll that rebuilds a card never
+//! loses a receipt or an error.
+use crate::ledger_post::{self, Pending, Send};
 use crate::{ledger_card::NeedsYouCard, ledger_detail::TaskDetail};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{LedgerOverview, LedgerTask, LedgerTaskDetail};
 use orkestr_v2_ui::{ledger, session_scope::SessionScope};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 struct Tasks {
     tasks: Vec<LedgerTask>,
 }
 
+type Failure = crate::transport::Failure;
 const POLL_MS: u32 = 5_000;
+const POLL_MAX_MS: u32 = 30_000;
+
+struct Round {
+    overview: LedgerOverview,
+    tasks: Vec<LedgerTask>,
+    detail: Option<Result<LedgerTaskDetail, Failure>>,
+}
+
+async fn read(selected: Option<String>) -> Result<Round, Failure> {
+    let get = |path: String| async move {
+        crate::transport::request::<Value>("GET", &path, Value::Null, "", "").await
+    };
+    let overview = get("/api/v2/ledger".into()).await?;
+    let tasks = get("/api/v2/ledger/tasks?closed=false".into()).await?;
+    let detail = match selected {
+        Some(id) => Some(get(format!("/api/v2/ledger/tasks/{id}")).await),
+        None => None,
+    };
+    Ok(Round {
+        overview: parse(overview)?,
+        tasks: parse::<Tasks>(tasks)?.tasks,
+        detail: detail.map(|d| d.and_then(parse)),
+    })
+}
+
+fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
+    serde_json::from_value(value).map_err(|_| Failure::from("Unexpected API contract".to_string()))
+}
+
+async fn tab_hidden() -> bool {
+    document::eval("return document.hidden === true;")
+        .join::<bool>()
+        .await
+        .unwrap_or(false)
+}
+
+/// Waits `ms`, ending early when `kick` changes (a send finished, a task was
+/// opened).
+async fn pause(kick: Signal<u64>, ms: u32) {
+    let start = *kick.peek();
+    let mut waited = 0;
+    while waited < ms && *kick.peek() == start {
+        crate::transport::sleep(250).await;
+        waited += 250;
+    }
+}
 
 #[component]
 pub fn Ledger(
@@ -26,86 +77,86 @@ pub fn Ledger(
     let mut selected = use_signal(|| None::<String>);
     let mut detail = use_signal(|| None::<LedgerTaskDetail>);
     let mut failure = use_signal(String::new);
+    let mut send_error = use_signal(String::new);
     let mut receipts = use_signal(Vec::<String>::new);
     let mut now_ms = use_signal(|| 0_i64);
-    let mut refresh = use_signal(|| 0_u64);
-    // Reads again on every tick, after a send and when another task is opened.
-    use_resource(move || async move {
-        let _ = refresh();
-        let wanted = selected();
+    let mut kick = use_signal(|| 0_u64);
+    let mut busy = use_signal(BTreeSet::<String>::new);
+    let pending: Pending = use_signal(Default::default);
+    use_future(move || async move {
         let generation = session_scope.peek().generation();
-        let clock = document::eval("return Date.now();").join::<f64>().await;
-        let fetched = async {
-            let o = crate::transport::request::<LedgerOverview>(
-                "GET",
-                "/api/v2/ledger",
-                Value::Null,
-                "",
-                "",
-            )
-            .await?;
-            let t = crate::transport::request::<Tasks>(
-                "GET",
-                "/api/v2/ledger/tasks?closed=false",
-                Value::Null,
-                "",
-                "",
-            )
-            .await?;
-            let d = match &wanted {
-                Some(id) => Some(
-                    crate::transport::request::<LedgerTaskDetail>(
-                        "GET",
-                        &format!("/api/v2/ledger/tasks/{id}"),
-                        Value::Null,
-                        "",
-                        "",
-                    )
-                    .await,
-                ),
-                None => None,
-            };
-            Ok::<_, crate::transport::Failure>((o, t.tasks, d))
-        }
-        .await;
-        if !session_scope.peek().is_current(generation) {
-            return;
-        }
-        match fetched {
-            Ok((o, t, d)) => {
-                failure.set(String::new());
-                if let Ok(ms) = clock {
-                    now_ms.set(ms as i64);
-                }
-                overview.set(Some(o));
-                tasks.set(t);
-                match d {
-                    Some(Ok(d)) => detail.set(Some(d)),
-                    Some(Err(e)) if e.status == 404 => {
-                        selected.set(None);
-                        detail.set(None);
+        let mut failures = 0_u32;
+        loop {
+            // A hidden tab reads nothing until it is shown again.
+            while tab_hidden().await {
+                crate::transport::wait_for_wake(60_000).await;
+            }
+            let clock = document::eval("return Date.now();").join::<f64>().await;
+            let result = read(selected.peek().clone()).await;
+            if !session_scope.peek().is_current(generation) {
+                return;
+            }
+            match result {
+                Ok(round) => {
+                    failures = 0;
+                    failure.set(String::new());
+                    if let Ok(ms) = clock {
+                        now_ms.set(ms as i64);
                     }
-                    Some(Err(e)) => failure.set(e.message),
-                    None => detail.set(None),
+                    overview.set(Some(round.overview));
+                    tasks.set(round.tasks);
+                    match round.detail {
+                        Some(Ok(d)) => detail.set(Some(d)),
+                        Some(Err(e)) if e.status == 404 => {
+                            selected.set(None);
+                            detail.set(None);
+                        }
+                        Some(Err(e)) => failure.set(e.message),
+                        None => detail.set(None),
+                    }
+                }
+                Err(e) if e.status == 401 => {
+                    onexpired.call(());
+                    return;
+                }
+                Err(e) => {
+                    failures += 1;
+                    failure.set(match e.status {
+                        503 => "The ledger is unavailable on this server right now.".into(),
+                        _ => e.message,
+                    });
                 }
             }
-            Err(e) if e.status == 401 => onexpired.call(()),
-            Err(e) => failure.set(match e.status {
-                503 => "The ledger is unavailable on this server right now.".into(),
-                _ => e.message,
-            }),
+            // Wait after the round finished; back off while it keeps failing.
+            let wait = POLL_MS
+                .saturating_mul(1 << failures.min(3))
+                .min(POLL_MAX_MS);
+            pause(kick, wait).await;
         }
     });
-    use_future(move || async move {
-        loop {
-            crate::transport::sleep(POLL_MS).await;
-            refresh += 1;
-        }
-    });
-    let on_receipt = move |text: String| {
-        receipts.write().insert(0, text);
-        receipts.write().truncate(5);
-        refresh += 1;
+    let send = {
+        let csrf = csrf.clone();
+        use_callback(move |(key, label, command): Send| {
+            if busy.peek().contains(&key) {
+                return;
+            }
+            busy.write().insert(key.clone());
+            send_error.set(String::new());
+            let csrf = csrf.clone();
+            spawn(async move {
+                match ledger_post::send(&csrf, &key, command, pending).await {
+                    Ok(receipt) => {
+                        let mut list = receipts.write();
+                        list.insert(0, format!("{label}: {}", ledger::receipt_text(&receipt)));
+                        list.truncate(5);
+                    }
+                    Err(e) if e.status == 401 => onexpired.call(()),
+                    Err(e) => send_error.set(ledger::failure_text(&label, e.status, &e.message)),
+                }
+                busy.write().remove(&key);
+                kick += 1;
+            });
+        })
     };
     let current = overview();
     let items = current
@@ -125,6 +176,9 @@ pub fn Ledger(
             if !failure().is_empty() {
                 p { class: "ledger-error", role: "alert", "{failure}" }
             }
+            if !send_error().is_empty() {
+                p { class: "ledger-error", role: "alert", "{send_error}" }
+            }
             if !receipts.read().is_empty() {
                 div { class: "ledger-receipts", role: "status", "aria-live": "polite",
                     for (i, text) in receipts.read().iter().enumerate() {
@@ -140,14 +194,15 @@ pub fn Ledger(
                     Some(o) if items.is_empty() => rsx! {
                         p { class: "ledger-status", role: "status", "{ledger::empty_text(o.enrolled_conversations)}" }
                     },
-                    Some(_) => rsx! {
-                        p { class: "ledger-meta", "{ledger::needs_you_summary(&items)}" }
+                    Some(o) => rsx! {
+                        p { class: "ledger-meta", "{ledger::needs_you_summary(&items, o.open_requests)}" }
                         ul { class: "ledger-cards",
                             for item in items.iter() {
                                 NeedsYouCard {
-                                    key: "{item.request.id}-{item.request.revision}",
-                                    item: item.clone(), csrf: csrf.clone(),
-                                    onreceipt: on_receipt, onexpired,
+                                    key: "{item.request.id}",
+                                    item: item.clone(),
+                                    busy: busy.read().contains(&item.request.id.to_string()),
+                                    onsend: send,
                                 }
                             }
                         }
@@ -156,10 +211,12 @@ pub fn Ledger(
             }
             section { class: "ledger-section", "aria-label": "Tasks",
                 h2 { "Tasks" }
-                if tasks.read().is_empty() {
-                    p { class: "ledger-status", "No open tasks." }
-                } else {
-                    p { class: "ledger-meta", "{ledger::tasks_summary(tasks.read().len(), groups.len())}" }
+                match current.as_ref() {
+                    None => rsx! { p { class: "ledger-status", role: "status", "Loading…" } },
+                    Some(_) if tasks.read().is_empty() => rsx! { p { class: "ledger-status", "No open tasks." } },
+                    Some(o) => rsx! {
+                        p { class: "ledger-meta", "{ledger::tasks_summary(ledger::open_task_total(&o.tasks_by_state), tasks.read().len(), groups.len())}" }
+                    },
                 }
                 for (id, title, rows) in groups {
                     section { key: "{id}", class: "ledger-group", "aria-label": "{title}",
@@ -169,7 +226,7 @@ pub fn Ledger(
                                 li { key: "{t.id}",
                                     button { r#type: "button", class: "ledger-task",
                                         "aria-pressed": if selected().as_deref() == Some(&t.id.to_string()) { "true" } else { "false" },
-                                        onclick: { let id = t.id.to_string(); move |_| { selected.set(Some(id.clone())); } },
+                                        onclick: { let id = t.id.to_string(); move |_| { selected.set(Some(id.clone())); kick += 1; } },
                                         span { class: "ledger-task-title", "{t.short_ref} {t.title}" }
                                         span { class: "ledger-task-state", "{ledger::state_label(t.display)}" }
                                         span { class: "ledger-task-next", "{t.next_step.clone().unwrap_or_else(|| \"No next step recorded\".into())}" }
@@ -183,9 +240,10 @@ pub fn Ledger(
             }
             if let Some(d) = detail() {
                 TaskDetail {
-                    key: "{d.task.id}-{d.task.revision}",
-                    detail: d, now_ms: now_ms(), csrf: csrf.clone(),
-                    onreceipt: on_receipt, onexpired,
+                    key: "{d.task.id}",
+                    busy: busy.read().contains(&d.task.id.to_string()),
+                    detail: d, now_ms: now_ms(),
+                    onsend: send,
                     onclose: move |_| { selected.set(None); detail.set(None); },
                 }
             }

@@ -1,3 +1,4 @@
+use crate::page_request::use_page_request;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::HostMetricsRange;
 use orkestr_v2_contracts::{SidebarEntry, V1LinkTarget};
@@ -446,17 +447,6 @@ pub fn Workspace(
 
 /// Runs `open` each time `requests` is bumped after mount (a page opened
 /// from a button elsewhere in the app).
-fn use_page_request(requests: Signal<u64>, mut open: impl FnMut() + 'static) {
-    let mut seen = use_signal(|| *requests.peek());
-    use_effect(move || {
-        let requested = requests();
-        if requested != *seen.peek() {
-            seen.set(requested);
-            open();
-        }
-    });
-}
-
 #[component]
 fn SelectedConversation(
     id: String,

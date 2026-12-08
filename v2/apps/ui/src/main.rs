@@ -63,6 +63,7 @@ mod outbox_driver;
 mod outbox_view;
 mod owner_password_view;
 mod page_memory_bridge;
+mod page_request;
 mod progress_view;
 mod projects_view;
 mod provider_handoff_view;

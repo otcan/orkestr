@@ -1,43 +1,26 @@
 //! One "Needs you" card: the request and the answer form for its kind.
-use crate::ledger_post::{self, Pending};
+use crate::ledger_post::Send;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouItem, RequestKind, RequestState};
 use orkestr_v2_ui::ledger;
 
 #[component]
-pub fn NeedsYouCard(
-    item: NeedsYouItem,
-    csrf: String,
-    onreceipt: EventHandler<String>,
-    onexpired: EventHandler<()>,
-) -> Element {
+pub fn NeedsYouCard(item: NeedsYouItem, busy: bool, onsend: EventHandler<Send>) -> Element {
     let request = item.request.clone();
     let mut text = use_signal(String::new);
     let mut note = use_signal(String::new);
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(String::new);
-    let pending: Pending = use_signal(|| None);
+    // The revision the owner has read; a poll that brings a newer one asks
+    // him to look again before anything is sent (the draft is kept).
+    let mut seen = use_hook(|| Signal::new(item.request.revision));
+    let changed = request.revision != seen();
     let submit = {
         let request = request.clone();
-        let csrf = csrf.clone();
         use_callback(move |response| {
-            if busy() {
+            if busy || request.revision != *seen.peek() {
                 return;
             }
-            busy.set(true);
-            error.set(String::new());
             let command = ledger::respond_command(&request, response);
-            let (csrf, short) = (csrf.clone(), request.short_ref.clone());
-            spawn(async move {
-                match ledger_post::send(&csrf, command, pending).await {
-                    Ok(receipt) => {
-                        onreceipt.call(format!("{short}: {}", ledger::receipt_text(&receipt)));
-                    }
-                    Err(e) if e.status == 401 => onexpired.call(()),
-                    Err(e) => error.set(ledger_post::failure_text(e.status, &e.message)),
-                }
-                busy.set(false);
-            });
+            onsend.call((request.id.to_string(), request.short_ref.clone(), command));
         })
     };
     let heading = match (&item.task_short_ref, &item.task_title) {
@@ -58,7 +41,7 @@ pub fn NeedsYouCard(
     rsx! {
         li { class: "ledger-card", "data-request": "{request.short_ref}",
             h3 { class: "ledger-card-title", "{heading}" }
-            p { class: "ledger-meta", "{conversation} · {request.short_ref} · {kind} · waiting {ledger::age_label(item.waiting_ms)}" }
+            p { class: "ledger-meta", "{conversation} · {request.short_ref} · {kind} · {ledger::waiting_text(item.waiting_ms)}" }
             p { class: "ledger-question", "{request.question}" }
             if let Some(context) = request.context.as_deref() {
                 p { class: "ledger-context", "{context}" }
@@ -76,7 +59,7 @@ pub fn NeedsYouCard(
                     }
                     div { class: "ledger-actions",
                         for option in request.options.iter() {
-                            button { key: "{option.key}", r#type: "button", disabled: busy(),
+                            button { key: "{option.key}", r#type: "button", disabled: busy || changed,
                                 onclick: {
                                     let key = option.key.clone();
                                     move |_| submit.call(ledger::choice_response(&key, &note.peek()))
@@ -98,14 +81,14 @@ pub fn NeedsYouCard(
                     }
                     if action.is_some() {
                         div { class: "ledger-actions",
-                            button { r#type: "button", disabled: busy(),
+                            button { r#type: "button", disabled: busy || changed,
                                 onclick: {
                                     let request = request_for_approval.clone();
                                     move |_| if let Some(r) = ledger::approval_response(&request, ApprovalDecision::Approve, &note.peek()) { submit.call(r) }
                                 },
                                 "Approve"
                             }
-                            button { r#type: "button", disabled: busy(),
+                            button { r#type: "button", disabled: busy || changed,
                                 onclick: {
                                     let request = request_for_approval.clone();
                                     move |_| if let Some(r) = ledger::approval_response(&request, ApprovalDecision::Decline, &note.peek()) { submit.call(r) }
@@ -124,12 +107,15 @@ pub fn NeedsYouCard(
                         textarea { rows: "3", value: "{text}", oninput: move |e| text.set(e.value()) }
                     }
                     div { class: "ledger-actions",
-                        button { r#type: "submit", disabled: busy() || ledger::text_response(&text()).is_none(), "Send answer" }
+                        button { r#type: "submit", disabled: busy || changed || ledger::text_response(&text()).is_none(), "Send answer" }
                     }
                 }
             }
-            if !error().is_empty() {
-                p { class: "ledger-error", role: "alert", "{error}" }
+            if changed {
+                div { class: "ledger-error", role: "alert",
+                    p { "This request changed while you were looking at it. Read it again before you answer; your draft is kept." }
+                    button { r#type: "button", onclick: move |_| seen.set(request.revision), "I have read the changed request" }
+                }
             }
         }
     }

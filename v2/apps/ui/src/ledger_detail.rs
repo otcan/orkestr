@@ -1,9 +1,9 @@
 //! One task: its requests and answers, continuations, runs, checkpoint,
 //! completion evidence and recent events, with Pause / Resume / Cancel.
-use crate::ledger_post::{self, Pending};
+use crate::ledger_post::Send;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    LedgerRequest, LedgerResponse, LedgerTaskDetail, ResponseValue, TaskControlOp,
+    LedgerActor, LedgerRequest, LedgerResponse, LedgerTaskDetail, ResponseValue, TaskControlOp,
 };
 use orkestr_v2_ui::ledger;
 
@@ -39,37 +39,21 @@ fn response_line(r: &LedgerResponse, now: i64) -> String {
 pub fn TaskDetail(
     detail: LedgerTaskDetail,
     now_ms: i64,
-    csrf: String,
-    onreceipt: EventHandler<String>,
-    onexpired: EventHandler<()>,
+    busy: bool,
+    onsend: EventHandler<Send>,
     onclose: EventHandler<()>,
 ) -> Element {
     let task = detail.task.clone();
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(String::new);
     let mut confirm = use_signal(|| false);
-    let pending: Pending = use_signal(|| None);
     let control = {
         let task = task.clone();
         use_callback(move |op: TaskControlOp| {
-            if busy() {
+            if busy {
                 return;
             }
-            busy.set(true);
-            error.set(String::new());
+            confirm.set(false);
             let command = ledger::control_command(&task, op);
-            let (csrf, short) = (csrf.clone(), task.short_ref.clone());
-            spawn(async move {
-                match ledger_post::send(&csrf, command, pending).await {
-                    Ok(receipt) => {
-                        confirm.set(false);
-                        onreceipt.call(format!("{short}: {}", ledger::receipt_text(&receipt)));
-                    }
-                    Err(e) if e.status == 401 => onexpired.call(()),
-                    Err(e) => error.set(ledger_post::failure_text(e.status, &e.message)),
-                }
-                busy.set(false);
-            });
+            onsend.call((task.id.to_string(), task.short_ref.clone(), command));
         })
     };
     let options = ledger::control_options(&task);
@@ -99,7 +83,7 @@ pub fn TaskDetail(
             if !options.is_empty() {
                 div { class: "ledger-actions", role: "group", "aria-label": "Task controls",
                     for (op, label) in options {
-                        button { key: "{label}", r#type: "button", disabled: busy(),
+                        button { key: "{label}", r#type: "button", disabled: busy,
                             onclick: move |_| if op == TaskControlOp::Cancel { confirm.set(true) } else { control.call(op) },
                             "{label}"
                         }
@@ -110,13 +94,10 @@ pub fn TaskDetail(
                 div { class: "ledger-confirm", role: "alertdialog", "aria-label": "Confirm cancel",
                     p { "Cancel {task.short_ref}? Its open requests are closed and no further steps are queued." }
                     div { class: "ledger-actions",
-                        button { r#type: "button", disabled: busy(), onclick: move |_| control.call(TaskControlOp::Cancel), "Yes, cancel the task" }
+                        button { r#type: "button", disabled: busy, onclick: move |_| control.call(TaskControlOp::Cancel), "Yes, cancel the task" }
                         button { r#type: "button", onclick: move |_| confirm.set(false), "Keep the task" }
                     }
                 }
-            }
-            if !error().is_empty() {
-                p { class: "ledger-error", role: "alert", "{error}" }
             }
             h4 { "Requests" }
             if detail.requests.is_empty() { p { class: "ledger-status", "No requests." } }
@@ -154,7 +135,7 @@ pub fn TaskDetail(
                 p { "{done.summary}" }
                 p { class: "ledger-meta",
                     "Reported by {done.reported_by.as_str()}"
-                    if done.reported_by.as_str() == "agent" { " (agent-reported, not an external receipt)" }
+                    if done.reported_by == LedgerActor::Agent { " (agent-reported, not an external receipt)" }
                 }
                 ul { class: "ledger-list",
                     for (i, e) in done.evidence.iter().enumerate() {

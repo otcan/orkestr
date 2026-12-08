@@ -132,8 +132,6 @@ fn stale_receipts_explain_and_point_to_the_current_request() {
     for (note, part) in [
         ("request_revised", "request changed"),
         ("action_changed", "action to approve changed"),
-        ("task_cancelled", "task was cancelled"),
-        ("request_cancelled", "request was cancelled"),
         ("something_new", "no longer the one"),
     ] {
         let text = receipt_text(&with_response("stale", json!({"note": note})));
@@ -161,23 +159,41 @@ fn control_receipts_report_the_task_state() {
 #[test]
 fn counts_state_their_units() {
     assert_eq!(
-        needs_you_summary(&[item(Some(T1))]),
+        needs_you_summary(&[item(Some(T1))], 1),
         "1 request across 1 task"
     );
     assert_eq!(
-        needs_you_summary(&[item(Some(T1)), item(Some(T1)), item(Some(T2))]),
+        needs_you_summary(&[item(Some(T1)), item(Some(T1)), item(Some(T2))], 3),
         "3 requests across 2 tasks"
     );
     assert_eq!(
-        needs_you_summary(&[item(Some(T1)), item(None)]),
+        needs_you_summary(&[item(Some(T1)), item(None)], 2),
         "2 requests across 1 task, 1 not tied to a task"
     );
     assert_eq!(
-        needs_you_summary(&[item(None)]),
+        needs_you_summary(&[item(None)], 1),
         "1 request, none tied to a task"
     );
-    assert_eq!(tasks_summary(4, 2), "4 open tasks in 2 conversations");
-    assert_eq!(tasks_summary(1, 1), "1 open task in 1 conversation");
+    assert_eq!(
+        needs_you_summary(&[item(Some(T1))], 4),
+        "1 request across 1 task (4 open requests in all)"
+    );
+    assert_eq!(tasks_summary(4, 4, 2), "4 open tasks in 2 conversations");
+    assert_eq!(tasks_summary(1, 1, 1), "1 open task in 1 conversation");
+    assert_eq!(
+        tasks_summary(9, 4, 2),
+        "9 open tasks; 4 shown in 2 conversations"
+    );
+    use orkestr_v2_contracts::ledger::DisplayState as D;
+    assert_eq!(
+        open_task_total(&[
+            (D::Working, 2),
+            (D::NeedsYou, 1),
+            (D::Completed, 7),
+            (D::Cancelled, 1)
+        ]),
+        3
+    );
     assert_eq!(open_requests_text(0), "no open requests");
     assert_eq!(open_requests_text(2), "2 open requests");
     assert_eq!(
@@ -304,4 +320,35 @@ fn a_retry_keeps_its_command_id_and_a_new_command_gets_a_new_one() {
     assert_eq!(reuse_or_new(Some(&kept), &other, "uuid-2"), "web-uuid-2");
     assert!(outcome_unknown(0) && outcome_unknown(503));
     assert!(!outcome_unknown(409) && !outcome_unknown(400));
+}
+
+#[test]
+fn pending_validation_reads_as_received() {
+    let pending = json!({"continuation": {"id": R1, "state": "queued"}});
+    assert_eq!(
+        receipt_text(&with_response("pending", pending)),
+        "Received. I am checking it."
+    );
+}
+
+#[test]
+fn cancelled_stale_receipts_do_not_point_to_a_current_request() {
+    for note in ["task_cancelled", "request_cancelled"] {
+        let text = receipt_text(&with_response("stale", json!({"note": note})));
+        assert!(text.contains("kept but not applied"), "{text}");
+        assert!(!text.contains("current request"), "{text}");
+    }
+}
+
+#[test]
+fn waiting_never_reads_just_now_and_failures_explain_retry_safety() {
+    assert_eq!(waiting_text(0), "waiting less than a minute");
+    assert_eq!(waiting_text(5 * 60_000), "waiting 5 min");
+    let lost = failure_text("R-7", 0, "Connection interrupted.");
+    assert!(lost.starts_with("R-7: Connection interrupted."));
+    assert!(lost.contains("exactly the same answer again is safe"));
+    assert!(lost.contains("different answer is a new submission"));
+    let conflict = failure_text("R-7", 409, "The request changed.");
+    assert!(conflict.contains("current state") && !conflict.contains("safe"));
+    assert_eq!(failure_text("T-1", 400, "Invalid."), "T-1: Invalid.");
 }

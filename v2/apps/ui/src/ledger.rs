@@ -59,29 +59,71 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// "3 requests across 2 tasks", with requests that belong to no task named.
-pub fn needs_you_summary(items: &[NeedsYouItem]) -> String {
+pub fn needs_you_summary(items: &[NeedsYouItem], open_total: u32) -> String {
     let mut tasks: Vec<_> = items.iter().filter_map(|i| i.request.task_id).collect();
     tasks.sort_unstable();
     tasks.dedup();
     let loose = items.iter().filter(|i| i.request.task_id.is_none()).count();
     let requests = plural(items.len(), "request", "requests");
-    match (tasks.len(), loose) {
+    let more = if open_total as usize > items.len() {
+        format!(" ({open_total} open requests in all)")
+    } else {
+        String::new()
+    };
+    let text = match (tasks.len(), loose) {
         (0, _) => format!("{requests}, none tied to a task"),
         (t, 0) => format!("{requests} across {}", plural(t, "task", "tasks")),
         (t, l) => format!(
             "{requests} across {}, {l} not tied to a task",
             plural(t, "task", "tasks")
         ),
+    };
+    format!("{text}{more}")
+}
+
+/// "4 open tasks in 2 conversations"; `total` is the overview's count of
+/// open tasks, `shown` the rows this page loaded.
+pub fn tasks_summary(total: usize, shown: usize, conversations: usize) -> String {
+    let places = plural(conversations, "conversation", "conversations");
+    if total > shown {
+        format!(
+            "{}; {shown} shown in {places}",
+            plural(total, "open task", "open tasks")
+        )
+    } else {
+        format!("{} in {places}", plural(shown, "open task", "open tasks"))
     }
 }
 
-/// "4 open tasks in 2 conversations".
-pub fn tasks_summary(tasks: usize, conversations: usize) -> String {
-    format!(
-        "{} in {}",
-        plural(tasks, "open task", "open tasks"),
-        plural(conversations, "conversation", "conversations")
-    )
+/// Tasks that are not closed, from the overview's per-state counts.
+pub fn open_task_total(by_state: &[(DisplayState, u32)]) -> usize {
+    by_state
+        .iter()
+        .filter(|(s, _)| !matches!(s, DisplayState::Completed | DisplayState::Cancelled))
+        .map(|(_, n)| *n as usize)
+        .sum()
+}
+
+/// "waiting 5 min"; never "waiting just now".
+pub fn waiting_text(ms: i64) -> String {
+    match age_label(ms).as_str() {
+        "just now" => "waiting less than a minute".into(),
+        label => format!("waiting {label}"),
+    }
+}
+
+/// What the owner is told when a send failed. Only an unknown outcome may
+/// have been recorded; sending the same answer again is then safe.
+pub fn failure_text(label: &str, status: u16, message: &str) -> String {
+    if outcome_unknown(status) {
+        format!(
+            "{label}: {message} It may or may not have been recorded. Sending exactly the same answer again is safe: it is recorded once. A different answer is a new submission."
+        )
+    } else if status == 409 {
+        format!("{label}: {message} The page shows the current state.")
+    } else {
+        format!("{label}: {message}")
+    }
 }
 
 /// "1 open request", "no open requests".
@@ -148,23 +190,32 @@ pub fn receipt_text(receipt: &LedgerReceipt) -> String {
         Some(ResponseValidation::Rejected) => {
             "This answer was not accepted; the request is still open.".into()
         }
-        Some(ResponseValidation::Accepted | ResponseValidation::Pending) => accepted_text(receipt),
+        Some(ResponseValidation::Pending) => "Received. I am checking it.".into(),
+        Some(ResponseValidation::Accepted) => accepted_text(receipt),
         Some(ResponseValidation::Duplicate) => DUPLICATE.into(),
         None => other_text(receipt),
     }
 }
 
 fn stale_text(note: Option<&str>) -> String {
-    let why = match note.unwrap_or("") {
-        n if n.contains("request_revised") => "The request changed while you were answering.",
-        n if n.contains("action_changed") => {
-            "The action to approve changed while you were answering."
+    let (why, current) = match note.unwrap_or("") {
+        n if n.contains("request_revised") => {
+            ("The request changed while you were answering.", true)
         }
-        n if n.contains("task_cancelled") => "The task was cancelled.",
-        n if n.contains("request_cancelled") => "The request was cancelled.",
-        _ => "The request is no longer the one you answered.",
+        n if n.contains("action_changed") => (
+            "The action to approve changed while you were answering.",
+            true,
+        ),
+        n if n.contains("task_cancelled") => ("The task was cancelled.", false),
+        n if n.contains("request_cancelled") => ("The request was cancelled.", false),
+        _ => ("The request is no longer the one you answered.", true),
     };
-    format!("{why} Your answer is kept but not applied. The current request is shown on this page.")
+    let tail = if current {
+        " The current request is shown on this page."
+    } else {
+        ""
+    };
+    format!("{why} Your answer is kept but not applied.{tail}")
 }
 
 fn accepted_text(receipt: &LedgerReceipt) -> String {
