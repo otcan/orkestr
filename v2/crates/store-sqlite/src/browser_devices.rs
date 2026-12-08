@@ -40,8 +40,11 @@ impl DevicePolicy {
 /// the DDL in one `BEGIN IMMEDIATE` transaction and refuse unless the check is
 /// 0: `auth_sessions` keeps a remembered device's long-lived browser session,
 /// and an older server could neither list nor revoke it as a device. On refusal
-/// nothing is changed; the owner's devices must be handled first.
-pub const ROLLBACK_0107_CHECK: &str = "SELECT (SELECT count(*) FROM browser_devices) + (SELECT count(*) FROM browser_device_sessions)";
+/// nothing is changed; the owner's devices must be handled first. The check
+/// also counts 0108's `push_subscriptions` table while it exists: it
+/// references `browser_devices`, so 0108 must be undone first
+/// (`push_subscriptions::ROLLBACK_0108_*`), never the other way round.
+pub const ROLLBACK_0107_CHECK: &str = "SELECT (SELECT count(*) FROM browser_devices) + (SELECT count(*) FROM browser_device_sessions) + (SELECT count(*) FROM sqlite_master WHERE type='table' AND name='push_subscriptions')";
 /// The DDL of the 0107 down-step; only after `ROLLBACK_0107_CHECK` returned 0.
 pub const ROLLBACK_0107_DDL: &str = "DROP TABLE browser_device_sessions;
 DROP TABLE browser_devices;
