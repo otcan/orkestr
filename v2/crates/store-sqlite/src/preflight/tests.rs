@@ -551,6 +551,15 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "desktop_reservations",
         "browser_devices",
         "browser_device_sessions",
+        "ledger_enrollments",
+        "ledger_tasks",
+        "ledger_requests",
+        "ledger_responses",
+        "ledger_task_runs",
+        "ledger_continuations",
+        "ledger_events",
+        "ledger_command_receipts",
+        "ledger_message_links",
     ] {
         expected.insert(table.into(), Vec::new());
     }
