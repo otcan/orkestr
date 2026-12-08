@@ -20,6 +20,7 @@ import { appendEvent } from "../../storage/src/store.js";
 import { getThread, updateThreadMessage } from "../../core/src/threads.js";
 import { backendForBinding, remoteJson, remoteWhatsAppRuntimeBinding } from "./whatsapp-remote-runtime.js";
 import { uploadRemoteInputAttachments } from "./whatsapp-remote-attachment-upload.js";
+import { checkBridgeFileDispatch, isBridgeFileInput } from "../../core/src/thread-bridge-dispatch.js";
 import { scopedRelayRemoteAccountId } from "./whatsapp-scoped-relay-remote.js";
 
 export const localInputKind = "v1_local";
@@ -116,19 +117,31 @@ export function localInputText(thread, message = {}, { attachmentUpload = false 
 // Input V1 queued for a delegated thread that did not come from the WhatsApp
 // group (thread-to-thread, agent, mailbox, CLI, UI ...). `body` is built by
 // whatsapp-remote-local-input.js; files go through the same upload route.
-export async function enqueueRemoteLocalThreadInput({ thread, message, body = {} } = {}, env = process.env, fetchImpl = fetch) {
+// `bridge` (thread-bridge file inputs, see thread-bridge-dispatch.js):
+// { expected, beforeInput } - the files must match their verified size and
+// sha256, uploads are required (no path fallback), and beforeInput() runs
+// after the uploads and before the input is posted.
+export async function enqueueRemoteLocalThreadInput({ thread, message, body = {}, bridge = null } = {}, env = process.env, fetchImpl = fetch) {
   const remote = remoteWhatsAppRuntimeBinding(thread, env);
   if (!remote) return null;
   const backend = backendForBinding(remote.binding, env);
   const threadPath = `threads/${encodeURIComponent(remote.remoteThreadId)}`;
+  if (bridge && !backend.attachmentUpload) throw Object.assign(new Error("bridge_file_target_changed"), { statusCode: 422, bridgeDispatchRefused: true, attachmentsTransmitted: 0 });
+  let transmitted = 0;
   const uploaded = backend.attachmentUpload
     ? await uploadRemoteInputAttachments({
         thread,
         message,
         env,
+        expected: bridge?.expected || null,
+        onUploaded: (count) => { transmitted = count; },
         post: (upload) => remoteJson(backend, `${threadPath}/attachments`, fetchImpl, { method: "POST", body: JSON.stringify(upload) }),
-      })
+      }).catch((error) => { throw Object.assign(error, { attachmentsTransmitted: transmitted }); })
     : null;
+  if (bridge) {
+    const reason = await bridge.beforeInput();
+    if (reason) throw Object.assign(new Error(reason), { statusCode: 422, bridgeDispatchRefused: true, attachmentsTransmitted: transmitted });
+  }
   const payload = await remoteJson(backend, `${threadPath}/input`, fetchImpl, {
     method: "POST",
     body: JSON.stringify({
@@ -227,6 +240,22 @@ export async function forwardLocalInputToRemote({ thread, message, remote }, env
     if (expired) return { failed: await settleFailed(thread, message, remote, `remote_runtime_input_expired:${localInputUnsupported}`, env) };
     return { held: await noteHeld(thread, message, remote, localInputUnsupported, env) };
   }
+  // Thread-bridge files: checked against what they were authorized for
+  // before anything is sent (thread-bridge-dispatch.js).
+  let bridge = null;
+  if (isBridgeFileInput(message)) {
+    const checked = await checkBridgeFileDispatch(thread, message, env);
+    if (!checked.ok) {
+      return { failed: await settleFailed(thread, message, remote, `bridge_file_dispatch_refused:${checked.reason}`, env, { attachmentsTransmitted: 0 }) };
+    }
+    bridge = {
+      expected: checked.expected,
+      beforeInput: async () => {
+        const again = await checkBridgeFileDispatch(thread, message, env);
+        return again.ok ? "" : again.reason;
+      },
+    };
+  }
   const binding = remote.binding || {};
   let body;
   let result;
@@ -241,9 +270,13 @@ export async function forwardLocalInputToRemote({ thread, message, remote }, env
       externalId: clean(message.clientMessageId || message.externalId || message.id),
       origin: await localInputOrigin(message, env),
     };
-    result = await enqueueRemoteLocalThreadInput({ thread, message, body }, env, fetchImpl);
+    result = await enqueueRemoteLocalThreadInput({ thread, message, body, bridge }, env, fetchImpl);
   } catch (error) {
     const code = errorCode(error);
+    if (error?.bridgeDispatchRefused) {
+      // Files the adapter already accepted stay staged there; no input was posted.
+      return { failed: await settleFailed(thread, message, remote, `bridge_file_dispatch_refused:${code}`, env, { attachmentsTransmitted: Number(error.attachmentsTransmitted || 0) }) };
+    }
     if (definiteRefusal(error)) return { failed: await settleFailed(thread, message, remote, `remote_runtime_refused:${code}`, env, { status: Number(error?.statusCode || 0) || null }) };
     if (expired) return { failed: await settleFailed(thread, message, remote, `remote_runtime_input_expired:${code}`, env) };
     return { held: await noteHeld(thread, message, remote, code, env) };

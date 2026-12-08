@@ -263,7 +263,7 @@ export function redirectWith(uri, params = {}) {
   return url.toString();
 }
 
-async function upsertGrant({ userId, clientId, clientName, whatsappRead = /** @type {string[]} */ ([]) }, env) {
+async function upsertGrant({ userId, clientId, clientName, whatsappRead = /** @type {string[]} */ ([]), files = false }, env) {
   const file = grantsPath(env);
   const agentId = agentIdForClient(clientId);
   const grantId = `grant_${agentId}`;
@@ -283,6 +283,8 @@ async function upsertGrant({ userId, clientId, clientName, whatsappRead = /** @t
       reply: "all",
       message: "all",
       ...(whatsappRead.length ? { whatsappRead: [...whatsappRead] } : {}),
+      // File transfer (thread-bridge-files.js) only when the owner ticked it.
+      ...(files === true ? { files: "all" } : {}),
       createdAt: nowIso(),
       expiresAt: new Date(Date.now() + GRANT_TTL_MS).toISOString(),
     });
@@ -291,7 +293,7 @@ async function upsertGrant({ userId, clientId, clientName, whatsappRead = /** @t
   return grantId;
 }
 
-export async function decideConsent({ consentId, userId, sessionId, approve }, env = process.env) {
+export async function decideConsent({ consentId, userId, sessionId, approve, files = false }, env = process.env) {
   const consent = await mutate(env, (state) => {
     const found = state.consents.find((entry) => entry.id === clean(consentId));
     state.consents = state.consents.filter((entry) => entry.id !== clean(consentId));
@@ -301,7 +303,7 @@ export async function decideConsent({ consentId, userId, sessionId, approve }, e
   const { request } = consent;
   if (!approve) return redirectWith(request.redirectUri, { error: "access_denied", state: request.state });
   const grantId = await upsertGrant({ userId, clientId: request.client.clientId, clientName: request.client.clientName,
-    whatsappRead: Array.isArray(consent.whatsappRead) ? consent.whatsappRead : [] }, env);
+    whatsappRead: Array.isArray(consent.whatsappRead) ? consent.whatsappRead : [], files: files === true }, env);
   const code = token("mca");
   await mutate(env, (state) => {
     state.codes.push({

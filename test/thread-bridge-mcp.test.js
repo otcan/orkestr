@@ -49,7 +49,7 @@ async function startBridgeServer(t, enabled = "1") {
   return { base, home };
 }
 
-async function connect(base) {
+async function connect(base, { files = false } = {}) {
   const registration = await (await fetch(`${base}/mcp-oauth/register`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }),
@@ -61,10 +61,13 @@ async function connect(base) {
   const page = await (await fetch(`${base}/mcp-oauth/authorize?${query}`)).text();
   assert.match(page, /all your threads/);
   assert.match(page, /Codex and Claude quota readings/);
+  // File access is an opt-in that starts unticked.
+  assert.match(page, /<input type="checkbox" name="files" value="1"> Also let it <strong>send and read files<\/strong>/);
+  assert.doesNotMatch(page, /name="files"[^>]*checked/);
   const consentId = /name="consent_id" value="([^"]+)"/.exec(page)[1];
   const decision = await fetch(`${base}/mcp-oauth/authorize`, {
     method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: "null", "sec-fetch-site": "same-origin" },
-    body: new URLSearchParams({ consent_id: consentId, decision: "approve" }),
+    body: new URLSearchParams({ consent_id: consentId, decision: "approve", ...(files ? { files: "1" } : {}) }),
   });
   assert.equal(decision.status, 302);
   const location = new URL(decision.headers.get("location"));
@@ -109,12 +112,25 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
     body: JSON.stringify({ redirect_uris: ["https://evil.example/cb"], token_endpoint_auth_method: "none" }) });
   assert.equal(badRedirect.status, 400);
 
-  const { registration, tokens, page: consent } = await connect(base);
+  // Connected without ticking file access: messages work, files do not.
+  const plain = await connect(base);
+  const plainClient = new Client({ name: "test-plain", version: "1.0.0" });
+  await plainClient.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${plain.tokens.access_token}` } } }));
+  t.after(() => plainClient.close());
+  const noFiles = await plainClient.callTool({ name: "list_thread_files", arguments: { thread_id: "thread-one" } });
+  assert.equal(noFiles.isError, true);
+  assert.match(noFiles.content[0].text, /bridge_files_not_granted/);
+  // Revoke that connection again, so the rest of this test sees one.
+  const plainPage = await (await fetch(`${base}/mcp`, { headers: { accept: "text/html" } })).text();
+  const plainGrant = /name="grant_id" value="([^"]+)"/.exec(plainPage)[1];
+  assert.equal((await fetch(`${base}/mcp-oauth/connections/revoke`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: base }, body: new URLSearchParams({ grant_id: plainGrant }) })).status, 303);
+
+  const { registration, tokens, page: consent } = await connect(base, { files: true });
   assert.doesNotMatch(consent, /WhatsApp messages/, "nothing to consent to while no WhatsApp account is enrolled");
   const client = new Client({ name: "test-dot", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
   t.after(() => client.close());
-  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), ["comment_on_thread", "get_provider_quotas", "get_thread_status", "list_incoming_whatsapp_messages", "list_threads", "read_changes", "read_thread", "send_message", "wait_for_reply"]);
+  assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), ["begin_file_upload", "comment_on_thread", "finish_file_upload", "get_provider_quotas", "get_thread_status", "list_incoming_whatsapp_messages", "list_thread_files", "list_threads", "put_file_chunk", "read_changes", "read_thread", "read_thread_file", "send_file", "send_message", "wait_for_reply"]);
 
   const listed = (await client.callTool({ name: "list_threads", arguments: {} })).structuredContent;
   assert.deepEqual(listed.threads.map((thread) => thread.name).sort(), ["Jobs", "Sales"]);
@@ -128,6 +144,21 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
   assert.equal(stored.bridgeAgentId, registration.client_id);
   const changes = (await client.callTool({ name: "read_changes", arguments: { cursor: listed.changesCursor } })).structuredContent;
   assert.deepEqual(changes.events, [], "the dot's own comment is not echoed back");
+
+  // A small file over HTTP with the SDK client: sent with a message, listed,
+  // and read back byte for byte (also as an embedded resource).
+  const fileBytes = Buffer.from([0x6f, 0x6b, 0x0a, 0xff, 0x00]);
+  const sentFile = await client.callTool({ name: "send_file", arguments: { thread_id: "thread-one", text: "Synthetic file.", file_name: "sample.bin",
+    media_type: "application/octet-stream", content_base64: fileBytes.toString("base64"), request_id: "http-file-1", deliver_to_whatsapp: false } });
+  assert.equal(sentFile.isError, undefined, JSON.stringify(sentFile.content));
+  const fileId = sentFile.structuredContent.file.file_id;
+  const files = (await client.callTool({ name: "list_thread_files", arguments: { thread_id: "thread-one" } })).structuredContent.files;
+  assert.ok(files.some((file) => file.file_id === fileId && file.size === fileBytes.length));
+  const readFile = await client.callTool({ name: "read_thread_file", arguments: { thread_id: "thread-one", file_id: fileId } });
+  assert.ok(Buffer.from(readFile.structuredContent.content_base64, "base64").equals(fileBytes));
+  assert.ok(Buffer.from(readFile.content.find((entry) => entry.type === "resource").resource.blob, "base64").equals(fileBytes));
+  const crossFile = await client.callTool({ name: "read_thread_file", arguments: { thread_id: "thread-two", file_id: fileId } });
+  assert.equal(crossFile.isError, true);
 
   const refreshed = await (await fetch(`${base}/mcp-oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: registration.client_id }) })).json();
@@ -144,7 +175,7 @@ test("ChatGPT-style OAuth connection reads all threads and comments through MCP"
   const modernList = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${refreshed.access_token}`, "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: meta } }) });
   assert.equal(modernList.status, 200);
-  assert.equal((await modernList.json()).result.tools.length, 9);
+  assert.equal((await modernList.json()).result.tools.length, 15);
   const modernNoToken = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { _meta: meta } }) });
   assert.equal(modernNoToken.status, 401);

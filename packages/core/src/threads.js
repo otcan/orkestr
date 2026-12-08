@@ -900,6 +900,24 @@ export async function appendThreadMessage(threadId, input, env = process.env) {
     if (input.bridgeWhatsAppReply === true || input.bridgeWhatsAppReply === false) {
       nextMessage.bridgeWhatsAppReply = input.bridgeWhatsAppReply;
     }
+    // What a thread-bridge file input was authorized for when it was stored
+    // (thread-bridge-dispatch.js re-checks it before the files leave V1).
+    // Only kept on bridge messages; normalized, never taken as authority.
+    if (source === "thread_bridge_message" && input.bridgeDispatch && typeof input.bridgeDispatch === "object" && !Array.isArray(input.bridgeDispatch)) {
+      const dispatch = input.bridgeDispatch;
+      const text = (value, max = 256) => String(value || "").trim().slice(0, max);
+      const target = dispatch.target && typeof dispatch.target === "object"
+        ? { backendId: text(dispatch.target.backendId), remoteThreadId: text(dispatch.target.remoteThreadId) }
+        : null;
+      nextMessage.bridgeDispatch = {
+        version: 1,
+        grantId: text(dispatch.grantId), agentId: text(dispatch.agentId), issuer: text(dispatch.issuer), authMethod: text(dispatch.authMethod),
+        ownerUserId: text(dispatch.ownerUserId), threadId: text(dispatch.threadId), target,
+        files: (Array.isArray(dispatch.files) ? dispatch.files.slice(0, 8) : []).map((file) => ({
+          name: text(file?.name), size: Number.isSafeInteger(file?.size) ? file.size : -1, sha256: /^[0-9a-f]{64}$/.test(String(file?.sha256)) ? file.sha256 : "",
+        })),
+      };
+    }
     const upstreamStatus = optionalNumber(input.upstreamStatus);
     if (upstreamStatus !== null) nextMessage.upstreamStatus = upstreamStatus;
     if (input.externalPrincipal && typeof input.externalPrincipal === "object" && !Array.isArray(input.externalPrincipal)) {
