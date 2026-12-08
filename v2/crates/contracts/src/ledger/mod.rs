@@ -70,7 +70,10 @@ pub fn valid_ledger_text(value: &str, max: usize) -> bool {
 
 /// Lowercase SHA-256 hex.
 pub fn valid_ledger_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Short owner-facing reference of a task, e.g. `T-12`.
@@ -85,7 +88,9 @@ pub fn request_ref(number: i64) -> String {
 
 /// Parse `R-42` (case-insensitive) into 42.
 pub fn parse_request_ref(value: &str) -> Option<i64> {
-    let rest = value.strip_prefix("R-").or_else(|| value.strip_prefix("r-"))?;
+    let rest = value
+        .strip_prefix("R-")
+        .or_else(|| value.strip_prefix("r-"))?;
     (!rest.is_empty() && rest.len() <= 12 && rest.bytes().all(|b| b.is_ascii_digit()))
         .then(|| rest.parse().ok())
         .flatten()

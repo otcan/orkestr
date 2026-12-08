@@ -57,7 +57,9 @@ impl LedgerCommand {
             Self::RequestCancel(c) => c.reason.as_ref().is_none_or(line),
             Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
             Self::RequestBindMessage(c) => {
-                c.expected_request_revision > 0 && c.response.is_valid() && !c.source_message_id.is_nil()
+                c.expected_request_revision > 0
+                    && c.response.is_valid()
+                    && !c.source_message_id.is_nil()
             }
         }
     }
@@ -273,11 +275,16 @@ impl RequestOpen {
         };
         valid_ledger_key(&self.request_key)
             && valid_ledger_text(&self.question, LEDGER_TEXT_MAX)
-            && self.context.as_deref().is_none_or(|c| valid_ledger_text(c, LEDGER_TEXT_MAX))
+            && self
+                .context
+                .as_deref()
+                .is_none_or(|c| valid_ledger_text(c, LEDGER_TEXT_MAX))
             && options
             && keys.len() == self.options.len()
             && self.options.iter().all(|o| {
-                o.key.len() <= 32 && valid_ledger_key(&o.key) && valid_ledger_text(&o.label, LEDGER_TITLE_MAX)
+                o.key.len() <= 32
+                    && valid_ledger_key(&o.key)
+                    && valid_ledger_text(&o.label, LEDGER_TITLE_MAX)
             })
             && self.recommended.as_ref().is_none_or(line)
             && line(&self.after_answer)
@@ -346,10 +353,14 @@ impl ResponseValue {
     pub fn is_valid(&self) -> bool {
         match self {
             Self::Text { text } => valid_ledger_text(text, LEDGER_TEXT_MAX),
-            Self::Choice { option, note } => valid_ledger_key(option) && note.as_ref().is_none_or(line),
-            Self::Approval { action_digest, note, .. } => {
-                valid_ledger_digest(action_digest) && note.as_ref().is_none_or(line)
+            Self::Choice { option, note } => {
+                valid_ledger_key(option) && note.as_ref().is_none_or(line)
             }
+            Self::Approval {
+                action_digest,
+                note,
+                ..
+            } => valid_ledger_digest(action_digest) && note.as_ref().is_none_or(line),
         }
     }
     /// Which request kinds this value answers.
