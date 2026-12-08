@@ -1,0 +1,392 @@
+//! Command dispatch ([`ledger_apply`]) and the task commands create,
+//! checkpoint and complete. Task control is in `control.rs`, requests in
+//! `request.rs` and `respond.rs`.
+use super::rows::{load_task, ref_of_task};
+use super::*;
+
+/// Everything one command knows about itself.
+pub(super) struct Ctx<'a> {
+    pub caller: &'a Caller,
+    pub command_id: &'a str,
+    pub owner: String,
+    pub now: i64,
+}
+impl Ctx<'_> {
+    /// Events in the caller's own name.
+    pub fn log(&self) -> Log<'_> {
+        Log {
+            owner: &self.owner,
+            actor: self.caller.actor(),
+            channel: self.caller.channel(),
+            command_id: self.command_id,
+            now: self.now,
+        }
+    }
+    pub fn receipt(&self, kind: &str) -> LedgerReceipt {
+        LedgerReceipt {
+            command_id: self.command_id.to_owned(),
+            kind: kind.to_owned(),
+            applied: false,
+            duplicate: false,
+            event_sequence: 0,
+            task: None,
+            request: None,
+            response: None,
+            continuation: None,
+            remaining_blockers: Vec::new(),
+            note: None,
+        }
+    }
+    /// The caller may act in `conversation`, and it is enrolled. An agent
+    /// sees only its own conversation (anything else is not found); an owner
+    /// caller's own source message must be a verified owner message there.
+    pub async fn enter(&self, c: &mut Conn, conversation: &str) -> Result<()> {
+        match self.caller {
+            Caller::Agent {
+                conversation: own, ..
+            } if own.to_string() != conversation => return Err(ResourceError::NotFound),
+            Caller::Owner {
+                source_message: Some(message),
+                ..
+            } => {
+                owner_message(c, &self.owner, conversation, *message).await?;
+            }
+            _ => {}
+        }
+        if enrolled(c, &self.owner, conversation).await? {
+            Ok(())
+        } else {
+            Err(ResourceError::Conflict("ledger_not_enrolled"))
+        }
+    }
+    /// An agent caller touching a task links its running Deep run to it.
+    pub async fn link(&self, c: &mut Conn, task: LedgerTaskId) -> Result<()> {
+        if let Some(run) = self.caller.run() {
+            sqlx::query("INSERT OR IGNORE INTO ledger_task_runs(task_id,owner_id,run_id,linked_ms) VALUES(?,?,?,?)")
+                .bind(task.to_string()).bind(&self.owner).bind(run.to_string()).bind(self.now)
+                .execute(c).await.map_err(unavailable)?;
+        }
+        Ok(())
+    }
+}
+
+/// Command kinds each caller may use in M1. An agent never answers for the
+/// owner; tasks and requests are opened by the agent only.
+fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
+    use LedgerCommand as C;
+    match (caller, command) {
+        (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
+        (
+            Caller::Owner { .. },
+            C::TaskCreate(_) | C::TaskCheckpoint(_) | C::RequestOpen(_) | C::RequestBindMessage(_),
+        ) => Err(ResourceError::Invalid),
+        _ => Ok(()),
+    }
+}
+
+/// Apply one command inside the caller's transaction (it commits or rolls
+/// back). The caller is already authenticated. On `Err` nothing must commit;
+/// on `Ok` the receipt is stored and every write is in `tx`.
+pub(crate) async fn ledger_apply(
+    tx: &mut Transaction<'_, Sqlite>,
+    caller: &Caller,
+    envelope: &LedgerCommandEnvelope,
+) -> Result<LedgerReceipt> {
+    if !envelope.is_valid() {
+        return Err(ResourceError::Invalid);
+    }
+    permitted(caller, &envelope.command)?;
+    let c: &mut Conn = tx;
+    let owner = caller.owner().to_string();
+    let scope = caller.scope();
+    let digest = command_digest(&envelope.command)?;
+    if let Some(receipt) = replay(c, &owner, &scope, &envelope.command_id, &digest).await? {
+        return Ok(receipt);
+    }
+    let ctx = Ctx {
+        caller,
+        command_id: &envelope.command_id,
+        owner,
+        now: now_ms(),
+    };
+    use LedgerCommand as C;
+    let mut receipt = match &envelope.command {
+        C::TaskCreate(command) => task_create(c, &ctx, command).await,
+        C::TaskCheckpoint(command) => task_checkpoint(c, &ctx, command).await,
+        C::TaskComplete(command) => task_complete(c, &ctx, command).await,
+        C::TaskControl(command) => super::control::task_control(c, &ctx, command).await,
+        C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
+        C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
+        C::RequestRespond(command) => {
+            let answer = super::respond::Answer {
+                request: command.request_id,
+                expected_revision: command.expected_request_revision,
+                value: &command.response,
+                bound_message: None,
+            };
+            super::respond::respond(c, &ctx, answer).await
+        }
+        C::RequestBindMessage(command) => {
+            let answer = super::respond::Answer {
+                request: command.request_id,
+                expected_revision: command.expected_request_revision,
+                value: &command.response,
+                bound_message: Some(command.source_message_id),
+            };
+            super::respond::respond(c, &ctx, answer).await
+        }
+    }?;
+    receipt.event_sequence = event_sequence(c, &ctx.owner).await?;
+    store_receipt(c, &ctx.owner, &scope, &digest, &receipt, ctx.now).await?;
+    Ok(receipt)
+}
+
+pub(super) fn check_revision(expected: Option<i64>, current: i64) -> Result<()> {
+    match expected {
+        Some(expected) if expected != current => {
+            Err(ResourceError::Conflict("ledger_revision_conflict"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Target of a continuation transition.
+pub(super) struct Shift {
+    pub state: ContinuationState,
+    pub hold: Option<ContinuationHold>,
+    pub run: Option<Uuid>,
+    pub message: Option<Uuid>,
+}
+/// Move the task's continuations matching `condition` (SQL on the row) to
+/// `shift`, one event each.
+pub(super) async fn shift_continuations(
+    c: &mut Conn,
+    log: &Log<'_>,
+    task: &LedgerTask,
+    condition: &str,
+    shift: Shift,
+    event: &str,
+) -> Result<()> {
+    let ids: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT id FROM ledger_continuations WHERE task_id=? AND owner_id=? AND {condition} ORDER BY created_ms,id"
+    ))
+    .bind(task.id.to_string())
+    .bind(log.owner)
+    .fetch_all(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let conversation = task.conversation_id.to_string();
+    for id in ids {
+        sqlx::query("UPDATE ledger_continuations SET state=?,hold=?,run_id=coalesce(?,run_id),message_id=coalesce(?,message_id),updated_ms=? WHERE id=?")
+            .bind(shift.state.as_str()).bind(shift.hold.map(|h| h.as_str()))
+            .bind(shift.run.map(|r| r.to_string())).bind(shift.message.map(|m| m.to_string()))
+            .bind(log.now).bind(&id)
+            .execute(&mut *c).await.map_err(unavailable)?;
+        log.append(c, &conversation, "continuation", &id, 0, event)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Cancel every open continuation of a closing task.
+pub(super) async fn cancel_continuations(
+    c: &mut Conn,
+    log: &Log<'_>,
+    task: &LedgerTask,
+) -> Result<()> {
+    let shift = Shift {
+        state: ContinuationState::Cancelled,
+        hold: None,
+        run: None,
+        message: None,
+    };
+    let open = "state IN ('pending','queued','held')";
+    shift_continuations(c, log, task, open, shift, "continuation.cancelled").await
+}
+
+/// Cancel every unresolved request of a closing task (their answers would
+/// only ever be stale).
+pub(super) async fn cancel_requests(c: &mut Conn, log: &Log<'_>, task: &LedgerTask) -> Result<()> {
+    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT id,revision FROM ledger_requests WHERE task_id=? AND owner_id=? AND state IN ('open','response_received') ORDER BY number")
+        .bind(task.id.to_string()).bind(log.owner)
+        .fetch_all(&mut *c).await.map_err(unavailable)?;
+    let conversation = task.conversation_id.to_string();
+    for (id, revision) in rows {
+        sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")
+            .bind(log.now)
+            .bind(&id)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        log.append(
+            c,
+            &conversation,
+            "request",
+            &id,
+            revision,
+            "request.cancelled",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Short refs of the task's unresolved blocking requests (except `except`).
+pub(super) async fn blockers(
+    c: &mut Conn,
+    owner: &str,
+    task: LedgerTaskId,
+    except: Option<LedgerRequestId>,
+) -> Result<Vec<String>> {
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM ledger_requests WHERE task_id=? AND owner_id=? AND blocking=1 AND state IN ('open','response_received') AND id<>coalesce(?,'') ORDER BY number")
+        .bind(task.to_string()).bind(owner).bind(except.map(|r| r.to_string()))
+        .fetch_all(c).await.map_err(unavailable)?;
+    Ok(numbers.into_iter().map(request_ref).collect())
+}
+
+fn same_task(task: &LedgerTask, command: &TaskCreate) -> bool {
+    task.title == command.title
+        && task.outcome == command.outcome
+        && task.acceptance == command.acceptance
+        && task.priority == command.priority.unwrap_or(1)
+        && task.deadline_ms == command.deadline_ms
+        && task.deadline_timezone == command.deadline_timezone
+        && task.parent_task_id == command.parent_task_id
+}
+
+async fn task_create(c: &mut Conn, ctx: &Ctx<'_>, command: &TaskCreate) -> Result<LedgerReceipt> {
+    let Caller::Agent { conversation, .. } = ctx.caller else {
+        return Err(ResourceError::Invalid);
+    };
+    let conversation = conversation.to_string();
+    ctx.enter(c, &conversation).await?;
+    let mut receipt = ctx.receipt("task.create");
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM ledger_tasks WHERE owner_id=? AND conversation_id=? AND task_key=?",
+    )
+    .bind(&ctx.owner)
+    .bind(&conversation)
+    .bind(&command.task_key)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if let Some(existing) = existing {
+        let task = load_task(
+            c,
+            &ctx.owner,
+            Uuid::parse_str(&existing).map_err(unavailable)?,
+        )
+        .await?;
+        if !same_task(&task, command) {
+            return Err(ResourceError::Conflict("ledger_task_key_conflict"));
+        }
+        ctx.link(c, task.id).await?;
+        receipt.task = Some(ref_of_task(&task));
+        receipt.note = Some("unchanged".into());
+        return Ok(receipt);
+    }
+    if let Some(parent) = command.parent_task_id {
+        let parent = load_task(c, &ctx.owner, parent.0).await?;
+        if parent.conversation_id.to_string() != conversation {
+            return Err(ResourceError::NotFound);
+        }
+    }
+    let id = Uuid::new_v4();
+    let number = next_number(c, false, &ctx.owner).await?;
+    let lifecycle = command.lifecycle.unwrap_or(TaskLifecycle::Active);
+    sqlx::query("INSERT INTO ledger_tasks(id,owner_id,conversation_id,number,task_key,title,outcome,acceptance,lifecycle,control,priority,deadline_ms,deadline_timezone,parent_task_id,revision,created_by,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,'enabled',?,?,?,?,1,?,?,?)")
+        .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(number).bind(&command.task_key)
+        .bind(&command.title).bind(&command.outcome).bind(&command.acceptance).bind(lifecycle.as_str())
+        .bind(i64::from(command.priority.unwrap_or(1))).bind(command.deadline_ms).bind(&command.deadline_timezone)
+        .bind(command.parent_task_id.map(|p| p.to_string())).bind(ctx.caller.actor().as_str()).bind(ctx.now).bind(ctx.now)
+        .execute(&mut *c).await.map_err(unavailable)?;
+    ctx.log()
+        .append(c, &conversation, "task", &id.to_string(), 1, "task.created")
+        .await?;
+    ctx.link(c, LedgerTaskId(id)).await?;
+    let task = load_task(c, &ctx.owner, id).await?;
+    receipt.applied = true;
+    receipt.task = Some(ref_of_task(&task));
+    Ok(receipt)
+}
+
+async fn task_checkpoint(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &TaskCheckpoint,
+) -> Result<LedgerReceipt> {
+    let task = load_task(c, &ctx.owner, command.task_id.0).await?;
+    let conversation = task.conversation_id.to_string();
+    ctx.enter(c, &conversation).await?;
+    if task.lifecycle.is_closed() {
+        return Err(ResourceError::Conflict("ledger_task_closed"));
+    }
+    check_revision(command.expected_revision, task.revision)?;
+    sqlx::query("UPDATE ledger_tasks SET checkpoint=?,next_step=?,lifecycle=CASE lifecycle WHEN 'planned' THEN 'active' ELSE lifecycle END,revision=revision+1,updated_ms=? WHERE id=?")
+        .bind(&command.checkpoint).bind(&command.next_step).bind(ctx.now).bind(task.id.to_string())
+        .execute(&mut *c).await.map_err(unavailable)?;
+    let id = task.id.to_string();
+    ctx.log()
+        .append(
+            c,
+            &conversation,
+            "task",
+            &id,
+            task.revision + 1,
+            "task.checkpointed",
+        )
+        .await?;
+    ctx.link(c, task.id).await?;
+    let task = load_task(c, &ctx.owner, task.id.0).await?;
+    let mut receipt = ctx.receipt("task.checkpoint");
+    receipt.applied = true;
+    receipt.task = Some(ref_of_task(&task));
+    Ok(receipt)
+}
+
+/// Completion needs evidence and no unresolved blocking request; nothing
+/// else ever sets a task completed (a successful run does not).
+async fn task_complete(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &TaskComplete,
+) -> Result<LedgerReceipt> {
+    let task = load_task(c, &ctx.owner, command.task_id.0).await?;
+    let conversation = task.conversation_id.to_string();
+    ctx.enter(c, &conversation).await?;
+    if task.lifecycle.is_closed() {
+        return Err(ResourceError::Conflict("ledger_task_closed"));
+    }
+    check_revision(command.expected_revision, task.revision)?;
+    if !blockers(c, &ctx.owner, task.id, None).await?.is_empty() {
+        return Err(ResourceError::Conflict("ledger_open_requests"));
+    }
+    let completion = TaskCompletion {
+        summary: command.summary.clone(),
+        evidence: command.evidence.clone(),
+        reported_by: ctx.caller.actor(),
+        run_id: ctx.caller.run(),
+        completed_ms: ctx.now,
+    };
+    sqlx::query("UPDATE ledger_tasks SET lifecycle='completed',completion=?,revision=revision+1,updated_ms=? WHERE id=?")
+        .bind(serde_json::to_string(&completion).map_err(unavailable)?).bind(ctx.now).bind(task.id.to_string())
+        .execute(&mut *c).await.map_err(unavailable)?;
+    let log = ctx.log();
+    cancel_requests(c, &log, &task).await?;
+    cancel_continuations(c, &log, &task).await?;
+    log.append(
+        c,
+        &conversation,
+        "task",
+        &task.id.to_string(),
+        task.revision + 1,
+        "task.completed",
+    )
+    .await?;
+    ctx.link(c, task.id).await?;
+    let task = load_task(c, &ctx.owner, task.id.0).await?;
+    let mut receipt = ctx.receipt("task.complete");
+    receipt.applied = true;
+    receipt.task = Some(ref_of_task(&task));
+    Ok(receipt)
+}

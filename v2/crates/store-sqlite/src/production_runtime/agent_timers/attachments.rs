@@ -101,17 +101,38 @@ async fn turn_owner(
     grant: &str,
     conversation: &ConversationId,
 ) -> R<OwnerId> {
+    let (owner, _) = agent_grant_turn(
+        tx,
+        grant,
+        conversation,
+        (
+            "agent_attachment_conversation_unavailable",
+            "agent_attachment_no_running_turn",
+        ),
+    )
+    .await?;
+    Ok(owner)
+}
+
+/// The turn a conversation's agent grant proves, inside the caller's
+/// transaction: the grant's owner and the conversation's running Deep run.
+/// Shared by reply attachments and the task ledger (ORK-885); `refusals` are
+/// the caller's codes for an unavailable conversation and for no running turn.
+pub(crate) async fn agent_grant_turn(
+    tx: &mut Transaction<'_, Sqlite>,
+    grant: &str,
+    conversation: &ConversationId,
+    refusals: (&'static str, &'static str),
+) -> R<(OwnerId, String)> {
+    if !hex64(grant) {
+        return Err(ResourceError::Unauthorized);
+    }
     let caller = caller_in(tx, grant, conversation).await?;
     if unavailable_conversation(tx, &caller.owner, &conversation.to_string()).await? {
-        return Err(ResourceError::Conflict(
-            "agent_attachment_conversation_unavailable",
-        ));
+        return Err(ResourceError::Conflict(refusals.0));
     }
-    if running_deep(tx, &caller.owner, conversation)
+    let (run, _) = running_deep(tx, &caller.owner, conversation)
         .await?
-        .is_none()
-    {
-        return Err(ResourceError::Conflict("agent_attachment_no_running_turn"));
-    }
-    Ok(caller.owner)
+        .ok_or(ResourceError::Conflict(refusals.1))?;
+    Ok((caller.owner, run))
 }
