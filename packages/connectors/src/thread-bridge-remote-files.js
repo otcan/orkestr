@@ -58,7 +58,7 @@ import { dataPaths } from "../../storage/src/paths.js";
 import { appendEvent } from "../../storage/src/store.js";
 import { isRemoteThreadAttachmentDescriptor } from "../../core/src/thread-attachments.js";
 import { installSandboxArtifactFile } from "../../core/src/thread-sandbox-artifacts.js";
-import { getThread, listThreadMessages, updateThreadMessage } from "../../core/src/threads.js";
+import { getThread, getThreadMessage, listThreadMessages, updateThreadMessage } from "../../core/src/threads.js";
 import { BRIDGE_FILE_MAX_BYTES, BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES } from "../../core/src/thread-bridge-files.js";
 import { threadFileAccessGranted } from "../../core/src/thread-bridge.js";
 import { attachmentEncryptionPolicyStrict } from "../../core/src/attachment-encryption-registry.js";
@@ -105,8 +105,23 @@ async function stagingDir(env) {
   return dir;
 }
 
+// Write all of `bytes` at `position` (a write may be short).
+async function writeAll(handle, bytes, position) {
+  let done = 0;
+  while (done < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, done, bytes.length - done, position + done);
+    if (!bytesWritten) throw notKept("write_failed");
+    done += bytesWritten;
+  }
+}
+
 // Stream the body into `filePath` (created 0600), at most `size` bytes, and
 // return its sha256; refuse a longer (too_large) or shorter (truncated) body.
+// The next read is always requested before the previous chunk's write has
+// finished: a body left paused when the server closes the connection after
+// it (the delegated adapter's HTTP server does) trips an assertion in Node's
+// HTTP client and stops the process. What is read ahead of the disk is
+// bounded by `size`.
 async function streamToFile(response, filePath, size) {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > size) {
@@ -117,7 +132,9 @@ async function streamToFile(response, filePath, size) {
   const handle = await fs.open(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600);
   const reader = response.body.getReader();
   const hash = crypto.createHash("sha256");
-  let written = 0;
+  let received = 0;
+  let writes = Promise.resolve();
+  let writeError = null;
   try {
     for (;;) {
       let chunk;
@@ -128,17 +145,25 @@ async function streamToFile(response, filePath, size) {
       }
       if (chunk.done) break;
       const bytes = Buffer.from(chunk.value);
-      written += bytes.length;
-      if (written > size) {
+      const position = received;
+      received += bytes.length;
+      if (received > size) {
         await reader.cancel().catch(() => {});
         throw notKept("too_large");
       }
       hash.update(bytes);
-      await handle.write(bytes, 0, bytes.length, null);
+      writes = writes.then(() => writeAll(handle, bytes, position)).catch((error) => { writeError = writeError || error; });
+      if (writeError) {
+        await reader.cancel().catch(() => {});
+        throw notKept("write_failed");
+      }
     }
-    if (written !== size) throw notKept("truncated");
+    await writes;
+    if (writeError) throw notKept("write_failed");
+    if (received !== size) throw notKept("truncated");
     await handle.sync();
   } finally {
+    await writes.catch(() => {});
     await handle.close();
   }
   return hash.digest("hex");
@@ -247,6 +272,13 @@ export async function keepBridgeReplyFiles({ thread, message, env = process.env,
   let backend;
   try { backend = backendForBinding(remote.binding, env); } catch { return []; }
   return exclusive(thread.id, async () => {
+    // A queued import of the same reply may have kept files meanwhile: work
+    // from the message as stored now, not the copy this call was given.
+    const fresh = await getThreadMessage(thread.id, message.id, env).catch(() => null) || message;
+    const existing = fresh.bridgeReplyFiles && typeof fresh.bridgeReplyFiles === "object" ? fresh.bridgeReplyFiles : {};
+    const candidates = (Array.isArray(fresh.attachments) ? fresh.attachments : [])
+      .filter((entry) => entry?.id && isRemoteThreadAttachmentDescriptor(entry) && !existing[entry.id]);
+    if (!candidates.length) return [];
     const limits = bridgeReplyImportLimits(env);
     const deadline = AbortSignal.timeout(limits.maxMs);
     const kept = [];
@@ -282,7 +314,7 @@ export async function keepBridgeReplyFiles({ thread, message, env = process.env,
       kept.length = 0;
     }
     if (kept.length || Object.keys(refused).length) {
-      const notKeptBefore = message.bridgeReplyFilesNotKept && typeof message.bridgeReplyFilesNotKept === "object" ? message.bridgeReplyFilesNotKept : {};
+      const notKeptBefore = fresh.bridgeReplyFilesNotKept && typeof fresh.bridgeReplyFilesNotKept === "object" ? fresh.bridgeReplyFilesNotKept : {};
       const keptIds = new Set(kept.map((copy) => copy.id));
       const notKeptNow = Object.fromEntries(Object.entries({ ...notKeptBefore, ...refused }).filter(([id]) => !keptIds.has(id)));
       await updateThreadMessage(thread.id, message.id, {

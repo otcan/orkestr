@@ -35,6 +35,32 @@ It prints one JSON line: `"ok": true`, the number of calls and milliseconds,
 the SHA-256, and each check. It exits 1 if any check failed. The access token
 is never printed. `--size-bytes <n>` (1024 to 10485760) picks another size.
 
+## A delegated thread's reply file, through the delegated adapter
+
+```sh
+node examples/mcp-file-download/e2e-delegated-reply.mjs [--size-bytes 2097152]
+```
+
+This needs python3. It starts the delegated adapter of this repository
+(`v2/compat/v1_runtime`: its HTTP server, ledger, worker, `reply_files` export
+and thread-scoped download route) with a **synthetic Core**: the adapter's own
+test peer, agent-attachment manifests and a delivery copy. Nothing is run by a
+provider. It also starts a throwaway Orkestr server. The agent's reply attaches
+the file; V1 imports the reply and keeps the file before it acknowledges, then
+the file is downloaded over `/mcp` from the kept copy.
+
+It also checks these cases:
+
+- a re-import fetches nothing;
+- another binding's route serves nothing;
+- the route serves nothing once every export carrying the file is acknowledged
+  (the WhatsApp relay's acknowledgement of the group copy is simulated);
+- an attachment Core does not confirm becomes text only;
+- a plain-text reply is unchanged;
+- a delivery copy that no longer matches is not kept (`http_status`);
+- a file over 10 MiB is not fetched (`too_large`);
+- a revoked binding serves nothing (410).
+
 ## Use it against your Orkestr
 
 Connect an assistant with file access ticked on the consent page, then use its

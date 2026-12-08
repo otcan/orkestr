@@ -545,3 +545,18 @@ test("an existing identical or different artifact is never replaced; an unlinked
   await discardReplyCopyForTest("delegated", { path: lonely, reused: true }, env);
   assert.ok((await fs.stat(lonely)).isFile(), "a reused file is never removed");
 });
+
+test("an import queued behind another with a stale copy of the reply fetches nothing again", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = synthetic(300_000, "stale");
+  const reply = await replyWith(t, env, adapter, [{ id: "r", filename: "r.bin", mimetype: "application/octet-stream", bytes }]);
+  assert.equal(Object.keys(reply.bridgeReplyFiles).length, 1);
+  const before = adapter.downloads.length;
+  // Two imports that both still hold the copy from before the file was kept.
+  const stale = { ...reply, bridgeReplyFiles: undefined };
+  const thread = await getThread("delegated", env);
+  const results = await Promise.all([1, 2].map(() => keepBridgeReplyFiles({ thread, message: stale, env, fetchImpl: adapter.fetch })));
+  assert.deepEqual(results, [[], []]);
+  assert.equal(adapter.downloads.length, before, "no second download");
+});
