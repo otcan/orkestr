@@ -97,6 +97,50 @@ pub(crate) async fn ledger_apply(
     caller: &Caller,
     envelope: &LedgerCommandEnvelope,
 ) -> Result<LedgerReceipt> {
+    match apply_unstored(tx, caller, envelope).await? {
+        Applied::Replay(receipt) => Ok(receipt),
+        Applied::Fresh(fresh) => fresh.store(tx).await,
+    }
+}
+
+/// A command whose writes are done but whose receipt is not stored yet, so
+/// the owner web path can add the continuation input in the same
+/// transaction before the immutable receipt is written.
+pub(super) enum Applied {
+    /// A repeated command: its stored receipt, nothing written.
+    Replay(LedgerReceipt),
+    Fresh(Fresh),
+}
+pub(super) struct Fresh {
+    pub receipt: LedgerReceipt,
+    pub owner: String,
+    pub now: i64,
+    scope: String,
+    digest: String,
+}
+impl Fresh {
+    /// Final event sequence, then the stored receipt (immutable from here).
+    pub async fn store(mut self, c: &mut Conn) -> Result<LedgerReceipt> {
+        self.receipt.event_sequence = event_sequence(c, &self.owner).await?;
+        store_receipt(
+            c,
+            &self.owner,
+            &self.scope,
+            &self.digest,
+            &self.receipt,
+            self.now,
+        )
+        .await?;
+        Ok(self.receipt)
+    }
+}
+
+/// [`ledger_apply`] without storing the receipt of a new command.
+pub(super) async fn apply_unstored(
+    tx: &mut Conn,
+    caller: &Caller,
+    envelope: &LedgerCommandEnvelope,
+) -> Result<Applied> {
     if !envelope.is_valid() {
         return Err(ResourceError::Invalid);
     }
@@ -106,7 +150,7 @@ pub(crate) async fn ledger_apply(
     let scope = caller.scope();
     let digest = command_digest(&envelope.command)?;
     if let Some(receipt) = replay(c, &owner, &scope, &envelope.command_id, &digest).await? {
-        return Ok(receipt);
+        return Ok(Applied::Replay(receipt));
     }
     let ctx = Ctx {
         caller,
@@ -115,7 +159,7 @@ pub(crate) async fn ledger_apply(
         now: now_ms(),
     };
     use LedgerCommand as C;
-    let mut receipt = match &envelope.command {
+    let receipt = match &envelope.command {
         C::TaskCreate(command) => task_create(c, &ctx, command).await,
         C::TaskCheckpoint(command) => task_checkpoint(c, &ctx, command).await,
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
@@ -141,9 +185,14 @@ pub(crate) async fn ledger_apply(
             super::respond::respond(c, &ctx, answer).await
         }
     }?;
-    receipt.event_sequence = event_sequence(c, &ctx.owner).await?;
-    store_receipt(c, &ctx.owner, &scope, &digest, &receipt, ctx.now).await?;
-    Ok(receipt)
+    let now = ctx.now;
+    Ok(Applied::Fresh(Fresh {
+        receipt,
+        owner: ctx.owner,
+        now,
+        scope,
+        digest,
+    }))
 }
 
 pub(super) fn check_revision(expected: Option<i64>, current: i64) -> Result<()> {
@@ -193,20 +242,24 @@ pub(super) async fn shift_continuations(
     Ok(())
 }
 
-/// Cancel every open continuation of a closing task.
+/// Cancel every open continuation of a closing task. A queued one is
+/// cancelled only with its input retired (`retire.rs`); the returned note
+/// says when an input stays.
 pub(super) async fn cancel_continuations(
     c: &mut Conn,
-    log: &Log<'_>,
+    ctx: &Ctx<'_>,
     task: &LedgerTask,
-) -> Result<()> {
+    reason: &'static str,
+) -> Result<Option<&'static str>> {
     let shift = Shift {
         state: ContinuationState::Cancelled,
         hold: None,
         run: None,
         message: None,
     };
-    let open = "state IN ('pending','queued','held')";
-    shift_continuations(c, log, task, open, shift, "continuation.cancelled").await
+    let open = "state IN ('pending','held')";
+    shift_continuations(c, &ctx.log(), task, open, shift, "continuation.cancelled").await?;
+    super::retire::settle_queued(c, ctx, task, super::retire::Settle::Close(reason)).await
 }
 
 /// Cancel every unresolved request of a closing task (their answers would
@@ -382,7 +435,7 @@ async fn task_complete(
         .execute(&mut *c).await.map_err(unavailable)?;
     let log = ctx.log();
     cancel_requests(c, &log, &task).await?;
-    cancel_continuations(c, &log, &task).await?;
+    let kept = cancel_continuations(c, ctx, &task, super::retire::COMPLETED).await?;
     log.append(
         c,
         &conversation,
@@ -397,5 +450,6 @@ async fn task_complete(
     let mut receipt = ctx.receipt("task.complete");
     receipt.applied = true;
     receipt.task = Some(ref_of_task(&task));
+    receipt.note = kept.map(Into::into);
     Ok(receipt)
 }
