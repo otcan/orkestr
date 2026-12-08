@@ -1,0 +1,30 @@
+//! DDL-only down-steps of the task ledger migrations (0109, 0110). The
+//! operator's rollback tool owns them; this crate never runs them.
+
+/// Down-step of migration 0109 for the DDL-only rollback path (the operator's
+/// rollback tool owns it; this crate never runs it). Run the check and the DDL
+/// in one `BEGIN IMMEDIATE` transaction and refuse unless the check is 0: any
+/// ledger row is owner work an older server could neither show nor keep.
+pub const ROLLBACK_0109_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_enrollments)+(SELECT count(*) FROM ledger_tasks)+(SELECT count(*) FROM ledger_requests)+(SELECT count(*) FROM ledger_responses)+(SELECT count(*) FROM ledger_task_runs)+(SELECT count(*) FROM ledger_continuations)+(SELECT count(*) FROM ledger_events)+(SELECT count(*) FROM ledger_command_receipts)+(SELECT count(*) FROM ledger_message_links)+(SELECT count(*) FROM ledger_binding_cursors)";
+/// The DDL of the 0109 down-step; only after `ROLLBACK_0109_CHECK` returned 0.
+/// Indexes and triggers go with their tables; referencing tables drop first.
+pub const ROLLBACK_0109_DDL: &str = "DROP TABLE ledger_binding_cursors;
+DROP TABLE ledger_message_links;
+DROP TABLE ledger_command_receipts;
+DROP TABLE ledger_events;
+DROP TABLE ledger_continuations;
+DROP TABLE ledger_task_runs;
+DROP TABLE ledger_responses;
+DROP TABLE ledger_requests;
+DROP TABLE ledger_tasks;
+DROP TABLE ledger_enrollments;
+DELETE FROM _sqlx_migrations WHERE version=109;";
+
+/// Down-step of migration 0110 (ORK-896), run before the 0109 one: the same
+/// rule, one `BEGIN IMMEDIATE` transaction, refused unless the check is 0.
+pub const ROLLBACK_0110_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_dependencies)+(SELECT count(*) FROM ledger_system_continuations)+(SELECT count(*) FROM ledger_system_limits)";
+/// The DDL of the 0110 down-step; only after `ROLLBACK_0110_CHECK` returned 0.
+pub const ROLLBACK_0110_DDL: &str = "DROP TABLE ledger_system_limits;
+DROP TABLE ledger_system_continuations;
+DROP TABLE ledger_dependencies;
+DELETE FROM _sqlx_migrations WHERE version=110;";

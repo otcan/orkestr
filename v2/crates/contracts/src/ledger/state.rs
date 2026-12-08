@@ -217,7 +217,13 @@ str_enum!(
     SystemDeferral {
         Paused = "paused", NotEnrolled = "not_enrolled",
         ConversationUnavailable = "conversation_unavailable", TimersPaused = "timers_paused",
-        HourlyLimit = "hourly_limit", DailyLimit = "daily_limit", QueueFull = "queue_full"
+        HourlyLimit = "hourly_limit", DailyLimit = "daily_limit", QueueFull = "queue_full",
+        /// The task waits for the owner's direction (chain limit reached).
+        NeedsDirection = "needs_direction",
+        /// Another continuation of the task is already pending or queued.
+        Carried = "carried",
+        /// The owner set a limit of 0 for this conversation.
+        Disabled = "disabled"
     }
 );
 

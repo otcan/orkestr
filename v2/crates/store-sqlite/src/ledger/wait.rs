@@ -3,7 +3,8 @@
 //!
 //! A wait is a typed `scheduled_time` dependency: the task's next check. It
 //! schedules exactly one system continuation for the task's next
-//! eligibility epoch, due at that time; a newer wait replaces the open one.
+//! eligibility epoch, due at that time; a newer wait replaces the open one
+//! and its continuation together. A satisfied dependency has its own.
 //! Nothing here launches or admits work: the timer supervisor admits a due
 //! continuation later (`system_admit.rs`), rechecking every condition.
 //! Waits and dependencies are agent commands of the agent's own enrolled
@@ -63,8 +64,9 @@ pub(super) struct Schedule<'a> {
     pub run: Uuid,
 }
 
-/// Replace the task's scheduled system continuation (if any) with a new one
-/// for the next eligibility epoch. The owner Stop cut is taken now: an owner
+/// Replace the task's scheduled system continuation of the same cause (if
+/// any) with a new one for the next eligibility epoch. A wait and a
+/// satisfied dependency never replace each other, so no cause is lost. The owner Stop cut is taken now: an owner
 /// Stop after this point cancels it at admission (timer `stop_revoked`).
 pub(super) async fn schedule(
     c: &mut Conn,
@@ -72,7 +74,7 @@ pub(super) async fn schedule(
     s: Schedule<'_>,
 ) -> Result<SystemContinuationRef> {
     let log = ctx.log();
-    replace_scheduled(c, &log, s.task, SystemClosed::Replaced).await?;
+    replace_scheduled(c, &log, s.task, SystemClosed::Replaced, Some(s.cause)).await?;
     let epoch: i64 = sqlx::query_scalar(
         "UPDATE ledger_tasks SET eligibility_epoch=eligibility_epoch+1 WHERE id=? RETURNING eligibility_epoch",
     )
@@ -108,20 +110,30 @@ pub(super) async fn schedule(
     Ok(ref_of_system(&system_continuation(&row)?))
 }
 
-/// Close the task's scheduled (not yet admitted) system continuation.
+/// Close the task's scheduled (not yet admitted) system continuations of
+/// `cause` (all of them when `None`). A replaced wait's continuation takes
+/// its wait along: the wait is superseded with it, never left without one.
 pub(super) async fn replace_scheduled(
     c: &mut Conn,
     log: &Log<'_>,
     task: &LedgerTask,
     why: SystemClosed,
+    cause: Option<SystemCause>,
 ) -> Result<()> {
     let state = match why {
         SystemClosed::Replaced => SystemContinuationState::Superseded,
         _ => SystemContinuationState::Cancelled,
     };
-    let ids: Vec<String> = sqlx::query_scalar("UPDATE ledger_system_continuations SET state=?,closed=?,deferral=NULL,retry_ms=NULL,updated_ms=? WHERE task_id=? AND owner_id=? AND state='scheduled' RETURNING id")
+    let closed: Vec<(String, String)> = sqlx::query_as("UPDATE ledger_system_continuations SET state=?,closed=?,deferral=NULL,retry_ms=NULL,updated_ms=? WHERE task_id=? AND owner_id=? AND state='scheduled' AND cause=coalesce(?,cause) RETURNING id,dependency_id")
         .bind(state.as_str()).bind(why.as_str()).bind(log.now).bind(task.id.to_string()).bind(log.owner)
+        .bind(cause.map(|c| c.as_str()))
         .fetch_all(&mut *c).await.map_err(unavailable)?;
+    for (_, dependency) in &closed {
+        sqlx::query("UPDATE ledger_dependencies SET state='superseded',updated_ms=? WHERE id=? AND kind='scheduled_time' AND state='waiting'")
+            .bind(log.now).bind(dependency)
+            .execute(&mut *c).await.map_err(unavailable)?;
+    }
+    let ids = closed.into_iter().map(|(id, _)| id);
     let event = match why {
         SystemClosed::Replaced => "continuation.system_replaced",
         _ => "continuation.system_cancelled",
@@ -140,7 +152,7 @@ pub(super) async fn close_waits(c: &mut Conn, log: &Log<'_>, task: &LedgerTask) 
     sqlx::query("UPDATE ledger_dependencies SET state='cancelled',updated_ms=? WHERE task_id=? AND owner_id=? AND state='waiting'")
         .bind(log.now).bind(task.id.to_string()).bind(log.owner)
         .execute(&mut *c).await.map_err(unavailable)?;
-    replace_scheduled(c, log, task, SystemClosed::TaskClosed).await
+    replace_scheduled(c, log, task, SystemClosed::TaskClosed, None).await
 }
 
 /// `task.wait`: replace the task's open wait with a new timed check and
@@ -167,15 +179,17 @@ pub(super) async fn task_wait(
         .fetch_optional(&mut *c)
         .await
         .map_err(unavailable)?;
-        if *until == command.until_ms && *zone == command.timezone && *reason == command.reason {
-            if let Some(row) = scheduled {
-                receipt.system_continuation = Some(ref_of_system(&system_continuation(&row)?));
-            }
+        let same =
+            *until == command.until_ms && *zone == command.timezone && *reason == command.reason;
+        if let (true, Some(row)) = (same, scheduled) {
+            receipt.system_continuation = Some(ref_of_system(&system_continuation(&row)?));
             receipt.note = Some("unchanged".into());
             ctx.link(c, task.id).await?;
             receipt.task = Some(ref_of_task(&task));
             return Ok(receipt);
         }
+        // Changed, or the same wait without its continuation (never left
+        // without one): a new wait with its own continuation.
         sqlx::query("UPDATE ledger_dependencies SET state='superseded',updated_ms=? WHERE id=?")
             .bind(ctx.now)
             .bind(id)
@@ -183,15 +197,15 @@ pub(super) async fn task_wait(
             .await
             .map_err(unavailable)?;
     }
-    // A wait set inside a system-continued turn stays on its chain (same
-    // hop): only a satisfied dependency extends it (`satisfy.rs`).
-    let (parent, hop) = match serving(c, &ctx.owner, run, input).await? {
-        Some((parent, hop)) => (Some(parent), hop),
-        None => (None, 0),
-    };
+    // The chain is counted at admission (`system_limits::chain`); the hop
+    // recorded here is where the chain stands now.
+    let parent = serving(c, &ctx.owner, run, input).await?.map(|(id, _)| id);
     let dependency = Uuid::new_v4().to_string();
     let key = format!("wait:{dependency}");
     let conversation = task.conversation_id.to_string();
+    let hop = super::system_limits::chain(c, &ctx.owner, &conversation)
+        .await?
+        .min(i64::from(LEDGER_SYSTEM_HOP_CEILING));
     sqlx::query("INSERT INTO ledger_dependencies(id,owner_id,conversation_id,task_id,dependency_key,kind,description,until_ms,timezone,state,created_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,'scheduled_time',?,?,?,'waiting',?,?,?)")
         .bind(&dependency).bind(&ctx.owner).bind(&conversation).bind(task.id.to_string()).bind(&key)
         .bind(&command.reason).bind(command.until_ms).bind(&command.timezone).bind(run.to_string())

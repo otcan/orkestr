@@ -3,7 +3,7 @@
 //! task detail. Times are shown in UTC with the timezone they were given in.
 use orkestr_v2_contracts::ledger::{
     DependencyKind, DependencyState, LedgerActor, LedgerDependency, LedgerSystemContinuation,
-    SystemCause, SystemClosed, SystemContinuationState, SystemDeferral, LEDGER_SYSTEM_HOP_MAX,
+    SystemCause, SystemClosed, SystemContinuationState, SystemDeferral,
 };
 
 /// `2026-12-10 08:00 UTC` from epoch milliseconds (UTC, no time zone data).
@@ -84,6 +84,9 @@ fn deferral_label(deferral: SystemDeferral) -> &'static str {
         SystemDeferral::HourlyLimit => "hourly limit reached",
         SystemDeferral::DailyLimit => "daily limit reached",
         SystemDeferral::QueueFull => "execution queue full",
+        SystemDeferral::NeedsDirection => "waiting for your direction",
+        SystemDeferral::Carried => "another continuation of the task is queued",
+        SystemDeferral::Disabled => "turned off for this conversation",
     }
 }
 
@@ -109,8 +112,5 @@ pub fn system_line(k: &LedgerSystemContinuation) -> String {
         (_, _, Some(SystemClosed::Replaced)) => "replaced by a newer one".to_owned(),
         (state, _, None) => state.as_str().to_owned(),
     };
-    format!(
-        "Automatic continuation ({cause}, hop {} of {LEDGER_SYSTEM_HOP_MAX}): {state}",
-        k.hop
-    )
+    format!("Automatic continuation ({cause}, hop {}): {state}", k.hop)
 }

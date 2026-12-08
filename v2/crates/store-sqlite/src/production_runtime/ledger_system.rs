@@ -79,10 +79,26 @@ impl Store {
                     | RuntimeStoreError::Fenced
                     | RuntimeStoreError::Expired),
                 ) => return Err(error),
-                Err(_) => tick.skipped += 1,
+                // Rolled back; retried after a minute, not on every pass.
+                Err(_) => {
+                    tick.skipped += 1;
+                    self.ledger_system_backoff(&owner, &id, now + 60_000)
+                        .await?;
+                }
             }
         }
         Ok(tick)
+    }
+
+    async fn ledger_system_backoff(&self, owner: &OwnerId, id: &str, retry: i64) -> Result<()> {
+        let context = self.context()?;
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        system_admit::backoff(&mut tx, owner, id, retry)
+            .await
+            .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
     }
 
     async fn admit_ledger_system(

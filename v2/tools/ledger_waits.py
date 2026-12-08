@@ -57,14 +57,13 @@ Waits, dependencies and automatic continuations
   changes, credentials and deletions still need an owner approval request
   for the exact action (request-open --kind approval with its action
   digest), then the owner's answer.
-- Automatic steps that unblock each other stop after 3; the owner is then
-  asked for direction. If a check finds nothing new, record a later wait or
+- Automatic continuations without the owner stop after 3 in a row (the
+  owner's own setting may differ); the owner is then asked for direction. If a check finds nothing new, record a later wait or
   reply NO_REPLY; do not schedule checks in a loop.
 """
 
 ACTIONS = ('wait', 'dependency-record', 'dependency-satisfy')
 DEPENDENCY_KINDS = ('task_outcome', 'fact')
-HOP_MAX = 3
 
 HINTS = {
     'ledger_wait_out_of_range': 'The wait must be in the future and at most 90 days ahead.',
@@ -83,6 +82,8 @@ NOTES = {
                                     'scheduled.',
     'hop_limit_direction_requested': 'Automatic continuations reached their limit: the owner was asked for '
                                      'direction ({request}). Say so in your reply.',
+    'system_continuations_off': 'The owner turned automatic continuations off in this conversation; nothing was '
+                                'scheduled.',
 }
 
 
@@ -136,9 +137,9 @@ def receipt_lines(receipt):
     lines = []
     scheduled = receipt.get('system_continuation')
     if scheduled:
-        lines.append(f'Automatic continuation scheduled for {utc(scheduled["due_ms"])} (hop {scheduled["hop"]} of '
-                     f'{HOP_MAX}, id {scheduled["id"]}). It runs as a system turn unless the task is paused, '
-                     'cancelled or stopped by the owner.')
+        lines.append(f'Automatic continuation scheduled for {utc(scheduled["due_ms"])} (hop {scheduled["hop"]}, '
+                     f'id {scheduled["id"]}). It runs as a system turn unless the task is paused, cancelled or '
+                     'stopped by the owner, or the chain needs the owner\'s direction first.')
     note = receipt.get('note')
     if receipt.get('applied') and note in NOTES:
         request = (receipt.get('request') or {}).get('short_ref', 'a direction request')

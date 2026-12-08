@@ -71,7 +71,12 @@ async fn a_due_wait_is_admitted_once_as_a_labelled_system_input() {
     assert_eq!(crate::intake::message_origin(&key), "ledger");
     assert_eq!(authors, 0, "never an owner-authored input");
     assert!(body.starts_with("[Automatic continuation by the system, not an owner message] T-1"));
-    assert!(body.contains("approves nothing") && body.contains("hop 0 of 3"));
+    assert!(
+        body.contains("approves nothing")
+            && body.contains(
+                "Chain: 0 automatic continuations since the owner's last input; at 3 the owner"
+            )
+    );
     assert!(body.contains("Europe/Berlin"), "{body}");
     // Its window intent is Core-owned and queued with it.
     let (queue_key, state): (String, String) = sqlx::query_as(
@@ -96,9 +101,14 @@ async fn a_due_wait_is_admitted_once_as_a_labelled_system_input() {
     assert_eq!(
         (
             detail.dependencies[0].state,
-            detail.dependencies[0].satisfied_by
+            detail.dependencies[0].satisfied_by,
+            detail.dependencies[0].satisfied_system_id
         ),
-        (DependencyState::Satisfied, Some(LedgerActor::System))
+        (
+            DependencyState::Satisfied,
+            Some(LedgerActor::System),
+            Some(id)
+        )
     );
     assert!(detail
         .events
@@ -358,7 +368,7 @@ async fn a_system_turn_has_no_owner_authority() {
 async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
     let mut lab = Lab::new().await;
     let mut tasks = Vec::new();
-    for name in ["a", "b", "c", "d", "e"] {
+    for name in ["a", "b", "c", "d"] {
         tasks.push(lab.task(name).await);
     }
     for (n, task) in tasks.iter().enumerate().skip(1) {
@@ -372,9 +382,10 @@ async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
     assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
-    lab.next_turn("hop-0").await;
-    // Each system-continued turn unblocks the next task: hops 1, 2, 3.
-    for hop in 1..=3u8 {
+    lab.next_turn("hop-1").await;
+    // Each system-continued turn unblocks the next task: hops 1 and 2 (the
+    // count of automatic continuations since the owner's last input).
+    for hop in 1..=2u8 {
         let next = tasks[usize::from(hop)];
         let done = lab
             .agent(&format!("s{hop}"), satisfy(next, "ready"))
@@ -385,14 +396,14 @@ async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
         let row = system_row(lab.store(), scheduled.id).await;
         assert!(row.parent_id.is_some());
         assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
-        lab.next_turn(&format!("hop-{hop}")).await;
+        lab.next_turn(&format!("hop-{}", hop + 1)).await;
     }
-    // A fourth hop asks the owner for direction instead.
-    let last = lab.agent("s4", satisfy(tasks[4], "ready")).await.unwrap();
+    // After three automatic continuations the owner is asked for direction.
+    let last = lab.agent("s3", satisfy(tasks[3], "ready")).await.unwrap();
     assert_eq!(last.note.as_deref(), Some("hop_limit_direction_requested"));
     assert!(last.system_continuation.is_none());
     let request = last.request.unwrap();
-    let detail = lab.detail(tasks[4]).await;
+    let detail = lab.detail(tasks[3]).await;
     assert!(detail.system_continuations.is_empty());
     let asked = &detail.requests[0];
     assert_eq!(

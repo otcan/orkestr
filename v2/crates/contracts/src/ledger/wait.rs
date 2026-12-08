@@ -7,13 +7,20 @@
 //! nothing that is reserved to the owner.
 use super::*;
 
-/// System continuations admitted per conversation in any hour.
+/// Default: system continuations admitted per conversation in any hour
+/// (owner decision of 8 December 2026; the owner may override it).
 pub const LEDGER_SYSTEM_HOURLY_MAX: u32 = 6;
-/// System continuations admitted per conversation in any 24 hours.
+/// Default: system continuations admitted per conversation in any 24 hours.
 pub const LEDGER_SYSTEM_DAILY_MAX: u32 = 24;
-/// Longest chain of system continuations unblocking each other; beyond it
-/// the owner is asked for direction instead.
+/// Default: consecutive system continuations since the owner's last input
+/// or answer; at the limit the owner is asked for direction instead.
 pub const LEDGER_SYSTEM_HOP_MAX: u8 = 3;
+/// Largest owner overrides of the three limits (0 disables).
+pub const LEDGER_SYSTEM_HOURLY_CEILING: u32 = 12;
+pub const LEDGER_SYSTEM_DAILY_CEILING: u32 = 48;
+pub const LEDGER_SYSTEM_HOP_CEILING: u8 = 5;
+/// Largest serialized evidence of one satisfied dependency (bytes).
+pub const LEDGER_DEPENDENCY_EVIDENCE_MAX: usize = 16_384;
 /// Continuations one agent run may cause through `dependency.satisfy`.
 pub const LEDGER_SYSTEM_PER_RUN_MAX: u32 = 3;
 /// Farthest a `task.wait` may look ahead (90 days).
@@ -87,8 +94,69 @@ impl DependencySatisfy {
         valid_ledger_key(&self.dependency_key)
             && (1..=LEDGER_EVIDENCE_MAX).contains(&self.evidence.len())
             && self.evidence.iter().all(Evidence::is_valid)
+            && evidence_json_bound(&self.evidence) <= LEDGER_DEPENDENCY_EVIDENCE_MAX
             && valid_ledger_text(&self.reason, LEDGER_LINE_MAX)
     }
+}
+
+/// An upper bound of the evidence's JSON size: every byte that JSON escapes
+/// counts as its longest escape, plus the field names and punctuation.
+fn evidence_json_bound(evidence: &[Evidence]) -> usize {
+    fn text(value: &str) -> usize {
+        value
+            .bytes()
+            .map(|b| {
+                if b < 0x20 || b == b'"' || b == b'\\' {
+                    6
+                } else {
+                    1
+                }
+            })
+            .sum::<usize>()
+            + 2
+    }
+    evidence
+        .iter()
+        .map(|e| {
+            64 + text(&e.reference) + text(&e.validation) + e.sha256.as_deref().map_or(0, text)
+        })
+        .sum::<usize>()
+        + 2
+}
+
+/// The system continuation limits of one conversation: the defaults, or the
+/// owner's override (`GET|PUT /api/v2/conversations/{id}/ledger/system-limits`,
+/// owner browser session only). A 0 disables system continuations there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerSystemLimits {
+    pub per_hour: u32,
+    pub per_day: u32,
+    pub max_hops: u8,
+}
+impl LedgerSystemLimits {
+    pub const DEFAULT: Self = Self {
+        per_hour: LEDGER_SYSTEM_HOURLY_MAX,
+        per_day: LEDGER_SYSTEM_DAILY_MAX,
+        max_hops: LEDGER_SYSTEM_HOP_MAX,
+    };
+    pub fn is_valid(&self) -> bool {
+        self.per_hour <= LEDGER_SYSTEM_HOURLY_CEILING
+            && self.per_day <= LEDGER_SYSTEM_DAILY_CEILING
+            && self.max_hops <= LEDGER_SYSTEM_HOP_CEILING
+    }
+    /// Any limit of 0 disables system continuations in the conversation.
+    pub fn disabled(&self) -> bool {
+        self.per_hour == 0 || self.per_day == 0 || self.max_hops == 0
+    }
+}
+
+/// The limits in force and whether they are the owner's override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerSystemLimitsView {
+    pub limits: LedgerSystemLimits,
+    pub overridden: bool,
+    pub defaults: LedgerSystemLimits,
 }
 
 /// One typed dependency of a task, as recorded and satisfied.

@@ -384,7 +384,7 @@ class LedgerWaits(unittest.TestCase):
         code, _, err = self.run_cli('dependency-satisfy', TASK, '--key', 'k', '--evidence', 'test:t:passed',
                                     '--reason', 'R')
         self.assertEqual(code, 0)
-        self.assertIn('Automatic continuation scheduled for 2026-12-10 08:00 UTC (hop 1 of 3', err)
+        self.assertIn('Automatic continuation scheduled for 2026-12-10 08:00 UTC (hop 1,', err)
         FakeV2.answer = (201, receipt(kind='dependency.satisfy', task=TASK_REF, request=REQ_REF,
                                       note='hop_limit_direction_requested'))
         code, _, err = self.run_cli('dependency-satisfy', TASK, '--key', 'k2', '--evidence', 'test:t:passed',
@@ -406,7 +406,7 @@ class LedgerWaits(unittest.TestCase):
         for text in ('[Automatic continuation by the system, not an owner message]',
                      "standing authority of this chat's scheduled timers", 'approves nothing',
                      'Sends or outreach to third parties, money, production changes, credentials and deletions',
-                     'request-open --kind approval', 'stop after 3', 'never invent evidence'):
+                     'request-open --kind approval', 'stop after 3 in a row', 'never invent evidence'):
             self.assertIn(text, flat)
         for code in ('ledger_wait_out_of_range', 'ledger_dependency_cycle', 'ledger_run_budget_spent',
                      'ledger_upstream_not_completed', 'ledger_dependency_is_wait'):

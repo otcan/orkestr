@@ -51,6 +51,8 @@ TIMER_PAGE = 50
 # continuation relayed the same way (ORK-896).
 TIMER_INPUT_KEYS = ("message_id", "event_id", "namespace", "claim_id")
 LEDGER_INPUT_KEYS = ("message_id", "event_id", "continuation_id", "task_ref")
+# How long an older server's refusal of `include=ledger` is trusted.
+LEDGER_REPROBE_S = 600
 # Pass cadence. While an input is in flight a binding steps it every second;
 # an idle binding sleeps until its next Rust poll is due (at most IDLE_PASS_S)
 # and a new inbound input wakes it at once (see Signal). One host serves
@@ -264,8 +266,9 @@ class Worker:
         self.attachments = False
         self._timers_checked = None
         # Also relay task ledger system continuations with timer inputs
-        # (ORK-896); off for good once the server refuses the parameter.
-        self._ledger_inputs = True
+        # (ORK-896). A server that refuses the parameter is asked for timers
+        # only until this monotonic time, then probed again (it may update).
+        self._ledger_probe_at = None
         self._burst_due = None  # Wall time a waiting burst head may be sent.
         self._fast_since = None  # Monotonic time owner Fast work became pending.
         self._revoked_alerted = False
@@ -421,13 +424,14 @@ class Worker:
         rows refuses `include=ledger` and is asked for timers only."""
         route = "/timer-inputs?after_sequence=%d&limit=%d" % (after, limit)
         value = None
-        if self._ledger_inputs:
+        if self._ledger_probe_at is None or time.monotonic() >= self._ledger_probe_at:
             try:
                 value = self.call("GET", route + "&include=ledger")
+                self._ledger_probe_at = None
             except ClientError as error:
                 if getattr(error, "status", None) != 400:
                     raise
-                self._ledger_inputs = False
+                self._ledger_probe_at = time.monotonic() + LEDGER_REPROBE_S
         if value is None:
             value = self.call("GET", route)
         rows = value.get("inputs") if isinstance(value, dict) else None

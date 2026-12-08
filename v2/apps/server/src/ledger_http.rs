@@ -11,6 +11,9 @@
 //! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`,
 //!   `task.control`, `task.complete`. 201 with the receipt, 200 for a replay.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/enrollment`: pilot enrollment.
+//! - `GET|PUT /api/v2/conversations/{id}/ledger/system-limits`: the system
+//!   continuation limits (defaults or the owner's override; `PUT` only with
+//!   the owner's browser session).
 //!
 //! Agent (header `x-orkestr-agent-timer-grant`, the conversation's agent
 //! grant; machine requests only, never with a cookie, bearer or Origin; only
@@ -30,7 +33,8 @@ use axum::extract::{
     Path, Query,
 };
 use orkestr_v2_contracts::ledger::{
-    ContinuationState, LedgerCommandEnvelope, LedgerReceipt, LedgerTaskId, LEDGER_PAGE_MAX,
+    ContinuationState, LedgerCommandEnvelope, LedgerReceipt, LedgerSystemLimits, LedgerTaskId,
+    LEDGER_PAGE_MAX,
 };
 use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 
@@ -47,6 +51,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/v2/conversations/{id}/ledger/enrollment",
             get(enrollment).put(enroll),
+        )
+        .route(
+            "/api/v2/conversations/{id}/ledger/system-limits",
+            get(system_limits).put(set_system_limits),
         )
         .route(
             "/api/v2/conversations/{id}/ledger/snapshot",
@@ -279,6 +287,51 @@ async fn enroll(
         changed,
     })
     .into_response())
+}
+
+/// `PUT …/ledger/system-limits` body: the owner's override, or `null` to
+/// return to the defaults (ORK-896, owner decision of 8 December 2026).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsChange {
+    limits: Option<LedgerSystemLimits>,
+}
+
+async fn system_limits(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let view = state
+        .store
+        .ledger_system_limits(&credential, &owner, &conversation(&id)?)
+        .await
+        .map_err(failure)?;
+    Ok(Json(view).into_response())
+}
+
+/// Only the owner's own browser session changes them (the store refuses a
+/// bearer or the adapter's machine session).
+async fn set_system_limits(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<LimitsChange>, JsonRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let request = body(request)?;
+    let view = state
+        .store
+        .set_ledger_system_limits(
+            &credential,
+            &owner,
+            &conversation(&id)?,
+            request.limits.as_ref(),
+        )
+        .await
+        .map_err(failure)?;
+    Ok(Json(view).into_response())
 }
 
 async fn agent_snapshot(

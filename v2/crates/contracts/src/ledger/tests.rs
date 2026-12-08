@@ -257,7 +257,30 @@ fn wait_and_dependency_commands_round_trip_and_validate() {
     assert!(fact.is_valid());
     assert!(!DependencySatisfy {
         evidence: vec![],
+        ..satisfy.clone()
+    }
+    .is_valid());
+    // Evidence beyond 16 KiB in total is an invalid command, never a 503.
+    let big = Evidence {
+        kind: EvidenceKind::Artifact,
+        reference: "r".repeat(LEDGER_LINE_MAX),
+        sha256: None,
+        validation: "v".repeat(LEDGER_LINE_MAX),
+    };
+    assert!(!DependencySatisfy {
+        evidence: vec![big; LEDGER_EVIDENCE_MAX],
         ..satisfy
+    }
+    .is_valid());
+    assert!(LedgerSystemLimits::DEFAULT.is_valid() && !LedgerSystemLimits::DEFAULT.disabled());
+    let off = LedgerSystemLimits {
+        max_hops: 0,
+        ..LedgerSystemLimits::DEFAULT
+    };
+    assert!(off.is_valid() && off.disabled());
+    assert!(!LedgerSystemLimits {
+        per_day: 49,
+        ..LedgerSystemLimits::DEFAULT
     }
     .is_valid());
     for state in SystemDeferral::ALL {

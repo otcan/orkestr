@@ -1,7 +1,7 @@
 -- Task Ledger M2 (ORK-896, docs/v2/task-ledger-architecture.md 15.3): typed
 -- waits and dependencies, and bounded system-originated continuations.
 -- Additive only: new tables, no change to existing ones (0109 is unchanged).
--- Rollback: ROLLBACK_0110_DDL in src/ledger/mod.rs drops exactly these
+-- Rollback: ROLLBACK_0110_DDL in src/ledger/rollback.rs drops exactly these
 -- tables (DDL-only down-step), only while ROLLBACK_0110_CHECK is 0.
 
 -- A typed condition a task waits on. `scheduled_time` is a timed check
@@ -51,8 +51,9 @@ CREATE INDEX ledger_dependencies_by_upstream ON ledger_dependencies(upstream_tas
 CREATE UNIQUE INDEX ledger_dependencies_one_wait ON ledger_dependencies(task_id)
  WHERE kind='scheduled_time' AND state='waiting';
 
--- A system-originated continuation: why (cause, dependency, parent and hop
--- of the chain), when (due), under which owner Stop cut, and whether the
+-- A system-originated continuation: why (cause, dependency, parent, and the
+-- hop: automatic continuations admitted in the conversation since the last
+-- owner-authored input or owner answer), when (due), under which owner Stop cut, and whether the
 -- timer supervisor admitted it. Once admitted, a `ledger_continuations` row
 -- with the same id follows its input like any continuation; this table is
 -- never a queue of its own (the execution-window queue stays the launcher).
@@ -65,11 +66,11 @@ CREATE TABLE ledger_system_continuations (
  cause TEXT NOT NULL CHECK(cause IN ('wait_elapsed','dependency_satisfied')),
  dependency_id TEXT NOT NULL,
  parent_id TEXT,
- hop INTEGER NOT NULL CHECK(hop BETWEEN 0 AND 3),
+ hop INTEGER NOT NULL CHECK(hop BETWEEN 0 AND 5),
  stop_cut INTEGER NOT NULL CHECK(stop_cut>=0),
  due_ms INTEGER NOT NULL CHECK(due_ms>0),
  state TEXT NOT NULL CHECK(state IN ('scheduled','admitted','superseded','cancelled')),
- deferral TEXT CHECK(deferral IS NULL OR deferral IN ('paused','not_enrolled','conversation_unavailable','timers_paused','hourly_limit','daily_limit','queue_full')),
+ deferral TEXT CHECK(deferral IS NULL OR deferral IN ('paused','not_enrolled','conversation_unavailable','timers_paused','hourly_limit','daily_limit','queue_full','needs_direction','carried','disabled')),
  retry_ms INTEGER,
  closed TEXT CHECK(closed IS NULL OR closed IN ('owner_stop','task_closed','replaced')),
  message_id TEXT CHECK(message_id IS NULL OR length(message_id)=36),
@@ -88,8 +89,10 @@ CREATE TABLE ledger_system_continuations (
  FOREIGN KEY(dependency_id,owner_id) REFERENCES ledger_dependencies(id,owner_id),
  FOREIGN KEY(parent_id,owner_id) REFERENCES ledger_system_continuations(id,owner_id)
 );
--- At most one scheduled (not yet admitted) system continuation per task.
-CREATE UNIQUE INDEX ledger_system_one_scheduled ON ledger_system_continuations(task_id)
+-- At most one scheduled (not yet admitted) system continuation per task and
+-- cause: a newer wait replaces the older wait's, and a satisfied dependency
+-- never silently replaces a wait (nor the other way round).
+CREATE UNIQUE INDEX ledger_system_one_scheduled ON ledger_system_continuations(task_id,cause)
  WHERE state='scheduled';
 CREATE INDEX ledger_system_due ON ledger_system_continuations(owner_id,state,due_ms);
 CREATE INDEX ledger_system_admitted ON ledger_system_continuations(owner_id,conversation_id,admitted_ms)
@@ -98,3 +101,19 @@ CREATE INDEX ledger_system_by_message ON ledger_system_continuations(message_id)
  WHERE message_id IS NOT NULL;
 CREATE INDEX ledger_system_by_run ON ledger_system_continuations(created_run_id)
  WHERE created_run_id IS NOT NULL;
+
+-- The owner's per-conversation override of the system continuation limits
+-- (owner decision 8 December 2026: defaults 6 per hour, 24 per day, owner
+-- direction after 3 consecutive hops; overrides only by the owner). Written
+-- only with the owner's browser session; 0 disables system continuations in
+-- the conversation. Without a row the defaults apply.
+CREATE TABLE ledger_system_limits (
+ owner_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ per_hour INTEGER NOT NULL CHECK(per_hour BETWEEN 0 AND 12),
+ per_day INTEGER NOT NULL CHECK(per_day BETWEEN 0 AND 48),
+ max_hops INTEGER NOT NULL CHECK(max_hops BETWEEN 0 AND 5),
+ updated_ms INTEGER NOT NULL,
+ PRIMARY KEY(owner_id,conversation_id),
+ FOREIGN KEY(conversation_id,owner_id) REFERENCES conversations(id,owner_id)
+);

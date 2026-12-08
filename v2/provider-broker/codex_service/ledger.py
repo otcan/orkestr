@@ -41,8 +41,9 @@ WINDOW_COLUMNS = "id,generation,request_id,input_id,fingerprint,state,boot,creat
 
 
 # Core's request keys for inputs it re-queues once after a window released
-# them unrun: a timer occurrence and an automatic result (source continuation).
-RETRIED_KEY_KINDS = ("timer-window:", "source-continuation:")
+# them unrun: a timer occurrence, an automatic result (source continuation)
+# and a task ledger system continuation (ORK-896).
+RETRIED_KEY_KINDS = ("timer-window:", "source-continuation:", "ledger-window:")
 FIRST_RETRY = ":retry1"
 
 

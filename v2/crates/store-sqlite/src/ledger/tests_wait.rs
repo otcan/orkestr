@@ -280,3 +280,24 @@ async fn closing_a_task_cancels_its_waits_and_scheduled_continuation() {
     );
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn oversized_evidence_is_an_invalid_command() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    lab.agent("d1", record(task, "fact", None)).await.unwrap();
+    let big = Evidence {
+        kind: EvidenceKind::Artifact,
+        reference: "r".repeat(LEDGER_LINE_MAX),
+        sha256: None,
+        validation: "v".repeat(LEDGER_LINE_MAX),
+    };
+    let command = LedgerCommand::DependencySatisfy(DependencySatisfy {
+        task_id: task,
+        dependency_key: "fact".into(),
+        evidence: vec![big; LEDGER_EVIDENCE_MAX],
+        reason: "confirmed".into(),
+    });
+    assert_eq!(lab.agent("s1", command).await, Err(ResourceError::Invalid));
+    lab.finish().await;
+}

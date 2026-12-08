@@ -208,6 +208,14 @@ class SystemContinuationRelayTests(Base):
                                     "/timer-inputs?after_sequence=0&limit=50",
                                     "/timer-inputs?after_sequence=3&limit=50"])
         self.assertEqual(self.ledger.timer_cursor(), 3)
+        # Probed again later: an updated server lists ledger rows from then on.
+        self.worker._ledger_probe_at -= 601
+        self.peer.refuse_include = False
+        self.peer.timer_rows.append(system_input(5))
+        self.worker.discover_timers()
+        self.assertTrue(self.peer.reads[-1][1].endswith("&include=ledger"))
+        self.assertIsNone(self.worker._ledger_probe_at)
+        self.assertEqual(self.ledger.timer_cursor(), 5)
 
     def test_malformed_ledger_rows_are_refused_and_identity_is_fixed(self):
         broken = system_input(2)

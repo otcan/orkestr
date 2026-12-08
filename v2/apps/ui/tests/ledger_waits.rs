@@ -71,7 +71,7 @@ fn dependencies_say_what_is_awaited_and_who_met_it_why() {
 fn automatic_continuations_name_cause_hop_and_outcome() {
     assert_eq!(
         system_line(&continuation(json!({}))),
-        "Automatic continuation (dependency met, hop 1 of 3): due 2026-12-10 08:00 UTC"
+        "Automatic continuation (dependency met, hop 1): due 2026-12-10 08:00 UTC"
     );
     let held = continuation(
         json!({"cause": "wait_elapsed", "hop": 0, "deferral": "hourly_limit",
@@ -79,7 +79,7 @@ fn automatic_continuations_name_cause_hop_and_outcome() {
     );
     assert_eq!(
         system_line(&held),
-        "Automatic continuation (wait reached, hop 0 of 3): held (hourly limit reached), retried 2026-12-10 09:00 UTC"
+        "Automatic continuation (wait reached, hop 0): held (hourly limit reached), retried 2026-12-10 09:00 UTC"
     );
     let stopped = continuation(json!({"state": "cancelled", "closed": "owner_stop"}));
     assert!(system_line(&stopped).ends_with("cancelled by your Stop"));

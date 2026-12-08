@@ -38,10 +38,14 @@ mod query;
 mod request;
 mod respond;
 mod retire;
+mod rollback;
 mod rows;
 mod satisfy;
+mod source;
 pub(crate) mod system_admit;
+mod system_gate;
 mod system_inputs;
+mod system_limits;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
@@ -71,12 +75,16 @@ mod tests_respond;
 #[cfg(test)]
 mod tests_system;
 #[cfg(test)]
+mod tests_system_rules;
+#[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
 mod tests_wait;
 mod wait;
 
 pub(crate) use command::ledger_apply;
+pub use rollback::*;
+use source::{owner_message, relayed_message, OwnerMessage};
 pub use system_inputs::LedgerSystemInput;
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
@@ -88,33 +96,6 @@ use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, ResourceError>;
 type Conn = SqliteConnection;
-
-/// Down-step of migration 0109 for the DDL-only rollback path (the operator's
-/// rollback tool owns it; this crate never runs it). Run the check and the DDL
-/// in one `BEGIN IMMEDIATE` transaction and refuse unless the check is 0: any
-/// ledger row is owner work an older server could neither show nor keep.
-pub const ROLLBACK_0109_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_enrollments)+(SELECT count(*) FROM ledger_tasks)+(SELECT count(*) FROM ledger_requests)+(SELECT count(*) FROM ledger_responses)+(SELECT count(*) FROM ledger_task_runs)+(SELECT count(*) FROM ledger_continuations)+(SELECT count(*) FROM ledger_events)+(SELECT count(*) FROM ledger_command_receipts)+(SELECT count(*) FROM ledger_message_links)+(SELECT count(*) FROM ledger_binding_cursors)";
-/// The DDL of the 0109 down-step; only after `ROLLBACK_0109_CHECK` returned 0.
-/// Indexes and triggers go with their tables; referencing tables drop first.
-pub const ROLLBACK_0109_DDL: &str = "DROP TABLE ledger_binding_cursors;
-DROP TABLE ledger_message_links;
-DROP TABLE ledger_command_receipts;
-DROP TABLE ledger_events;
-DROP TABLE ledger_continuations;
-DROP TABLE ledger_task_runs;
-DROP TABLE ledger_responses;
-DROP TABLE ledger_requests;
-DROP TABLE ledger_tasks;
-DROP TABLE ledger_enrollments;
-DELETE FROM _sqlx_migrations WHERE version=109;";
-
-/// Down-step of migration 0110 (ORK-896), run before the 0109 one: the same
-/// rule, one `BEGIN IMMEDIATE` transaction, refused unless the check is 0.
-pub const ROLLBACK_0110_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_dependencies)+(SELECT count(*) FROM ledger_system_continuations)";
-/// The DDL of the 0110 down-step; only after `ROLLBACK_0110_CHECK` returned 0.
-pub const ROLLBACK_0110_DDL: &str = "DROP TABLE ledger_system_continuations;
-DROP TABLE ledger_dependencies;
-DELETE FROM _sqlx_migrations WHERE version=110;";
 
 /// Task listing filter (`GET /api/v2/ledger/tasks`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,71 +272,6 @@ async fn next_number(c: &mut Conn, requests: bool, owner: &str) -> Result<i64> {
     .fetch_one(c)
     .await
     .map_err(unavailable)
-}
-
-/// A verified owner-authored message of the conversation.
-struct OwnerMessage {
-    text: String,
-    /// Acceptance time (UTC ms) of its `message_accepted` event.
-    accepted_ms: Option<i64>,
-    /// Admitted with a machine credential (the WhatsApp adapter).
-    machine: bool,
-    /// The input a web answer admitted (`continue_web.rs`, key `ledger:`).
-    ledger_input: bool,
-}
-/// `ledger_source_not_owner` unless the message is this owner's, in this
-/// conversation, and its verified author is the owner (never a member,
-/// relayed agent or connected assistant).
-async fn owner_message(
-    c: &mut Conn,
-    owner: &str,
-    conversation: &str,
-    message: Uuid,
-) -> Result<OwnerMessage> {
-    let row: Option<(String, Option<i64>, Option<String>, bool)> = sqlx::query_as("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted'),s.session_kind,substr(m.request_key,1,7)='ledger:' FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
-        .bind(message.to_string()).bind(owner).bind(conversation)
-        .fetch_optional(c).await.map_err(unavailable)?;
-    let (text, accepted_ms, kind, ledger_input) =
-        row.ok_or(ResourceError::Conflict("ledger_source_not_owner"))?;
-    Ok(OwnerMessage {
-        text,
-        accepted_ms,
-        machine: kind.as_deref() == Some("machine"),
-        ledger_input,
-    })
-}
-
-/// A source message the caller may act on: a verified owner message of the
-/// conversation and, for an agent, an input of its running Deep turn (the
-/// message it was admitted for, grouped into it, or steered into it), so an
-/// agent can never cite an old owner message to borrow the owner's authority
-/// (`ledger_source_not_current`). Nor can it cite the input a web answer
-/// admitted (`ledger:` key): that is the owner's answer to one request, never
-/// a control instruction or an answer to another (`ledger_source_is_answer`).
-async fn relayed_message(
-    c: &mut Conn,
-    caller: &Caller,
-    conversation: &str,
-    message: Uuid,
-) -> Result<OwnerMessage> {
-    let found = owner_message(c, &caller.owner().to_string(), conversation, message).await?;
-    let Caller::Agent { run_id, input, .. } = caller else {
-        return Ok(found);
-    };
-    if found.ledger_input {
-        return Err(ResourceError::Conflict("ledger_source_is_answer"));
-    }
-    if *input == message {
-        return Ok(found);
-    }
-    let current: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reasoning_inbox WHERE conversation_id=?1 AND message_id=?2 AND admitted_run_id=?3 AND state='consumed') OR EXISTS(SELECT 1 FROM production_steering WHERE conversation_id=?1 AND message_id=?2 AND run_id=?3 AND state IN ('delivery_unknown','acknowledged'))")
-        .bind(conversation).bind(message.to_string()).bind(run_id.to_string())
-        .fetch_one(c).await.map_err(unavailable)?;
-    if current {
-        Ok(found)
-    } else {
-        Err(ResourceError::Conflict("ledger_source_not_current"))
-    }
 }
 
 impl Store {
