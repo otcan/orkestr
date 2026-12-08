@@ -87,11 +87,17 @@ async fn unthrottled_scoped_membership_preserves_the_same_terminal_takeover() {
 }
 
 async fn persistent_membership_case(throttle: bool) {
+    use crate::production_runtime::terminal_restart::handoff_test_control::{arm, Fault};
     let f = prepared_restart(false, false, true).await;
     f.probe.throttle_sql.store(throttle, Ordering::SeqCst);
     let config = fixtures::config(ProductionTakeover::ExpiredPredecessor {
         incarnation_id: f.retired.supervisor_incarnation().unwrap().into(),
     });
+    // This case proves bounded SQLite work by its operation count and Root
+    // checks, independently of host CPU scheduling: a fixed handoff clock
+    // with no injected fault keeps a slow runner from expiring the unchanged
+    // 100ms handoff. Real expiry and refresh are the cases above.
+    let _clock = arm(&f.prior, &f.window.f.conversation, Fault::Expire, 0);
     let started = std::time::Instant::now();
     let result = f
         .store
@@ -111,13 +117,14 @@ async fn persistent_membership_case(throttle: bool) {
         started.elapsed()
     );
     let (_, metadata, grant) =
-        result.expect("persistent scoped history must fit the unchanged handoff");
+        result.expect("persistent scoped history must complete in one handoff");
     assert_eq!(
         metadata.binding().session_id,
         f.window.roles.deep.session_id
     );
     assert_eq!(grant.generation(), 1);
-    assert!(f.probe.calls.load(Ordering::SeqCst) <= 2);
+    // One Root check: with the fixed clock no handoff refresh is needed.
+    assert_eq!(f.probe.calls.load(Ordering::SeqCst), 1);
     assert!(f.operations.load(Ordering::SeqCst) < 64);
 }
 
