@@ -30,7 +30,8 @@ pub use conversation_posts::{PostListing, PostReceipt};
 mod conversations;
 mod restricted;
 pub use restricted::{
-    RestrictedApprovalStatus, RestrictedContextRow, RestrictedRunnerThread, SESSION_GRANT_TTL_MS,
+    PendingApproval, RestrictedApprovalStatus, RestrictedContextRow, RestrictedRunnerThread,
+    SESSION_GRANT_TTL_MS,
 };
 mod sidebar;
 pub use sidebar::{EventTime, SidebarConversation, SidebarConversations};
@@ -53,6 +54,7 @@ pub mod owner_password;
 mod paths;
 mod preflight;
 mod production_runtime;
+pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
 pub use production_runtime::MetadataFenceDiagnostics;
@@ -337,6 +339,11 @@ impl Store {
                 .map_err(db)?
                 .flatten();
         if let Some(device) = &device {
+            sqlx::query("DELETE FROM push_subscriptions WHERE device_id=?")
+                .bind(device)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             sqlx::query("UPDATE browser_devices SET revoked_at=unixepoch() WHERE id=? AND revoked_at IS NULL")
                 .bind(device)
                 .execute(&mut *tx)
