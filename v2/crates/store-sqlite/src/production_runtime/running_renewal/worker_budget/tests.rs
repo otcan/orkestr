@@ -15,7 +15,15 @@ async fn worker_after_delay(
     owner_budget: Option<u32>,
     delay_ms: i64,
 ) -> (Case, Box<ConsumedProviderDispatch>) {
-    let f = setup().await;
+    worker_in(setup().await, owner_budget, delay_ms).await
+}
+/// The Worker's lease is only 5 s from delegation (`lifetime_ms`), so a test
+/// that needs slow setup does it on `f` before calling this.
+async fn worker_in(
+    f: Case,
+    owner_budget: Option<u32>,
+    delay_ms: i64,
+) -> (Case, Box<ConsumedProviderDispatch>) {
     let (parent, input) = running(&f).await;
     let revision: i64 =
         sqlx::query_scalar("SELECT revision FROM production_control_revisions WHERE run_id=?")
@@ -177,7 +185,13 @@ async fn explicit_budget_extends_only_owner_task_and_keeps_tools_stale() {
 }
 #[tokio::test]
 async fn budget_cas_one_winner_revoke_and_stop_refuse() {
-    let (f, cap) = worker().await;
+    // Open the second store before the Worker exists. A full `Store::open`
+    // replays every migration and can take seconds on a busy runner, and the
+    // Worker's lease lasts only 5 s from delegation: both renewals below must
+    // race while that lease is still live.
+    let f = setup().await;
+    let other = Store::open(&f.root.join("core.sqlite3")).await.unwrap();
+    let (f, cap) = worker_in(f, Some(120_000), 0).await;
     let mut a = f
         .handle
         .authorize_worker_running_renewal(&cap, 120_000)
@@ -189,7 +203,6 @@ async fn budget_cas_one_winner_revoke_and_stop_refuse() {
         .await
         .unwrap();
     started(&f, cap.provider()).await;
-    let other = Store::open(&f.root.join("core.sqlite3")).await.unwrap();
     let handle = f.handle.reattach_supervisor(&other).await.unwrap();
     let (x, y) = tokio::join!(f.handle.renew_running(&mut a), handle.renew_running(&mut b));
     assert_eq!(usize::from(x.is_ok()) + usize::from(y.is_ok()), 1);
