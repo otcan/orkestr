@@ -20,6 +20,10 @@ import { BRIDGE_FILE_MAX_BYTES } from "../packages/core/src/thread-bridge-files.
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
 import { listEvents } from "../packages/storage/src/store.js";
 import { dataPaths } from "../packages/storage/src/paths.js";
+import { downloadThreadFile } from "../examples/mcp-file-download/download-thread-file.mjs";
+import { discardReplyCopyForTest, keepBridgeReplyFiles } from "../packages/connectors/src/thread-bridge-remote-files.js";
+import { appendThreadMessage } from "../packages/core/src/threads.js";
+import { installSandboxArtifactFile } from "../packages/core/src/thread-sandbox-artifacts.js";
 
 const VERSION = "2026-07-28";
 const principal = { kind: "delegated-agent", ownerUserId: "owner-a", agentId: "agent-a", grantId: "grant-a", issuer: "orkestr", authMethod: "orkestr-oauth",
@@ -84,7 +88,8 @@ function fakeAdapter() {
     for (const file of files) state.files.set(file.id, file.bytes);
     state.replies.push({ id: `reply-${state.replies.length + 1}`, role: "assistant", state: "completed", phase: "final_answer", kind: "final",
       source: "rust-v2-pilot", parentMessageId: inputRemoteId, text, exportSequence: state.replies.length + 1,
-      attachments: files.map((file) => ({ id: file.id, filename: file.filename, mimetype: file.mimetype, size: file.size ?? file.bytes.length, sha256: sha256(file.bytes),
+      attachments: files.map((file) => ({ id: file.id, filename: file.filename, mimetype: file.mimetype, size: file.size ?? file.bytes.length,
+        ...(file.sha256 === null ? {} : { sha256: file.sha256 ?? sha256(file.bytes) }),
         ...(file.downloadUrl ? { downloadUrl: file.downloadUrl } : {}) })) });
   };
   return state;
@@ -151,28 +156,30 @@ test("a file goes to the delegated V2 thread as bytes and its reply file comes b
   assert.deepEqual(row.body.attachments, [{ uploadId: "upload-1", sha256: sha256(input) }]);
   assert.doesNotMatch(row.body.text, /uploads\/|artifacts/, "no V1 host path in the remote input");
 
-  // The remote agent answers with a generated file (and one too large for the bridge).
+  // The remote agent answers with a generated file and one over the single-call limit (kept for ranged reads).
   const result = Buffer.concat([Buffer.from("item,total\nwidget,3\n"), Buffer.from([0xff, 0x00])]);
   const large = Buffer.alloc(BRIDGE_FILE_MAX_BYTES + 1, 1);
   adapter.reply(row.id, "Done, see the file.", [
     { id: "remote-file-1", filename: "result.csv", mimetype: "text/csv", bytes: result },
     { id: "remote-file-2", filename: "large.bin", mimetype: "application/octet-stream", bytes: large },
   ]);
-  // The real import: reply appended, small file kept, delivery acknowledged.
+  // The real import: reply appended, both files kept, delivery acknowledged.
   const synced = await syncRemoteWhatsAppThreadMessages(env, adapter.fetch);
   const states = (await listThreadMessages("delegated", env)).map((m) => [m.role, m.state, m.remoteMessageId || "", (m.attachments || []).length]);
   assert.equal(adapter.acked, true, JSON.stringify({ synced, states, downloads: adapter.downloads }));
-  assert.deepEqual(adapter.downloads, ["remote-file-1"], "only the small file was fetched, before the acknowledgement");
+  assert.deepEqual(adapter.downloads, ["remote-file-1", "remote-file-2"], "both files were fetched, before the acknowledgement");
   const reply = (await listThreadMessages("delegated", env)).find((message) => message.role === "assistant");
   const kept = reply.attachments.find((attachment) => attachment.filename === "result.csv");
   assert.equal(kept.downloadable, false, "the descriptor stays remote for other consumers");
   assert.equal(reply.bridgeReplyFiles[kept.id].sha256, sha256(result));
-  assert.equal(Object.keys(reply.bridgeReplyFiles).length, 1, "the large file was not kept");
+  const largeKept = reply.attachments.find((attachment) => attachment.filename === "large.bin");
+  assert.equal(reply.bridgeReplyFiles[largeKept.id].size, large.length, "the large file was kept too");
 
   // Through MCP: the reply file is listed and read back byte for byte, after
   // the adapter has stopped serving it.
   const listed = await call(env, "list_thread_files", { thread_id: "delegated" });
-  assert.deepEqual(listed.value.files.map((file) => [file.name, file.role, file.readable]), [["result.csv", "assistant", true], ["list.csv", "user", true]]);
+  assert.deepEqual(listed.value.files.map((file) => [file.name, file.role, file.readable, file.ranged]),
+    [["result.csv", "assistant", true, undefined], ["large.bin", "assistant", true, true], ["list.csv", "user", true, undefined]]);
   const read = await call(env, "read_thread_file", { thread_id: "delegated", file_id: listed.value.files[0].file_id });
   assert.ok(Buffer.from(read.value.content_base64, "base64").equals(result));
   assert.equal(read.value.sha256, sha256(result));
@@ -376,4 +383,165 @@ test("an identical file already at the destination is reused, and kept even when
   });
   assert.equal(reply.bridgeReplyFiles, undefined);
   assert.ok((await fs.readFile(existing)).equals(bytes), "another consumer's identical file is not removed");
+});
+
+// --- Large reply files (over the 48 KiB single-call limit, up to 10 MiB).
+
+const MiB = 1024 * 1024;
+function synthetic(size, seed) {
+  const out = Buffer.alloc(size);
+  for (let block = 0, offset = 0; offset < size; block += 1) offset += createHash("sha256").update(`${seed}-${block}`).digest().copy(out, offset);
+  return out;
+}
+const staging = async (env) => fs.readdir(path.join(env.ORKESTR_HOME, "bridge-reply-staging")).catch(() => []);
+const download = (env, fileId, destination) => downloadThreadFile({ callTool: (name, args) => call(env, name, args), threadId: "delegated", fileId, destination });
+
+// A download whose body stops halfway until the test lets it go on.
+function pausedBody(adapter, id, bytes) {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let halfway;
+  const reached = new Promise((resolve) => { halfway = resolve; });
+  adapter.serve.set(id, () => {
+    let sent = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        if (sent >= bytes.length) return controller.close();
+        if (sent >= bytes.length / 2) { halfway(); await gate; }
+        const chunk = bytes.subarray(sent, sent + 256 * 1024);
+        sent += chunk.length;
+        controller.enqueue(chunk);
+      },
+    }), { status: 200, headers: { "content-length": String(bytes.length) } });
+  });
+  return { release, reached };
+}
+
+test("2 MiB and 10 MiB reply files are kept before the acknowledgement and read back in ranges after it", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const report = Buffer.concat([Buffer.from("%PDF-1.7\n"), synthetic(2 * MiB - 9, "report")]);
+  const data = synthetic(10 * MiB, "data");
+  const reply = await replyWith(t, env, adapter, [
+    { id: "report", filename: "report.pdf", mimetype: "application/pdf", bytes: report },
+    { id: "data", filename: "data.bin", mimetype: "application/octet-stream", bytes: data },
+  ]);
+  assert.equal(adapter.acked, true);
+  assert.deepEqual(adapter.downloads.sort(), ["data", "report"], "fetched before the acknowledgement");
+  assert.deepEqual(Object.values(reply.bridgeReplyFiles).map((copy) => copy.size).sort((a, b) => a - b), [report.length, data.length]);
+  assert.deepEqual(await staging(env), [], "no temporary file left");
+  // After the acknowledgement the adapter no longer serves them; the copies do.
+  const listed = (await call(env, "list_thread_files", { thread_id: "delegated" })).value.files;
+  assert.deepEqual(listed.filter((file) => file.role === "assistant").map((file) => [file.name, file.readable, file.ranged, file.size]).sort(),
+    [["data.bin", true, true, data.length], ["report.pdf", true, true, report.length]]);
+  for (const [name, bytes] of [["report.pdf", report], ["data.bin", data]]) {
+    const file = listed.find((entry) => entry.name === name);
+    const got = await download(env, file.file_id, path.join(env.ORKESTR_HOME, `back-${name}`));
+    assert.equal(got.sha256, sha256(bytes), name);
+    assert.ok((await fs.readFile(path.join(env.ORKESTR_HOME, `back-${name}`))).equals(bytes), name);
+    assert.equal(got.calls, Math.ceil(bytes.length / (48 * 1024)), name);
+  }
+  // A repeated import fetches nothing again.
+  const before = adapter.downloads.length;
+  const stored = (await listThreadMessages("delegated", env)).find((message) => message.role === "assistant");
+  assert.deepEqual(await keepBridgeReplyFiles({ thread: await getThread("delegated", env), message: stored, env, fetchImpl: adapter.fetch }), []);
+  assert.equal(adapter.downloads.length, before);
+});
+
+test("large reply files with a missing or wrong digest, a wrong size, a redirect or an oversize body are not kept, with the reason listed", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = synthetic(100_000, "bad");
+  adapter.serve.set("truncated", () => new Response(bytes.subarray(0, 60_000), { status: 200 }));
+  adapter.serve.set("oversize", () => new Response(Buffer.concat([bytes, bytes]), { status: 200 }));
+  adapter.serve.set("redirect", () => new Response(null, { status: 302, headers: { location: "http://adapter.example.test/elsewhere" } }));
+  const reply = await replyWith(t, env, adapter, [
+    { id: "nodigest", filename: "nodigest.bin", mimetype: "application/octet-stream", bytes, sha256: null },
+    { id: "wronghash", filename: "wronghash.bin", mimetype: "application/octet-stream", bytes, sha256: sha256(Buffer.from("other")) },
+    { id: "truncated", filename: "truncated.bin", mimetype: "application/octet-stream", bytes },
+    { id: "oversize", filename: "oversize.bin", mimetype: "application/octet-stream", bytes },
+    { id: "redirect", filename: "redirect.bin", mimetype: "application/octet-stream", bytes },
+    { id: "huge", filename: "huge.bin", mimetype: "application/octet-stream", bytes: Buffer.from("x"), size: 10 * MiB + 1 },
+  ]);
+  assert.equal(reply.bridgeReplyFiles, undefined);
+  assert.ok(!adapter.downloads.includes("nodigest") && !adapter.downloads.includes("huge"), "refused before any download");
+  const listed = (await call(env, "list_thread_files", { thread_id: "delegated" })).value.files.filter((file) => file.role === "assistant");
+  assert.deepEqual(Object.fromEntries(listed.map((file) => [file.name, [file.readable, file.reason, file.not_kept_reason]])), {
+    "nodigest.bin": [false, "not_kept", "digest_missing"],
+    "wronghash.bin": [false, "not_kept", "digest_mismatch"],
+    "truncated.bin": [false, "not_kept", "truncated"],
+    "oversize.bin": [false, "not_kept", "too_large"],
+    "redirect.bin": [false, "not_kept", "redirect"],
+    "huge.bin": [false, "not_kept", "too_large"],
+  });
+  assert.deepEqual(await artifactsOf(env), []);
+  assert.deepEqual(await staging(env), []);
+});
+
+test("consent withdrawn or encryption turned on in the middle of a large body keeps nothing", async (t) => {
+  for (const [label, change] of [
+    ["file consent withdrawn", (env) => fs.writeFile(path.join(env.ORKESTR_HOME, "thread-bridge-grants.json"), JSON.stringify([{
+      id: "grant-a", ownerUserId: "owner-a", agentId: "agent-a", issuer: "orkestr", authMethod: "orkestr-oauth", enabled: true,
+      expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all" }]))],
+    ["encryption turned on", (env) => fs.writeFile(dataPaths(env).attachmentEncryption, JSON.stringify({ version: 1, keys: [], policies: [{ ownerUserId: "owner-a", enabled: true, required: false }] }))],
+    ["registry corrupted", (env) => fs.writeFile(dataPaths(env).attachmentEncryption, "{not json")],
+  ]) {
+    const env = await fixture(t);
+    const adapter = fakeAdapter();
+    const bytes = synthetic(2 * MiB, label);
+    const paused = pausedBody(adapter, "big", bytes);
+    const reply = await replyWith(t, env, adapter, [{ id: "big", filename: "big.bin", mimetype: "application/octet-stream", bytes }], {
+      duringSync: async (sync) => {
+        await paused.reached;
+        await change(env);
+        paused.release();
+        await sync;
+      },
+    });
+    assert.equal(reply.bridgeReplyFiles, undefined, label);
+    assert.deepEqual(await artifactsOf(env), [], `${label}: no plaintext copy`);
+    assert.deepEqual(await staging(env), [], `${label}: temporary file removed`);
+    assert.deepEqual(reply.bridgeReplyFilesNotKept, { [reply.attachments[0].id]: "not_allowed_now" }, label);
+  }
+});
+
+test("per-import budget: files and declared bytes", async (t) => {
+  const env = await fixture(t, { extraEnv: { ORKESTR_BRIDGE_REPLY_IMPORT_MAX_BYTES: String(3 * MiB) } });
+  const adapter = fakeAdapter();
+  const a = synthetic(2 * MiB, "a");
+  const b = synthetic(2 * MiB, "b");
+  const reply = await replyWith(t, env, adapter, [
+    { id: "a", filename: "a.bin", mimetype: "application/octet-stream", bytes: a },
+    { id: "b", filename: "b.bin", mimetype: "application/octet-stream", bytes: b },
+  ]);
+  assert.equal(Object.keys(reply.bridgeReplyFiles).length, 1);
+  assert.deepEqual(Object.values(reply.bridgeReplyFilesNotKept), ["import_budget"]);
+  assert.deepEqual(adapter.downloads, ["a"], "the file over budget is not fetched");
+});
+
+test("an existing identical or different artifact is never replaced; an unlinked new copy is removed only when no message uses it", async (t) => {
+  const env = await fixture(t);
+  const adapter = fakeAdapter();
+  const bytes = synthetic(200_000, "shared");
+  // The same file already sent into the thread by someone else.
+  const thread = await getThread("delegated", env);
+  const staged = path.join(env.ORKESTR_HOME, "source.bin");
+  await fs.writeFile(staged, bytes);
+  const existing = await installSandboxArtifactFile({ thread, filename: "shared.bin", sourcePath: staged, sha256: sha256(bytes), size: bytes.length, env });
+  await appendThreadMessage("delegated", { role: "user", source: "ui", text: "here", attachments: [{ path: existing.path, filename: "shared.bin", mimetype: "application/octet-stream" }] }, env);
+  const before = await fs.stat(existing.path);
+  const reply = await replyWith(t, env, adapter, [{ id: "shared", filename: "shared.bin", mimetype: "application/octet-stream", bytes }]);
+  const copy = Object.values(reply.bridgeReplyFiles)[0];
+  assert.equal(copy.path, existing.path, "the identical file is reused");
+  assert.equal((await fs.stat(existing.path)).ino, before.ino, "not replaced");
+  // The cleanup rule: a referenced path is kept, an unreferenced new copy goes.
+  await discardReplyCopyForTest("delegated", { path: existing.path, reused: false }, env);
+  assert.ok((await fs.stat(existing.path)).isFile(), "referenced by messages: kept");
+  const lonely = path.join(path.dirname(existing.path), `${"0".repeat(64)}-lonely.bin`);
+  await fs.writeFile(lonely, "x");
+  await discardReplyCopyForTest("delegated", { path: lonely, reused: false }, env);
+  await assert.rejects(fs.stat(lonely));
+  await fs.writeFile(lonely, "x");
+  await discardReplyCopyForTest("delegated", { path: lonely, reused: true }, env);
+  assert.ok((await fs.stat(lonely)).isFile(), "a reused file is never removed");
 });

@@ -437,7 +437,19 @@ adapter may have accepted from an earlier attempt whose answer was lost cannot
 be withdrawn. Mutations are serialized within one server process. `examples/mcp-file-upload/` has the client and a synthetic
 end-to-end exercise.
 
-Not yet: keeping reply files over 48 KiB from threads delegated to Orkestr V2.
+Files the agent of a thread delegated to Orkestr V2 returns are kept when
+the reply is imported, before its delivery is acknowledged (the adapter serves
+them only until then), up to 10 MiB each: streamed from the configured
+backend's own download endpoint (no URL from the reply, no redirects) into a
+private temporary file, checked against the declared size and sha256 (required
+over 48 KiB), and installed content-addressed in the thread's artifacts
+(an existing file is reused or left alone, never replaced). File access, the
+owner's encryption policy (strict) and the thread's target are checked before
+the download, before installing and before linking. Per import at most 8 files,
+24 MiB declared and 120 s. A file that is not kept is listed with
+`readable: false, reason: "not_kept"` and its `not_kept_reason`; it does not
+become available later. Read kept files like any other (ranged over 48 KiB).
+Imports are serialized per thread within one process.
 
 ### Live events (MCP Events)
 

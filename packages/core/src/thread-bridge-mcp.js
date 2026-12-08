@@ -194,7 +194,7 @@ const tools = {
   },
   list_thread_files: {
     title: "List an Orkestr thread's files",
-    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes). Files over ${BRIDGE_FILE_MAX_BYTES} bytes have ranged: true and sha256 null (read_thread_file with offset/length returns it). Use read_thread_file for the content.`,
+    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes). Files over ${BRIDGE_FILE_MAX_BYTES} bytes have ranged: true and sha256 null (read_thread_file with offset/length returns it). A file a delegated thread's agent returned that could not be kept is listed with readable false, reason not_kept and not_kept_reason; it will not become readable. Use read_thread_file for the content.`,
     inputSchema: { thread_id: z.string().min(1).max(128) },
     readOnly: true,
     run: (input, principal, env) => listBridgeFiles(input.thread_id, principal, env),

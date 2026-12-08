@@ -243,7 +243,16 @@ export async function listBridgeFiles(threadId, principal, env = process.env) {
       if (files.length >= BRIDGE_FILE_LIST_LIMIT) break;
       if (!attachment?.id) continue;
       const file = await localFile(thread, message, attachment, env);
-      if (!file) continue;
+      if (!file) {
+        // A reply file of a delegated thread that was not kept when the reply
+        // was imported: listed with the reason; it will not become readable.
+        const notKept = message.bridgeReplyFilesNotKept && typeof message.bridgeReplyFilesNotKept === "object" &&
+          Object.prototype.hasOwnProperty.call(message.bridgeReplyFilesNotKept, attachment.id) ? String(message.bridgeReplyFilesNotKept[attachment.id]) : "";
+        if (attachment.downloadable === false && /^[a-z_]{1,40}$/.test(notKept)) {
+          files.push({ ...metadata(message, attachment), size: Number.isSafeInteger(attachment.size) ? attachment.size : null, sha256: null, readable: false, reason: "not_kept", not_kept_reason: notKept });
+        }
+        continue;
+      }
       const base = metadata(message, attachment);
       const filePath = file.path;
       const stats = await fs.lstat(filePath).catch(() => null);
