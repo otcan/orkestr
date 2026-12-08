@@ -24,7 +24,7 @@ fn open(kind: RequestKind) -> RequestOpen {
     RequestOpen {
         request_key: "cover-address".into(),
         task_id: None,
-        kind,
+        request_kind: kind,
         question: "Which legal address goes on the cover page?".into(),
         context: None,
         options: vec![],
@@ -33,6 +33,38 @@ fn open(kind: RequestKind) -> RequestOpen {
         blocking: true,
         action: None,
         expires_ms: None,
+    }
+}
+
+#[test]
+fn request_open_round_trips_inside_the_command_tag() {
+    let envelope = LedgerCommandEnvelope {
+        command_id: "agent-1".into(),
+        command: LedgerCommand::RequestOpen(open(RequestKind::Information)),
+    };
+    let text = serde_json::to_string(&envelope).unwrap();
+    assert!(text.contains(r#""kind":"request.open""#) && text.contains(r#""request_kind":"information""#));
+    assert_eq!(serde_json::from_str::<LedgerCommandEnvelope>(&text).unwrap(), envelope);
+    for command in [
+        LedgerCommand::TaskComplete(TaskComplete {
+            task_id: LedgerTaskId(uuid::Uuid::nil()),
+            expected_revision: Some(2),
+            summary: "Done".into(),
+            evidence: vec![Evidence {
+                kind: EvidenceKind::Test,
+                reference: "cargo test -p demo".into(),
+                sha256: None,
+                validation: "passed".into(),
+            }],
+        }),
+        LedgerCommand::RequestRespond(RequestRespond {
+            request_id: LedgerRequestId(uuid::Uuid::nil()),
+            expected_request_revision: 1,
+            response: ResponseValue::Choice { option: "a".into(), note: None },
+        }),
+    ] {
+        let text = serde_json::to_string(&command).unwrap();
+        assert_eq!(serde_json::from_str::<LedgerCommand>(&text).unwrap(), command, "{text}");
     }
 }
 

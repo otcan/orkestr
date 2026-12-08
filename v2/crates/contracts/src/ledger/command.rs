@@ -229,7 +229,8 @@ pub struct RequestOpen {
     /// None: a thread-scoped request (e.g. direction).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<LedgerTaskId>,
-    pub kind: RequestKind,
+    /// The request kind (`kind` itself names the command).
+    pub request_kind: RequestKind,
     /// The exact missing information, decision, access or approval.
     pub question: String,
     /// Why existing information and authority do not settle it.
@@ -255,14 +256,14 @@ fn yes() -> bool {
 }
 impl RequestOpen {
     pub fn is_valid(&self) -> bool {
-        let options = match self.kind {
+        let options = match self.request_kind {
             RequestKind::Choice => (2..=LEDGER_OPTIONS_MAX).contains(&self.options.len()),
             _ => self.options.is_empty(),
         };
         let mut keys: Vec<&str> = self.options.iter().map(|o| o.key.as_str()).collect();
         keys.sort_unstable();
         keys.dedup();
-        let action = match (&self.action, self.kind) {
+        let action = match (&self.action, self.request_kind) {
             (Some(a), RequestKind::Approval) => {
                 valid_ledger_digest(&a.digest) && valid_ledger_text(&a.summary, LEDGER_TEXT_MAX)
             }
