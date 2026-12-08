@@ -65,6 +65,7 @@ pub mod google_registry_metadata;
 mod held_inputs;
 pub mod host_metrics;
 mod intelligence_http;
+pub mod ledger_binding_task;
 mod live;
 pub mod live_map;
 mod local_files_http;

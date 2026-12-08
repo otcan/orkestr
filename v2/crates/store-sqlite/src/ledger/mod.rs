@@ -18,6 +18,11 @@
 //! `pending` (a web answer; PR-B adds the owner input and window intent in the
 //! same transaction), `carried` (the owner's own message or the running turn
 //! carries it) or `held`.
+//!
+//! `binding.rs` (ORK-888) binds the owner's own WhatsApp and web replies to
+//! the requests they name, once per message, under the same owner rules.
+mod binding;
+mod binding_text;
 mod command;
 mod control;
 mod query;
@@ -26,6 +31,12 @@ mod respond;
 mod rows;
 #[cfg(test)]
 mod tests_auth;
+#[cfg(test)]
+mod tests_binding;
+#[cfg(test)]
+mod tests_binding_approval;
+#[cfg(test)]
+mod tests_binding_rules;
 #[cfg(test)]
 mod tests_control;
 #[cfg(test)]

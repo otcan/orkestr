@@ -312,6 +312,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let execution = execution.map(ConfiguredExecutions::start);
     let restricted = restricted_state.start_restricted();
+    // Task Ledger (ORK-888): binds the owner's own replies to ledger requests.
+    let ledger_binding = orkestr_v2_server::ledger_binding_task::start(store.clone());
     let mut timers = timer_supervisor
         .map(|(supervisor, bootstrap)| timer_state.start_timers(supervisor, bootstrap));
     let (shutdown, mut requested) = tokio::sync::watch::channel(false);
@@ -342,6 +344,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     beta_state.close_live_channels();
     // Kills a running `du` so the stop never waits for a disk scan.
     host_metrics.shutdown().await;
+    ledger_binding.shutdown().await;
     if let Some(restricted) = restricted {
         restricted.shutdown().await;
     }
