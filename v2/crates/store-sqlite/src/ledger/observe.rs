@@ -9,8 +9,12 @@
 //! linked to the task); `started` -> `finished` once that run is terminal
 //! (`succeeded`, `failed` or `cancelled`; `blocked` still awaits
 //! reconciliation); an input retired before any run -> `cancelled`; a started
-//! input the runtime re-queued -> `queued`. A finished run never completes a
-//! task: only `task.complete` does.
+//! input the runtime re-queued -> back to `queued` (or `carried` for the
+//! owner's own message). A ledger input the dispatcher dropped because its
+//! source fence failed (every `source-continuation:` intent withdrawn while
+//! the input still waits, or its source-superseded retirement) ->
+//! `held(source_superseded)`, which an owner resume retries. A finished run
+//! never completes a task: only `task.complete` does.
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The
@@ -18,6 +22,10 @@ use super::*;
 /// it was steered into.
 const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
  SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,k.updated_ms,i.state AS inbox_state,
+  coalesce(substr(m.request_key,1,7)='ledger:',0) AS ledger_input,
+  EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:')
+   AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:' AND q.state<>'withdrawn') AS withdrawn,
+  EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,18)='source-superseded:') AS superseded,
   coalesce(i.admitted_run_id,(SELECT s.run_id FROM production_steering s WHERE s.message_id=k.message_id AND s.owner_id=k.owner_id AND s.state IN ('delivery_unknown','acknowledged'))) AS admitted_run_id
  FROM ledger_continuations k
  LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
@@ -27,6 +35,7 @@ const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
  WHERE (x.admitted_run_id IS NOT NULL AND (x.state<>'started' OR x.run_id IS NOT x.admitted_run_id))
   OR (x.admitted_run_id IS NULL AND x.inbox_state='retired')
   OR (x.state='started' AND x.message_id IS NOT NULL AND x.admitted_run_id IS NULL AND x.inbox_state='queued')
+  OR (x.state='queued' AND x.admitted_run_id IS NULL AND x.inbox_state='queued' AND x.ledger_input AND x.withdrawn)
   OR (x.state='carried' AND x.message_id IS NULL AND x.run_id IS NOT NULL)
   OR (x.state='started' AND p.state IN ('succeeded','failed','cancelled')
       AND (x.message_id IS NULL OR x.admitted_run_id=x.run_id))
@@ -44,6 +53,9 @@ struct Candidate {
     inbox_state: Option<String>,
     admitted_run_id: Option<String>,
     run_state: Option<String>,
+    ledger_input: bool,
+    withdrawn: bool,
+    superseded: bool,
 }
 
 enum Step {
@@ -51,6 +63,7 @@ enum Step {
     Finish,
     Cancel,
     Requeue,
+    Superseded,
 }
 
 fn step(k: &Candidate) -> Option<Step> {
@@ -70,8 +83,12 @@ fn step(k: &Candidate) -> Option<Step> {
     }
     if k.message_id.is_some() {
         return match k.inbox_state.as_deref() {
+            Some("retired") if k.ledger_input && k.superseded => Some(Step::Superseded),
             Some("retired") => Some(Step::Cancel),
             Some("queued") if started => Some(Step::Requeue),
+            Some("queued") if k.state == "queued" && k.ledger_input && k.withdrawn => {
+                Some(Step::Superseded)
+            }
             _ => None,
         };
     }
@@ -123,14 +140,32 @@ impl Store {
 }
 
 async fn apply(c: &mut Conn, k: &Candidate, step: Step, now: i64) -> Result<bool> {
-    let (state, run, event) = match &step {
-        Step::Start(run) => ("started", Some(run.as_str()), "continuation.started"),
-        Step::Finish => ("finished", k.run_id.as_deref(), "continuation.finished"),
-        Step::Cancel => ("cancelled", k.run_id.as_deref(), "continuation.cancelled"),
-        Step::Requeue => ("queued", None, "continuation.requeued"),
+    let (state, hold, run, event) = match &step {
+        Step::Start(run) => ("started", None, Some(run.as_str()), "continuation.started"),
+        Step::Finish => (
+            "finished",
+            None,
+            k.run_id.as_deref(),
+            "continuation.finished",
+        ),
+        Step::Cancel => (
+            "cancelled",
+            None,
+            k.run_id.as_deref(),
+            "continuation.cancelled",
+        ),
+        // The owner's own message stays its carrier; a ledger input queues.
+        Step::Requeue if k.ledger_input => ("queued", None, None, "continuation.requeued"),
+        Step::Requeue => ("carried", None, None, "continuation.requeued"),
+        Step::Superseded => (
+            "held",
+            Some("source_superseded"),
+            k.run_id.as_deref(),
+            "continuation.held",
+        ),
     };
-    let changed = sqlx::query("UPDATE ledger_continuations SET state=?,run_id=?,updated_ms=? WHERE id=? AND state=? AND run_id IS ?")
-        .bind(state).bind(run).bind(now).bind(&k.id).bind(&k.state).bind(&k.run_id)
+    let changed = sqlx::query("UPDATE ledger_continuations SET state=?,hold=?,run_id=?,updated_ms=? WHERE id=? AND state=? AND run_id IS ?")
+        .bind(state).bind(hold).bind(run).bind(now).bind(&k.id).bind(&k.state).bind(&k.run_id)
         .execute(&mut *c).await.map_err(unavailable)?.rows_affected();
     if changed != 1 {
         return Ok(false);

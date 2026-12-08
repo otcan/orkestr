@@ -18,6 +18,8 @@ pub(super) const CANCELLED: &str =
     "The owner cancelled this task in the task ledger before it started";
 pub(super) const COMPLETED: &str =
     "This task was completed in the task ledger before this input started";
+pub(super) const REPLACED: &str =
+    "The owner retried this answer in the task ledger before it started";
 
 /// What becomes of a queued continuation whose input is retired.
 #[derive(Clone, Copy)]
@@ -37,7 +39,9 @@ pub(super) async fn settle_queued(
     task: &LedgerTask,
     settle: Settle,
 ) -> Result<Option<&'static str>> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id,message_id FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state='queued' ORDER BY created_ms,id")
+    // Only the ledger's own input (`ledger:` key) is ever retired here; any
+    // other carrier is the owner's own message and counts as started.
+    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as("SELECT k.id,k.message_id,coalesce(substr(m.request_key,1,7)='ledger:',0) FROM ledger_continuations k LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.task_id=? AND k.owner_id=? AND k.state='queued' ORDER BY k.created_ms,k.id")
         .bind(task.id.to_string()).bind(&ctx.owner)
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     let (state, hold, event, reason) = match settle {
@@ -56,7 +60,7 @@ pub(super) async fn settle_queued(
     };
     let conversation = ConversationId(task.conversation_id);
     let mut note = None;
-    for (id, message) in rows {
+    for (id, message, ledger_input) in rows {
         if !ctx.caller.is_owner() {
             note = Some("already_queued");
             continue;
@@ -64,7 +68,7 @@ pub(super) async fn settle_queued(
         if let Some(message) = message {
             let message = MessageId(Uuid::parse_str(&message).map_err(unavailable)?);
             let owner = ctx.caller.owner();
-            if !retire_input(c, owner, &conversation, &message, reason).await? {
+            if !ledger_input || !retire_input(c, owner, &conversation, &message, reason).await? {
                 note = Some("already_started");
                 continue;
             }
@@ -82,7 +86,7 @@ pub(super) async fn settle_queued(
 
 /// Withdraw the input's queued source-continuation intent and retire the
 /// input, both or neither (a savepoint). `false`: it already started.
-async fn retire_input(
+pub(super) async fn retire_input(
     c: &mut Conn,
     owner: &OwnerId,
     conversation: &ConversationId,

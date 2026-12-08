@@ -49,7 +49,7 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
     assert_eq!(fenced, lab.run.to_string());
     assert_eq!(
         body,
-        "[Task ledger · answer to R-1 (revision 1) · T-1 Task report]\nQuestion: Which value for address?\nAnswer: Main street 1\nAfter this answer: Continue the report."
+        "[Task ledger] Answer to R-1 (revision 1): Main street 1"
     );
     // One Core-owned window intent for that input, queued for the dispatcher.
     let (intent, state, event): (String, String, String) = sqlx::query_as("SELECT q.request_key,q.state,q.event_id FROM execution_window_queue q JOIN events e ON e.id=q.event_id WHERE q.message_id=?")
@@ -98,21 +98,45 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
 }
 
 #[tokio::test]
-async fn a_superseded_source_keeps_the_answer_and_holds_the_continuation() {
+async fn a_later_turn_on_the_same_session_carries_the_answer_and_a_handoff_holds_it() {
     let mut lab = Lab::new().await;
-    let task = lab.task("report").await;
-    let r = lab.open("ask-1", ask("address", Some(task))).await;
-    // The asking turn ends and a later, unrelated turn takes the session.
+    let report = lab.task("report").await;
+    let memo = lab.task("memo").await;
+    let r1 = lab.open("ask-1", ask("address", Some(report))).await;
+    let r2 = lab.open("ask-2", ask("tone", Some(memo))).await;
+    // The asking turn ends and a later turn takes the same native session.
     lab.message("later", "Something else", Some(InputAuthor::Owner))
         .await;
     lab.next_turn("turn-2").await;
     let answered = lab
-        .owner("w1", respond(r.id, 1, text("Main street 1")))
+        .owner("w1", respond(r1.id, 1, text("Main street 1")))
         .await
         .unwrap();
-    assert!(answered.applied);
-    assert_eq!(answered.request.unwrap().state, RequestState::Satisfied);
     let k = answered.continuation.unwrap();
+    assert_eq!(k.state, ContinuationState::Queued);
+    // Fenced to the session's current run, not the finished asking run.
+    let fenced: String =
+        sqlx::query_scalar("SELECT source_run_id FROM source_admission_fences WHERE message_id=?")
+            .bind(k.message_id.unwrap().to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(fenced, lab.run.to_string());
+    // A real handoff: the current Deep run is on another native session.
+    sqlx::query(
+        "UPDATE production_runs SET native_session_id='synthetic-handoff-native' WHERE id=?",
+    )
+    .bind(lab.run.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let held = lab
+        .owner("w2", respond(r2.id, 1, text("Friendly")))
+        .await
+        .unwrap();
+    assert!(held.applied);
+    assert_eq!(held.request.unwrap().state, RequestState::Satisfied);
+    let k = held.continuation.unwrap();
     assert_eq!(
         (k.state, k.hold, k.message_id),
         (
@@ -121,9 +145,8 @@ async fn a_superseded_source_keeps_the_answer_and_holds_the_continuation() {
             None
         )
     );
-    assert_eq!(lab.count(LEDGER_INPUTS).await, 0);
-    assert_eq!(lab.count(WINDOW_INTENTS).await, 0);
-    let detail = lab.detail(task).await;
+    assert_eq!(lab.count(LEDGER_INPUTS).await, 1);
+    let detail = lab.detail(memo).await;
     assert_eq!(detail.task.display, DisplayState::NeedsRecovery);
     assert_eq!(detail.responses.len(), 1);
     lab.finish().await;
@@ -155,6 +178,31 @@ async fn a_restricted_conversation_holds_the_continuation_and_rolls_back_the_inp
         lab.count("SELECT count(*) FROM execution_window_queue")
             .await,
         0
+    );
+    // The owner's resume of the running task is his retry.
+    sqlx::query("UPDATE restricted_threads SET enabled=0")
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let retried = lab
+        .owner("r1", control(task, TaskControlOp::Resume, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        (retried.applied, retried.note.as_deref()),
+        (true, Some("retried"))
+    );
+    let k = retried.continuation.unwrap();
+    assert_eq!(k.state, ContinuationState::Queued);
+    assert_eq!(lab.count(WINDOW_INTENTS).await, 1);
+    // Nothing left to retry.
+    let idle = lab
+        .owner("r2", control(task, TaskControlOp::Resume, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        (idle.applied, idle.note.as_deref()),
+        (false, Some("not_paused"))
     );
     lab.finish().await;
 }
@@ -218,7 +266,7 @@ async fn a_thread_scoped_approval_input_names_the_exact_action() {
         .unwrap();
     assert_eq!(
         body,
-        "[Task ledger · answer to R-1 (revision 1)]\nQuestion: Which value for publish?\nAnswer: Declined: Send version 3 to the synthetic buyer (digest bbbbbbbbbbbb)\nNote: Wait for the new price\nAfter this answer: Continue the report."
+        "[Task ledger] Answer to R-1 (revision 1): Declined (digest bbbbbbbbbbbb)\nNote: Wait for the new price"
     );
     // In the next turn, whose input it is, the agent cannot bind that input
     // to another request as a new answer.
@@ -227,6 +275,13 @@ async fn a_thread_scoped_approval_input_names_the_exact_action() {
     let other = lab.open("ask-2", ask("colour", None)).await;
     assert_eq!(
         lab.agent("b1", bind(other.id, 1, text("Blue"), lab.input))
+            .await,
+        Err(ResourceError::Conflict("ledger_source_is_answer"))
+    );
+    // Nor relay it as the owner's control instruction.
+    let task = lab.task("memo").await;
+    assert_eq!(
+        lab.agent("c1", control(task, TaskControlOp::Cancel, Some(lab.input)))
             .await,
         Err(ResourceError::Conflict("ledger_source_is_answer"))
     );

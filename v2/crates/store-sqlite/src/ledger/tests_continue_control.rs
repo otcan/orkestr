@@ -6,7 +6,7 @@ use super::tests_continue::{LEDGER_INPUTS, UNLINKED_INPUTS, WINDOW_INTENTS};
 use super::tests_fixture::*;
 use super::*;
 
-async fn inbox(lab: &Lab, message: Uuid) -> (String, Option<String>) {
+pub(super) async fn inbox(lab: &Lab, message: Uuid) -> (String, Option<String>) {
     sqlx::query_as("SELECT state,admitted_run_id FROM reasoning_inbox WHERE message_id=?")
         .bind(message.to_string())
         .fetch_one(&lab.store().pool)
@@ -14,7 +14,7 @@ async fn inbox(lab: &Lab, message: Uuid) -> (String, Option<String>) {
         .unwrap()
 }
 
-async fn continuation(lab: &Lab, task: LedgerTaskId) -> LedgerContinuation {
+pub(super) async fn continuation(lab: &Lab, task: LedgerTaskId) -> LedgerContinuation {
     let detail = lab.detail(task).await;
     assert_eq!(detail.continuations.len(), 1);
     detail.continuations[0].clone()
@@ -81,9 +81,10 @@ async fn pause_retires_the_unstarted_input_resume_admits_one_fresh_input_cancel_
             .await
             .unwrap();
     assert_eq!(key, format!("ledger:{}:r1", again.id.0));
-    assert!(body.starts_with(
-        "[Task ledger · T-1 Task report resumed by the owner · answer to R-1 (revision 1)]\n"
-    ));
+    assert_eq!(
+        body,
+        "[Task ledger] Answer to R-1 (revision 1): Main street 1"
+    );
     let replay = lab
         .owner("r1", control(task, TaskControlOp::Resume, None))
         .await

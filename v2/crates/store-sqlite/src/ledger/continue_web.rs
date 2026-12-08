@@ -6,17 +6,22 @@
 //! `source-continuation:<event>` window intent. It uses the existing atomic
 //! admission of `POST /api/v2/conversations/{id}/messages` with
 //! `continuation_source_run_id` (`intake::admit_with_request_source_in`),
-//! fenced to the run that opened the answered request; the existing window
-//! dispatcher stays the only launcher and checks that fence again at
-//! dispatch. No new authority: the input is the owner's own answer, admitted
-//! with the owner's live session, in a savepoint so a refused admission
-//! leaves a visible hold instead of a lost answer.
+//! fenced to the conversation's current Deep run when it continues the
+//! asking run's provider and native session (only a real handoff holds it as
+//! `source_superseded`); the existing window dispatcher stays the only
+//! launcher and checks that fence again at dispatch. No new authority: the
+//! input carries only the owner's own answer, admitted with the owner's live
+//! session, in a savepoint so a refused admission leaves a visible hold
+//! (an owner resume retries it) instead of a lost answer.
 use super::command::Fresh;
+use super::retire::{retire_input, REPLACED};
 use super::rows::{continuation, load_request, load_task, ref_of_continuation};
 use super::*;
 use crate::intake::admit_with_request_source_in;
 use orkestr_v2_application::StoreError;
-use orkestr_v2_contracts::{InputAuthor, MessageInput, RunId};
+use orkestr_v2_contracts::{
+    InputAuthor, MessageId, MessageInput, RunId, MAX_QUEUED_WINDOW_REQUESTS,
+};
 
 /// The continuation step of one fresh owner web command. Returns the
 /// conversations whose inbox gained an input (woken after commit).
@@ -46,6 +51,31 @@ pub(super) async fn continue_web(
         }
         _ => Vec::new(),
     };
+    // A pause, cancel or completion may have retired an input: wake the
+    // inbox like the owner's own retirement route does.
+    let retiring = match command {
+        LedgerCommand::TaskControl(control) => matches!(
+            control.operation,
+            TaskControlOp::Pause | TaskControlOp::Cancel
+        )
+        .then_some(control.task_id),
+        LedgerCommand::TaskComplete(complete) => Some(complete.task_id),
+        _ => None,
+    };
+    let mut woken = Vec::new();
+    if let Some(task) = retiring {
+        let conversation: String = sqlx::query_scalar(
+            "SELECT conversation_id FROM ledger_tasks WHERE id=? AND owner_id=?",
+        )
+        .bind(task.to_string())
+        .bind(&fresh.owner)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        woken.push(ConversationId(
+            Uuid::parse_str(&conversation).map_err(unavailable)?,
+        ));
+    }
     let command_id = receipt.command_id.clone();
     let log = Log {
         owner: &fresh.owner,
@@ -54,7 +84,6 @@ pub(super) async fn continue_web(
         command_id: &command_id,
         now: fresh.now,
     };
-    let mut woken = Vec::new();
     let mut first = None;
     for (id, answered) in targets {
         let (k, conversation) = continue_one(c, &log, credential, owner, &id, answered).await?;
@@ -105,6 +134,37 @@ async fn continue_one(
     let Some(run) = run else {
         return hold(c, log, &k, ContinuationHold::NoSourceRun).await;
     };
+    // A retry replaces an earlier input that never ran (its intent was
+    // withdrawn); one that started is left to the observer.
+    if let Some(stale) = k.message_id {
+        let ours: bool = sqlx::query_scalar(
+            "SELECT count(*)=1 FROM messages WHERE id=? AND substr(request_key,1,7)='ledger:'",
+        )
+        .bind(stale.to_string())
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        let stale = MessageId(stale);
+        if !ours || !retire_input(c, owner, &conversation, &stale, REPLACED).await? {
+            return Ok((ref_of_continuation(&k), conversation));
+        }
+        sqlx::query("UPDATE ledger_continuations SET message_id=NULL WHERE id=?")
+            .bind(id)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
+    }
+    let run = fence_run(c, log.owner, &conversation, run).await?;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
+    )
+    .bind(log.owner)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS) {
+        return hold(c, log, &k, ContinuationHold::QueueFull).await;
+    }
     let applied = match &request {
         Some(request) => answer(c, log.owner, request.id).await?,
         None => None,
@@ -118,7 +178,6 @@ async fn continue_one(
             task.as_ref(),
             request.as_ref(),
             applied.as_ref().map(|(_, value)| value),
-            answered.is_none(),
         ),
     };
     let mut point = sqlx::Connection::begin(&mut *c)
@@ -253,6 +312,25 @@ async fn answer(
         .transpose()
 }
 
+/// The run to fence the input to: the conversation's current Deep run when
+/// it continues the asking run's provider and native session (later turns on
+/// that session are no handoff); otherwise the asking run itself, whose
+/// fence then fails as superseded.
+async fn fence_run(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &ConversationId,
+    asking: Uuid,
+) -> Result<Uuid> {
+    let current: Option<String> = sqlx::query_scalar("SELECT l.id FROM production_runs s JOIN production_runs l ON l.owner_id=s.owner_id AND l.conversation_id=s.conversation_id AND l.role='deep' AND l.provider_kind=s.provider_kind AND l.native_session_id IS s.native_session_id WHERE s.id=? AND s.owner_id=? AND s.conversation_id=? AND l.rowid=(SELECT max(x.rowid) FROM production_runs x WHERE x.owner_id=s.owner_id AND x.conversation_id=s.conversation_id AND x.role='deep')")
+        .bind(asking.to_string()).bind(owner).bind(conversation.to_string())
+        .fetch_optional(&mut *c).await.map_err(unavailable)?;
+    match current {
+        Some(run) => Uuid::parse_str(&run).map_err(unavailable),
+        None => Ok(asking),
+    }
+}
+
 /// `ledger:<continuation>` for its first input, `ledger:<continuation>:r<n>`
 /// after `n` earlier ones (a paused input is retired, never re-admitted).
 async fn input_key(c: &mut Conn, owner: &str, k: &LedgerContinuation) -> Result<String> {
@@ -267,43 +345,32 @@ async fn input_key(c: &mut Conn, owner: &str, k: &LedgerContinuation) -> Result<
     })
 }
 
-/// The input text: the owner's answer with what it answers and what follows.
+/// The input text: only the owner's own content (his value, the request
+/// ref and revision). The agent reads question, title, after-answer and
+/// action summary from the ledger snapshot, never from the owner's input.
 pub(super) fn render(
     task: Option<&LedgerTask>,
     request: Option<&LedgerRequest>,
     value: Option<&ResponseValue>,
-    resumed: bool,
 ) -> String {
-    let task_ref = task.map(|t| format!("{} {}", t.short_ref, t.title));
-    let answer_ref =
-        request.map(|r| format!("answer to {} (revision {})", r.short_ref, r.revision));
-    let header: Vec<String> = match (resumed, task_ref) {
-        (true, Some(task)) => [Some(format!("{task} resumed by the owner")), answer_ref]
-            .into_iter()
-            .flatten()
-            .collect(),
-        (_, task) => [answer_ref, task].into_iter().flatten().collect(),
-    };
-    let mut text = format!("[Task ledger · {}]", header.join(" · "));
-    if let Some(request) = request {
-        text.push_str(&format!("\nQuestion: {}", request.question));
-        if let Some(value) = value {
-            text.push_str(&format!("\nAnswer: {}", answer_text(request, value)));
-        }
-        text.push_str(&format!("\nAfter this answer: {}", request.after_answer));
-    } else if let Some(next) = task.and_then(|t| t.next_step.as_deref()) {
-        text.push_str(&format!("\nNext step: {next}"));
+    match (request, value) {
+        (Some(request), Some(value)) => format!(
+            "[Task ledger] Answer to {} (revision {}): {}",
+            request.short_ref,
+            request.revision,
+            owner_value(value)
+        ),
+        _ => format!(
+            "[Task ledger] The owner resumed {}.",
+            task.map_or("this task", |t| t.short_ref.as_str())
+        ),
     }
-    text
 }
 
-fn answer_text(request: &LedgerRequest, value: &ResponseValue) -> String {
+fn owner_value(value: &ResponseValue) -> String {
     let (text, note) = match value {
         ResponseValue::Text { text } => (text.clone(), None),
-        ResponseValue::Choice { option, note } => {
-            let label = request.options.iter().find(|o| &o.key == option);
-            (label.map_or(option, |o| &o.label).clone(), note.as_deref())
-        }
+        ResponseValue::Choice { option, note } => (option.clone(), note.as_deref()),
         ResponseValue::Approval {
             decision,
             action_digest,
@@ -313,15 +380,8 @@ fn answer_text(request: &LedgerRequest, value: &ResponseValue) -> String {
                 ApprovalDecision::Approve => "Approved",
                 ApprovalDecision::Decline => "Declined",
             };
-            let summary = request
-                .action
-                .as_ref()
-                .map_or("the proposed action", |a| a.summary.as_str());
             let digest = action_digest.get(..12).unwrap_or(action_digest);
-            (
-                format!("{verb}: {summary} (digest {digest})"),
-                note.as_deref(),
-            )
+            (format!("{verb} (digest {digest})"), note.as_deref())
         }
     };
     match note {

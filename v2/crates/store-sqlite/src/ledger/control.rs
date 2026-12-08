@@ -132,21 +132,10 @@ async fn pause(
     Ok(Ok(settle_queued(c, ctx, task, Settle::Pause).await?))
 }
 
+/// Lifts a pause. The owner's own resume is also his retry: it releases
+/// every continuation held for another reason (superseded source, refused
+/// conversation, full queue), also on a task that is not paused.
 async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
-    if task.control != TaskControl::Paused {
-        return Ok(Err("not_paused"));
-    }
-    if !owner_authority && task.paused_by != Some(LedgerActor::Agent) {
-        return Err(ResourceError::Conflict("ledger_owner_paused"));
-    }
-    bump(
-        c,
-        ctx,
-        task,
-        "control='enabled',paused_by=NULL,paused_until_ms=NULL",
-        "task.resumed",
-    )
-    .await?;
     // The running turn carries what the pause held; an owner's own message
     // carries it likewise; a web resume leaves it pending for the scheduler.
     let (shift, event) = match ctx.caller {
@@ -181,7 +170,34 @@ async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
             "continuation.released",
         ),
     };
-    let held = "state='held' AND hold='paused'";
+    let retry = ctx.caller.is_owner();
+    if task.control != TaskControl::Paused {
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state='held' AND hold<>'paused'")
+            .bind(task.id.to_string()).bind(&ctx.owner)
+            .fetch_one(&mut *c).await.map_err(unavailable)?;
+        if !retry || held == 0 || task.lifecycle.is_closed() {
+            return Ok(Err("not_paused"));
+        }
+        let other = "state='held' AND hold<>'paused'";
+        shift_continuations(c, &ctx.log(), task, other, shift, event).await?;
+        return Ok(Ok(Some("retried")));
+    }
+    if !owner_authority && task.paused_by != Some(LedgerActor::Agent) {
+        return Err(ResourceError::Conflict("ledger_owner_paused"));
+    }
+    bump(
+        c,
+        ctx,
+        task,
+        "control='enabled',paused_by=NULL,paused_until_ms=NULL",
+        "task.resumed",
+    )
+    .await?;
+    let held = if retry {
+        "state='held'"
+    } else {
+        "state='held' AND hold='paused'"
+    };
     shift_continuations(c, &ctx.log(), task, held, shift, event).await?;
     Ok(Ok(None))
 }
