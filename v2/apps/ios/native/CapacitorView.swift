@@ -17,8 +17,10 @@
 //   screen, then deletes all web data and every cookie in both cookie stores:
 //   WebKit's and the native HTTPCookieStorage that Capacitor's cookie
 //   observer mirrors into (and can sync back from). Both stores are checked
-//   empty before the new server starts. Reopening the same server keeps its
-//   session.
+//   empty before the new server starts. The wipe always ends: if WebKit does
+//   not answer within OrkestrServer.wipeDeadline, it counts as not empty and
+//   the app returns to the start page (never a blank screen, never the new
+//   server with old cookies). Reopening the same server keeps its session.
 // - The OrkestrServer plugin answers only the app's own local pages, never a
 //   page of the remote server.
 import Capacitor
@@ -43,10 +45,19 @@ public struct CapacitorView: View {
 
 struct OrkestrBridgeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> CAPBridgeViewController {
-        OrkestrViewController()
+        OrkestrRestarts.shared.bridgeCreated()
+        return OrkestrViewController()
     }
 
     func updateUIViewController(_ controller: CAPBridgeViewController, context: Context) {}
+
+    /// SwiftUI calls this whenever it removes the bridge (a server change or a
+    /// restart); viewDidDisappear is not guaranteed then, so this is the
+    /// signal that the old bridge is gone.
+    static func dismantleUIViewController(_ controller: CAPBridgeViewController, coordinator: ()) {
+        (controller as? OrkestrViewController)?.retire()
+        OrkestrRestarts.shared.bridgeRemoved()
+    }
 }
 
 final class OrkestrRestarts: ObservableObject {
@@ -66,6 +77,35 @@ final class OrkestrRestarts: ObservableObject {
         suspended = false
         count += 1
     }
+
+    /// Bridges SwiftUI has created and not yet removed (not published: it
+    /// changes during view updates and drives no view).
+    private(set) var liveBridges = 0
+
+    func bridgeCreated() {
+        liveBridges += 1
+    }
+
+    func bridgeRemoved() {
+        liveBridges = max(0, liveBridges - 1)
+    }
+
+    /// After suspend(): `done(true)` once SwiftUI has removed every bridge
+    /// (checked every 0.05 s), `done(false)` if one is still there after
+    /// `seconds`.
+    func whenNoBridge(seconds: TimeInterval = 3, _ done: @escaping (Bool) -> Void) {
+        let deadline = Date().addingTimeInterval(seconds)
+        func check() {
+            if liveBridges == 0 {
+                done(true)
+            } else if Date() > deadline {
+                done(false)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+            }
+        }
+        check()
+    }
 }
 
 class OrkestrViewController: CAPBridgeViewController {
@@ -82,12 +122,24 @@ class OrkestrViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(OrkestrServerPlugin())
         #if DEBUG
         generation = OrkestrLifecycle.shared.loaded(origin: bridge?.config.serverURL.absoluteString ?? "")
+        if removed { OrkestrLifecycle.shared.retired(generation) }
+        #endif
+    }
+
+    /// Called once SwiftUI removed this bridge (OrkestrBridgeView.dismantle);
+    /// viewDidDisappear calls it too. Idempotent.
+    func retire() {
+        #if DEBUG
+        guard !removed else { return }
+        removed = true
+        OrkestrLifecycle.shared.retired(generation)
         #endif
     }
 
     #if DEBUG
     /// Debug lifecycle record for the native self-test (OrkestrLifecycle).
     private var generation = 0
+    private var removed = false
 
     override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         // Capacitor attaches its cookie observer (CapacitorWKCookieObserver)
@@ -99,7 +151,7 @@ class OrkestrViewController: CAPBridgeViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        OrkestrLifecycle.shared.retired(generation)
+        retire()
     }
     #endif
 }
@@ -140,8 +192,18 @@ enum OrkestrServer {
                 return
             }
             OrkestrRestarts.shared.suspend()
-            // Next turn: SwiftUI has removed the old bridge by then.
-            DispatchQueue.main.async {
+            // Wipe only once SwiftUI has really removed the old bridge, so it
+            // cannot write cookies back during the wipe. If it is still there
+            // after a while, fail closed: no server, the start page.
+            OrkestrRestarts.shared.whenNoBridge { gone in
+                #if DEBUG
+                OrkestrLifecycle.shared.wiped(gone ? "old bridge removed" : "old bridge still live")
+                #endif
+                guard gone else {
+                    store(nil)
+                    OrkestrRestarts.shared.resume()
+                    return
+                }
                 forgetWebData { empty in
                     // Never open a server while old cookies remain: then
                     // the app returns to the start page and the owner can
@@ -161,25 +223,55 @@ enum OrkestrServer {
         }
     }
 
+    /// The longest a server change may spend deleting web data and cookies.
+    static let wipeDeadline: TimeInterval = 10
+
     /// Delete all web data, then every cookie of the native jar, and check
     /// that both cookie stores are empty. A late cookie-observer callback can
     /// copy WebKit cookies into the native jar after the first pass, so the
     /// check repeats the deletion (at most five passes). `done(true)` when
-    /// both stores are empty.
-    static func forgetWebData(pass: Int = 1, _ done: @escaping (Bool) -> Void) {
+    /// both stores are empty; `done(false)` after the fifth pass, or when
+    /// WebKit has not answered within `wipeDeadline`. `done` runs exactly once.
+    static func forgetWebData(_ done: @escaping (Bool) -> Void) {
+        var finished = false
+        let finish: (Bool) -> Void = { empty in
+            guard !finished else { return }
+            finished = true
+            #if DEBUG
+            OrkestrLifecycle.shared.wiped(empty ? "empty" : "not empty")
+            #endif
+            done(empty)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wipeDeadline) {
+            #if DEBUG
+            if !finished { OrkestrLifecycle.shared.wiped("deadline") }
+            #endif
+            finish(false)
+        }
+        wipePass(1, stop: { finished }, finish)
+    }
+
+    private static func wipePass(_ pass: Int, stop: @escaping () -> Bool, _ done: @escaping (Bool) -> Void) {
         let data = WKWebsiteDataStore.default()
         data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            if stop() { return }
             let jar = HTTPCookieStorage.shared
             jar.removeCookies(since: .distantPast)
             jar.cookies?.forEach(jar.deleteCookie)
             URLCache.shared.removeAllCachedResponses()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if stop() { return }
                 data.httpCookieStore.getAllCookies { web in
-                    let empty = web.isEmpty && (jar.cookies ?? []).isEmpty
+                    if stop() { return }
+                    let remaining = jar.cookies ?? []
+                    #if DEBUG
+                    OrkestrLifecycle.shared.wiped("pass \(pass): web \(web.count) jar \(remaining.count)")
+                    #endif
+                    let empty = web.isEmpty && remaining.isEmpty
                     if empty || pass >= 5 {
                         done(empty)
                     } else {
-                        forgetWebData(pass: pass + 1, done)
+                        wipePass(pass + 1, stop: stop, done)
                     }
                 }
             }
@@ -206,6 +298,9 @@ final class OrkestrLifecycle {
     }
     private(set) var bridges: [Bridge] = []
     private(set) var observers = 0
+    /// The wipe steps of server changes, in order ("pass 1: web 0 jar 1",
+    /// "empty", "not empty", "deadline").
+    private(set) var wipes: [String] = []
     private var next = 0
 
     func loaded(origin: String) -> Int {
@@ -224,11 +319,15 @@ final class OrkestrLifecycle {
         observers += 1
     }
 
+    func wiped(_ step: String) {
+        wipes.append(step)
+    }
+
     var live: [Bridge] { bridges.filter(\.live) }
 
     var summary: String {
         bridges.map { "#\($0.generation) \($0.origin) \($0.live ? "live" : "retired")" }.joined(separator: ", ")
-            + "; observers \(observers)"
+            + "; observers \(observers); wipe: " + wipes.joined(separator: ", ")
     }
 }
 
@@ -287,12 +386,15 @@ enum OrkestrCookieSelfTest {
     }
 
     /// Poll (every 0.1 s, at most `seconds`) until `ready`; otherwise fail.
-    static func wait(_ label: String, seconds: Double = 15, _ ready: @escaping () -> Bool,
-                     _ then: @escaping () -> Void) {
+    /// `failed` (optional) ends the wait early with its reason.
+    static func wait(_ label: String, seconds: Double = 15, failed: @escaping () -> String? = { nil },
+                     _ ready: @escaping () -> Bool, _ then: @escaping () -> Void) {
         let deadline = Date().addingTimeInterval(seconds)
         func poll() {
             if ready() {
                 then()
+            } else if let reason = failed() {
+                finish(["\(label): \(reason)"])
             } else if Date() > deadline {
                 finish(["timeout waiting for \(label)"])
             } else {
@@ -310,8 +412,16 @@ enum OrkestrCookieSelfTest {
             finish(["\(label): no live bridge before the change"])
             return
         }
+        // The wait is long enough for a bounded wipe (OrkestrServer.wipeDeadline)
+        // and the new bridge; a wipe that ends without reaching empty fails at once.
+        let wipesBefore = OrkestrLifecycle.shared.wipes.count
         OrkestrServer.change(to: origin)
-        wait("\(label): bridge #\(before.generation) retired and a new one on \(served)", {
+        wait("\(label): bridge #\(before.generation) retired and a new one on \(served)",
+             seconds: OrkestrServer.wipeDeadline + 15, failed: {
+            let steps = OrkestrLifecycle.shared.wipes.dropFirst(wipesBefore)
+            return steps.contains("not empty") || steps.contains("deadline") || steps.contains("old bridge still live")
+                ? "the server change failed closed (\(steps.joined(separator: ", ")))" : nil
+        }, {
             let live = OrkestrLifecycle.shared.live
             let retired = !OrkestrLifecycle.shared.bridges.contains { $0.generation == before.generation && $0.live }
             return retired && live.count == 1 && live[0].generation > before.generation
