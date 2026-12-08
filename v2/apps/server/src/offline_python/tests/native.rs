@@ -4,18 +4,6 @@ use orkestr_v2_store_sqlite::{
     OfflinePythonResultConsumption, WorkerAdmissionInput, WorkerDelegationResult,
 };
 
-/// Names a sandbox run's result for a failed assertion, never its output.
-fn outcome(result: &OfflinePythonResult) -> String {
-    match result {
-        OfflinePythonResult::Prepared(_) => "Prepared".into(),
-        OfflinePythonResult::Finished { receipt, .. } => format!("Finished({:?})", receipt.state),
-        OfflinePythonResult::Unknown { reason, .. } => format!("Unknown({reason:?})"),
-        OfflinePythonResult::NotDispatched { reason, .. } => format!("NotDispatched({reason:?})"),
-        OfflinePythonResult::Refused { error, .. } => format!("Refused({error:?})"),
-        OfflinePythonResult::ReconciliationRequired { .. } => "ReconciliationRequired".into(),
-    }
-}
-
 async fn started(f: &Case, p: &ProviderAdmission) {
     f.handle
         .append_provider_event(
@@ -189,8 +177,8 @@ async fn native_future_abort_retains_cleanup_ownership_through_actual_reap() {
     let retained = children.retain();
     let (_, signals) = offline_python_controls();
     let cloned = dispatcher.clone();
-    let work = tokio::spawn(async move { cloned.run_native(g, signals, retained).await });
-    wait_started(&dispatcher).await;
+    let mut work = tokio::spawn(async move { cloned.run_native(g, signals, retained).await });
+    wait_started(&dispatcher, &mut work).await;
     assert!(!children.wait_empty(Duration::from_millis(1)).await);
     work.abort();
     assert!(matches!(work.await, Err(error) if error.is_cancelled()));
