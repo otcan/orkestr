@@ -551,6 +551,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "desktop_reservations",
         "browser_devices",
         "browser_device_sessions",
+        "push_subscriptions",
     ] {
         expected.insert(table.into(), Vec::new());
     }

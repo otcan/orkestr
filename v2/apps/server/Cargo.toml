@@ -29,6 +29,13 @@ async-stream = "=0.3.6"
 flate2 = "=1.1.10"
 # statvfs("/") for the host metrics panel (already in Cargo.lock).
 rustix = { version = "=1.1.6", features = ["fs", "process", "param", "net", "pipe"] }
+# Web Push VAPID signing (ES256, P-256); already in Cargo.lock via rustls.
+ring = "=0.17.14"
+# Web Push delivery over TLS (A3e): already in Cargo.lock (reqwest, hyper-rustls);
+# the ring provider only, no aws-lc, no logging.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "=1.0.10"
 
 [dev-dependencies]
 sqlx.workspace = true

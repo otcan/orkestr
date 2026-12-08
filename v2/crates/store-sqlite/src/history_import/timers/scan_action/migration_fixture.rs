@@ -14,6 +14,20 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
 /// historical fixture has none (auth_sessions itself is unchanged by 107).
 pub(crate) async fn downgrade_browser_devices(store: &Store) {
     use crate::browser_devices::{ROLLBACK_0107_CHECK, ROLLBACK_0107_DDL};
+    use crate::push_subscriptions::{ROLLBACK_0108_CHECK, ROLLBACK_0108_DDL};
+    // Migration 0108 (push subscriptions) is undone first.
+    let subscriptions: i64 = sqlx::query_scalar(ROLLBACK_0108_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        subscriptions, 0,
+        "historical fixture must not erase push subscriptions"
+    );
+    sqlx::raw_sql(ROLLBACK_0108_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     let devices: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await

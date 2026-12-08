@@ -8,6 +8,7 @@ import { providerHandoff } from './headless-provider-handoff.mjs';
 import { trackerScenario } from './headless-tracker.mjs';
 import { virtualDesksAndAccountSettings } from './headless-virtual-desks-settings.mjs';
 import { expiredDeviceSession, signOutDevices } from './headless-remembered-devices.mjs';
+import { pushNotOffered, pushOptIn } from './headless-push-optin.mjs';
 import { credentialsPage } from './headless-credentials.mjs';
 import { sitesPage } from './headless-sites.mjs';
 import { appsPage } from './headless-apps.mjs';
@@ -1101,6 +1102,13 @@ try {
     if (label === 'phone') await openDrawer(label);
     await screenshot(label, 'sidebar-dark');
     await page.emulateMediaFeatures([]);
+    // Notifications opt-in (A3d): hidden without push_v1, then on and off
+    // with a synthetic PushManager.
+    stage = `${label}:push-optin`;
+    if (label === 'desktop') {
+      await pushNotOffered({ page });
+      await pushOptIn({ page, state, screenshot, label });
+    }
     // Last on this page: remembered devices sign the browser out (A2).
     stage = `${label}:remembered-devices`;
     if (label === 'desktop') await signOutDevices({ page, state, origin, screenshot, label });
@@ -1108,7 +1116,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, [], 'Browser rendering errors');
-  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}, remembered devices) at desktop and phone widths; synthetic API only, no provider qualification`);
+  console.log(`PASS: configured workspace rendering (${scenarios.map(s => s[0]).join(', ')}, notifications opt-in, remembered devices) at desktop and phone widths; synthetic API only, no provider qualification`);
 } catch (error) {
   const view = await page?.evaluate(() => ({ hash: location.hash, heading: document.querySelector('.heading-title')?.textContent,
     tabs: [...document.querySelectorAll('.v1-tabs button')].map(n => ({ text: n.textContent, current: n.getAttribute('aria-current') })),

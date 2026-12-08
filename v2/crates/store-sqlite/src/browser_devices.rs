@@ -259,6 +259,12 @@ impl Store {
         .map_err(db)?
         .rows_affected();
         if changed == 1 {
+            // Its push subscription ends with it (A3).
+            sqlx::query("DELETE FROM push_subscriptions WHERE device_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             sqlx::query("DELETE FROM auth_sessions WHERE owner_id=? AND token_hash IN (SELECT token_hash FROM browser_device_sessions WHERE device_id=?)")
                 .bind(owner.to_string())
                 .bind(id)

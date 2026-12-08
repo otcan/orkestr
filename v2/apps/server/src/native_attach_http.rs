@@ -38,6 +38,9 @@ pub(crate) fn features(state: &AppState, base: &[&'static str]) -> Vec<&'static 
     if state.native_attach.is_some() {
         features.push("native_attach_hold_v1");
     }
+    if state.push.is_some() {
+        features.push("push_v1");
+    }
     features
 }
 

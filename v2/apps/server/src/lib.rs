@@ -92,6 +92,10 @@ mod provider_policy;
 mod provider_policy_http_tests;
 pub mod provider_quota_http;
 mod provider_sign_in_http;
+pub mod push_http;
+pub mod push_notify;
+pub mod push_send;
+pub mod push_vapid;
 mod release_interruption;
 mod resource_health;
 mod response_shaping;
@@ -190,12 +194,30 @@ pub struct AppState {
     workspace_reader: Option<Arc<dyn workspace_files_http::reader::Reader>>,
     /// Browser live channels (WebSocket and event-stream push).
     live: Arc<live::Hub>,
+    /// Web Push for remembered devices; none: `ORKESTR_PUSH=off` (or not
+    /// configured by startup).
+    push: Option<Arc<push_http::Push>>,
 }
 impl AppState {
     /// Asks every open browser live channel to close (server shutdown), so
     /// browsers reconnect to the next process instead of waiting it out.
     pub fn close_live_channels(&self) {
         self.live.close_all();
+    }
+    /// Trusted startup: Web Push for remembered devices (`ORKESTR_PUSH`).
+    pub fn with_push(mut self, push: push_http::Push) -> Self {
+        self.push = Some(Arc::new(push));
+        self
+    }
+    /// Trusted startup: the "needs you" notifier, only when push is on.
+    /// Returns whether it was started.
+    pub fn start_push_notifier(&self, home: &std::path::Path) -> Result<bool, &'static str> {
+        let Some(push) = self.push.clone() else {
+            return Ok(false);
+        };
+        let notifier = Arc::new(push_notify::Notifier::new(push_send::Sender::new()?, home));
+        tokio::spawn(notifier.run(push, self.store.clone()));
+        Ok(true)
     }
     /// Trusted operator assertion after all unattended consumers use service credentials.
     pub fn with_password_rotation_ready(mut self) -> Self {
@@ -478,6 +500,7 @@ impl AppState {
             release_interruptions: None,
             native_attach: None,
             live: Arc::default(),
+            push: None,
         })
     }
 }
@@ -751,6 +774,9 @@ pub fn router_with_google_catalog(
         .route("/api/v2/browser/service-credentials/{id}",delete(service_credentials::revoke))
         .route("/api/v2/browser/devices",get(browser_devices::list))
         .route("/api/v2/browser/devices/{id}",delete(browser_devices::revoke))
+        .route("/api/v2/push/vapid-key",get(push_http::vapid_key))
+        .route("/api/v2/push/needs-you",get(push_http::needs_you))
+        .route("/api/v2/push/subscription",get(push_http::status).put(push_http::subscribe).delete(push_http::unsubscribe))
         .route("/api/v2/machine/service-session",post(service_credentials::exchange))
         .route("/api/v2/projects",get(routes::projects).post(routes::create_project))
         .route("/api/v2/resources",get(resource_health::resources))
