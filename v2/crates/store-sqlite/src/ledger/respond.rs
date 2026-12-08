@@ -6,6 +6,7 @@
 //! An accepted answer makes the task eligible again once no other blocking
 //! request remains: one continuation per eligibility epoch, carried by the
 //! owner's own message when there is one, otherwise pending (web).
+use super::bind::{bind_checks, Recorder};
 use super::command::{blockers, Ctx};
 use super::rows::{
     continuation, load_request, load_task, ref_of_continuation, ref_of_request, ref_of_task,
@@ -18,13 +19,6 @@ pub(super) struct Answer<'a> {
     pub value: &'a ResponseValue,
     /// `request.bind_message`: the owner's message the agent binds.
     pub bound_message: Option<Uuid>,
-}
-
-/// How the response is recorded (always as the owner's answer).
-struct Recorder {
-    channel: LedgerChannel,
-    source_message: Option<Uuid>,
-    binding: Option<MessageBinding>,
 }
 
 /// Largest stored response value (the column's CHECK).
@@ -53,11 +47,12 @@ pub(super) async fn respond(
                 channel: *channel,
                 source_message: *source_message,
                 binding: *binding,
+                value: None,
             },
         ),
         (Caller::Agent { .. }, Some(message)) => (
             "request.bind_message",
-            bind_checks(c, ctx, &request, message).await?,
+            bind_checks(c, ctx, &request, message, answer.value).await?,
         ),
         _ => return Err(ResourceError::Invalid),
     };
@@ -69,6 +64,11 @@ pub(super) async fn respond(
             return Err(ResourceError::Invalid);
         }
     }
+    // A bound text answer is the owner's own words, never the agent's.
+    let answer = Answer {
+        value: recorder.value.as_ref().unwrap_or(answer.value),
+        ..answer
+    };
     let value = serde_json::to_string(answer.value).map_err(unavailable)?;
     if value.len() > VALUE_MAX {
         return Err(ResourceError::Invalid);
@@ -167,61 +167,6 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, request.id.0).await?;
     receipt.request = Some(ref_of_request(&request));
     Ok(receipt)
-}
-
-/// An agent may bind only a verified owner message of the request's
-/// conversation that is an input of its running Deep turn and was accepted
-/// after the request's current revision was opened. Approvals are never
-/// agent-bound: the owner approves the exact digest in the web app or with
-/// the explicit WhatsApp form. A choice also needs the request's `R-n` in the
-/// message, or the request must have been the conversation's only unresolved
-/// request when the message was accepted.
-async fn bind_checks(
-    c: &mut Conn,
-    ctx: &Ctx<'_>,
-    request: &LedgerRequest,
-    message: Uuid,
-) -> Result<Recorder> {
-    if request.kind == RequestKind::Approval {
-        return Err(ResourceError::Conflict("ledger_approval_needs_owner_form"));
-    }
-    let conversation = request.conversation_id.to_string();
-    let found = relayed_message(c, ctx.caller, &conversation, message).await?;
-    let revised: i64 = sqlx::query_scalar("SELECT coalesce(max(occurred_ms),?) FROM ledger_events WHERE owner_id=? AND entity='request' AND entity_id=? AND event IN ('request.opened','request.revised')")
-        .bind(request.updated_ms).bind(&ctx.owner).bind(request.id.to_string())
-        .fetch_one(&mut *c).await.map_err(unavailable)?;
-    let accepted = match found.accepted_ms {
-        Some(accepted) if accepted > revised => accepted,
-        _ => return Err(ResourceError::Conflict("ledger_source_too_old")),
-    };
-    if request.kind == RequestKind::Choice && !names_request(&found.text, &request.short_ref) {
-        // Unresolved when the message arrived: the request's latest state
-        // event before that instant opened or revised it.
-        let unresolved: Vec<String> = sqlx::query_scalar("SELECT r.id FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?2 AND (SELECT e.event FROM ledger_events e WHERE e.entity='request' AND e.entity_id=r.id AND e.occurred_ms<?3 AND e.event IN ('request.opened','request.revised','request.satisfied','request.declined','request.cancelled','request.expired','request.superseded') ORDER BY e.sequence DESC LIMIT 1) IN ('request.opened','request.revised') LIMIT 2")
-            .bind(&ctx.owner).bind(&conversation).bind(accepted)
-            .fetch_all(&mut *c).await.map_err(unavailable)?;
-        if unresolved != [request.id.to_string()] {
-            return Err(ResourceError::Conflict("ledger_binding_ambiguous"));
-        }
-    }
-    Ok(Recorder {
-        channel: if found.machine {
-            LedgerChannel::Whatsapp
-        } else {
-            LedgerChannel::Web
-        },
-        source_message: Some(message),
-        binding: Some(MessageBinding::AgentProposed),
-    })
-}
-
-/// Whether `text` names the request reference as a word (case-insensitive).
-pub(super) fn names_request(text: &str, short_ref: &str) -> bool {
-    let wanted = parse_request_ref(short_ref);
-    wanted.is_some()
-        && text
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
-            .any(|word| parse_request_ref(word) == wanted)
 }
 
 /// Validation of one answer, in rule order. Expiry is observed here: the
