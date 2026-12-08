@@ -2,7 +2,7 @@
 //! observation (ORK-886): an unstarted input is retired with its window
 //! intent; a started one stays and is followed to its end; a finished run
 //! never completes the task.
-use super::tests_continue::{LEDGER_INPUTS, WINDOW_INTENTS};
+use super::tests_continue::{LEDGER_INPUTS, UNLINKED_INPUTS, WINDOW_INTENTS};
 use super::tests_fixture::*;
 use super::*;
 
@@ -91,6 +91,7 @@ async fn pause_retires_the_unstarted_input_resume_admits_one_fresh_input_cancel_
     assert!(replay.duplicate);
     assert_eq!(replay.continuation, resumed.continuation);
     assert_eq!(lab.count(LEDGER_INPUTS).await, 2);
+    assert_eq!(lab.count(UNLINKED_INPUTS).await, 0);
     assert_eq!(lab.count(WINDOW_INTENTS).await, 1);
     // The owner's cancel retires the fresh input and cancels the continuation.
     let cancelled = lab

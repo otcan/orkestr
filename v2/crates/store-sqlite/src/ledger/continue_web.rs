@@ -105,7 +105,7 @@ async fn continue_one(
     let Some(run) = run else {
         return hold(c, log, &k, ContinuationHold::NoSourceRun).await;
     };
-    let value = match &request {
+    let applied = match &request {
         Some(request) => answer(c, log.owner, request.id).await?,
         None => None,
     };
@@ -117,7 +117,7 @@ async fn continue_one(
         text: render(
             task.as_ref(),
             request.as_ref(),
-            value.as_ref(),
+            applied.as_ref().map(|(_, value)| value),
             answered.is_none(),
         ),
     };
@@ -140,8 +140,18 @@ async fn continue_one(
     let refused = match admitted {
         Ok(admission) if !admission.duplicate => {
             point.commit().await.map_err(unavailable)?;
+            let message = admission.receipt.message_id.to_string();
             sqlx::query("UPDATE ledger_continuations SET state='queued',hold=NULL,message_id=?,updated_ms=? WHERE id=? AND state IN ('pending','held')")
-                .bind(admission.receipt.message_id.to_string()).bind(log.now).bind(id)
+                .bind(&message).bind(log.now).bind(id)
+                .execute(&mut *c).await.map_err(unavailable)?;
+            // The input already is this answer: the WhatsApp binding pass
+            // must never consider it as a new owner reply.
+            let named = request.as_ref().map(|r| r.id.to_string());
+            sqlx::query("INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,request_id,response_id,considered_ms) VALUES(?,?,?,?,?,?,?)")
+                .bind(log.owner).bind(&message).bind(conversation.to_string())
+                .bind(if named.is_some() { "explicit_ref" } else { "none" })
+                .bind(named).bind(applied.as_ref().map(|(response, _)| response))
+                .bind(log.now)
                 .execute(&mut *c).await.map_err(unavailable)?;
             let entity = conversation.to_string();
             log.append(c, &entity, "continuation", id, 0, "continuation.queued")
@@ -230,16 +240,16 @@ async fn latest_run(c: &mut Conn, owner: &str, task: Option<LedgerTaskId>) -> Re
         .transpose()
 }
 
+/// The request's applied answer: its response id and value.
 async fn answer(
     c: &mut Conn,
     owner: &str,
     request: LedgerRequestId,
-) -> Result<Option<ResponseValue>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT r.value FROM ledger_responses r JOIN ledger_requests q ON q.answer_response_id=r.id AND q.owner_id=r.owner_id WHERE q.id=? AND q.owner_id=?")
+) -> Result<Option<(String, ResponseValue)>> {
+    let row: Option<(String, String)> = sqlx::query_as("SELECT r.id,r.value FROM ledger_responses r JOIN ledger_requests q ON q.answer_response_id=r.id AND q.owner_id=r.owner_id WHERE q.id=? AND q.owner_id=?")
         .bind(request.to_string()).bind(owner)
         .fetch_optional(&mut *c).await.map_err(unavailable)?;
-    value
-        .map(|v| serde_json::from_str(&v).map_err(unavailable))
+    row.map(|(id, value)| Ok((id, serde_json::from_str(&value).map_err(unavailable)?)))
         .transpose()
 }
 

@@ -7,6 +7,8 @@ use orkestr_v2_contracts::InputAuthor;
 
 pub(super) const LEDGER_INPUTS: &str =
     "SELECT count(*) FROM messages WHERE substr(request_key,1,7)='ledger:'";
+/// Ledger inputs the WhatsApp binding pass would still consider.
+pub(super) const UNLINKED_INPUTS: &str = "SELECT count(*) FROM messages m WHERE substr(m.request_key,1,7)='ledger:' AND NOT EXISTS(SELECT 1 FROM ledger_message_links l WHERE l.owner_id=m.owner_id AND l.message_id=m.id)";
 pub(super) const WINDOW_INTENTS: &str = "SELECT count(*) FROM execution_window_queue WHERE substr(request_key,1,20)='source-continuation:' AND state='queued'";
 
 #[tokio::test]
@@ -56,6 +58,22 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
         (intent, state.as_str()),
         (format!("source-continuation:{event}"), "queued")
     );
+    // Already considered: the WhatsApp binding pass never binds it again.
+    let (binding, request, response): (String, String, String) = sqlx::query_as(
+        "SELECT binding,request_id,response_id FROM ledger_message_links WHERE message_id=?",
+    )
+    .bind(message.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (binding.as_str(), request, response),
+        (
+            "explicit_ref",
+            r.id.to_string(),
+            answered.response.as_ref().unwrap().id.to_string()
+        )
+    );
     let detail = lab.detail(task).await;
     assert_eq!(detail.task.display, DisplayState::Working);
     assert_eq!(detail.continuations[0].message_id, Some(message));
@@ -72,6 +90,7 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
     );
     assert_eq!(again.continuation, answered.continuation);
     assert_eq!(lab.count(LEDGER_INPUTS).await, 1);
+    assert_eq!(lab.count(UNLINKED_INPUTS).await, 0);
     assert_eq!(lab.count(WINDOW_INTENTS).await, 1);
     let queued = "SELECT count(*) FROM ledger_events WHERE event='continuation.queued'";
     assert_eq!(lab.count(queued).await, 1);

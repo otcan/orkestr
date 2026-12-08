@@ -19,6 +19,7 @@
 //! a web answer `queued`: the owner-authored input and its Core-owned window
 //! intent commit with the answer (`continue_web.rs`); the existing window
 //! dispatcher is the only launcher. `observe.rs` follows the runs.
+mod bind;
 mod command;
 mod continue_web;
 mod control;
