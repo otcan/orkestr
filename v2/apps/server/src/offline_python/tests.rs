@@ -129,10 +129,39 @@ impl Case {
     }
 }
 
-async fn wait_started(dispatcher: &OfflinePythonDispatcher) {
+/// Names a sandbox run's result for a failed assertion, never its output.
+fn outcome(result: &OfflinePythonResult) -> String {
+    match result {
+        OfflinePythonResult::Prepared(_) => "Prepared".into(),
+        OfflinePythonResult::Finished { receipt, .. } => format!("Finished({:?})", receipt.state),
+        OfflinePythonResult::Unknown { reason, .. } => format!("Unknown({reason:?})"),
+        OfflinePythonResult::NotDispatched { reason, .. } => format!("NotDispatched({reason:?})"),
+        OfflinePythonResult::Refused { error, .. } => format!("Refused({error:?})"),
+        OfflinePythonResult::ReconciliationRequired { .. } => "ReconciliationRequired".into(),
+    }
+}
+
+/// Waits until the owned child has started. A run that already ended without
+/// starting it fails with its actual outcome instead of a bare timeout.
+async fn wait_started(
+    dispatcher: &OfflinePythonDispatcher,
+    work: &mut tokio::task::JoinHandle<OfflinePythonResult>,
+) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while dispatcher.spawned.load(Ordering::Acquire) == 0 {
-        assert!(Instant::now() < deadline, "owned worker never spawned");
+        // The spawn is counted inside the run before it can finish, so a
+        // finished run that counted none never started its child.
+        if work.is_finished() && dispatcher.spawned.load(Ordering::Acquire) == 0 {
+            let ended = match work.await {
+                Ok(result) => outcome(&result),
+                Err(error) => format!("join error: {error}"),
+            };
+            panic!("owned worker never spawned: run ended with {ended}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "owned worker never spawned: run still pending after 3 s"
+        );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
@@ -223,8 +252,8 @@ async fn durable_stop_during_actual_child_reaps_then_acknowledges_exact_delegati
     let id = grant.id();
     let (control, signals) = offline_python_controls();
     let d = dispatcher.clone();
-    let work = tokio::spawn(async move { d.run(grant, signals).await });
-    wait_started(&dispatcher).await;
+    let mut work = tokio::spawn(async move { d.run(grant, signals).await });
+    wait_started(&dispatcher, &mut work).await;
     let stop = f
         .handle
         .request_cancel(&f.owner, &f.parent.provider().run.run_id, "stop-live")
@@ -260,8 +289,8 @@ async fn logout_during_child_quarantines_output_and_preserves_unknown() {
     let id = grant.id();
     let (_control, signals) = offline_python_controls();
     let d = dispatcher.clone();
-    let work = tokio::spawn(async move { d.run(grant, signals).await });
-    wait_started(&dispatcher).await;
+    let mut work = tokio::spawn(async move { d.run(grant, signals).await });
+    wait_started(&dispatcher, &mut work).await;
     f.store.revoke_session(&f.token).await.unwrap();
     let OfflinePythonResult::Unknown { receipt, .. } = work.await.unwrap() else {
         panic!("revoked output must be quarantined");
@@ -344,8 +373,8 @@ async fn dropping_request_keeps_blocking_owner_until_child_cleanup() {
     let grant = f.grant("tool", "while True: pass").await;
     let (_, signals) = offline_python_controls();
     let d = dispatcher.clone();
-    let work = tokio::spawn(async move { d.run(grant, signals).await });
-    wait_started(&dispatcher).await;
+    let mut work = tokio::spawn(async move { d.run(grant, signals).await });
+    wait_started(&dispatcher, &mut work).await;
     work.abort();
     assert!(matches!(work.await,Err(error) if error.is_cancelled()));
     wait_reaped().await;
