@@ -27,9 +27,10 @@
 //! and the ledger never queues a second turn.
 //!
 //! Restart safety: each message is handled in one `BEGIN IMMEDIATE`
-//! transaction that writes its `ledger_message_links` row together with any
-//! response, so a message is considered exactly once; a crash before commit
-//! leaves it for the next pass.
+//! transaction that writes its `ledger_message_links` row and the binder's
+//! read position together with any response, so a message is considered
+//! exactly once; a crash before commit leaves it for the next pass
+//! (`binding_pass.rs` drives the pass).
 use super::binding_text::{
     after_leading_ref, approval_decision, body, chosen, owner_words, request_numbers,
     unclipped_quote, REFS_MAX,
@@ -38,16 +39,6 @@ use super::rows::load_request;
 use super::*;
 use orkestr_v2_contracts::ReplyTo;
 use sqlx::Connection;
-
-/// Owner-authored messages of enrolled conversations, accepted after the
-/// enrollment, not yet considered; oldest first.
-const CANDIDATES: &str = "SELECT m.id,m.owner_id,m.conversation_id FROM ledger_enrollments n
- JOIN messages m ON m.owner_id=n.owner_id AND m.conversation_id=n.conversation_id AND m.actor_kind='owner'
- JOIN message_authors a ON a.message_id=m.id AND a.author='owner'
- JOIN events e ON e.message_id=m.id AND e.kind='message_accepted'
- WHERE CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER)>n.enrolled_ms
- AND NOT EXISTS(SELECT 1 FROM ledger_message_links l WHERE l.owner_id=m.owner_id AND l.message_id=m.id)
- ORDER BY e.occurred_at,m.sequence,m.id LIMIT ?";
 
 /// One owner message to consider.
 pub(super) struct Candidate {
@@ -81,44 +72,6 @@ struct Named {
     revision: i64,
     /// Named by the quoted own reply (else by the owner's own words).
     quoted: bool,
-}
-
-impl Store {
-    /// Bind up to `limit` not yet considered owner messages of enrolled
-    /// conversations to the requests they answer (internal background pass;
-    /// it acts only on the owner's own messages under the owner's rules).
-    /// Returns how many messages it considered.
-    pub async fn ledger_bind_owner_messages(&self, limit: u32) -> Result<u32> {
-        if self.authority.is_some() {
-            return Err(ResourceError::Unauthorized);
-        }
-        let limit = limit.min(LEDGER_PAGE_MAX);
-        if limit == 0 {
-            return Ok(0);
-        }
-        let rows: Vec<(String, String, String)> = sqlx::query_as(CANDIDATES)
-            .bind(i64::from(limit))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(unavailable)?;
-        let mut considered = 0;
-        for (message, owner, conversation) in rows {
-            let candidate = Candidate {
-                message: Uuid::parse_str(&message).map_err(unavailable)?,
-                owner,
-                conversation,
-            };
-            let mut tx = self
-                .pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(unavailable)?;
-            let done = consider(&mut tx, &candidate).await?;
-            tx.commit().await.map_err(unavailable)?;
-            considered += u32::from(done);
-        }
-        Ok(considered)
-    }
 }
 
 /// Consider one message inside the caller's transaction: its link row and any

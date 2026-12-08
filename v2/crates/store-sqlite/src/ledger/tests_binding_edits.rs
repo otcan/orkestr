@@ -170,6 +170,61 @@ async fn an_answer_to_an_old_card_is_stale_and_a_clipped_reference_names_nothing
     lab.finish().await;
 }
 
+async fn cursor(lab: &Lab) -> Option<i64> {
+    sqlx::query_scalar("SELECT sequence FROM ledger_binding_cursors WHERE conversation_id=?")
+        .bind(lab.c.to_string())
+        .fetch_optional(&lab.store().pool)
+        .await
+        .unwrap()
+}
+
+async fn sequence(lab: &Lab, message: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT sequence FROM messages WHERE id=?")
+        .bind(message.to_string())
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_read_position_moves_in_sequence_and_ignores_other_links() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    lab.open("ask-1", ask("address", Some(task))).await;
+    let owner = Some(InputAuthor::Owner);
+    let first = lab.message("m1", "R-1: Main street 1", owner).await;
+    let linked = lab.message("m2", "R-1: Main street 2", owner).await;
+    let member = lab.message("m3", "hello", Some(InputAuthor::Member)).await;
+    // Another path (a web answer) linked a later message first.
+    sqlx::query("INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,considered_ms) VALUES(?,?,?,'none',1)")
+        .bind(lab.case.owner().to_string()).bind(linked.to_string()).bind(lab.c.to_string())
+        .execute(&lab.store().pool).await.unwrap();
+    assert_eq!(pass(lab.store()).await, 1);
+    assert_eq!(
+        responses(&lab, first).await,
+        1,
+        "the earlier one is not skipped"
+    );
+    assert_eq!(
+        responses(&lab, linked).await,
+        0,
+        "the linked one is left alone"
+    );
+    assert_eq!(cursor(&lab).await, Some(sequence(&lab, member).await));
+    assert_eq!(pass(lab.store()).await, 0, "nothing is read twice");
+    // Messages behind the read position are never read again.
+    let late = lab.message("m4", "R-1: Main street 3", owner).await;
+    sqlx::query("UPDATE ledger_binding_cursors SET sequence=? WHERE conversation_id=?")
+        .bind(sequence(&lab, late).await)
+        .bind(lab.c.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(pass(lab.store()).await, 0);
+    assert_eq!(link(lab.store(), late).await, None);
+    lab.finish().await;
+}
+
 #[test]
 fn a_leading_reference_loses_one_separator_and_never_a_sign() {
     assert_eq!(after_leading_ref("R-1 -5", 1), "-5");

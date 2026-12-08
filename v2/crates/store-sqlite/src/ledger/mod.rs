@@ -23,6 +23,7 @@
 //! the requests they name, once per message, under the same owner rules.
 mod bind;
 mod binding;
+mod binding_pass;
 mod binding_text;
 mod command;
 mod control;
