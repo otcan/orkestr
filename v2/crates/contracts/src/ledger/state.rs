@@ -134,9 +134,12 @@ impl ContinuationState {
 
 str_enum!(
     /// Why a continuation cannot be handed to the scheduler now.
+    /// `queue_full`: the owner's execution-window queue had no room; the
+    /// answer is saved and an owner resume retries it.
     ContinuationHold {
         Paused = "paused", SourceSuperseded = "source_superseded", NoSourceRun = "no_source_run",
-        ConversationUnavailable = "conversation_unavailable", NeedsOwnerSession = "needs_owner_session"
+        ConversationUnavailable = "conversation_unavailable", NeedsOwnerSession = "needs_owner_session",
+        QueueFull = "queue_full"
     }
 );
 
