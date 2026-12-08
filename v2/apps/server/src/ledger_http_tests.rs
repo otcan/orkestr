@@ -1,6 +1,26 @@
-use crate::conversation_resources_http::tests::send;
+use crate::conversation_resources_http::tests::{send, Case};
 use crate::timer_capabilities_http::tests::fixture;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+/// Owner mutations need the browser session with its CSRF token and origin.
+fn browser(case: &Case) -> [String; 3] {
+    let csrf = format!(
+        "{:x}",
+        Sha256::digest(format!("orkestr-v2-browser-csrf-v1:{}", case.cookie).as_bytes())
+    );
+    [
+        format!("Cookie: orkestr_v2_session={}", case.cookie),
+        format!("x-orkestr-csrf: {csrf}"),
+        "Origin: http://127.0.0.1:19882".into(),
+    ]
+}
+
+async fn owner_post(case: &Case, path: &str, body: &str) -> (u16, Value) {
+    let headers = browser(case);
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+    send(&case.state, "POST", path, &headers, body).await
+}
 
 fn task_create(command_id: &str) -> String {
     json!({"command_id": command_id, "command": {
@@ -26,7 +46,7 @@ fn respond(command_id: &str, request: &str, revision: i64, text: &str) -> String
     .to_string()
 }
 
-async fn grant_header(case: &crate::conversation_resources_http::tests::Case) -> String {
+async fn grant_header(case: &Case) -> String {
     let (status, issued) = send(
         &case.state,
         "PUT",
@@ -43,12 +63,14 @@ async fn grant_header(case: &crate::conversation_resources_http::tests::Case) ->
     )
 }
 
-async fn enroll(case: &crate::conversation_resources_http::tests::Case) {
+async fn enroll(case: &Case) {
+    let headers = browser(case);
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
     let (status, value) = send(
         &case.state,
         "PUT",
         &case.path("/ledger/enrollment"),
-        &[&case.auth()],
+        &headers,
         r#"{"enrolled":true}"#,
     )
     .await;
@@ -111,27 +133,30 @@ async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt(
 
     let owner = "/api/v2/ledger/commands";
     let body = respond("web-1", &request, 1, "Main street 1");
-    let (status, receipt) = send(&case.state, "POST", owner, &[&case.auth()], &body).await;
+    // A machine bearer may read but never answer for the owner.
+    let (status, _) = send(&case.state, "POST", owner, &[&case.auth()], &body).await;
+    assert_eq!(status, 401);
+    let (status, receipt) = owner_post(&case, owner, &body).await;
     assert_eq!(status, 201, "{receipt}");
     assert_eq!(receipt["applied"], Value::Bool(true));
     assert_eq!(receipt["response"]["validation"].as_str(), Some("accepted"));
     assert_eq!(receipt["request"]["state"].as_str(), Some("satisfied"));
     assert!(receipt["continuation"].is_object(), "{receipt}");
     // Replay: the same receipt, 200, nothing new.
-    let (status, again) = send(&case.state, "POST", owner, &[&case.auth()], &body).await;
+    let (status, again) = owner_post(&case, owner, &body).await;
     assert_eq!(status, 200);
     assert_eq!(again["duplicate"], Value::Bool(true));
     assert_eq!(again["continuation"], receipt["continuation"]);
     // Same key, other payload: conflict.
     let other = respond("web-1", &request, 1, "Other street 2");
-    let (status, value) = send(&case.state, "POST", owner, &[&case.auth()], &other).await;
+    let (status, value) = owner_post(&case, owner, &other).await;
     assert_eq!(
         (status, value["code"].as_str()),
         (409, Some("ledger_command_conflict"))
     );
     // A different answer under a new key is preserved, not applied.
     let conflicting = respond("web-2", &request, 1, "Other street 2");
-    let (status, value) = send(&case.state, "POST", owner, &[&case.auth()], &conflicting).await;
+    let (status, value) = owner_post(&case, owner, &conflicting).await;
     assert_eq!(status, 201, "{value}");
     assert_eq!(value["applied"], Value::Bool(false));
     assert_eq!(value["response"]["validation"].as_str(), Some("conflict"));
@@ -200,14 +225,7 @@ async fn malformed_commands_and_listings_are_invalid() {
         r#"{"command_id":"","command":{"kind":"request.cancel","request_id":"6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"}}"#,
         r#"{"command_id":"k","actor":"owner","command":{"kind":"request.cancel","request_id":"6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"}}"#,
     ] {
-        let (status, value) = send(
-            &case.state,
-            "POST",
-            "/api/v2/ledger/commands",
-            &[&auth],
-            body,
-        )
-        .await;
+        let (status, value) = owner_post(&case, "/api/v2/ledger/commands", body).await;
         assert_eq!(
             (status, value["code"].as_str()),
             (400, Some("ledger_invalid")),
