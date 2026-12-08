@@ -1,7 +1,8 @@
 //! `request.bind_message`: an agent binds only the owner's own message that
 //! its running turn serves; choices are judged as of the message's arrival;
 //! approvals are never agent-bound.
-use super::bind::{mentions, names_request, owner_words};
+use super::bind::{mentions, names_request};
+use super::binding_text::owner_words;
 use super::tests_fixture::*;
 use super::*;
 use orkestr_v2_contracts::InputAuthor;
@@ -240,10 +241,10 @@ fn options_and_owner_words_are_read_strictly() {
     assert!(mentions("go with the deep dive", "Deep dive"));
     assert!(!mentions("benchmarks", "benchmark"));
     assert!(!mentions("abc", "b"));
-    assert_eq!(owner_words("  thanks \n"), Some("thanks".into()));
-    assert_eq!(owner_words("   "), None);
+    assert_eq!(owner_words("  thanks \n", None), Some("thanks".into()));
+    assert_eq!(owner_words("   ", None), None);
     let long = "\u{e9}".repeat(LEDGER_TEXT_MAX);
-    let cut = owner_words(&long).unwrap();
+    let cut = owner_words(&long, None).unwrap();
     assert!(cut.len() <= LEDGER_TEXT_MAX && cut.chars().all(|c| c == '\u{e9}'));
 }
 
