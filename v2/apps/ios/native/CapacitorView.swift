@@ -17,8 +17,10 @@
 //   screen, then deletes all web data and every cookie in both cookie stores:
 //   WebKit's and the native HTTPCookieStorage that Capacitor's cookie
 //   observer mirrors into (and can sync back from). Both stores are checked
-//   empty before the new server starts. Reopening the same server keeps its
-//   session.
+//   empty before the new server starts. The wipe always ends: if WebKit does
+//   not answer within OrkestrServer.wipeDeadline, it counts as not empty and
+//   the app returns to the start page (never a blank screen, never the new
+//   server with old cookies). Reopening the same server keeps its session.
 // - The OrkestrServer plugin answers only the app's own local pages, never a
 //   page of the remote server.
 import Capacitor
@@ -161,25 +163,55 @@ enum OrkestrServer {
         }
     }
 
+    /// The longest a server change may spend deleting web data and cookies.
+    static let wipeDeadline: TimeInterval = 10
+
     /// Delete all web data, then every cookie of the native jar, and check
     /// that both cookie stores are empty. A late cookie-observer callback can
     /// copy WebKit cookies into the native jar after the first pass, so the
     /// check repeats the deletion (at most five passes). `done(true)` when
-    /// both stores are empty.
-    static func forgetWebData(pass: Int = 1, _ done: @escaping (Bool) -> Void) {
+    /// both stores are empty; `done(false)` after the fifth pass, or when
+    /// WebKit has not answered within `wipeDeadline`. `done` runs exactly once.
+    static func forgetWebData(_ done: @escaping (Bool) -> Void) {
+        var finished = false
+        let finish: (Bool) -> Void = { empty in
+            guard !finished else { return }
+            finished = true
+            #if DEBUG
+            OrkestrLifecycle.shared.wiped(empty ? "empty" : "not empty")
+            #endif
+            done(empty)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wipeDeadline) {
+            #if DEBUG
+            if !finished { OrkestrLifecycle.shared.wiped("deadline") }
+            #endif
+            finish(false)
+        }
+        wipePass(1, stop: { finished }, finish)
+    }
+
+    private static func wipePass(_ pass: Int, stop: @escaping () -> Bool, _ done: @escaping (Bool) -> Void) {
         let data = WKWebsiteDataStore.default()
         data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            if stop() { return }
             let jar = HTTPCookieStorage.shared
             jar.removeCookies(since: .distantPast)
             jar.cookies?.forEach(jar.deleteCookie)
             URLCache.shared.removeAllCachedResponses()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if stop() { return }
                 data.httpCookieStore.getAllCookies { web in
-                    let empty = web.isEmpty && (jar.cookies ?? []).isEmpty
+                    if stop() { return }
+                    let remaining = jar.cookies ?? []
+                    #if DEBUG
+                    OrkestrLifecycle.shared.wiped("pass \(pass): web \(web.count) jar \(remaining.count)")
+                    #endif
+                    let empty = web.isEmpty && remaining.isEmpty
                     if empty || pass >= 5 {
                         done(empty)
                     } else {
-                        forgetWebData(pass: pass + 1, done)
+                        wipePass(pass + 1, stop: stop, done)
                     }
                 }
             }
@@ -206,6 +238,9 @@ final class OrkestrLifecycle {
     }
     private(set) var bridges: [Bridge] = []
     private(set) var observers = 0
+    /// The wipe steps of server changes, in order ("pass 1: web 0 jar 1",
+    /// "empty", "not empty", "deadline").
+    private(set) var wipes: [String] = []
     private var next = 0
 
     func loaded(origin: String) -> Int {
@@ -224,11 +259,15 @@ final class OrkestrLifecycle {
         observers += 1
     }
 
+    func wiped(_ step: String) {
+        wipes.append(step)
+    }
+
     var live: [Bridge] { bridges.filter(\.live) }
 
     var summary: String {
         bridges.map { "#\($0.generation) \($0.origin) \($0.live ? "live" : "retired")" }.joined(separator: ", ")
-            + "; observers \(observers)"
+            + "; observers \(observers); wipe: " + wipes.joined(separator: ", ")
     }
 }
 
@@ -287,12 +326,15 @@ enum OrkestrCookieSelfTest {
     }
 
     /// Poll (every 0.1 s, at most `seconds`) until `ready`; otherwise fail.
-    static func wait(_ label: String, seconds: Double = 15, _ ready: @escaping () -> Bool,
-                     _ then: @escaping () -> Void) {
+    /// `failed` (optional) ends the wait early with its reason.
+    static func wait(_ label: String, seconds: Double = 15, failed: @escaping () -> String? = { nil },
+                     _ ready: @escaping () -> Bool, _ then: @escaping () -> Void) {
         let deadline = Date().addingTimeInterval(seconds)
         func poll() {
             if ready() {
                 then()
+            } else if let reason = failed() {
+                finish(["\(label): \(reason)"])
             } else if Date() > deadline {
                 finish(["timeout waiting for \(label)"])
             } else {
@@ -310,8 +352,16 @@ enum OrkestrCookieSelfTest {
             finish(["\(label): no live bridge before the change"])
             return
         }
+        // The wait is long enough for a bounded wipe (OrkestrServer.wipeDeadline)
+        // and the new bridge; a wipe that ends without reaching empty fails at once.
+        let wipesBefore = OrkestrLifecycle.shared.wipes.count
         OrkestrServer.change(to: origin)
-        wait("\(label): bridge #\(before.generation) retired and a new one on \(served)", {
+        wait("\(label): bridge #\(before.generation) retired and a new one on \(served)",
+             seconds: OrkestrServer.wipeDeadline + 15, failed: {
+            let steps = OrkestrLifecycle.shared.wipes.dropFirst(wipesBefore)
+            return steps.contains("not empty") || steps.contains("deadline")
+                ? "the wipe did not reach empty (\(steps.joined(separator: ", ")))" : nil
+        }, {
             let live = OrkestrLifecycle.shared.live
             let retired = !OrkestrLifecycle.shared.bridges.contains { $0.generation == before.generation && $0.live }
             return retired && live.count == 1 && live[0].generation > before.generation

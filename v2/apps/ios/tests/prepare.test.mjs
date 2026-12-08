@@ -41,6 +41,15 @@ test('the native files replace generated files and keep the plugin local-only', 
   assert.match(view, /override func viewDidDisappear[\s\S]*OrkestrLifecycle\.shared\.retired/);
   assert.match(view, /override func webViewConfiguration[\s\S]*OrkestrLifecycle\.shared\.observerAttached/);
   assert.match(view, /finish\(\["timeout waiting for/);
+  // The wipe always ends (deadline, exactly one completion) and fails closed
+  // to the start page; the regression waits for it and reports its steps.
+  assert.match(view, /static let wipeDeadline: TimeInterval = 10/);
+  assert.match(view, /DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ wipeDeadline\)[\s\S]*finish\(false\)/);
+  assert.match(view, /guard !finished else \{ return \}/);
+  assert.match(view, /seconds: OrkestrServer\.wipeDeadline \+ 15/);
+  assert.match(view, /the wipe did not reach empty/);
+  const simulator = readFileSync(new URL('../scripts/build-simulator.sh', import.meta.url), 'utf8');
+  assert.match(simulator, /seq 1 180/, 'the script waits for the bounded regression');
   assert.doesNotMatch(view, /asyncAfter\(deadline: \.now\(\) \+ 1\.5/);
   assert.doesNotMatch(view, /static func change\(to origin: String\?, completion/, 'no test hook in the production transition');
   const script = readFileSync(new URL('../scripts/build-simulator.sh', import.meta.url), 'utf8');
