@@ -5,61 +5,84 @@ use super::*;
 use crate::production_runtime::ledger_fixture::LedgerCase;
 
 #[tokio::test]
-async fn every_command_needs_an_enrolled_conversation() {
+async fn agent_commands_need_enrollment_and_owner_writes_need_a_browser_session() {
     let lab = Lab::new().await;
-    let (store, token, owner) = (lab.store(), lab.case.token(), lab.case.owner());
-    assert!(store.ledger_enrollment(token, owner, &lab.c).await.unwrap());
+    let store = lab.store();
+    let (browser, machine, owner) = (lab.case.browser(), lab.case.token(), lab.case.owner());
+    assert!(store
+        .ledger_enrollment(machine, owner, &lab.c)
+        .await
+        .unwrap());
     assert!(!store
-        .ledger_enroll(token, owner, &lab.c, true)
+        .ledger_enroll(browser, owner, &lab.c, true)
         .await
         .unwrap());
     let task = lab.task("report").await;
-    let r = lab.open("ask-1", ask("address", Some(task))).await;
+    let r1 = lab.open("ask-1", ask("address", Some(task))).await;
+    let r2 = lab.open("ask-2", ask("vat", Some(task))).await;
     assert!(store
-        .ledger_enroll(token, owner, &lab.c, false)
+        .ledger_enroll(browser, owner, &lab.c, false)
         .await
         .unwrap());
     assert!(!store
-        .ledger_enroll(token, owner, &lab.c, false)
+        .ledger_enroll(browser, owner, &lab.c, false)
         .await
         .unwrap());
-    assert!(!store.ledger_enrollment(token, owner, &lab.c).await.unwrap());
-    let refused = Err(ResourceError::Conflict("ledger_not_enrolled"));
+    assert!(!store
+        .ledger_enrollment(machine, owner, &lab.c)
+        .await
+        .unwrap());
+    // Unenrolled: the agent is refused ...
     assert_eq!(
         lab.agent("c2", LedgerCommand::TaskCreate(create("second")))
             .await,
-        refused
+        Err(ResourceError::Conflict("ledger_not_enrolled"))
     );
-    assert_eq!(
-        lab.owner("w1", respond(r.id, 1, text("Main street 1")))
-            .await,
-        refused
-    );
+    // ... while the owner still answers, cancels and completes.
+    let answered = lab
+        .owner("w1", respond(r1.id, 1, text("Main street 1")))
+        .await
+        .unwrap();
+    assert!(answered.applied);
+    let cancel = LedgerCommand::RequestCancel(RequestCancel {
+        request_id: r2.id,
+        reason: None,
+    });
+    assert!(lab.owner("x1", cancel).await.unwrap().applied);
+    assert!(lab.owner("done", complete(task)).await.unwrap().applied);
     // The ledger rows stay; the agent still reads them, marked not enrolled.
     let snapshot = store
         .ledger_agent_snapshot(&lab.grant, &lab.c)
         .await
         .unwrap();
     assert!(!snapshot.enrolled);
-    assert_eq!(snapshot.tasks.len(), 1);
-    assert!(store
-        .ledger_enroll(token, owner, &lab.c, true)
-        .await
-        .unwrap());
-    assert!(
-        lab.owner("w1", respond(r.id, 1, text("Main street 1")))
+    assert_eq!(snapshot.requests.len(), 2);
+    // Owner writes need the owner's own browser session; reads take any.
+    let r3 = {
+        assert!(store
+            .ledger_enroll(browser, owner, &lab.c, true)
             .await
-            .unwrap()
-            .applied
+            .unwrap());
+        let other = lab.task("other").await;
+        lab.open("ask-3", ask("iban", Some(other))).await
+    };
+    let answer = env("w2", respond(r3.id, 1, text("DE00")));
+    assert_eq!(
+        store.ledger_owner_command(machine, owner, &answer).await,
+        Err(ResourceError::Unauthorized)
     );
-    // Enrollment is an owner action on an owned conversation.
+    assert_eq!(
+        store.ledger_enroll(machine, owner, &lab.c, false).await,
+        Err(ResourceError::Unauthorized)
+    );
+    assert!(store.ledger_overview(machine, owner).await.is_ok());
     assert_eq!(
         store.ledger_enroll("wrong", owner, &lab.c, true).await,
         Err(ResourceError::Unauthorized)
     );
     let foreign = ConversationId(Uuid::new_v4());
     assert_eq!(
-        store.ledger_enroll(token, owner, &foreign, true).await,
+        store.ledger_enroll(browser, owner, &foreign, true).await,
         Err(ResourceError::NotFound)
     );
     lab.finish().await;
@@ -68,7 +91,7 @@ async fn every_command_needs_an_enrolled_conversation() {
 #[tokio::test]
 async fn the_agent_grant_works_only_during_a_running_deep_turn_of_its_conversation() {
     let case = LedgerCase::new().await;
-    let (store, token, owner) = (case.store(), case.token(), case.owner());
+    let (store, token, owner) = (case.store(), case.browser(), case.owner());
     let c = case.conversation("Alpha").await;
     let other = case.conversation("Beta").await;
     let grant = case.grant(&c).await;

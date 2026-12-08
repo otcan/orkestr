@@ -113,6 +113,16 @@ async fn several_tasks_in_one_thread_stay_independent() {
     assert_eq!(snapshot.requests.len(), 1);
     assert_eq!(snapshot.requests[0].state, RequestState::Satisfied);
     assert!(snapshot.requests[0].answer.is_some());
+    // Unresolved requests come first, newest first, then resolved ones.
+    let older = lab.open("ask-b1", ask("vat", Some(b))).await;
+    let newer = lab.open("ask-b2", ask("iban", Some(b))).await;
+    let snapshot = lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .unwrap();
+    let order: Vec<_> = snapshot.requests.iter().map(|r| r.id).collect();
+    assert_eq!(order, [newer.id, older.id, r.id]);
     // Events of the owner, in order, from a cursor.
     let events = lab
         .store()
@@ -165,6 +175,17 @@ async fn a_command_id_replays_its_receipt_and_refuses_another_payload() {
     renamed.title = "Renamed".into();
     assert_eq!(
         lab.agent("third-id", LedgerCommand::TaskCreate(renamed))
+            .await,
+        Err(ResourceError::Conflict("ledger_task_key_conflict"))
+    );
+    // The lifecycle is part of the content: a planned repeat of an active
+    // task is another task.
+    let planned = TaskCreate {
+        lifecycle: Some(TaskLifecycle::Planned),
+        ..create("alpha")
+    };
+    assert_eq!(
+        lab.agent("fourth-id", LedgerCommand::TaskCreate(planned))
             .await,
         Err(ResourceError::Conflict("ledger_task_key_conflict"))
     );
@@ -306,6 +327,10 @@ fn display_state_follows_the_documented_order() {
     );
     assert_eq!(
         display(Active, Enabled, 0, false, Some("failed"), true),
+        D::NeedsRecovery
+    );
+    assert_eq!(
+        display(Active, Enabled, 0, false, Some("blocked"), true),
         D::NeedsRecovery
     );
     assert_eq!(
