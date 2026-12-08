@@ -98,7 +98,8 @@ fn ledger_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &str) -
         "
 - Task ledger (only when its snapshot says this conversation is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
-  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give."
+  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
+  A turn that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action."
     )
 }
 
@@ -182,6 +183,11 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         )));
         assert!(section.contains("put its R-n reference and the question in your reply"));
         assert!(section.contains("Never record an answer or approval the owner did not give"));
+        // ORK-896: a system-continued turn learns it has no owner authority.
+        assert!(section.contains(
+            "[Automatic continuation by the system, not an owner message] is not the owner's"
+        ));
+        assert!(section.contains("still need an owner approval request for the exact action"));
         let text = deep_text(Some(&with), CONVERSATION, "hello");
         assert!(text.contains("/opt/synthetic/ledger.py"));
     }

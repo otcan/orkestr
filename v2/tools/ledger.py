@@ -3,8 +3,9 @@
 
 Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
-task-complete, request-open, request-cancel, bind, pause, resume, cancel,
-instructions (see `ledger.py SUBCOMMAND --help`). Every change prints its
+task-complete, request-open, request-cancel, bind, pause, resume, cancel, wait,
+dependency-record, dependency-satisfy, instructions (see `ledger.py SUBCOMMAND
+--help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
 
@@ -20,6 +21,7 @@ ORKESTR_V2_AGENT_TIMER_GRANT_DIR/<conversation>.grant and never printed.
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,6 +29,11 @@ import stat
 import sys
 from urllib import error, parse, request
 import uuid
+
+# Waits, dependencies and the agent rules text (ORK-896), loaded by path.
+_WAITS = importlib.util.spec_from_file_location('ledger_waits', Path(__file__).resolve().with_name('ledger_waits.py'))
+WAITS = importlib.util.module_from_spec(_WAITS)
+_WAITS.loader.exec_module(WAITS)
 
 GRANT_HEADER = 'X-Orkestr-Agent-Timer-Grant'
 ERROR_EXIT, NOT_APPLIED_EXIT = 1, 2
@@ -37,39 +44,7 @@ REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
 OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
-AGENT_INSTRUCTIONS = """Task ledger of this thread (Orkestr ledger tool)
-
-Record durable tasks and the questions you need the owner to answer. Full
-command line form (use it for every subcommand; read the state first):
-  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} python3 -I -S -B {tool} \
-    --v2-url {url} --conversation {conversation} snapshot
-
-Rules
-- One task per concrete outcome with checkable acceptance criteria.
-- Checkpoint accepted progress and the next step (task-checkpoint); never put
-  reasoning traces or secrets into it.
-- Open a request only when existing information and authority do not settle
-  the question: state the exact missing thing, why, and what you do after the
-  answer. Choices need 2-8 --option KEY=LABEL; an approval needs
-  --action-digest and --action-summary.
-- request-open prints a reference such as R-4. Your reply is the ONLY delivery
-  to WhatsApp: include that reference and the question in your reply text.
-- Never claim an owner approval or answer. Approvals belong to the owner only:
-  in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
-  never bind one. Use `bind` only for the owner's own message that you are
-  serving in this turn and that clearly answers that request (it must name the
-  R-n unless it is the only open request). The server records the owner's
-  words, not yours; for a choice request add --choice KEY. An unanswered
-  request stays open.
-- Complete a task only with evidence (task-complete --evidence
-  KIND:REFERENCE:VALIDATION[:SHA256]). A successful run is not a completed
-  task: complete it only when its acceptance criteria are met and shown.
-- Report exactly what the tool printed; if refused, say so and do not retry
-  in a loop. grant_file_missing: tell the owner in one line that ledger
-  access is not set up. After a lost answer, rerun the same command with the
-  printed --command-id. An identical command in a later turn replays the
-  earlier result; add --expected-revision or --command-id for a new attempt.
-"""
+AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS
 
 
 def agent_instructions(args):
@@ -98,6 +73,7 @@ HINTS = {
     'ledger_task_key_conflict': 'That task key is already used for a different task.',
     'ledger_request_task_changed': 'The request belongs to a different task than before.',
     'ledger_conversation_unavailable': 'This conversation is not available to the ledger.',
+    **WAITS.HINTS,
 }
 
 
@@ -220,6 +196,8 @@ class Client:
 def build_command(args):
     """The command object for a mutating subcommand."""
     action = args.action
+    if action in WAITS.ACTIONS:
+        return WAITS.build(args, uuid_arg, instant_ms, parse_evidence, LedgerError)
     revision = {} if getattr(args, 'expected_revision', None) is None \
         else {'expected_revision': args.expected_revision}
     if action == 'task-create':
@@ -335,7 +313,7 @@ def reference_lines(receipt):
 
 def summary_lines(args, receipt):
     lines, effective = receipt_lines(receipt)
-    lines += reference_lines(receipt)
+    lines += reference_lines(receipt) + WAITS.receipt_lines(receipt)
     req = receipt.get('request')
     if args.action == 'request-open' and req and effective:
         lines.append(f'Include {req["short_ref"]} and the question in your reply: it is the only delivery '
@@ -355,6 +333,7 @@ def snapshot_text(snap):
                              ('completed', (t.get('completion') or {}).get('summary'))):
             if value:
                 out.append(f'    {label}: {value}')
+        out += WAITS.task_lines(t)
     for r in requests:
         task = f', task {r["task_id"]}' if r.get('task_id') else ''
         out.append(f'{r["short_ref"]} [{r["state"]}, {r["kind"]}, {"blocking" if r["blocking"] else "non-blocking"}] '
@@ -449,6 +428,7 @@ def parser():
         p.add_argument('--source-message', metavar='MESSAGE_ID',
                        help="the owner's own message when relaying an owner instruction")
         p.add_argument('--expected-revision', type=int)
+    WAITS.add_parsers(mutation)
     return root
 
 

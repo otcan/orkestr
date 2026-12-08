@@ -658,6 +658,14 @@ Can approved continuation without a fresh owner message on 8 December 2026 at 13
 
 Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `ledger_responses`, `ledger_task_runs`, `ledger_continuations`, `ledger_events`, `ledger_command_receipts`, `ledger_message_links` and `ledger_binding_cursors` (the reply binder's per-conversation read position). It is additive only. The DDL-only down-step `ROLLBACK_0109_DDL` drops exactly these tables. Task lifecycle, task control, request state, request delivery, run links and continuation state live in separate columns or tables. Responses, events and command receipts are immutable.
 
+### 15.5 Bounded system continuation as built (M2, ORK-896)
+
+- **Cause.** Migration 0110 adds `ledger_dependencies` (typed `scheduled_time`, `task_outcome` and `fact` conditions, with who satisfied them, the run, the system continuation that run served, the upstream version, evidence and the reason) and `ledger_system_continuations` (cause, dependency, parent, hop, owner Stop cut, due time, deferral and admission). It is additive, with the DDL-only down-step `ROLLBACK_0110_DDL`. Agents use `task.wait` (a next check at most 90 days ahead), `dependency.record` (own conversation, acyclic) and `dependency.satisfy` (with evidence and a reason).
+- **Admission.** The durable timer pass admits due continuations under the timer supervisor lease: one transaction per continuation rechecks the task, the owner Stop cut, pause, enrollment, restriction or archive, the conversation's timer pause and agent grant, the caps (6 per hour, 24 per day) and the window queue, then admits an unattributed `ledger-system:` input (origin `ledger`) with a Core-owned `ledger-window:` intent. A deferred continuation stays scheduled with a retry time. A released `ledger-window:` intent is queued again once, like a timer's.
+- **Loops.** One scheduled continuation per task and per eligibility epoch; a satisfied dependency extends a chain by one hop, and past three hops the owner gets a `direction` request. One run causes at most three continuations. Task-outcome dependencies cannot form a cycle.
+- **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter and the server ship together.
+- **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules.
+
 ## Source register
 
 Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.

@@ -1,11 +1,12 @@
-//! One task: its requests and answers, continuations, runs, checkpoint,
+//! One task: its requests and answers, continuations, waits and automatic
+//! continuations (who unblocked what and why, ORK-896), runs, checkpoint,
 //! completion evidence and recent events, with Pause / Resume / Cancel.
 use crate::ledger_post::Send;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
     LedgerActor, LedgerRequest, LedgerResponse, LedgerTaskDetail, ResponseValue, TaskControlOp,
 };
-use orkestr_v2_ui::ledger;
+use orkestr_v2_ui::{ledger, ledger_waits};
 
 fn value_text(value: &ResponseValue) -> String {
     match value {
@@ -120,6 +121,17 @@ pub fn TaskDetail(
                         "{c.purpose.as_str()} · {c.state.as_str()}"
                         if let Some(hold) = c.hold { " (held: {hold.as_str()})" }
                         " · {ledger::ago(now_ms, c.updated_ms)}"
+                    }
+                }
+            }
+            if !detail.dependencies.is_empty() || !detail.system_continuations.is_empty() {
+                h4 { "Waits and automatic continuations" }
+                ul { class: "ledger-list",
+                    for d in detail.dependencies.iter() {
+                        li { key: "{d.id}", "{ledger_waits::dependency_line(d)}" }
+                    }
+                    for k in detail.system_continuations.iter() {
+                        li { key: "{k.id}", "{ledger_waits::system_line(k)}" }
                     }
                 }
             }
