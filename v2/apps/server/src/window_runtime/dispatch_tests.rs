@@ -503,6 +503,8 @@ fn core_owned_intents_wait_for_a_reconciliation_instead_of_being_withdrawn() {
         format!("timer-window:{event}:retry1"),
         format!("source-continuation:{event}"),
         format!("source-continuation:{event}:retry1"),
+        format!("ledger-window:{event}"),
+        format!("ledger-window:{event}:retry1"),
     ] {
         assert!(
             matches!(

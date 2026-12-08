@@ -384,13 +384,15 @@ mod reply_to_tests;
 /// admissions use fixed prefixes; the web composer sends a bare UUID; anything
 /// else came through the owner messages API (helpers, relays, scripts).
 pub(crate) fn message_origin(request_key: &str) -> &'static str {
-    const SYSTEM: [(&str, &str); 6] = [
+    const SYSTEM: [(&str, &str); 7] = [
         (crate::message_revisions::NOTICE_KEY_PREFIX, "revision"),
         ("timer:", "timer"),
         ("timer-window:", "timer"),
         ("steering:", "steering"),
         ("thread-ask:", "thread_ask"),
         ("thread-ask-reply:", "thread_ask"),
+        // A task ledger system continuation (ORK-896): never the owner's.
+        (crate::ledger::system_admit::SYSTEM_INPUT_KEY, "ledger"),
     ];
     if let Some((_, origin)) = SYSTEM
         .iter()
@@ -429,5 +431,8 @@ mod message_origin_tests {
         assert_eq!(message_origin("thread-ask:ask"), "thread_ask");
         assert_eq!(message_origin("thread-ask-reply:id"), "thread_ask");
         assert_eq!(message_origin("message-revision:id"), "revision");
+        assert_eq!(message_origin("ledger-system:id"), "ledger");
+        // A web answer's input stays the owner's own (M1).
+        assert_eq!(message_origin("ledger:id"), "api");
     }
 }

@@ -40,6 +40,7 @@ mod respond;
 mod retire;
 mod rows;
 mod satisfy;
+pub(crate) mod system_admit;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
@@ -66,6 +67,8 @@ mod tests_fixture;
 mod tests_migration;
 #[cfg(test)]
 mod tests_respond;
+#[cfg(test)]
+mod tests_system;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]

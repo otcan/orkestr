@@ -320,10 +320,11 @@ impl Store {
         let text = super::parallel_deep_turns::turn_text(&mut tx, &row, text).await?;
         // A timer occurrence executes in Deep only. Its Fast presentation keeps
         // the window's Fast lifecycle but never receives the scheduled
-        // instructions, so they cannot run (or cause side effects) twice.
+        // instructions, so they cannot run (or cause side effects) twice. A
+        // task ledger system continuation (ORK-896) is Deep-only the same way.
         let text = if claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Fast
             && sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM dormant_timer_inputs WHERE message_id=?",
+                "SELECT (SELECT count(*) FROM dormant_timer_inputs WHERE message_id=?1)+(SELECT count(*) FROM ledger_system_continuations WHERE message_id=?1)",
             )
             .bind(&message_id)
             .fetch_one(&mut *tx)

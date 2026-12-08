@@ -8,6 +8,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod ledger_pass;
 mod pass_deferrals;
 use pass_deferrals::PassDeferrals;
 
@@ -56,6 +57,8 @@ pub struct DurableTick {
     pub tracker_actions: u32,
     /// Cross-conversation requests queued, settled or returned (same authority).
     pub thread_asks: u32,
+    /// Task ledger system continuations admitted (same authority, ORK-896).
+    pub ledger: u32,
 }
 /// Own exactly one per authenticated supervisor lifecycle. Not a cloned task pool.
 pub struct DurableTimerController {
@@ -76,6 +79,8 @@ pub struct DurableTimerController {
     timeout_retry: Option<Instant>,
     /// Last logged thread-ask refusal, so a lasting one is logged once.
     thread_ask_refusal: Option<String>,
+    /// Last logged ledger pass refusal, likewise.
+    ledger_refusal: Option<String>,
     /// Rotation over open requests; process-local, never authority.
     thread_ask_cursor: orkestr_v2_store_sqlite::ThreadAskCursor,
     #[cfg(test)]
@@ -110,6 +115,7 @@ impl DurableTimerController {
             scan_in_progress: None,
             timeout_retry: None,
             thread_ask_refusal: None,
+            ledger_refusal: None,
             thread_ask_cursor: Default::default(),
             #[cfg(test)]
             test_scan_delay: None,
@@ -336,7 +342,13 @@ impl DurableTimerController {
                 }
             }
         }
-        if result.admitted + result.triggered > 0 || asked {
+        result.ledger = ledger_pass::advance(
+            &self.supervisor,
+            self.queue_window,
+            &mut self.ledger_refusal,
+        )
+        .await;
+        if result.admitted + result.triggered + result.ledger > 0 || asked {
             if let Some(wake) = &self.wake {
                 wake();
             }

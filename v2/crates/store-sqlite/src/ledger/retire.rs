@@ -39,9 +39,10 @@ pub(super) async fn settle_queued(
     task: &LedgerTask,
     settle: Settle,
 ) -> Result<Option<&'static str>> {
-    // Only the ledger's own input (`ledger:` key) is ever retired here; any
-    // other carrier is the owner's own message and counts as started.
-    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as("SELECT k.id,k.message_id,coalesce(substr(m.request_key,1,7)='ledger:',0) FROM ledger_continuations k LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.task_id=? AND k.owner_id=? AND k.state='queued' ORDER BY k.created_ms,k.id")
+    // Only the ledger's own inputs (`ledger:` keys, and `ledger-system:`
+    // ones of system continuations) are ever retired here; any other
+    // carrier is the owner's own message and counts as started.
+    let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as("SELECT k.id,k.message_id,coalesce(substr(m.request_key,1,7)='ledger:' OR substr(m.request_key,1,14)='ledger-system:',0) FROM ledger_continuations k LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.task_id=? AND k.owner_id=? AND k.state='queued' ORDER BY k.created_ms,k.id")
         .bind(task.id.to_string()).bind(&ctx.owner)
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     let (state, hold, event, reason) = match settle {
@@ -84,8 +85,9 @@ pub(super) async fn settle_queued(
     Ok(note)
 }
 
-/// Withdraw the input's queued source-continuation intent and retire the
-/// input, both or neither (a savepoint). `false`: it already started.
+/// Withdraw the input's queued Core-owned intent (`source-continuation:`,
+/// or `ledger-window:` of a system continuation) and retire the input,
+/// both or neither (a savepoint). `false`: it already started.
 pub(super) async fn retire_input(
     c: &mut Conn,
     owner: &OwnerId,
@@ -96,7 +98,7 @@ pub(super) async fn retire_input(
     let mut point = sqlx::Connection::begin(&mut *c)
         .await
         .map_err(unavailable)?;
-    sqlx::query("UPDATE execution_window_queue SET state='withdrawn',withdrawal='input_unavailable' WHERE owner_id=? AND conversation_id=? AND message_id=? AND state='queued' AND substr(request_key,1,20)='source-continuation:'")
+    sqlx::query("UPDATE execution_window_queue SET state='withdrawn',withdrawal='input_unavailable' WHERE owner_id=? AND conversation_id=? AND message_id=? AND state='queued' AND (substr(request_key,1,20)='source-continuation:' OR substr(request_key,1,14)='ledger-window:')")
         .bind(owner.to_string()).bind(conversation.to_string()).bind(message.to_string())
         .execute(&mut *point).await.map_err(unavailable)?;
     // One retirement per input: the key names the message, because one

@@ -423,7 +423,7 @@ pub(super) async fn candidate_in(
     // Owner chat input only: never a timer occurrence (typically outreach),
     // a steered message, a thread ask, an agent-relayed input, or an input a
     // parallel turn already deferred to the writer.
-    let eligible: i64 = sqlx::query_scalar("SELECT count(*) FROM messages m WHERE m.id=?1 AND m.actor_kind='owner' AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=?2) AND NOT EXISTS(SELECT 1 FROM production_steering s WHERE s.event_id=?2) AND NOT EXISTS(SELECT 1 FROM thread_asks a WHERE a.input_message_id=m.id OR a.reply_message_id=m.id) AND NOT EXISTS(SELECT 1 FROM message_authors au WHERE au.message_id=m.id AND au.author NOT IN ('owner','member','v1_owner')) AND NOT EXISTS(SELECT 1 FROM production_parallel_deep_deferrals d WHERE d.event_id=?2)")
+    let eligible: i64 = sqlx::query_scalar("SELECT count(*) FROM messages m WHERE m.id=?1 AND m.actor_kind='owner' AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=?2) AND NOT EXISTS(SELECT 1 FROM ledger_system_continuations l WHERE l.message_id=m.id) AND NOT EXISTS(SELECT 1 FROM production_steering s WHERE s.event_id=?2) AND NOT EXISTS(SELECT 1 FROM thread_asks a WHERE a.input_message_id=m.id OR a.reply_message_id=m.id) AND NOT EXISTS(SELECT 1 FROM message_authors au WHERE au.message_id=m.id AND au.author NOT IN ('owner','member','v1_owner')) AND NOT EXISTS(SELECT 1 FROM production_parallel_deep_deferrals d WHERE d.event_id=?2)")
         .bind(&message).bind(&event)
         .fetch_one(&mut *tx).await.map_err(db)?;
     Ok((row.get::<&str, _>("state") == "queued" && eligible == 1).then_some(row))

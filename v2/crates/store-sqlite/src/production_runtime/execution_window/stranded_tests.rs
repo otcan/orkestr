@@ -486,6 +486,9 @@ pub(super) mod timer_retry;
 #[path = "stranded_continuation_retry_tests.rs"]
 mod continuation_retry;
 
+#[path = "stranded_ledger_retry_tests.rs"]
+mod ledger_retry;
+
 #[path = "stranded_released_resume_tests.rs"]
 mod released_resume;
 
