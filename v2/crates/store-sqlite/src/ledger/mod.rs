@@ -18,6 +18,7 @@
 //! `pending` (a web answer; PR-B adds the owner input and window intent in the
 //! same transaction), `carried` (the owner's own message or the running turn
 //! carries it) or `held`.
+mod bind;
 mod command;
 mod control;
 mod query;

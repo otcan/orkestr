@@ -1,7 +1,7 @@
 //! `request.bind_message`: an agent binds only the owner's own message that
 //! its running turn serves; choices are judged as of the message's arrival;
 //! approvals are never agent-bound.
-use super::respond::names_request;
+use super::bind::{mentions, names_request, owner_words};
 use super::tests_fixture::*;
 use super::*;
 use orkestr_v2_contracts::InputAuthor;
@@ -77,6 +77,8 @@ async fn an_agent_binds_only_an_owner_message_of_its_current_turn() {
         (response.actor, response.channel),
         (LedgerActor::Owner, LedgerChannel::Whatsapp)
     );
+    // The recorded answer is the owner's own words.
+    assert_eq!(response.value, text("It is Main street 1"));
     assert_eq!(
         (response.binding, response.source_message_id),
         (Some(MessageBinding::AgentProposed), Some(said))
@@ -159,6 +161,90 @@ async fn approvals_are_never_bound_by_the_agent() {
             .applied
     );
     lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_bound_text_answer_is_the_owners_own_words() {
+    let mut lab = Lab::new().await;
+    let task = lab.task("budget").await;
+    let r = lab.open("ask-1", ask("budget", Some(task))).await;
+    let thanks = lab
+        .message("o1", "  thanks  ", Some(InputAuthor::Owner))
+        .await;
+    lab.next_turn("turn-2").await;
+    let bound = lab
+        .agent("b1", bind(r.id, 1, text("Budget is 10000 EUR"), thanks))
+        .await
+        .unwrap();
+    assert!(bound.applied);
+    let detail = lab.detail(task).await;
+    assert_eq!(detail.responses[0].value, text("thanks"));
+    assert_eq!(
+        detail.requests[0].answer.as_ref().unwrap().value,
+        text("thanks")
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn every_kind_needs_its_reference_when_several_requests_are_open() {
+    let mut lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let r1 = lab.open("ask-1", ask("address", Some(task))).await;
+    lab.open("ask-2", ask("vat", Some(task))).await;
+    let answer = |message| bind(r1.id, 1, text("Main street 1"), message);
+    let plain = lab
+        .message("o1", "Main street 1", Some(InputAuthor::Owner))
+        .await;
+    lab.next_turn("turn-2").await;
+    assert_eq!(
+        lab.agent("b1", answer(plain)).await,
+        Err(ResourceError::Conflict("ledger_binding_ambiguous"))
+    );
+    let named = lab
+        .message("o2", "r-1 is Main street 1", Some(InputAuthor::Owner))
+        .await;
+    lab.next_turn("turn-3").await;
+    let bound = lab.agent("b2", answer(named)).await.unwrap();
+    assert!(bound.applied);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_choice_must_be_named_in_the_owners_message() {
+    let mut lab = Lab::new().await;
+    let task = lab.task("study").await;
+    let c1 = lab.open("ask-1", choice("focus", task)).await;
+    let said = lab
+        .message("o1", "Robustness, please", Some(InputAuthor::Owner))
+        .await;
+    lab.next_turn("turn-2").await;
+    // The message names option b (by its label); option a is refused.
+    assert_eq!(
+        lab.agent("b1", bind(c1.id, 1, pick("a"), said)).await,
+        Err(ResourceError::Conflict("ledger_binding_unsupported"))
+    );
+    assert!(
+        lab.agent("b2", bind(c1.id, 1, pick("b"), said))
+            .await
+            .unwrap()
+            .applied
+    );
+    lab.finish().await;
+}
+
+#[test]
+fn options_and_owner_words_are_read_strictly() {
+    assert!(mentions("Robustness, please", "robustness"));
+    assert!(mentions("option B.", "b"));
+    assert!(mentions("go with the deep dive", "Deep dive"));
+    assert!(!mentions("benchmarks", "benchmark"));
+    assert!(!mentions("abc", "b"));
+    assert_eq!(owner_words("  thanks \n"), Some("thanks".into()));
+    assert_eq!(owner_words("   "), None);
+    let long = "\u{e9}".repeat(LEDGER_TEXT_MAX);
+    let cut = owner_words(&long).unwrap();
+    assert!(cut.len() <= LEDGER_TEXT_MAX && cut.chars().all(|c| c == '\u{e9}'));
 }
 
 #[test]
