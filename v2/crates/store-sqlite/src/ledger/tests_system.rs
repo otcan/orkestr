@@ -412,3 +412,43 @@ async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
     assert!(dependency.satisfied_system_id.is_some());
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn the_adapter_listing_shows_admitted_inputs_like_timer_occurrences() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    lab.agent("w1", wait(task, lab_now() + HOUR)).await.unwrap();
+    due_now(lab.store()).await;
+    let sup = supervisor(lab.store(), lab.case.token()).await;
+    assert_eq!(sup.advance_ledger_system(true).await.unwrap().admitted, 1);
+    // The adapter's machine session reads it, after a sequence like timers.
+    let listed = |after| {
+        lab.store()
+            .ledger_system_inputs(lab.case.token(), lab.case.owner(), &lab.c, after, 10)
+    };
+    let rows = listed(0).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert!(row.request_key.starts_with("ledger-system:"));
+    assert_eq!(
+        (row.task_ref.as_str(), row.held, row.window.as_deref()),
+        ("T-1", false, Some("queued"))
+    );
+    assert!(listed(row.sequence).await.unwrap().is_empty());
+    assert_eq!(listed(-1).await, Err(ResourceError::Invalid));
+    // An owner pause retires the unstarted input and withdraws its intent.
+    lab.owner("p1", control(task, TaskControlOp::Pause, None))
+        .await
+        .unwrap();
+    let rows = listed(0).await.unwrap();
+    assert_eq!(
+        (rows[0].held, rows[0].window.as_deref()),
+        (true, Some("withdrawn"))
+    );
+    let detail = lab.detail(task).await;
+    assert_eq!(
+        (detail.continuations[0].state, detail.continuations[0].hold),
+        (ContinuationState::Held, Some(ContinuationHold::Paused))
+    );
+    lab.finish().await;
+}

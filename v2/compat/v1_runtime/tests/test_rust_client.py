@@ -277,6 +277,8 @@ class ClientTests(unittest.TestCase):
                        "/execution?run_id=" + RUN + "&run_id=" + RUN,
                        "/accepted-results?limit=101", "/payloads/%2e%2e",
                        "/timer-inputs?after=1", "/timer-inputs?limit=101", "/timer-inputs?after_sequence=-1",
+                       "/timer-inputs?include=all", "/timer-inputs?include=ledger&include=ledger",
+                       "/timer-inputs?after_sequence=1&limit=2&include=ledger&run_id=" + RUN,
                        "/posts?pending=false", "/posts?pending=1", "/posts?after_ms=1", "/posts?limit=101",
                        "/held-inputs?message_id=bad", "/held-inputs?limit=101", "/held-inputs?run_id=" + RUN):
             with self.subTest(suffix=suffix), self.assertRaises(ClientError):
@@ -308,6 +310,9 @@ class ClientTests(unittest.TestCase):
                 self.client._path("GET", suffix)
         with self.assertRaises(ClientError):
             self.client._path("POST", "/thread-ask-inputs")
+        # ORK-896: timer inputs may also list task ledger system continuations.
+        self.assertTrue(self.client._path("GET", "/timer-inputs?after_sequence=0&limit=50&include=ledger")
+                        .endswith("/timer-inputs?after_sequence=0&limit=50&include=ledger"))
 
     def test_the_conversation_directory_page_is_an_authenticated_read(self):
         """The shared watch's one request not pinned to a conversation (ORK-782)."""

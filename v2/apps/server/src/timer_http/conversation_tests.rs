@@ -238,6 +238,31 @@ async fn thread_timers_import_list_enable_fire_once_and_relay_listing() {
         .0,
         400
     );
+    // ORK-896: `include=ledger` adds task ledger system continuation inputs
+    // (none here), leaving timer rows exactly as they are; nothing else is
+    // accepted.
+    let (status, with_ledger) = request(
+        address,
+        "GET",
+        &format!("{inputs_path}?include=ledger"),
+        &token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(with_ledger["inputs"], inputs["inputs"]);
+    assert_eq!(
+        request(
+            address,
+            "GET",
+            &format!("{inputs_path}?include=everything"),
+            &token,
+            Value::Null
+        )
+        .await
+        .0,
+        400
+    );
     // Handing the timer back: disable holds the occurrence that never ran.
     let (status, disabled) = request(
         address,

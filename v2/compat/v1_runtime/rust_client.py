@@ -486,7 +486,7 @@ class RustClient:
         read = {"": ("after", "limit"), "/window": (), "/execution": ("run_id",),
                 "/fast/execution": ("run_id",), "/accepted-results": ("after_sequence", "limit"),
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
-                "/timer-inputs": ("after_sequence", "limit"), "/settings": (),
+                "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": (),
                 "/timer-digests": ("limit",), "/posts": ("pending", "limit"),
                 "/thread-ask-inputs": ("after_sequence", "limit")}
         payload = path.path.startswith("/payloads/") and identity(path.path[10:])
@@ -508,7 +508,7 @@ class RustClient:
                 (method == "POST" and path.path in ("/messages", "/window", "/accept", "/settings/render",
                                                     "/timer-outcomes", "/timer-triggers", "/steer")), "route_refused")
         try:
-            query = parse_qsl(path.query, strict_parsing=True, max_num_fields=2)
+            query = parse_qsl(path.query, strict_parsing=True, max_num_fields=3)
         except ValueError:
             raise ClientError("query_refused") from None
         require(len(dict(query)) == len(query) and
@@ -519,6 +519,9 @@ class RustClient:
                 identity(value)
             elif key == "pending":
                 require(value == "true", "query_refused")
+            elif key == "include":
+                # ORK-896: task ledger system continuations with timer inputs.
+                require(value == "ledger", "query_refused")
             else:
                 require(value.isdecimal() and integer(int(value), 1 if key == "limit" else 0) and
                         (key != "limit" or int(value) <= 100), "query_refused")

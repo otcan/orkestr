@@ -41,6 +41,7 @@ mod retire;
 mod rows;
 mod satisfy;
 pub(crate) mod system_admit;
+mod system_inputs;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
@@ -76,6 +77,7 @@ mod tests_wait;
 mod wait;
 
 pub(crate) use command::ledger_apply;
+pub use system_inputs::LedgerSystemInput;
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
 use crate::Store;
