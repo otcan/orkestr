@@ -50,11 +50,15 @@ export function remoteAttachmentMediaType(value = "") {
   return type.length <= 127 && mediaTypePattern.test(type) ? type : "application/octet-stream";
 }
 
-export async function uploadRemoteInputAttachments({ thread, message, post, env = process.env } = {}) {
+// `expected` (thread-bridge files): [{ size, sha256 }] per local attachment,
+// in order; a file whose size or sha256 differs is refused before it is sent
+// (whatsapp_remote_attachment_changed). `onUploaded` counts accepted uploads.
+export async function uploadRemoteInputAttachments({ thread, message, post, env = process.env, expected = null, onUploaded = () => {} } = {}) {
   const attachments = (Array.isArray(message?.attachments) ? message.attachments : [])
     .filter((attachment) => !isRemoteThreadAttachmentDescriptor(attachment));
   if (!attachments.length) return [];
   if (attachments.length > REMOTE_ATTACHMENT_MAX_FILES) throw refuse("whatsapp_remote_attachment_count");
+  if (expected && expected.length !== attachments.length) throw refuse("whatsapp_remote_attachment_changed");
   // Preflight from metadata only: policy, regular file, and the total size.
   const planned = [];
   let total = 0;
@@ -67,21 +71,24 @@ export async function uploadRemoteInputAttachments({ thread, message, post, env 
     if (!policy.ok) throw refuse("whatsapp_remote_attachment_unavailable");
     const stats = await fs.stat(realPath).catch(() => null);
     if (!stats?.isFile()) throw refuse("whatsapp_remote_attachment_unavailable");
+    if (expected && stats.size !== expected[planned.length].size) throw refuse("whatsapp_remote_attachment_changed");
     total += stats.size;
     if (total > REMOTE_ATTACHMENT_MAX_BYTES) throw refuse("whatsapp_remote_attachment_too_large");
-    planned.push({ attachment, realPath, size: stats.size });
+    planned.push({ attachment, realPath, size: stats.size, expected: expected ? expected[planned.length] : null });
   }
   // One file at a time, each read bounded to its preflight size.
   const references = [];
-  for (const { attachment, realPath, size } of planned) {
+  for (const { attachment, realPath, size, expected: want } of planned) {
     const source = await readSandboxArtifactSource(realPath, size);
     if (!source.ok || source.buffer.length !== size) throw refuse("whatsapp_remote_attachment_unavailable");
+    const digest = crypto.createHash("sha256").update(source.buffer).digest("hex");
+    if (want && digest !== want.sha256) throw refuse("whatsapp_remote_attachment_changed");
     const body = {
       publicMessageId: message.id,
       filename: remoteAttachmentFilename(pickString(attachment.filename, attachment.name, path.basename(realPath))),
       mediaType: remoteAttachmentMediaType(pickString(attachment.mimetype, attachment.type)),
       size,
-      sha256: crypto.createHash("sha256").update(source.buffer).digest("hex"),
+      sha256: digest,
       contentBase64: source.buffer.toString("base64"),
     };
     const payload = await post(body);
@@ -91,6 +98,7 @@ export async function uploadRemoteInputAttachments({ thread, message, post, env 
       throw refuse("whatsapp_remote_attachment_receipt");
     }
     references.push({ uploadId, sha256: body.sha256 });
+    onUploaded(references.length);
   }
   return references;
 }

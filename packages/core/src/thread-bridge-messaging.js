@@ -48,6 +48,14 @@ export async function sendBridgeMessage(threadId, input = {}, principal, env = p
   // Files (sendBridgeFile) are stored only now: after the duplicate check and
   // the rate limit, so a refused or repeated request stores nothing.
   const attachments = typeof options.prepareAttachments === "function" ? await options.prepareAttachments() : [];
+  // For files: what they were authorized for, re-checked before they leave V1
+  // for a delegated thread (thread-bridge-dispatch.js).
+  const remote = attachments.length ? remoteWhatsAppRuntimeBinding(thread, env) : null;
+  const bridgeDispatch = attachments.length ? {
+    grantId: principal.grantId, agentId: principal.agentId, issuer: principal.issuer, authMethod: principal.authMethod, ownerUserId: grant.ownerUserId,
+    threadId: thread.id, target: remote ? { backendId: remote.backendId, remoteThreadId: remote.remoteThreadId } : null,
+    files: attachments.map((entry) => ({ name: entry.filename || entry.name, size: entry.size, sha256: entry.sha256 })),
+  } : null;
   let message;
   try {
     message = await enqueueThreadInput(threadId, {
@@ -72,7 +80,7 @@ export async function sendBridgeMessage(threadId, input = {}, principal, env = p
     steerActiveTurn: false,
     // Only files sendBridgeFile stored itself inside this thread's uploads;
     // the input path still applies the thread attachment policy to them.
-    ...(attachments.length ? { attachments } : {}),
+    ...(attachments.length ? { attachments: attachments.map(({ sha256, ...entry }) => entry), bridgeDispatch } : {}),
   }, env);
   } catch (error) {
     if (typeof options.discardAttachments === "function") await options.discardAttachments();

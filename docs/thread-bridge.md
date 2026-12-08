@@ -424,8 +424,17 @@ uploads (else `bridge_file_delegated_text_only`, as for `send_file`); the
 upload is bound to that backend and remote thread (a change gives
 `bridge_upload_target_changed`), and after finish the existing delegated input
 path forwards the file (one bounded JSON upload per file, receipt checked:
-upload id, sha256, size) and one input keyed by the message id. Mutations are
-serialized within one server process. `examples/mcp-file-upload/` has the client and a synthetic
+upload id, sha256, size) and one input keyed by the message id. Before any
+file of such a bridge input is sent, and again before its input is posted,
+the forwarder re-checks what it was stored with (`bridgeDispatch`: grant,
+agent, thread, target, each file's size and sha256): the grant with message
+scope and file access, the owner's encryption policy (strict), the same remote
+target with attachment uploads (no host-path fallback), and the file's bytes.
+A failed check refuses the input (`bridge_file_dispatch_refused:<reason>`)
+and never deletes the stored file; files the adapter accepted before a refusal
+stay staged there (reported as `attachmentsTransmitted`), and an input the
+adapter may have accepted from an earlier attempt whose answer was lost cannot
+be withdrawn. Mutations are serialized within one server process. `examples/mcp-file-upload/` has the client and a synthetic
 end-to-end exercise.
 
 Not yet: keeping reply files over 48 KiB from threads delegated to Orkestr V2.

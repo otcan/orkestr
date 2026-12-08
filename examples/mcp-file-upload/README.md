@@ -40,7 +40,10 @@ forwarded by the existing delegated input path. The adapter's protocol sends
 each file as one bounded JSON request (base64), so the file is read into memory
 once for that, at most 16 MiB per input. The adapter's receipt (upload id,
 sha256, size) is checked, and the input is keyed by the message id, so a
-repeated finish or a re-sent input adds nothing. To check this against the
+repeated finish or a re-sent input adds nothing. Until it is forwarded, the
+stored input is re-checked (grant, file access, encryption policy, same target,
+same bytes) before any file is sent and again before the input is posted; a
+change refuses it (`bridge_file_dispatch_refused:<reason>` on the message). To check this against the
 adapter itself (`v2/compat/v1_runtime` on `v2/rust-rewrite`, Python 3.11+
 standard library):
 

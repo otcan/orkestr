@@ -200,7 +200,7 @@ export async function sendBridgeFile(threadId, input = {}, principal, env = proc
     // Called only after the duplicate check and the rate limit passed.
     prepareAttachments: async () => {
       stored = await materializeSandboxArtifact({ thread, filename: name, buffer: bytes, sha256: digest, env });
-      return [{ path: stored.path, name, filename: name, mimetype: type, size: bytes.length }];
+      return [{ path: stored.path, name, filename: name, mimetype: type, size: bytes.length, sha256: digest }];
     },
     // The input was not stored: remove a file this request wrote.
     discardAttachments: async () => {

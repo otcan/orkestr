@@ -367,7 +367,7 @@ export async function finishBridgeUpload(threadId, input = {}, principal, env = 
         }
         await assertSameTarget(meta, current.thread, env);
         installed = await installSandboxArtifactFile({ thread, filename: meta.name, sourcePath: dataPath, sha256: meta.sha256, size: meta.size, env });
-        return [{ path: installed.path, name: meta.name, filename: meta.name, mimetype: meta.mediaType, size: meta.size }];
+        return [{ path: installed.path, name: meta.name, filename: meta.name, mimetype: meta.mediaType, size: meta.size, sha256: meta.sha256 }];
       },
       discardAttachments: async () => {
         if (installed && !installed.reused) await fs.rm(installed.path, { force: true }).catch(() => {});

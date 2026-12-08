@@ -18,7 +18,8 @@ import { forwardLocalInputToRemote, resetLocalInputKindsCacheForTest } from "../
 import { REMOTE_ATTACHMENT_MAX_BYTES, uploadRemoteInputAttachments } from "../packages/connectors/src/whatsapp-remote-attachment-upload.js";
 import { routeHeldLocalInputs } from "../packages/core/src/remote-runtime-held-inputs.js";
 import { resetThreadInputDeliveryTimersForTest } from "../packages/core/src/runtime-leases.js";
-import { createThread, getThread, listThreadMessages, updateThread } from "../packages/core/src/threads.js";
+import { createThread, enqueueThreadInput, getThread, listThreadMessages, updateThread } from "../packages/core/src/threads.js";
+import { listEvents } from "../packages/storage/src/store.js";
 import { createUser } from "../packages/core/src/users.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { BRIDGE_UPLOAD_MAX_BYTES, beginBridgeUpload, holdBridgeUploadQueueForTest } from "../packages/core/src/thread-bridge-uploads.js";
@@ -47,7 +48,10 @@ function contractAdapter() {
     if (parsed.host !== "adapter.example.test") throw new Error("unexpected host");
     assert.equal(options.headers?.authorization, "Bearer public-test-token");
     const route = parsed.pathname;
-    if (route.endsWith("/health")) return Response.json({ ok: true, state: "enabled", inputKinds: ["whatsapp_inbound", "v1_local"] });
+    if (route.endsWith("/health")) {
+      if (state.faults.health) return Response.json({ ok: false, error: "down" }, { status: 503 });
+      return Response.json({ ok: true, state: "enabled", inputKinds: ["whatsapp_inbound", "v1_local"] });
+    }
     if (route.endsWith("/attachments") && options.method === "POST") {
       state.posts.attachments += 1;
       const fault = state.faults.upload;
@@ -59,6 +63,7 @@ function contractAdapter() {
       const uploadId = `up-${sha256(Buffer.from([body.publicMessageId, body.sha256, body.filename, body.mediaType].join("\n"))).slice(0, 24)}`;
       const duplicate = state.uploads.has(uploadId);
       if (!duplicate) state.uploads.set(uploadId, { ...body, bytes });
+      if (state.afterUpload) await state.afterUpload();
       const receipt = { uploadId, sha256: body.sha256, size: bytes.length };
       if (fault === "wrong_sha") receipt.sha256 = "0".repeat(64);
       if (fault === "wrong_size") receipt.size = bytes.length + 1;
@@ -318,4 +323,87 @@ test("against the real delegated adapter (optional)", { skip: !process.env.ORKES
   t.diagnostic(`adapter ${receipt.adapterCommit}: ${receipt.upload?.calls} calls`);
   assert.equal(receipt.ok, true, JSON.stringify(receipt));
   assert.equal(receipt.checks.length, 7);
+});
+
+// --- The dispatch boundary: a stored bridge file input is re-checked before it leaves V1.
+
+const grantsPath = (env) => path.join(env.ORKESTR_HOME, "thread-bridge-grants.json");
+
+test("a finished upload waiting to be forwarded is re-checked first: access, encryption and target changes send nothing", async (t) => {
+  for (const [label, change, reason] of [
+    ["file access withdrawn", (env) => fs.writeFile(grantsPath(env), JSON.stringify([grant({ files: undefined })])), "bridge_files_not_granted"],
+    ["message grant narrowed", (env) => fs.writeFile(grantsPath(env), JSON.stringify([grant({ message: ["local"] })])), "bridge_thread_not_found"],
+    ["grant disabled", (env) => fs.writeFile(grantsPath(env), JSON.stringify([grant({ enabled: false })])), "bridge_grant_revoked"],
+    ["owner encryption on", (env) => fs.writeFile(dataPaths(env).attachmentEncryption, JSON.stringify({ version: 1, keys: [], policies: [{ ownerUserId: "owner-a", enabled: true, required: false }] })), "attachment_encryption_required"],
+    ["corrupt registry", (env) => fs.writeFile(dataPaths(env).attachmentEncryption, "{not json"), "attachment_encryption_required"],
+    ["remote thread changed", (env) => updateThread("delegated", { binding: { ...binding, remoteThreadId: "another-remote-thread" } }, env), "bridge_file_target_changed"],
+    ["upload capability off", (env) => { env.ORKESTR_REMOTE_THREAD_BACKENDS_JSON = backends(false); }, "bridge_file_target_changed"],
+  ]) {
+    const { env, adapter } = await fixture(t);
+    adapter.faults.health = true; // the input waits (held) after finish
+    const { finished } = await upload(env, synthetic(120_000, label));
+    assert.equal(finished.error, undefined, label);
+    const held = await forward(env, adapter, finished.value.messageId, (message) => message?.remoteForwardHeld);
+    assert.ok(held.remoteForwardHeld, `${label}: held`);
+    await change(env);
+    delete adapter.faults.health;
+    const message = await forward(env, adapter, finished.value.messageId);
+    assert.equal(message.state, "failed", label);
+    assert.equal(message.error, `bridge_file_dispatch_refused:${reason}`, label);
+    assert.equal(adapter.posts.attachments, 0, `${label}: no file sent`);
+    assert.equal(adapter.posts.input, 0, `${label}: no input sent`);
+    assert.doesNotMatch(JSON.stringify(adapter.inputs), /uploads\//, `${label}: no host path`);
+    // The stored file is not deleted to undo the message.
+    const [attached] = message.attachments;
+    assert.ok((await fs.stat(attached.path)).isFile(), `${label}: stored file kept`);
+  }
+});
+
+test("a stored file whose bytes changed (same size) is refused before it is sent", async (t) => {
+  const { env, adapter } = await fixture(t);
+  adapter.faults.health = true;
+  const bytes = synthetic(130_000);
+  const { finished } = await upload(env, bytes);
+  await forward(env, adapter, finished.value.messageId, (message) => message?.remoteForwardHeld);
+  const stored = (await listThreadMessages("delegated", env)).find((entry) => entry.id === finished.value.messageId).attachments[0].path;
+  const tampered = Buffer.from(bytes);
+  tampered[1000] ^= 0xff;
+  await fs.writeFile(stored, tampered);
+  delete adapter.faults.health;
+  const message = await forward(env, adapter, finished.value.messageId);
+  assert.equal(message.state, "failed");
+  assert.equal(message.error, "remote_runtime_refused:whatsapp_remote_attachment_changed");
+  assert.equal(adapter.posts.attachments, 0);
+  assert.equal(adapter.posts.input, 0);
+});
+
+test("access revoked after the file was accepted and before the input: no input; the transmitted file is reported", async (t) => {
+  const { env, adapter } = await fixture(t);
+  adapter.faults.health = true;
+  const { finished } = await upload(env, synthetic(140_000));
+  await forward(env, adapter, finished.value.messageId, (message) => message?.remoteForwardHeld);
+  adapter.afterUpload = () => fs.writeFile(grantsPath(env), JSON.stringify([grant({ files: undefined })]));
+  delete adapter.faults.health;
+  const message = await forward(env, adapter, finished.value.messageId);
+  assert.equal(message.state, "failed");
+  assert.equal(message.error, "bridge_file_dispatch_refused:bridge_files_not_granted");
+  assert.equal(adapter.posts.attachments, 1, "the file had already been sent");
+  assert.equal(adapter.uploads.size, 1, "and stays staged on the adapter (not undone)");
+  assert.equal(adapter.posts.input, 0, "no input was posted");
+  assert.equal(adapter.inputs.size, 0);
+  const event = (await listEvents(env, 500)).find((entry) => entry.type === "remote_runtime_local_input_failed" && entry.messageId === message.id);
+  assert.equal(event.attachmentsTransmitted, 1);
+});
+
+test("a bridge input with files but no verified dispatch record is refused (no path fallback)", async (t) => {
+  const { env, adapter, home } = await fixture(t);
+  const dir = path.join(home, "uploads", "delegated", "artifacts");
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "unverified.txt");
+  await fs.writeFile(file, "x");
+  const message = await enqueueThreadInput("delegated", { source: "thread_bridge_message", text: "no record", ownerUserId: "owner-a",
+    attachments: [{ path: file, filename: "unverified.txt", mimetype: "text/plain", size: 1 }] }, env);
+  const settled = await forward(env, adapter, message.id);
+  assert.equal(settled.error, "bridge_file_dispatch_refused:bridge_file_dispatch_unverified");
+  assert.equal(adapter.posts.attachments + adapter.posts.input, 0);
 });
