@@ -22,6 +22,10 @@
 //!
 //! `binding.rs` (ORK-888) binds the owner's own WhatsApp and web replies to
 //! the requests they name, once per message, under the same owner rules.
+//!
+//! M2 (ORK-896, migration 0110): `wait.rs` records typed waits and
+//! dependencies, and `satisfy.rs` schedules a bounded system continuation
+//! when one is met; the timer supervisor admits it (`system_admit.rs`).
 mod bind;
 mod binding;
 mod binding_pass;
@@ -35,6 +39,7 @@ mod request;
 mod respond;
 mod retire;
 mod rows;
+mod satisfy;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
@@ -63,6 +68,9 @@ mod tests_migration;
 mod tests_respond;
 #[cfg(test)]
 mod tests_tasks;
+#[cfg(test)]
+mod tests_wait;
+mod wait;
 
 pub(crate) use command::ledger_apply;
 
@@ -94,6 +102,14 @@ DROP TABLE ledger_requests;
 DROP TABLE ledger_tasks;
 DROP TABLE ledger_enrollments;
 DELETE FROM _sqlx_migrations WHERE version=109;";
+
+/// Down-step of migration 0110 (ORK-896), run before the 0109 one: the same
+/// rule, one `BEGIN IMMEDIATE` transaction, refused unless the check is 0.
+pub const ROLLBACK_0110_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_dependencies)+(SELECT count(*) FROM ledger_system_continuations)";
+/// The DDL of the 0110 down-step; only after `ROLLBACK_0110_CHECK` returned 0.
+pub const ROLLBACK_0110_DDL: &str = "DROP TABLE ledger_system_continuations;
+DROP TABLE ledger_dependencies;
+DELETE FROM _sqlx_migrations WHERE version=110;";
 
 /// Task listing filter (`GET /api/v2/ledger/tasks`).
 #[derive(Debug, Clone, PartialEq, Eq)]

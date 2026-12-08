@@ -10,10 +10,26 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
     &sql[from..from + sql[from..].find(";\n").unwrap() + 1]
 }
 
+/// Migration 110 down: drop the ledger's waits, dependencies and system
+/// continuations, only while the historical fixture has none.
+pub(crate) async fn downgrade_ledger_system(store: &Store) {
+    use crate::ledger::{ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL};
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0110_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase ledger waits");
+    sqlx::raw_sql(ROLLBACK_0110_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+
 /// Migration 109 down: drop the task ledger, only while the historical
-/// fixture has no ledger rows.
+/// fixture has no ledger rows. Migration 110 is undone first.
 pub(crate) async fn downgrade_task_ledger(store: &Store) {
     use crate::ledger::{ROLLBACK_0109_CHECK, ROLLBACK_0109_DDL};
+    downgrade_ledger_system(store).await;
     let rows: i64 = sqlx::query_scalar(ROLLBACK_0109_CHECK)
         .fetch_one(&store.pool)
         .await

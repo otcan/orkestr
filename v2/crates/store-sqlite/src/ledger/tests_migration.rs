@@ -95,7 +95,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops exactly 0109, and a reopen applies it again.
+    // Empty: the DDL drops exactly 0110 then 0109, and a reopen applies both.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
@@ -105,22 +105,21 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .filter(|v| *v < 109)
         .max()
         .unwrap();
-    assert_eq!(versions(case.store()).await, (known, 1, 109));
+    assert_eq!(versions(case.store()).await, (known, 1, 110));
     let mut tx = case
         .store()
         .pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    let found: i64 = sqlx::query_scalar(ROLLBACK_0109_CHECK)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(found, 0);
-    sqlx::raw_sql(ROLLBACK_0109_DDL)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    for (check, ddl) in [
+        (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
+        (ROLLBACK_0109_CHECK, ROLLBACK_0109_DDL),
+    ] {
+        let found: i64 = sqlx::query_scalar(check).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(found, 0);
+        sqlx::raw_sql(ddl).execute(&mut *tx).await.unwrap();
+    }
     tx.commit().await.unwrap();
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE 'ledger_%'")
@@ -128,22 +127,68 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 1, 1, below));
+    assert_eq!(versions(case.store()).await, (known - 2, 1, below));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
-    assert_eq!(versions(&reopened).await, (known, 1, 109));
+    assert_eq!(versions(&reopened).await, (known, 1, 110));
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
     )
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 10);
+    assert_eq!(tables, 12);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
         .await
         .unwrap());
+    reopened.close().await;
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    lab.agent("wait-1", wait(task, lab_now() + 3_600_000))
+        .await
+        .unwrap();
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0110_CHECK)
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(found, 2, "the wait and its scheduled continuation");
+    lab.finish().await;
+    let case = LedgerCase::new().await;
+    let mut tx = case
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0110_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(found, 0);
+    sqlx::raw_sql(ROLLBACK_0110_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (_, _, max) = versions(case.store()).await;
+    assert_eq!(max, 109);
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
+    )
+    .fetch_one(&case.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(tables, 10);
+    case.store().close().await;
+    let reopened = Store::open(&case.database()).await.unwrap();
+    assert_eq!(versions(&reopened).await.2, 110);
     reopened.close().await;
     case.finish().await;
 }

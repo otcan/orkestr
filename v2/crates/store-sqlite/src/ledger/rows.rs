@@ -8,13 +8,21 @@ macro_rules! task_facts {
     () => {
         "(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
  EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state='held' AND c.hold<>'paused') AS held_other,
- EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state IN ('pending','queued')) AS queued,
+ (EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state IN ('pending','queued'))
+  OR EXISTS(SELECT 1 FROM ledger_system_continuations s WHERE s.task_id=t.id AND s.state='scheduled' AND s.cause='dependency_satisfied')) AS queued,
  (SELECT p.state FROM ledger_task_runs l LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
   WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state"
     };
 }
-/// Task columns plus the facts its display state is derived from.
-pub(super) const TASK_SELECT: &str = concat!("SELECT t.*,", task_facts!(), " FROM ledger_tasks t");
+/// Task columns plus the facts its display state is derived from, and its
+/// open timed wait (ORK-896).
+pub(super) const TASK_SELECT: &str = concat!(
+    "SELECT t.*,",
+    task_facts!(),
+    ",(SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_ms,
+ (SELECT w.timezone FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_timezone",
+    " FROM ledger_tasks t"
+);
 /// Only what the display state needs (for counting many tasks).
 pub(super) const DISPLAY_SELECT: &str = concat!(
     "SELECT t.lifecycle,t.control,",
@@ -132,6 +140,8 @@ pub(super) fn task(row: &SqliteRow) -> Result<LedgerTask> {
         updated_ms: get(row, "updated_ms")?,
         display,
         open_requests: u32::try_from(open_requests).map_err(unavailable)?,
+        next_check_ms: get(row, "next_check_ms")?,
+        next_check_timezone: get(row, "next_check_timezone")?,
     })
 }
 
@@ -306,5 +316,66 @@ pub(super) fn ref_of_continuation(value: &LedgerContinuation) -> ContinuationRef
         state: value.state,
         hold: value.hold,
         message_id: value.message_id,
+    }
+}
+
+/// A `ledger_dependencies` row (ORK-896).
+pub(super) fn dependency(row: &SqliteRow) -> Result<LedgerDependency> {
+    Ok(LedgerDependency {
+        id: id(row, "id")?,
+        task_id: LedgerTaskId(id(row, "task_id")?),
+        dependency_key: get(row, "dependency_key")?,
+        kind: parsed(row, "kind", DependencyKind::parse)?,
+        description: get(row, "description")?,
+        until_ms: get(row, "until_ms")?,
+        timezone: get(row, "timezone")?,
+        upstream_task_id: optional_id(row, "upstream_task_id")?.map(LedgerTaskId),
+        state: parsed(row, "state", DependencyState::parse)?,
+        satisfied_by: optional(row, "satisfied_by", LedgerActor::parse)?,
+        satisfied_run_id: optional_id(row, "satisfied_run_id")?,
+        satisfied_system_id: optional_id(row, "satisfied_system_id")?.map(LedgerContinuationId),
+        satisfied_version: get(row, "satisfied_version")?,
+        evidence: get::<Option<String>>(row, "evidence")?
+            .as_deref()
+            .map(json)
+            .transpose()?
+            .unwrap_or_default(),
+        satisfied_reason: get(row, "satisfied_reason")?,
+        satisfied_ms: get(row, "satisfied_ms")?,
+        created_ms: get(row, "created_ms")?,
+        updated_ms: get(row, "updated_ms")?,
+    })
+}
+
+/// A `ledger_system_continuations` row (ORK-896).
+pub(super) fn system_continuation(row: &SqliteRow) -> Result<LedgerSystemContinuation> {
+    let hop: i64 = get(row, "hop")?;
+    Ok(LedgerSystemContinuation {
+        id: LedgerContinuationId(id(row, "id")?),
+        task_id: LedgerTaskId(id(row, "task_id")?),
+        cause: parsed(row, "cause", SystemCause::parse)?,
+        dependency_id: id(row, "dependency_id")?,
+        parent_id: optional_id(row, "parent_id")?.map(LedgerContinuationId),
+        hop: u8::try_from(hop).map_err(unavailable)?,
+        due_ms: get(row, "due_ms")?,
+        state: parsed(row, "state", SystemContinuationState::parse)?,
+        deferral: optional(row, "deferral", SystemDeferral::parse)?,
+        retry_ms: get(row, "retry_ms")?,
+        closed: optional(row, "closed", SystemClosed::parse)?,
+        message_id: optional_id(row, "message_id")?,
+        admitted_ms: get(row, "admitted_ms")?,
+        created_by: parsed(row, "created_by", LedgerActor::parse)?,
+        created_run_id: optional_id(row, "created_run_id")?,
+        created_ms: get(row, "created_ms")?,
+        updated_ms: get(row, "updated_ms")?,
+    })
+}
+
+pub(super) fn ref_of_system(value: &LedgerSystemContinuation) -> SystemContinuationRef {
+    SystemContinuationRef {
+        id: value.id,
+        state: value.state,
+        due_ms: value.due_ms,
+        hop: value.hop,
     }
 }

@@ -498,7 +498,7 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-    // Exactly schema 106: the later down-steps (0109) first, then the
+    // Exactly schema 106: the later down-steps (0110, 0109) first, then the
     // reviewed 0107 down-step on empty device tables.
     crate::history_import::timers::scan_action::migration_fixture::downgrade_task_ledger(&store)
         .await;

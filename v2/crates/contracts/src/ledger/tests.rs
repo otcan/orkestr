@@ -174,3 +174,93 @@ fn state_strings_round_trip() {
     }
     assert!(TaskLifecycle::Cancelled.is_closed() && !TaskLifecycle::Planned.is_closed());
 }
+
+#[test]
+fn wait_and_dependency_commands_round_trip_and_validate() {
+    let task = LedgerTaskId(uuid::Uuid::from_u128(1));
+    let wait = TaskWait {
+        task_id: task,
+        until_ms: 1_800_000_000_000,
+        timezone: "Europe/Berlin".into(),
+        reason: "The buyer answers clarifications on Fridays".into(),
+    };
+    let record = DependencyRecord {
+        task_id: task,
+        dependency_key: "draft-done".into(),
+        dependency_kind: DependencyKind::TaskOutcome,
+        upstream_task_id: Some(LedgerTaskId(uuid::Uuid::from_u128(2))),
+        description: "The draft task is completed".into(),
+    };
+    let satisfy = DependencySatisfy {
+        task_id: task,
+        dependency_key: "draft-done".into(),
+        evidence: vec![Evidence {
+            kind: EvidenceKind::Link,
+            reference: "T-2".into(),
+            sha256: None,
+            validation: "T-2 completed with its report".into(),
+        }],
+        reason: "The draft exists now".into(),
+    };
+    for (command, kind) in [
+        (LedgerCommand::TaskWait(wait.clone()), "task.wait"),
+        (
+            LedgerCommand::DependencyRecord(record.clone()),
+            "dependency.record",
+        ),
+        (
+            LedgerCommand::DependencySatisfy(satisfy.clone()),
+            "dependency.satisfy",
+        ),
+    ] {
+        assert!(command.is_valid(), "{kind}");
+        assert_eq!(command.kind(), kind);
+        let text = serde_json::to_string(&command).unwrap();
+        assert!(text.contains(&format!(r#""kind":"{kind}""#)), "{text}");
+        assert_eq!(
+            serde_json::from_str::<LedgerCommand>(&text).unwrap(),
+            command
+        );
+    }
+    assert!(!TaskWait {
+        timezone: "Europe Berlin".into(),
+        ..wait.clone()
+    }
+    .is_valid());
+    assert!(!TaskWait {
+        reason: " ".into(),
+        ..wait
+    }
+    .is_valid());
+    // A time is task.wait; a task outcome names exactly one other task.
+    let time = DependencyRecord {
+        dependency_kind: DependencyKind::ScheduledTime,
+        upstream_task_id: None,
+        ..record.clone()
+    };
+    assert!(!time.is_valid());
+    assert!(!DependencyRecord {
+        upstream_task_id: None,
+        ..record.clone()
+    }
+    .is_valid());
+    assert!(!DependencyRecord {
+        upstream_task_id: Some(task),
+        ..record.clone()
+    }
+    .is_valid());
+    let fact = DependencyRecord {
+        dependency_kind: DependencyKind::Fact,
+        upstream_task_id: None,
+        ..record
+    };
+    assert!(fact.is_valid());
+    assert!(!DependencySatisfy {
+        evidence: vec![],
+        ..satisfy
+    }
+    .is_valid());
+    for state in SystemDeferral::ALL {
+        assert_eq!(SystemDeferral::parse(state.as_str()), Some(*state));
+    }
+}

@@ -15,9 +15,11 @@
 mod command;
 mod state;
 mod view;
+mod wait;
 pub use command::*;
 pub use state::*;
 pub use view::*;
+pub use wait::*;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

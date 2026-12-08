@@ -37,6 +37,11 @@ pub struct LedgerTask {
     pub display: DisplayState,
     /// Unresolved requests of this task.
     pub open_requests: u32,
+    /// The open `task.wait`: its next automatic check and timezone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +198,12 @@ pub struct LedgerTaskDetail {
     pub runs: Vec<LedgerTaskRun>,
     /// Most recent events of this task and its requests, newest last.
     pub events: Vec<LedgerEvent>,
+    /// Typed waits and dependencies (who satisfied what, and why).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<LedgerDependency>,
+    /// System-originated continuations: cause, chain hop and admission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_continuations: Vec<LedgerSystemContinuation>,
 }
 
 /// Compact snapshot for an agent run (its own conversation only).

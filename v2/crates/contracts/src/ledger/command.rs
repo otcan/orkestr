@@ -32,6 +32,15 @@ pub enum LedgerCommand {
     /// never creates authority of its own.
     #[serde(rename = "request.bind_message")]
     RequestBindMessage(RequestBindMessage),
+    /// Agent only (ORK-896): the task waits until a time (its next check).
+    #[serde(rename = "task.wait")]
+    TaskWait(TaskWait),
+    /// Agent only: a typed dependency of a task in its own conversation.
+    #[serde(rename = "dependency.record")]
+    DependencyRecord(DependencyRecord),
+    /// Agent only: a recorded dependency is met (with evidence and reason).
+    #[serde(rename = "dependency.satisfy")]
+    DependencySatisfy(DependencySatisfy),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
@@ -44,6 +53,9 @@ impl LedgerCommand {
             Self::RequestCancel(_) => "request.cancel",
             Self::RequestRespond(_) => "request.respond",
             Self::RequestBindMessage(_) => "request.bind_message",
+            Self::TaskWait(_) => "task.wait",
+            Self::DependencyRecord(_) => "dependency.record",
+            Self::DependencySatisfy(_) => "dependency.satisfy",
         }
     }
     /// Shape validation only; state rules are the store's.
@@ -61,6 +73,9 @@ impl LedgerCommand {
                     && c.response.is_valid()
                     && !c.source_message_id.is_nil()
             }
+            Self::TaskWait(c) => c.is_valid(),
+            Self::DependencyRecord(c) => c.is_valid(),
+            Self::DependencySatisfy(c) => c.is_valid(),
         }
     }
 }
@@ -392,6 +407,9 @@ pub struct LedgerReceipt {
     pub response: Option<ResponseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<ContinuationRef>,
+    /// The system continuation this command scheduled (ORK-896).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_continuation: Option<SystemContinuationRef>,
     /// Short refs (`R-n`) of open blocking requests still gating the task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining_blockers: Vec<String>,
