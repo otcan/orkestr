@@ -8,7 +8,7 @@
 use super::*;
 use crate::push_vapid::{b64url_decode, Vapid};
 use axum::extract::rejection::JsonRejection;
-use orkestr_v2_store_sqlite::push_subscriptions::PushSubscription;
+use orkestr_v2_store_sqlite::{push_subscriptions::PushSubscription, Store};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -173,8 +173,9 @@ fn parse_hosts(list: &str) -> Option<Vec<HostRule>> {
 }
 
 /// A push endpoint parsed once: validation and delivery use this same value,
-/// so what was checked is exactly what is contacted.
-#[derive(Debug, PartialEq, Eq)]
+/// so what was checked is exactly what is contacted. `Debug` shows only the
+/// host: the path is the subscription's bearer capability.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Endpoint<'a> {
     /// Lower-case DNS name; the port is always 443.
     pub(crate) host: &'a str,
@@ -195,6 +196,42 @@ pub(crate) fn parse_endpoint(endpoint: &str) -> Option<Endpoint<'_>> {
     }
     let host = authority.strip_suffix(":443").unwrap_or(authority);
     dns_name(host).then_some(Endpoint { host, path })
+}
+
+impl std::fmt::Debug for Endpoint<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Endpoint")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Start-up housekeeping for push (only when push is on): remove the
+/// subscriptions of revoked or expired devices, and every subscription when
+/// the installation has no VAPID key yet. Those were made under a key that
+/// no longer exists (a lost or reset home), so every push to them would be
+/// refused; the new key is created on first use. Returns how many
+/// subscriptions were removed.
+pub async fn startup(store: &Store, home: &Path) -> Result<u64, &'static str> {
+    let swept = store
+        .sweep_push_subscriptions()
+        .await
+        .map_err(|_| "push subscriptions cannot be swept")?;
+    let keyless = match std::fs::symlink_metadata(home.join(crate::push_vapid::KEY_FILE)) {
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => return Err("push key state cannot be read"),
+    };
+    let cleared = if keyless {
+        store
+            .clear_push_subscriptions()
+            .await
+            .map_err(|_| "push subscriptions cannot be cleared")?
+    } else {
+        0
+    };
+    Ok(swept + cleared)
 }
 
 fn endpoint_host(endpoint: &str) -> Option<&str> {

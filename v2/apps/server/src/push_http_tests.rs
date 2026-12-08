@@ -476,3 +476,30 @@ async fn needs_you_is_owner_only_and_off_with_push() {
         .contains("cache-control: no-store"));
     std::fs::remove_dir_all(&case.root).unwrap();
 }
+
+#[tokio::test]
+async fn startup_clears_subscriptions_made_under_a_key_this_home_no_longer_has() {
+    let case = enable(case().await);
+    let (value, token, _) = login(&case, Some(true)).await;
+    let reply = subscribe(&case, &value, &token, &body(ENDPOINT)).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(rows(&case).await, 1);
+    // The key exists: nothing is cleared (and no live device expired).
+    let _ = crate::push_vapid::Vapid::load_or_create(&case.root).unwrap();
+    assert_eq!(startup(&case.state.store, &case.root).await.unwrap(), 0);
+    assert_eq!(rows(&case).await, 1);
+    // A home without its key: every stored subscription was made under a key
+    // that is gone, so it is removed before anything is sent.
+    std::fs::remove_file(case.root.join(crate::push_vapid::KEY_FILE)).unwrap();
+    assert_eq!(startup(&case.state.store, &case.root).await.unwrap(), 1);
+    assert_eq!(rows(&case).await, 0);
+    std::fs::remove_dir_all(&case.root).unwrap();
+}
+
+#[test]
+fn an_endpoint_shows_only_its_host_in_debug_output() {
+    let shown = format!("{:?}", parse_endpoint(ENDPOINT).unwrap());
+    assert!(shown.contains("fcm.googleapis.com"), "{shown}");
+    assert!(!shown.contains("synthetic-subscription"), "{shown}");
+    assert!(!shown.contains("/fcm/send"), "{shown}");
+}

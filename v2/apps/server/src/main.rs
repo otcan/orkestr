@@ -142,6 +142,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     // Web Push for remembered devices: off unless ORKESTR_PUSH=on until the
     // sender is qualified. The key is created on first use.
     if let Some(push) = orkestr_v2_server::push_http::Push::from_env(&home)? {
+        // Subscriptions of expired devices, or made under a key this home no
+        // longer has, are removed before anything is sent.
+        orkestr_v2_server::push_http::startup(&store, &home).await?;
         state = state.with_push(push);
     }
     // "Needs you" pushes for pending approvals; only when push is on.

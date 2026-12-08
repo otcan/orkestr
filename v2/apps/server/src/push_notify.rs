@@ -67,6 +67,8 @@ pub const BACKOFF_MS: [i64; 6] = [30_000, 60_000, 120_000, 300_000, 600_000, 1_8
 pub const MAX_ATTEMPTS: u32 = 8;
 /// How often the notifier runs a round.
 pub const INTERVAL: Duration = Duration::from_secs(5);
+/// How often the notifier removes subscriptions of expired devices.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Why an attempt did not reach an accepting push service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -399,9 +401,17 @@ impl Notifier {
     /// Run until the process ends. Errors are reported with a fixed text and
     /// retried on the next round.
     pub async fn run(self: Arc<Self>, push: Arc<Push>, store: Store) {
+        let mut swept = tokio::time::Instant::now();
         loop {
             if let Err(reason) = self.round(&push, &store, now_ms()).await {
                 eprintln!("{reason}");
+            }
+            // Subscriptions of devices that expired meanwhile (hourly).
+            if swept.elapsed() >= SWEEP_INTERVAL {
+                swept = tokio::time::Instant::now();
+                if store.sweep_push_subscriptions().await.is_err() {
+                    eprintln!("push notifier: subscriptions cannot be swept");
+                }
             }
             tokio::time::sleep(INTERVAL).await;
         }

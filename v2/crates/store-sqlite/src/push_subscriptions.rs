@@ -15,13 +15,19 @@ pub struct PushSubscription {
     pub auth: String,
 }
 
+/// The authority of an `https://` endpoint (between the scheme and the first
+/// `/`, `?` or `#`), or "".
+fn authority(endpoint: &str) -> &str {
+    endpoint
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or("")
+}
+
 impl std::fmt::Debug for PushSubscription {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let host = self
-            .endpoint
-            .strip_prefix("https://")
-            .and_then(|rest| rest.split(['/', '?', '#']).next())
-            .unwrap_or("");
+        // Never a user name or password, even of an endpoint `valid` refused.
+        let host = authority(&self.endpoint).rsplit('@').next().unwrap_or("");
         formatter
             .debug_struct("PushSubscription")
             .field("host", &host)
@@ -100,7 +106,11 @@ const LIVE_DEVICE: &str = "SELECT l.device_id FROM auth_sessions s
        AND d.revoked_at IS NULL AND d.expires_at>unixepoch()";
 
 fn valid(subscription: &PushSubscription) -> bool {
+    let host_part = authority(&subscription.endpoint);
     subscription.endpoint.starts_with("https://")
+        // A host, and no user name or password in the URL.
+        && !host_part.is_empty()
+        && !host_part.contains('@')
         && (1..=2048).contains(&subscription.endpoint.len())
         && (1..=256).contains(&subscription.p256dh.len())
         && (1..=64).contains(&subscription.auth.len())
@@ -255,12 +265,16 @@ impl Store {
             PushOutcome::Delivered => format!(
                 "UPDATE push_subscriptions SET last_ok_at=unixepoch(), last_error=NULL WHERE {SAME_GENERATION}"
             ),
-            PushOutcome::Failed(failure) => format!(
-                "UPDATE push_subscriptions SET last_error='{}' WHERE {SAME_GENERATION}",
-                failure.code()
-            ),
+            PushOutcome::Failed(_) => {
+                format!("UPDATE push_subscriptions SET last_error=? WHERE {SAME_GENERATION}")
+            }
         };
-        let changed = sqlx::query(&sql)
+        let mut query = sqlx::query(&sql);
+        if let PushOutcome::Failed(failure) = outcome {
+            // The fixed code is bound, never formatted into the statement.
+            query = query.bind(failure.code());
+        }
+        let changed = query
             .bind(&target.device_id)
             .bind(&target.generation)
             .execute(&self.pool)
@@ -268,6 +282,31 @@ impl Store {
             .map_err(db)?
             .rows_affected();
         Ok(changed == 1)
+    }
+
+    /// Remove the subscriptions of revoked or expired devices. Devices are
+    /// marked, not deleted, so the foreign key never removes these rows; the
+    /// server runs this at start and then periodically. Returns how many
+    /// subscriptions were removed.
+    pub async fn sweep_push_subscriptions(&self) -> Result<u64> {
+        Ok(sqlx::query(
+            "DELETE FROM push_subscriptions WHERE device_id IN
+               (SELECT id FROM browser_devices WHERE revoked_at IS NOT NULL OR expires_at<=unixepoch())",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?
+        .rows_affected())
+    }
+
+    /// Remove every subscription: they were made under a VAPID key this
+    /// installation no longer has, so every push to them would be refused.
+    pub async fn clear_push_subscriptions(&self) -> Result<u64> {
+        Ok(sqlx::query("DELETE FROM push_subscriptions")
+            .execute(&self.pool)
+            .await
+            .map_err(db)?
+            .rows_affected())
     }
 }
 
