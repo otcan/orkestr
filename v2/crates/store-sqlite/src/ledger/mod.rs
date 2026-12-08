@@ -39,6 +39,8 @@ mod tests_binding;
 #[cfg(test)]
 mod tests_binding_approval;
 #[cfg(test)]
+mod tests_binding_edits;
+#[cfg(test)]
 mod tests_binding_rules;
 #[cfg(test)]
 mod tests_control;

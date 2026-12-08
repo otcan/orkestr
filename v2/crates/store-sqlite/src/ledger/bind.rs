@@ -7,6 +7,7 @@
 //! `R-n`, or the request must have been the conversation's only unresolved
 //! one when the message arrived. A choice must be named in the message; a
 //! text answer is recorded as the owner's own words, never the agent's.
+use super::binding_text::owner_words;
 use super::command::Ctx;
 use super::*;
 
@@ -63,7 +64,8 @@ pub(super) async fn bind_checks(
         }
         (RequestKind::Choice, _) => return Err(ResourceError::Invalid),
         (_, ResponseValue::Text { .. }) => Some(ResponseValue::Text {
-            text: owner_words(&found.text).ok_or(unsupported)?,
+            text: owner_words(&found.text, parse_request_ref(&request.short_ref))
+                .ok_or(unsupported)?,
         }),
         _ => return Err(ResourceError::Invalid),
     };
@@ -97,16 +99,4 @@ pub(super) fn mentions(text: &str, phrase: &str) -> bool {
         && text.match_indices(&phrase).any(|(at, _)| {
             !word(text[..at].chars().next_back()) && !word(text[at + phrase.len()..].chars().next())
         })
-}
-
-/// The owner's message as a text answer: trimmed, cut to `LEDGER_TEXT_MAX`
-/// bytes on a character boundary; `None` when nothing valid remains.
-pub(super) fn owner_words(text: &str) -> Option<String> {
-    let text = text.trim();
-    let mut end = text.len().min(LEDGER_TEXT_MAX);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let cut = text[..end].trim_end();
-    valid_ledger_text(cut, LEDGER_TEXT_MAX).then(|| cut.to_owned())
 }

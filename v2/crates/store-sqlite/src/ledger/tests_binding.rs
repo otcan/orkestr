@@ -14,10 +14,22 @@ pub(super) async fn pass(store: &Store) -> u32 {
 
 /// An owner WhatsApp message (machine source) quoting an earlier message.
 pub(super) async fn quoting(lab: &Lab, key: &str, text: &str, quote: &str, own: bool) -> Uuid {
+    quoting_sent(lab, key, text, quote, own, None).await
+}
+
+/// The same, for a quoted message the relay says was sent at `sent_at`.
+pub(super) async fn quoting_sent(
+    lab: &Lab,
+    key: &str,
+    text: &str,
+    quote: &str,
+    own: bool,
+    sent_at: Option<String>,
+) -> Uuid {
     let reply = ReplyTo {
         message_id: Some(format!("provider-{key}")),
         author: Some(if own { "Orkestr" } else { "Member" }.into()),
-        sent_at: None,
+        sent_at,
         text: quote.into(),
         is_own_reply: own,
         unavailable: false,

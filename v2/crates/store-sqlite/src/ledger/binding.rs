@@ -12,10 +12,15 @@
 //! was accepted, at the revision current then. Several requests are ambiguous
 //! and nothing is guessed. Only exact forms bind (`binding_text.rs`): text
 //! for information, review, access and direction; one exact option for a
-//! choice; and for an approval only `R-<n> approve` / `R-<n> decline`, applied
-//! to the request's current action digest and only while the revision the
-//! owner saw is still current. Anything else is linked `ambiguous` for the
-//! agent to clarify.
+//! choice; and for an approval only `R-<n> approve` / `R-<n> decline` with
+//! the reference in the owner's own words, applied to the request's current
+//! action digest and only while the revision the owner saw is still current.
+//! Anything else is linked `ambiguous` for the agent to clarify.
+//!
+//! Edits and removals: a message edited or deleted before the binder saw it
+//! answers nothing; an edit answers through its notice with the corrected
+//! words. A correction of a message already bound is a new response, kept as
+//! a duplicate or conflict and visible.
 //!
 //! An answer is applied as the owner's `request.respond` with the message as
 //! its source: the owner's own message carries the continuation (`carried`)
@@ -26,7 +31,8 @@
 //! response, so a message is considered exactly once; a crash before commit
 //! leaves it for the next pass.
 use super::binding_text::{
-    after_leading_ref, approval_decision, body, chosen, request_numbers, REFS_MAX,
+    after_leading_ref, approval_decision, body, chosen, owner_words, request_numbers,
+    unclipped_quote, REFS_MAX,
 };
 use super::rows::load_request;
 use super::*;
@@ -192,19 +198,31 @@ async fn decide(
             response: Some(Uuid::parse_str(&response).map_err(unavailable)?),
         });
     }
-    // A revision notice is Core's wording around an edit, not a new answer.
-    let notice: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM message_revisions WHERE notice_message_id=?")
+    // Edited or deleted before the binder saw it: the original answers
+    // nothing; an edit answers through its own notice message.
+    let revised: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM message_revisions WHERE target_message_id=?")
             .bind(&id)
             .fetch_one(&mut **tx)
             .await
             .map_err(unavailable)?;
-    if notice != 0 {
+    if revised != 0 {
         return Ok(Link::unbound(MessageBinding::None, None));
     }
+    // A revision notice: an edit counts as the owner's message with the
+    // corrected words (quoting what the original quoted) unless a later
+    // revision replaced it; a removal answers nothing.
+    let notice: Option<(String, String, Option<String>, bool)> = sqlx::query_as("SELECT v.target_message_id,v.kind,v.text,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) FROM message_revisions v WHERE v.notice_message_id=?")
+        .bind(&id)
+        .fetch_optional(&mut **tx).await.map_err(unavailable)?;
+    let (words, quoting) = match notice {
+        None => (found.text.clone(), id.clone()),
+        Some((target, kind, Some(text), false)) if kind == "edit" => (text, target),
+        Some(_) => return Ok(Link::unbound(MessageBinding::None, None)),
+    };
     let reply: Option<String> =
         sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
-            .bind(&id)
+            .bind(&quoting)
             .fetch_optional(&mut **tx)
             .await
             .map_err(unavailable)?;
@@ -212,11 +230,17 @@ async fn decide(
     // anyone else's message names nothing.
     let quote = reply
         .and_then(|reply| serde_json::from_str::<ReplyTo>(&reply).ok())
-        .filter(|quote| quote.is_own_reply && !quote.unavailable)
-        .map(|quote| quote.text)
-        .unwrap_or_default();
-    let body = body(&found.text);
-    let mut refs: Vec<(i64, bool)> = request_numbers(&quote)
+        .filter(|quote| quote.is_own_reply && !quote.unavailable);
+    // A card answered through its quote is answered as it was when sent.
+    let card_ms = match quote.as_ref().and_then(|quote| quote.sent_at.as_deref()) {
+        Some(sent) => card_time(tx, sent).await?,
+        None => None,
+    };
+    let quoted = quote
+        .as_ref()
+        .map_or("", |quote| unclipped_quote(&quote.text));
+    let body = body(&words);
+    let mut refs: Vec<(i64, bool)> = request_numbers(quoted)
         .into_iter()
         .map(|n| (n, true))
         .collect();
@@ -230,8 +254,12 @@ async fn decide(
     }
     let mut named = Vec::new();
     for (number, quoted) in refs {
+        let at = match card_ms {
+            Some(card) if quoted => card.min(accepted),
+            _ => accepted,
+        };
         if let Some((request, revision)) =
-            resolve(tx, owner, conversation, number, accepted).await?
+            resolve(tx, owner, conversation, number, at, accepted).await?
         {
             named.push(Named {
                 number,
@@ -250,22 +278,24 @@ async fn decide(
         return Ok(Link::unbound(binding, None));
     };
     let request = load_request(tx, owner, named.request).await?;
-    let answer = after_leading_ref(body, named.number);
     let value = match request.kind {
-        // The current digest: a revised action after the owner wrote is a
-        // revised request, so the answer to the old revision is stale.
-        RequestKind::Approval => approval_decision(body, named.number)
-            .zip(request.action.as_ref())
-            .map(|(decision, action)| ResponseValue::Approval {
-                decision,
-                action_digest: action.digest.clone(),
-                note: None,
-            }),
-        RequestKind::Choice => chosen(answer, &request.options)
+        // Only the owner's own words name an approved request: a quote never
+        // supplies the reference of a decision. The digest is the current
+        // one; a revised action after the owner wrote is a revised request,
+        // so the answer to the old revision is stale.
+        RequestKind::Approval if request_numbers(body) == [named.number] => {
+            approval_decision(body, named.number)
+                .zip(request.action.as_ref())
+                .map(|(decision, action)| ResponseValue::Approval {
+                    decision,
+                    action_digest: action.digest.clone(),
+                    note: None,
+                })
+        }
+        RequestKind::Approval => None,
+        RequestKind::Choice => chosen(after_leading_ref(body, named.number), &request.options)
             .map(|option| ResponseValue::Choice { option, note: None }),
-        _ => Some(answer.trim())
-            .filter(|text| valid_ledger_text(text, LEDGER_TEXT_MAX))
-            .map(|text| ResponseValue::Text { text: text.into() }),
+        _ => owner_words(&words, Some(named.number)).map(|text| ResponseValue::Text { text }),
     };
     let Some(value) = value else {
         return Ok(Link::unbound(
@@ -329,18 +359,21 @@ async fn apply(
     }
 }
 
-/// Request `R-number` of this conversation with its revision when the
-/// message was accepted. `None` for another conversation's request and for
-/// one opened only after the message.
+/// Request `R-number` of this conversation with its revision at `at` (when
+/// the owner saw it). `None` for another conversation's request and for one
+/// opened only after the message. A card time before the request existed is
+/// a clock difference, not an earlier request: the revision at acceptance.
 async fn resolve(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &str,
     conversation: &str,
     number: i64,
+    at: i64,
     accepted: i64,
 ) -> Result<Option<(Uuid, i64)>> {
-    let row: Option<(String, Option<i64>)> = sqlx::query_as("SELECT q.id,(SELECT max(v.entity_revision) FROM ledger_events v WHERE v.owner_id=q.owner_id AND v.entity='request' AND v.entity_id=q.id AND v.event IN ('request.opened','request.revised') AND v.occurred_ms<?) FROM ledger_requests q WHERE q.owner_id=? AND q.conversation_id=? AND q.number=?")
-        .bind(accepted).bind(owner).bind(conversation).bind(number)
+    const REVISION: &str = "SELECT max(v.entity_revision) FROM ledger_events v WHERE v.owner_id=q.owner_id AND v.entity='request' AND v.entity_id=q.id AND v.event IN ('request.opened','request.revised') AND v.occurred_ms<";
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(&format!("SELECT q.id,coalesce(({REVISION}?1),({REVISION}?2)) FROM ledger_requests q WHERE q.owner_id=?3 AND q.conversation_id=?4 AND q.number=?5"))
+        .bind(at).bind(accepted).bind(owner).bind(conversation).bind(number)
         .fetch_optional(&mut **tx).await.map_err(unavailable)?;
     match row {
         Some((id, Some(revision))) => {
@@ -348,4 +381,36 @@ async fn resolve(
         }
         _ => Ok(None),
     }
+}
+
+/// When a quoted card was sent (UTC ms), from the relay's ISO timestamp; a
+/// time in whole seconds covers the rest of its second.
+async fn card_time(tx: &mut Transaction<'_, Sqlite>, sent: &str) -> Result<Option<i64>> {
+    let at: Option<i64> =
+        sqlx::query_scalar("SELECT CAST(ROUND(unixepoch(?,'subsec')*1000) AS INTEGER)")
+            .bind(sent)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(unavailable)?;
+    Ok(at.map(|at| if sent.contains('.') { at } else { at + 999 }))
+}
+
+/// The reply binder's own answer to `request` from `message`, if it recorded
+/// one (an agent binding the same message gets it back as a duplicate).
+pub(super) async fn bound_answer(
+    c: &mut Conn,
+    owner: &str,
+    message: Uuid,
+    request: LedgerRequestId,
+) -> Result<Option<ResponseRef>> {
+    let row: Option<(String, String)> = sqlx::query_as("SELECT r.id,r.validation FROM ledger_message_links l JOIN ledger_responses r ON r.id=l.response_id AND r.owner_id=l.owner_id WHERE l.owner_id=? AND l.message_id=? AND l.request_id=?")
+        .bind(owner).bind(message.to_string()).bind(request.to_string())
+        .fetch_optional(c).await.map_err(unavailable)?;
+    row.map(|(id, validation)| {
+        Ok(ResponseRef {
+            id: LedgerResponseId(Uuid::parse_str(&id).map_err(unavailable)?),
+            validation: ResponseValidation::parse(&validation).ok_or(ResourceError::Unavailable)?,
+        })
+    })
+    .transpose()
 }

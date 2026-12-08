@@ -29,8 +29,44 @@ const DECLINE: [&str; 8] = [
     "hayir",
     "ret",
 ];
-/// Punctuation outside ASCII allowed around an approval keyword.
-const PUNCTUATION: [char; 12] = ['–', '—', '…', '“', '”', '„', '‘', '’', '«', '»', '¡', '¿'];
+/// Punctuation outside ASCII allowed around an approval keyword. Question
+/// marks are never allowed: a question is not a decision.
+const PUNCTUATION: [char; 11] = ['–', '—', '…', '“', '”', '„', '‘', '’', '«', '»', '¡'];
+
+/// The owner's words as a text answer, for the binder and for an agent's
+/// `request.bind_message` alike: past the relay's marker lines and a leading
+/// reference to request `number`, trimmed, cut to `LEDGER_TEXT_MAX` bytes on
+/// a character boundary; `None` when nothing valid remains.
+pub(super) fn owner_words(text: &str, number: Option<i64>) -> Option<String> {
+    let words = body(text);
+    let words = match number {
+        Some(number) => after_leading_ref(words, number),
+        None => words,
+    }
+    .trim();
+    let mut end = words.len().min(LEDGER_TEXT_MAX);
+    while !words.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = words[..end].trim_end();
+    valid_ledger_text(cut, LEDGER_TEXT_MAX).then(|| cut.to_owned())
+}
+
+/// Quoted text without a trailing word the relay's clip may have cut (a
+/// clipped `R-12` reads as `R-1`): a quote at the clip length, or ending in an
+/// ellipsis, loses its last word.
+pub(super) fn unclipped_quote(text: &str) -> &str {
+    if text.chars().count() < orkestr_v2_contracts::ReplyTo::TEXT_MAX - 1 && !text.ends_with('…')
+    {
+        return text;
+    }
+    let text = text.trim_end_matches(['…', '.']);
+    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '-';
+    match text.char_indices().rev().find(|(_, ch)| !word(*ch)) {
+        Some((at, _)) => &text[..at],
+        None => "",
+    }
+}
 
 /// The owner's own words: the text after the relay's leading marker lines
 /// (one-line `[...]` paragraphs such as `[WhatsApp: ...]` or `[Replying to
@@ -65,22 +101,45 @@ pub(super) fn request_numbers(text: &str) -> Vec<i64> {
 }
 
 /// `text` without a leading reference to request `number` (optionally in
-/// brackets) and the separators after it; otherwise `text` unchanged.
+/// brackets or after `#`), then at most one separator and the space around
+/// it; otherwise `text` unchanged. A `-` or `.` directly before a digit is
+/// the answer's own sign or decimal point and stays (`R-1: -20%`).
 pub(super) fn after_leading_ref(text: &str, number: i64) -> &str {
-    let start = text.trim_start().trim_start_matches(['(', '[', '#']);
+    let trimmed = text.trim_start();
+    let (open, start) = match trimmed.chars().next() {
+        Some(open @ ('(' | '[' | '#')) => (Some(open), &trimmed[1..]),
+        _ => (None, trimmed),
+    };
     let end = start
         .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'))
         .unwrap_or(start.len());
     if parse_request_ref(&start[..end]) != Some(number) {
         return text;
     }
-    start[end..].trim_start_matches(|ch: char| {
-        ch.is_whitespace()
-            || matches!(
-                ch,
-                ':' | ',' | ';' | '.' | '-' | '–' | '—' | ')' | ']' | '>' | '='
+    let mut rest = &start[end..];
+    let close = match open {
+        Some('(') => Some(')'),
+        Some('[') => Some(']'),
+        _ => None,
+    };
+    if let Some(close) = close.filter(|close| rest.starts_with(*close)) {
+        rest = &rest[close.len_utf8()..];
+    }
+    rest = rest.trim_start();
+    let mut chars = rest.chars();
+    if let Some(separator) = chars.next() {
+        let signed = matches!(separator, '-' | '.')
+            && chars.next().is_some_and(|next| next.is_ascii_digit());
+        if !signed
+            && matches!(
+                separator,
+                ':' | ',' | ';' | '.' | '-' | '–' | '—' | '>' | '='
             )
-    })
+        {
+            rest = rest[separator.len_utf8()..].trim_start();
+        }
+    }
+    rest
 }
 
 /// The option an answer names exactly: one option's key or label, or
@@ -118,7 +177,7 @@ pub(super) fn approval_decision(text: &str, number: i64) -> Option<ApprovalDecis
     if !text.chars().all(|ch| {
         word_char(ch)
             || ch.is_whitespace()
-            || ch.is_ascii_punctuation()
+            || (ch.is_ascii_punctuation() && ch != '?')
             || PUNCTUATION.contains(&ch)
     }) {
         return None;

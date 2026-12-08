@@ -28,9 +28,19 @@ async fn the_explicit_form_approves_or_declines_the_current_action() {
     let both = lab.message("both", "R-1 yes no", owner).await;
     let ok = lab.message("ok", "r-1: Approved!", owner).await;
     let card = "Publish · R-2 · Approval needed";
-    let quoted = "[Replying to Orkestr message: \"Publish · R-2\"]\n\nNein.";
-    let no = quoting(&lab, "no", quoted, card, true).await;
-    assert_eq!(pass(lab.store()).await, 4);
+    let marker = "[Replying to Orkestr message: \"Publish · R-2\"]";
+    // A quote never supplies the reference of a decision.
+    let bare = quoting(&lab, "bare", &format!("{marker}\n\nNein."), card, true).await;
+    let asked = lab.message("asked", "R-2 approve?", owner).await;
+    assert_eq!(pass(lab.store()).await, 5);
+    for message in [bare, asked] {
+        assert_eq!(
+            link(lab.store(), message).await,
+            Some(("ambiguous".into(), Some(publish.id.to_string()), None))
+        );
+    }
+    let no = quoting(&lab, "no", &format!("{marker}\n\nR-2: Nein."), card, true).await;
+    assert_eq!(pass(lab.store()).await, 1);
     for message in [vague, both] {
         assert_eq!(
             link(lab.store(), message).await,
@@ -56,7 +66,8 @@ async fn the_explicit_form_approves_or_declines_the_current_action() {
         (carried.state, carried.message_id),
         (ContinuationState::Carried, Some(ok))
     );
-    // Declined through a quote of its card: the thread replans, carried by it.
+    // Declined in the owner's words, quoting its card: the thread replans,
+    // carried by that message.
     let declined = format!(
         "SELECT count(*) FROM ledger_requests WHERE id='{}' AND state='declined'",
         publish.id
@@ -136,6 +147,8 @@ fn the_approval_form_is_exact() {
         "R-4 approve R-5",
         "approve the send",
         "R-4 approve 2",
+        "R-4 approve?",
+        "\u{bf}R-4 ok",
         "",
     ] {
         assert_eq!(approval_decision(text, 4), None, "{text}");
