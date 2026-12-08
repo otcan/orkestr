@@ -615,6 +615,49 @@ The feature is ready for general use when Can can return after hours away, inspe
 
 This proposal specifies implementation and validation. It does not report that the feature has been built, deployed, assigned to live Orkestr agents or added to an external issue tracker.
 
+## 15. Implementation notes (L0 reconciliation, 8 December 2026)
+
+These notes record what the implementation found on integration `dd7a9cd1c` and how the first milestone uses it. They supersede the tentative statements above where they differ.
+
+### 15.1 What exists and what the ledger reuses
+
+| Concern | Existing mechanism | Ledger use |
+| --- | --- | --- |
+| Owner-wide "needs you" | None. Per-conversation attention badges and per-conversation restricted approvals only | The ledger overview is the first owner-wide action queue |
+| Restricted approvals | Approvals of broker actions in restricted threads (pending, approved, denied, expired) | Unchanged. A ledger approval request never decides a restricted approval |
+| Runs | `production_runs` with the execution-window queue | `ledger_task_runs` links tasks to runs. A successful run never completes a task |
+| Agent tools | Per-conversation agent grant, valid only while a Deep run is starting or running. Reply attachments already reuse the agent-timer grant | Ledger agent commands reuse the same grant: own conversation only, Deep run required |
+| WhatsApp intake | Group message, then scoped transport journal, V1 relay, compat adapter, then `POST /api/v2/conversations/{id}/messages`. The verified author is in `message_authors` | Only `author = owner` messages can answer a request. Member, relayed-agent and connected-assistant messages never do |
+| Reply-to | `message_reply_to` keeps the quoted provider message and its text. The relay fills in the text of a quoted own reply. There is no map from provider id to V2 message | M1 binds through the `R-n` reference in the quoted text or the message itself. A provider-id link is L4b |
+| Outbound delivery | The V1 relay and transport journal own sending: `sending`, `sent`, `uncertain`, no automatic resend. V2 observes receipts read-only | One communication owner. The request card is part of the agent's own reply. The ledger never mirrors it |
+
+### 15.2 Continuation authority as deployed
+
+The window dispatcher holds one owner credential, in memory only. Any authenticated window call refreshes it. In production, the WhatsApp compat adapter's machine credential refreshes it on every intake and every timer-input watch. There is deliberately no boot path that works without a credential. Durable timers admit their input and window intent under the timer supervisor, which survives restarts. Their dispatch depends on that same remembered credential.
+
+Core already supports an owner input and a trusted window intent in one transaction: an owner message with `continuation_source_run_id`. This creates a Core-owned `source-continuation:<event>` intent that is never withdrawn. Its source fence (run, native session, provider, binding generation) is checked again at dispatch.
+
+**M1 therefore adds no new authority.** Every M1 continuation is carried by an input the owner wrote:
+
+1. **WhatsApp reply.** The owner's own message is the continuation, through the existing adapter path. The ledger binds it to the request and never enqueues a second turn.
+2. **Web answer.** Three things commit in one SQLite transaction with the owner's live credential: the ledger response, an owner-authored input and a source-continuation intent fenced to the run that opened the request. If the source binding was superseded, nothing is queued. The continuation is held as `source_superseded` and stays visible.
+
+A restart between commit and dispatch keeps the intent. Dispatch resumes after the next authenticated window call. In production that is the adapter's machine credential, so no browser is involved. Claiming that resume works requires the L6 pilot: browser logged out, then a server restart.
+
+### 15.3 Bounded system continuation (owner decision, 8 December 2026)
+
+Can approved continuation without a fresh owner message on 8 December 2026 at 13:47Z: "Yes to that agent work question". This covers work unblocked by another agent and work resumed after a scheduled wait. It is tracked as ORK-896 and is a separate milestone after M1. The authority is bounded:
+
+- **Standing authority.** A system-originated continuation runs with the same standing authority the conversation's own durable timers have today. The conversation's rules apply. It is admitted as a system input labelled as such, never as an owner message, and it never satisfies an owner-commanded check such as thread asks.
+- **No owner approval.** It never counts as owner approval for anything reserved to the owner: outreach or sends to third parties, money, production changes, credentials and deletions. Those stay approval requests bound to the exact action digest.
+- **Visible.** Every system continuation records who unblocked what and why: the triggering event, the actor (agent and conversation, or timer), the satisfied condition, and the queue and run it produced. The record appears in the task's event history and in catch-up.
+- **Rate- and loop-limited.** There is at most one open system continuation per task eligibility epoch. Per conversation, hourly and daily caps apply, the same shape as agent-timer caps. A continuation chain carries a hop count, and the store refuses a dependency edge that would let two tasks keep unblocking each other. Next-task selection has a fixed budget per run and stops on a valid wait condition.
+- **Admission and dispatch.** Admission uses the timer supervisor pattern: input and Core-owned window intent are written in one transaction, and the conversation's stop cut, pause, enrollment and archive state are checked again. Dispatch keeps using the existing scheduler. The ledger does not seed the dispatcher with a new service session, because that would make every queued row dispatchable.
+
+### 15.4 Physical schema (migration 0109)
+
+Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `ledger_responses`, `ledger_task_runs`, `ledger_continuations`, `ledger_events`, `ledger_command_receipts` and `ledger_message_links`. It is additive only. The DDL-only down-step `ROLLBACK_0109_DDL` drops exactly these tables. Task lifecycle, task control, request state, request delivery, run links and continuation state live in separate columns or tables. Responses, events and command receipts are immutable.
+
 ## Source register
 
 Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.

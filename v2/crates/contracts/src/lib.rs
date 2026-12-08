@@ -414,3 +414,6 @@ mod desktop_reservations;
 pub use desktop_reservations::*;
 
 pub mod build_times;
+
+/// Task Ledger (docs/v2/task-ledger-architecture.md).
+pub mod ledger;
