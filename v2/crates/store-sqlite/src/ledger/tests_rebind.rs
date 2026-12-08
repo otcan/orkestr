@@ -15,12 +15,12 @@ use orkestr_v2_contracts::{
 };
 
 /// The release train's key for a Stop of `run` (`release-<head>-<run>`).
-fn release_key(run: Uuid) -> String {
+pub(super) fn release_key(run: Uuid) -> String {
     format!("release-0123456789ab-{run}")
 }
 
 /// The owner's web answer to `request`: its owner-authored input.
-async fn answered(lab: &Lab, request: LedgerRequestId) -> Uuid {
+pub(super) async fn answered(lab: &Lab, request: LedgerRequestId) -> Uuid {
     let receipt = lab
         .owner("w1", respond(request, 1, text("Main street 1")))
         .await
@@ -32,7 +32,7 @@ async fn answered(lab: &Lab, request: LedgerRequestId) -> Uuid {
 
 /// The window request the dispatcher rebuilds from the input's queue row
 /// (no window yet in these conversations).
-async fn intent(lab: &Lab, message: Uuid) -> ExecutionWindowRequest {
+pub(super) async fn intent(lab: &Lab, message: Uuid) -> ExecutionWindowRequest {
     let (key, event, input): (String, String, String) = sqlx::query_as(
         "SELECT request_key,event_id,input_request_key FROM execution_window_queue WHERE message_id=?",
     )
@@ -52,7 +52,7 @@ async fn intent(lab: &Lab, message: Uuid) -> ExecutionWindowRequest {
 }
 
 /// `(request_key, state)` of the input's one queue row.
-async fn queued(lab: &Lab, message: Uuid) -> (String, String) {
+pub(super) async fn queued(lab: &Lab, message: Uuid) -> (String, String) {
     sqlx::query_as("SELECT request_key,state FROM execution_window_queue WHERE message_id=?")
         .bind(message.to_string())
         .fetch_one(&lab.store().pool)
@@ -61,7 +61,10 @@ async fn queued(lab: &Lab, message: Uuid) -> (String, String) {
 }
 
 /// The dispatcher's source check for the input's intent.
-async fn inspect(lab: &Lab, message: Uuid) -> std::result::Result<(), RuntimeStoreError> {
+pub(super) async fn inspect(
+    lab: &Lab,
+    message: Uuid,
+) -> std::result::Result<(), RuntimeStoreError> {
     let request = intent(lab, message).await;
     lab.store()
         .inspect_execution_window_request_authenticated(lab.case.browser(), &lab.c, &request)
@@ -70,7 +73,7 @@ async fn inspect(lab: &Lab, message: Uuid) -> std::result::Result<(), RuntimeSto
 }
 
 /// The dispatcher admits the input's intent into a new window.
-async fn dispatch(lab: &Lab, message: Uuid) {
+pub(super) async fn dispatch(lab: &Lab, message: Uuid) {
     assert_eq!(inspect(lab, message).await, Ok(()));
     let request = intent(lab, message).await;
     lab.store()
@@ -82,7 +85,7 @@ async fn dispatch(lab: &Lab, message: Uuid) {
 
 /// The dispatcher drops the intent because its fence failed (as it did
 /// before this rule, or as it still does after an owner Stop or a handoff).
-async fn withdraw(lab: &Lab, message: Uuid) {
+pub(super) async fn withdraw(lab: &Lab, message: Uuid) {
     let request = intent(lab, message).await;
     lab.store()
         .withdraw_queued_execution_window_authenticated(
@@ -96,7 +99,7 @@ async fn withdraw(lab: &Lab, message: Uuid) {
     assert_eq!(queued(lab, message).await.1, "withdrawn");
 }
 
-async fn events(lab: &Lab, event: &str) -> i64 {
+pub(super) async fn events(lab: &Lab, event: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM ledger_events WHERE event=?")
         .bind(event)
         .fetch_one(&lab.store().pool)
@@ -104,7 +107,7 @@ async fn events(lab: &Lab, event: &str) -> i64 {
         .unwrap()
 }
 
-async fn runs_of(lab: &Lab, message: Uuid) -> i64 {
+pub(super) async fn runs_of(lab: &Lab, message: Uuid) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM production_runs WHERE message_id=?")
         .bind(message.to_string())
         .fetch_one(&lab.store().pool)
@@ -112,7 +115,7 @@ async fn runs_of(lab: &Lab, message: Uuid) -> i64 {
         .unwrap()
 }
 
-async fn held(lab: &Lab, task: LedgerTaskId, message: Uuid) {
+pub(super) async fn held(lab: &Lab, task: LedgerTaskId, message: Uuid) {
     let k = continuation(lab, task).await;
     assert_eq!(
         (k.state, k.hold, k.message_id),
@@ -125,7 +128,7 @@ async fn held(lab: &Lab, task: LedgerTaskId, message: Uuid) {
 }
 
 /// Both passes find nothing, twice.
-async fn quiet(lab: &Lab) {
+pub(super) async fn quiet(lab: &Lab) {
     for _ in 0..2 {
         assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
         assert_eq!(lab.store().ledger_rebind(50).await, Ok(0));

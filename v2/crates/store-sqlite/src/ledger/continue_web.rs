@@ -194,6 +194,7 @@ async fn continue_one(
         Some(InputAuthor::Owner),
         Some(credential),
         None,
+        true,
     )
     .await;
     let refused = match admitted {
@@ -315,7 +316,9 @@ async fn answer(
 /// The run to fence the input to: the conversation's current Deep run when
 /// it continues the asking run's provider and native session (later turns on
 /// that session are no handoff); otherwise the asking run itself, whose
-/// fence then fails as superseded.
+/// fence then fails as superseded. A current run that a system Stop cut
+/// still takes the answer while its session is live
+/// (`fence::run_survives_system_stop`); the next turn on that session runs it.
 async fn fence_run(
     c: &mut Conn,
     owner: &str,

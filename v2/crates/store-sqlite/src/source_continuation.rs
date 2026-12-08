@@ -87,7 +87,7 @@ pub(crate) async fn validate(
             // The owner's own task-ledger answer, queued behind a turn that a
             // system Stop (release, platform, operator) cut, still on that
             // turn's live native session: the next turn takes it.
-            || crate::ledger::rebind::answer_survives_system_stop(
+            || crate::ledger::fence::answer_survives_system_stop(
                 tx,
                 owner,
                 conversation,

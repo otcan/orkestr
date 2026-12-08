@@ -57,6 +57,18 @@ pub(crate) async fn restore_withdrawn_continuation(
     if !request.is_valid() || digest != row.get::<String, _>("semantic_digest") {
         return Ok(Restore::Refused);
     }
+    // A restricted conversation never gets a Core-owned source continuation
+    // (`source_continuation::enqueue`).
+    let restricted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM restricted_threads WHERE conversation_id=? AND enabled=1",
+    )
+    .bind(conversation.to_string())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    if restricted != 0 {
+        return Ok(Restore::Refused);
+    }
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
     )
