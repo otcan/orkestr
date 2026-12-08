@@ -3,14 +3,24 @@
 use super::*;
 use sqlx::{sqlite::SqliteRow, Row};
 
-/// Task columns plus the facts its display state is derived from.
-pub(super) const TASK_SELECT: &str = "SELECT t.*,
- (SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
+/// The facts a task's display state is derived from (columns of `t`).
+macro_rules! task_facts {
+    () => {
+        "(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
  EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state='held' AND c.hold<>'paused') AS held_other,
  EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state IN ('pending','queued')) AS queued,
  (SELECT p.state FROM ledger_task_runs l LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-  WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state
- FROM ledger_tasks t";
+  WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state"
+    };
+}
+/// Task columns plus the facts its display state is derived from.
+pub(super) const TASK_SELECT: &str = concat!("SELECT t.*,", task_facts!(), " FROM ledger_tasks t");
+/// Only what the display state needs (for counting many tasks).
+pub(super) const DISPLAY_SELECT: &str = concat!(
+    "SELECT t.lifecycle,t.control,",
+    task_facts!(),
+    " FROM ledger_tasks t"
+);
 
 fn get<'r, T>(row: &'r SqliteRow, column: &str) -> Result<T>
 where
@@ -61,7 +71,7 @@ pub(super) fn display(
         DisplayState::Paused
     } else if open_requests > 0 {
         DisplayState::NeedsYou
-    } else if held_other || run_state == Some("failed") {
+    } else if held_other || matches!(run_state, Some("failed" | "blocked")) {
         DisplayState::NeedsRecovery
     } else if matches!(run_state, Some("starting" | "running")) {
         DisplayState::Working
@@ -74,20 +84,25 @@ pub(super) fn display(
     }
 }
 
+/// The display state of a row of [`TASK_SELECT`] or [`DISPLAY_SELECT`].
+pub(super) fn display_of(row: &SqliteRow) -> Result<DisplayState> {
+    let run_state: Option<String> = get(row, "run_state")?;
+    Ok(display(
+        parsed(row, "lifecycle", TaskLifecycle::parse)?,
+        parsed(row, "control", TaskControl::parse)?,
+        get(row, "open_requests")?,
+        get(row, "held_other")?,
+        run_state.as_deref(),
+        get(row, "queued")?,
+    ))
+}
+
 /// A row of [`TASK_SELECT`].
 pub(super) fn task(row: &SqliteRow) -> Result<LedgerTask> {
     let lifecycle = parsed(row, "lifecycle", TaskLifecycle::parse)?;
     let control = parsed(row, "control", TaskControl::parse)?;
     let open_requests: i64 = get(row, "open_requests")?;
-    let run_state: Option<String> = get(row, "run_state")?;
-    let display = display(
-        lifecycle,
-        control,
-        open_requests,
-        get(row, "held_other")?,
-        run_state.as_deref(),
-        get(row, "queued")?,
-    );
+    let display = display_of(row)?;
     let priority: i64 = get(row, "priority")?;
     Ok(LedgerTask {
         id: LedgerTaskId(id(row, "id")?),

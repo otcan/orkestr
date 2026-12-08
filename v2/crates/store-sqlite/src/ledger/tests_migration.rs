@@ -12,13 +12,13 @@ async fn a_restart_keeps_state_and_replays_the_original_receipt() {
     let answer = env("w1", respond(r.id, 1, text("Main street 1")));
     let first = lab
         .store()
-        .ledger_owner_command(lab.case.token(), lab.case.owner(), &answer)
+        .ledger_owner_command(lab.case.browser(), lab.case.owner(), &answer)
         .await
         .unwrap();
     lab.store().close().await;
     let reopened = Store::open(&lab.case.database()).await.unwrap();
     let replay = reopened
-        .ledger_owner_command(lab.case.token(), lab.case.owner(), &answer)
+        .ledger_owner_command(lab.case.browser(), lab.case.owner(), &answer)
         .await
         .unwrap();
     assert!(replay.duplicate);
@@ -30,7 +30,7 @@ async fn a_restart_keeps_state_and_replays_the_original_receipt() {
         first
     );
     let detail = reopened
-        .ledger_task_detail(lab.case.token(), lab.case.owner(), &task)
+        .ledger_task_detail(lab.case.browser(), lab.case.owner(), &task)
         .await
         .unwrap();
     assert_eq!(detail.requests[0].state, RequestState::Satisfied);
@@ -141,7 +141,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     assert_eq!(tables, 9);
     let conversation = case.home().clone();
     assert!(reopened
-        .ledger_enroll(case.token(), case.owner(), &conversation, true)
+        .ledger_enroll(case.browser(), case.owner(), &conversation, true)
         .await
         .unwrap());
     reopened.close().await;

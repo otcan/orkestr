@@ -27,6 +27,8 @@ mod rows;
 #[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
+mod tests_bind;
+#[cfg(test)]
 mod tests_control;
 #[cfg(test)]
 mod tests_fixture;
@@ -88,11 +90,13 @@ pub(crate) enum Caller {
         source_message: Option<Uuid>,
         binding: Option<MessageBinding>,
     },
-    /// The conversation's agent grant with its running Deep run.
+    /// The conversation's agent grant with its running Deep run and the
+    /// input message that run was admitted for.
     Agent {
         owner: OwnerId,
         conversation: ConversationId,
         run_id: Uuid,
+        input: Uuid,
     },
 }
 impl Caller {
@@ -271,8 +275,38 @@ async fn owner_message(
     })
 }
 
+/// A source message the caller may act on: a verified owner message of the
+/// conversation and, for an agent, an input of its running Deep turn (the
+/// message it was admitted for, grouped into it, or steered into it), so an
+/// agent can never cite an old owner message to borrow the owner's authority
+/// (`ledger_source_not_current`).
+async fn relayed_message(
+    c: &mut Conn,
+    caller: &Caller,
+    conversation: &str,
+    message: Uuid,
+) -> Result<OwnerMessage> {
+    let found = owner_message(c, &caller.owner().to_string(), conversation, message).await?;
+    let Caller::Agent { run_id, input, .. } = caller else {
+        return Ok(found);
+    };
+    if *input == message {
+        return Ok(found);
+    }
+    let current: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reasoning_inbox WHERE conversation_id=?1 AND message_id=?2 AND admitted_run_id=?3 AND state='consumed') OR EXISTS(SELECT 1 FROM production_steering WHERE conversation_id=?1 AND message_id=?2 AND run_id=?3 AND state IN ('delivery_unknown','acknowledged'))")
+        .bind(conversation).bind(message.to_string()).bind(run_id.to_string())
+        .fetch_one(c).await.map_err(unavailable)?;
+    if current {
+        Ok(found)
+    } else {
+        Err(ResourceError::Conflict("ledger_source_not_current"))
+    }
+}
+
 impl Store {
     /// Verified owner session in a transaction (no conversation needed).
+    /// Writes need the owner's own interactive browser session: never a
+    /// machine token or an adapter's service session. Reads take any.
     async fn ledger_owner_scope(
         &self,
         credential: &str,
@@ -287,8 +321,8 @@ impl Store {
             .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
             .await
             .map_err(unavailable)?;
-        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()")
-            .bind(crate::digest(credential)).bind(owner.to_string())
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch() AND (NOT ? OR (kind='browser' AND service_credential_id IS NULL))")
+            .bind(crate::digest(credential)).bind(owner.to_string()).bind(write)
             .fetch_one(&mut *tx).await.map_err(unavailable)?;
         if sessions != 1 {
             return Err(ResourceError::Unauthorized);
@@ -324,22 +358,23 @@ impl Store {
             .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
             .await
             .map_err(unavailable)?;
-        let (owner, run) =
+        let (owner, run, input) =
             crate::production_runtime::agent_grant_turn(&mut tx, grant, conversation, REFUSALS)
                 .await?;
-        let run_id = Uuid::parse_str(&run).map_err(unavailable)?;
         Ok((
             tx,
             Caller::Agent {
                 owner,
                 conversation: conversation.clone(),
-                run_id,
+                run_id: Uuid::parse_str(&run).map_err(unavailable)?,
+                input: Uuid::parse_str(&input).map_err(unavailable)?,
             },
         ))
     }
 
-    /// Enroll (or unenroll) a conversation in the ledger pilot. Returns
-    /// whether this call changed the enrollment. Existing ledger rows stay.
+    /// Enroll (or unenroll) a conversation in the ledger pilot (owner
+    /// browser session). Returns whether this call changed the enrollment.
+    /// Existing ledger rows stay; only agent commands need the enrollment.
     pub async fn ledger_enroll(
         &self,
         credential: &str,
@@ -347,9 +382,11 @@ impl Store {
         conversation: &ConversationId,
         enrolled: bool,
     ) -> Result<bool> {
-        let mut tx = self
-            .owner_scope(credential, owner, conversation, true)
-            .await?;
+        if conversation.0.is_nil() {
+            return Err(ResourceError::Invalid);
+        }
+        let mut tx = self.ledger_owner_scope(credential, owner, true).await?;
+        crate::conversation_resources::owned(&mut tx, owner, conversation).await?;
         let changed = if enrolled {
             sqlx::query("INSERT OR IGNORE INTO ledger_enrollments(owner_id,conversation_id,enrolled_ms) VALUES(?,?,?)")
                 .bind(owner.to_string()).bind(conversation.to_string()).bind(now_ms())
@@ -382,7 +419,7 @@ impl Store {
         Ok(value)
     }
 
-    /// One owner command from the web (owner session).
+    /// One owner command from the web (owner browser session).
     pub async fn ledger_owner_command(
         &self,
         credential: &str,

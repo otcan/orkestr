@@ -6,7 +6,7 @@ use orkestr_v2_contracts::InputAuthor;
 
 #[tokio::test]
 async fn pause_and_resume_keep_the_owner_in_charge() {
-    let lab = Lab::new().await;
+    let mut lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     lab.owner("w1", respond(r.id, 1, text("Main street 1")))
@@ -42,18 +42,44 @@ async fn pause_and_resume_keep_the_owner_in_charge() {
         (again.applied, again.note.as_deref()),
         (false, Some("already_paused"))
     );
-    // Relaying the owner's own message works; a member's message does not.
-    let member = lab
-        .message("m1", "please continue", Some(InputAuthor::Member))
-        .await;
-    assert_eq!(
-        lab.agent("r2", control(task, TaskControlOp::Resume, Some(member)))
-            .await,
-        Err(ResourceError::Conflict("ledger_source_not_owner"))
-    );
+    // Relaying needs the owner's own message that this very turn serves:
+    // one still queued, an older one, or a member's message is refused.
+    let first_input = lab.input;
     let said = lab
         .message("o1", "please continue", Some(InputAuthor::Owner))
         .await;
+    let relay = |id: &str, message| {
+        (
+            id.to_string(),
+            control(task, TaskControlOp::Resume, Some(message)),
+        )
+    };
+    let (id, command) = relay("r2", said);
+    assert_eq!(
+        lab.agent(&id, command).await,
+        Err(ResourceError::Conflict("ledger_source_not_current"))
+    );
+    lab.next_turn("turn-2").await;
+    assert_eq!(lab.input, said);
+    let (id, command) = relay("r2b", first_input);
+    assert_eq!(
+        lab.agent(&id, command).await,
+        Err(ResourceError::Conflict("ledger_source_not_current"))
+    );
+    let member = lab
+        .message("m1", "please continue", Some(InputAuthor::Member))
+        .await;
+    let (id, command) = relay("r2c", member);
+    assert_eq!(
+        lab.agent(&id, command).await,
+        Err(ResourceError::Conflict("ledger_source_not_owner"))
+    );
+    // Old owner messages cannot cancel or reopen either.
+    let cancel = control(task, TaskControlOp::Cancel, Some(first_input));
+    assert_eq!(
+        lab.agent("x-old", cancel).await,
+        Err(ResourceError::Conflict("ledger_source_not_current"))
+    );
     let resumed = lab
         .agent("r3", control(task, TaskControlOp::Resume, Some(said)))
         .await

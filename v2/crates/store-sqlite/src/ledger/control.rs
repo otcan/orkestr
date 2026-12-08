@@ -1,7 +1,8 @@
 //! `task.control`: pause, resume, cancel and reopen.
 //!
 //! Owner authority comes from an owner caller, or from an agent relaying a
-//! verified owner-authored message of the task's conversation. Without it an
+//! verified owner-authored message of the task's conversation that is an
+//! input of its running Deep turn (never an older message). Without it an
 //! agent may pause (as itself), resume only its own pause, and cancel only a
 //! task it created; it can never reopen.
 use super::command::{
@@ -20,7 +21,7 @@ pub(super) async fn task_control(
     ctx.enter(c, &conversation).await?;
     let relayed = match command.source_message_id {
         Some(message) => {
-            owner_message(c, &ctx.owner, &conversation, message).await?;
+            relayed_message(c, ctx.caller, &conversation, message).await?;
             true
         }
         None => false,
