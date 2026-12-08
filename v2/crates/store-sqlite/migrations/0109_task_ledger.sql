@@ -201,3 +201,16 @@ CREATE TABLE ledger_message_links (
  PRIMARY KEY(owner_id,message_id),
  FOREIGN KEY(conversation_id,owner_id) REFERENCES conversations(id,owner_id)
 );
+
+-- Reply binding progress per conversation: the highest message sequence the
+-- binder has read. It reads messages in sequence order through
+-- UNIQUE(conversation_id,sequence); link rows written by other paths never
+-- move it.
+CREATE TABLE ledger_binding_cursors (
+ owner_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ sequence INTEGER NOT NULL CHECK(sequence>=0),
+ updated_ms INTEGER NOT NULL,
+ PRIMARY KEY(owner_id,conversation_id),
+ FOREIGN KEY(conversation_id,owner_id) REFERENCES conversations(id,owner_id)
+);

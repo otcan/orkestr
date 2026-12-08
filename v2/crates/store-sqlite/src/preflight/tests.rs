@@ -560,6 +560,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_events",
         "ledger_command_receipts",
         "ledger_message_links",
+        "ledger_binding_cursors",
     ] {
         expected.insert(table.into(), Vec::new());
     }

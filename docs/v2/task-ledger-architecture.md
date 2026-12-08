@@ -656,7 +656,7 @@ Can approved continuation without a fresh owner message on 8 December 2026 at 13
 
 ### 15.4 Physical schema (migration 0109)
 
-Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `ledger_responses`, `ledger_task_runs`, `ledger_continuations`, `ledger_events`, `ledger_command_receipts` and `ledger_message_links`. It is additive only. The DDL-only down-step `ROLLBACK_0109_DDL` drops exactly these tables. Task lifecycle, task control, request state, request delivery, run links and continuation state live in separate columns or tables. Responses, events and command receipts are immutable.
+Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `ledger_responses`, `ledger_task_runs`, `ledger_continuations`, `ledger_events`, `ledger_command_receipts`, `ledger_message_links` and `ledger_binding_cursors` (the reply binder's per-conversation read position). It is additive only. The DDL-only down-step `ROLLBACK_0109_DDL` drops exactly these tables. Task lifecycle, task control, request state, request delivery, run links and continuation state live in separate columns or tables. Responses, events and command receipts are immutable.
 
 ## Source register
 
