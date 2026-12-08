@@ -1,4 +1,3 @@
-use super::*;
 use crate::conversation_resources_http::tests::send;
 use crate::timer_capabilities_http::tests::fixture;
 use serde_json::{json, Value};
