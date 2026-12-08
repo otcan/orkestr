@@ -1,0 +1,172 @@
+//! `request.open` and `request.cancel`.
+//!
+//! The stable `request_key` (unique per conversation) names one outstanding
+//! need: an identical repeat is unchanged whatever its state; changed content
+//! is a new revision that is open again, so answers to the old revision are
+//! stale; another task is a conflict.
+use super::command::Ctx;
+use super::rows::{load_request, load_task, ref_of_request};
+use super::*;
+
+fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
+    request.task_id == command.task_id
+        && request.kind == command.request_kind
+        && request.question == command.question
+        && request.context == command.context
+        && request.options == command.options
+        && request.recommended == command.recommended
+        && request.after_answer == command.after_answer
+        && request.blocking == command.blocking
+        && request.action == command.action
+        && request.expires_ms == command.expires_ms
+}
+
+fn options_json(command: &RequestOpen) -> Result<Option<String>> {
+    if command.options.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&command.options)
+        .map(Some)
+        .map_err(unavailable)
+}
+
+pub(super) async fn open(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &RequestOpen,
+) -> Result<LedgerReceipt> {
+    let Caller::Agent {
+        conversation,
+        run_id,
+        ..
+    } = ctx.caller
+    else {
+        return Err(ResourceError::Invalid);
+    };
+    let conversation = conversation.to_string();
+    ctx.enter(c, &conversation).await?;
+    if let Some(task) = command.task_id {
+        let task = load_task(c, &ctx.owner, task.0).await?;
+        if task.conversation_id.to_string() != conversation {
+            return Err(ResourceError::NotFound);
+        }
+        if task.lifecycle.is_closed() {
+            return Err(ResourceError::Conflict("ledger_task_closed"));
+        }
+    }
+    let mut receipt = ctx.receipt("request.open");
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=?",
+    )
+    .bind(&ctx.owner)
+    .bind(&conversation)
+    .bind(&command.request_key)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let (action_digest, action_summary) = match &command.action {
+        Some(action) => (Some(&action.digest), Some(&action.summary)),
+        None => (None, None),
+    };
+    // An agent opens requests inside its run: the run's reply carries them.
+    let delivery = RequestDelivery::InReply;
+    let id = match existing {
+        None => {
+            let id = Uuid::new_v4();
+            let number = next_number(c, true, &ctx.owner).await?;
+            sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?)")
+                .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(command.task_id.map(|t| t.to_string()))
+                .bind(number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
+                .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
+                .bind(command.blocking).bind(action_digest).bind(action_summary).bind(delivery.as_str())
+                .bind(run_id.to_string()).bind(command.expires_ms).bind(ctx.now).bind(ctx.now)
+                .execute(&mut *c).await.map_err(unavailable)?;
+            ctx.log()
+                .append(
+                    c,
+                    &conversation,
+                    "request",
+                    &id.to_string(),
+                    1,
+                    "request.opened",
+                )
+                .await?;
+            receipt.applied = true;
+            id
+        }
+        Some(existing) => {
+            let id = Uuid::parse_str(&existing).map_err(unavailable)?;
+            let request = load_request(c, &ctx.owner, id).await?;
+            if same_request(&request, command) {
+                receipt.note = Some("unchanged".into());
+            } else if request.task_id != command.task_id {
+                return Err(ResourceError::Conflict("ledger_request_task_changed"));
+            } else {
+                // A genuinely changed requirement: a new revision, open again.
+                sqlx::query("UPDATE ledger_requests SET kind=?,question=?,context=?,options=?,recommended=?,after_answer=?,blocking=?,action_digest=?,action_summary=?,expires_ms=?,state='open',revision=revision+1,delivery=?,opened_run_id=?,answer_response_id=NULL,updated_ms=? WHERE id=?")
+                    .bind(command.request_kind.as_str()).bind(&command.question).bind(&command.context).bind(options_json(command)?)
+                    .bind(&command.recommended).bind(&command.after_answer).bind(command.blocking).bind(action_digest)
+                    .bind(action_summary).bind(command.expires_ms).bind(delivery.as_str()).bind(run_id.to_string())
+                    .bind(ctx.now).bind(id.to_string())
+                    .execute(&mut *c).await.map_err(unavailable)?;
+                ctx.log()
+                    .append(
+                        c,
+                        &conversation,
+                        "request",
+                        &id.to_string(),
+                        request.revision + 1,
+                        "request.revised",
+                    )
+                    .await?;
+                receipt.applied = true;
+            }
+            id
+        }
+    };
+    if let Some(task) = command.task_id {
+        ctx.link(c, task).await?;
+    }
+    let request = load_request(c, &ctx.owner, id).await?;
+    receipt.request = Some(ref_of_request(&request));
+    Ok(receipt)
+}
+
+pub(super) async fn cancel(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &RequestCancel,
+) -> Result<LedgerReceipt> {
+    let request = load_request(c, &ctx.owner, command.request_id.0).await?;
+    let conversation = request.conversation_id.to_string();
+    ctx.enter(c, &conversation).await?;
+    let mut receipt = ctx.receipt("request.cancel");
+    if request.state.is_unresolved() {
+        sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")
+            .bind(ctx.now)
+            .bind(request.id.to_string())
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let id = request.id.to_string();
+        ctx.log()
+            .append(
+                c,
+                &conversation,
+                "request",
+                &id,
+                request.revision,
+                "request.cancelled",
+            )
+            .await?;
+        receipt.applied = true;
+    } else {
+        receipt.note = Some(format!("request_{}", request.state.as_str()));
+    }
+    if let Some(task) = request.task_id {
+        ctx.link(c, task).await?;
+    }
+    let request = load_request(c, &ctx.owner, request.id.0).await?;
+    receipt.request = Some(ref_of_request(&request));
+    Ok(receipt)
+}

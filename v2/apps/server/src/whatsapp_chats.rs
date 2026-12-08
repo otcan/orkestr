@@ -98,6 +98,10 @@ pub(crate) struct AgentTimers {
     /// agent grant (`conversation_grants`).
     #[serde(default)]
     pub local_files_tool: Option<String>,
+    /// The installed `ledger.py` (ORK-887). Opt-in: without it no turn or new
+    /// chat learns the ledger tool. It uses the agent grant.
+    #[serde(default)]
+    pub ledger_tool: Option<String>,
 }
 
 /// Where `v2/tools/reply_attach.py` is installed unless configured.
@@ -132,6 +136,7 @@ impl AgentTimers {
             && shell_path(&self.tool)
             && self.reply_attach_tool.as_deref().is_none_or(shell_path)
             && self.local_files_tool.as_deref().is_none_or(shell_path)
+            && self.ledger_tool.as_deref().is_none_or(shell_path)
             && loopback_url(&self.v2_url)
     }
     /// The reply attachment command's settings, with the agent's view of the
@@ -153,6 +158,7 @@ impl AgentTimers {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_LOCAL_FILES_TOOL.into()),
             ),
+            ledger_tool: self.ledger_tool.clone(),
         }
     }
 }
@@ -897,6 +903,7 @@ impl WhatsAppChats {
             v2_url: "http://127.0.0.1:19822".into(),
             reply_attach_tool: None,
             local_files_tool: None,
+            ledger_tool: None,
         });
         self
     }
@@ -999,6 +1006,7 @@ mod onboarding_tests {
             v2_url: "http://127.0.0.1:19822".into(),
             reply_attach_tool: None,
             local_files_tool: None,
+            ledger_tool: None,
         };
         let rules = rules_text("n", "conv-1", "t", "g@g.us", Some(&timers));
         // ...and the local folder command with the default tool (ORK-804).

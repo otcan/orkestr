@@ -24,6 +24,12 @@ const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/des
     (input.method === 'POST' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:start|stop|link)$/.test(input.path)) ||
     // The owner frees a desk (a chat's reservation) or ends viewing it (and revokes the link).
     (input.method === 'DELETE' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:reservation|viewing)$/.test(input.path));
+// The Task Ledger (ORK-889): the overview, the open tasks (optionally one
+// conversation, with a page size), one task, and the owner command endpoint.
+const ledger = (input.method === "GET" && (input.path === "/api/v2/ledger" ||
+        /^\/api\/v2\/ledger\/tasks(?:\?(?:conversation=[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}&)?closed=(?:true|false)(?:&limit=[0-9]{1,3})?)?$/.test(input.path) ||
+        /^\/api\/v2\/ledger\/tasks\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(input.path))) ||
+    (input.method === "POST" && input.path === "/api/v2/ledger/commands");
 const health = input.path === "/api/v2/health" && input.method === "GET";
 // Install-wide provider sign-in: one fixed read and closed per-provider actions.
 const signIn = (input.method === "GET" && input.path === "/api/v2/provider-sign-in") ||
@@ -39,7 +45,7 @@ const workspace = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA
 // Every interim update of the chat's runs: one fixed page shape, GET only.
 const updates = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/updates\?(?:after_sequence|before_sequence)=[0-9]{1,19}&limit=100$/.test(input.path);
 const intelligence = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/intelligence$/.test(input.path);
-if (!intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
+if (!ledger && !intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
 const headers = {"Content-Type": "application/json"};
 if (localAccount) headers["x-orkestr-local-setup"] = "1";
 if (input.csrf && !["GET", "HEAD"].includes(input.method)) headers["x-orkestr-csrf"] = input.csrf;

@@ -515,8 +515,11 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-    // Undo 0108 (push subscriptions, A3) first: it references 0107's devices,
-    // and the 0107 check refuses while its table exists.
+    // Exactly schema 106: 0109 first, then 0108 (push subscriptions, A3: it
+    // references 0107's devices, and the 0107 check refuses while its table
+    // exists), then the reviewed 0107 down-step on empty device tables.
+    crate::history_import::timers::scan_action::migration_fixture::downgrade_task_ledger(&store)
+        .await;
     let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await
@@ -526,7 +529,6 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
         .execute(&store.pool)
         .await
         .unwrap();
-    // Exactly schema 106: the reviewed down-step on empty device tables.
     let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await
@@ -543,14 +545,16 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .unwrap();
     assert_eq!(versions, (106, 1, 106));
     store.close().await;
-    // Reopening applies 0107 and 0108 on top of 106: contiguous 1..=108.
+    // Reopening applies 0107 and every later migration on top of 106.
     let upgraded = Store::open(&root.join("core.sqlite3")).await.unwrap();
     let versions: (i64, i64, i64) =
         sqlx::query_as("SELECT count(*), min(version), max(version) FROM _sqlx_migrations")
             .fetch_one(&upgraded.pool)
             .await
             .unwrap();
-    assert_eq!(versions, (108, 1, 108));
+    let migrator = sqlx::migrate!("./migrations");
+    let latest = migrator.iter().map(|m| m.version).max().unwrap();
+    assert_eq!(versions, (migrator.iter().count() as i64, 1, latest));
     assert_eq!(
         upgraded.authenticate(&plain).await.unwrap(),
         Some(owner.clone())

@@ -1,3 +1,4 @@
+use crate::page_request::use_page_request;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::HostMetricsRange;
 use orkestr_v2_contracts::{SidebarEntry, V1LinkTarget};
@@ -34,6 +35,7 @@ pub fn Workspace(
         Some(Route::Credentials) => Tab::Credentials,
         Some(Route::Sites) => Tab::Sites,
         Some(Route::Apps) => Tab::Apps,
+        Some(Route::Ledger) => Tab::Ledger,
         _ => Tab::Chat,
     });
     let mut host_charts = use_signal(|| matches!(initial, Some(Route::Host { charts: true, .. })));
@@ -128,6 +130,7 @@ pub fn Workspace(
             None if tab() == Tab::Credentials => Route::Credentials,
             None if tab() == Tab::Sites => Route::Sites,
             None if tab() == Tab::Apps => Route::Apps,
+            None if tab() == Tab::Ledger => Route::Ledger,
             None if tab() == Tab::Host => Route::Host {
                 charts: host_charts(),
                 range: host_range(),
@@ -178,13 +181,15 @@ pub fn Workspace(
                 page @ (Route::OrkestrSettings
                 | Route::Credentials
                 | Route::Sites
-                | Route::Apps) => {
+                | Route::Apps
+                | Route::Ledger) => {
                     wanted.set(None);
                     linked.set(None);
                     tab.set(match page {
                         Route::Credentials => Tab::Credentials,
                         Route::Sites => Tab::Sites,
                         Route::Apps => Tab::Apps,
+                        Route::Ledger => Tab::Ledger,
                         _ => Tab::OrkestrSettings,
                     });
                 }
@@ -423,9 +428,12 @@ pub fn Workspace(
                             crate::credentials_view::Credentials { key: "credentials-{session_scope.read().generation()}", csrf, session_scope, onexpired }
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
+                        } else if tab() == Tab::Ledger {
+                            // Owner-wide: requests waiting for the owner, never under a chat (ORK-889).
+                            crate::ledger_view::Ledger { key: "ledger-{session_scope.read().generation()}", csrf, session_scope, onexpired }
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
-                            crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
+                            crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites), onledger: move |_| open_page(Tab::Ledger) }
                         } else {
                             crate::chat_settings_view::ChatSettings { key: "settings-{current()}-{session_scope.read().generation()}", conversation: current(), csrf, session_scope, onexpired }
                         }
@@ -438,17 +446,6 @@ pub fn Workspace(
 
 /// Runs `open` each time `requests` is bumped after mount (a page opened
 /// from a button elsewhere in the app).
-fn use_page_request(requests: Signal<u64>, mut open: impl FnMut() + 'static) {
-    let mut seen = use_signal(|| *requests.peek());
-    use_effect(move || {
-        let requested = requests();
-        if requested != *seen.peek() {
-            seen.set(requested);
-            open();
-        }
-    });
-}
-
 #[component]
 fn SelectedConversation(
     id: String,

@@ -48,6 +48,7 @@ use orkestr_v2_contracts::{
 };
 use sqlx::{sqlite::SqliteRow, Acquire, Sqlite, Transaction};
 mod attachments;
+pub(crate) use attachments::agent_grant_turn;
 #[cfg(test)]
 mod attachments_tests;
 mod grant;

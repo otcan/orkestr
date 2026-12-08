@@ -27,6 +27,7 @@ fn every_view_round_trips_through_its_fragment() {
         Route::Credentials,
         Route::Sites,
         Route::Apps,
+        Route::Ledger,
         Route::V1Thread {
             thread: "group-coordinated".into(),
         },
@@ -294,6 +295,25 @@ fn apps_are_a_global_page_reached_from_the_header() {
         format!("#conversation/{ID}/apps"),
         "#apps/x".to_owned(),
         "#appsx".to_owned(),
+    ] {
+        assert_eq!(Route::parse(&hash), None, "{hash}");
+    }
+}
+
+#[test]
+fn the_ledger_is_a_global_page_reached_from_the_header() {
+    // ORK-889: "Needs you" at `#ledger`, never inside a conversation's scope.
+    assert_eq!(Route::parse("#ledger"), Some(Route::Ledger));
+    assert_eq!(Route::Ledger.hash(), "#ledger");
+    assert!(Tab::GLOBAL.contains(&Tab::Ledger));
+    assert!(Tab::Ledger.is_global() && !Tab::Ledger.in_more());
+    assert_eq!(Tab::Ledger.label(), "Needs you");
+    assert_eq!(Tab::Ledger.slug(), "ledger");
+    assert_eq!(Tab::from_label("Needs you"), Some(Tab::Ledger));
+    for hash in [
+        format!("#conversation/{ID}/ledger"),
+        "#ledger/x".to_owned(),
+        "#ledgerx".to_owned(),
     ] {
         assert_eq!(Route::parse(&hash), None, "{hash}");
     }

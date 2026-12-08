@@ -1,0 +1,436 @@
+//! Typed ledger commands and their durable receipts.
+use super::*;
+
+/// `POST` body of every ledger mutation (owner, agent and adapter surfaces).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerCommandEnvelope {
+    /// Stable client key. Same key + same command = the original receipt.
+    pub command_id: String,
+    pub command: LedgerCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum LedgerCommand {
+    #[serde(rename = "task.create")]
+    TaskCreate(TaskCreate),
+    #[serde(rename = "task.checkpoint")]
+    TaskCheckpoint(TaskCheckpoint),
+    #[serde(rename = "task.complete")]
+    TaskComplete(TaskComplete),
+    #[serde(rename = "task.control")]
+    TaskControl(TaskControlCommand),
+    #[serde(rename = "request.open")]
+    RequestOpen(RequestOpen),
+    #[serde(rename = "request.cancel")]
+    RequestCancel(RequestCancel),
+    #[serde(rename = "request.respond")]
+    RequestRespond(RequestRespond),
+    /// Agent only: bind the owner's own message to a request. The server
+    /// verifies the message author is the owner; the agent's interpretation
+    /// never creates authority of its own.
+    #[serde(rename = "request.bind_message")]
+    RequestBindMessage(RequestBindMessage),
+}
+impl LedgerCommand {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::TaskCreate(_) => "task.create",
+            Self::TaskCheckpoint(_) => "task.checkpoint",
+            Self::TaskComplete(_) => "task.complete",
+            Self::TaskControl(_) => "task.control",
+            Self::RequestOpen(_) => "request.open",
+            Self::RequestCancel(_) => "request.cancel",
+            Self::RequestRespond(_) => "request.respond",
+            Self::RequestBindMessage(_) => "request.bind_message",
+        }
+    }
+    /// Shape validation only; state rules are the store's.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::TaskCreate(c) => c.is_valid(),
+            Self::TaskCheckpoint(c) => c.is_valid(),
+            Self::TaskComplete(c) => c.is_valid(),
+            Self::TaskControl(c) => c.is_valid(),
+            Self::RequestOpen(c) => c.is_valid(),
+            Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
+            Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
+            Self::RequestBindMessage(c) => {
+                c.expected_request_revision > 0
+                    && c.response.is_valid()
+                    && !c.source_message_id.is_nil()
+            }
+        }
+    }
+}
+impl LedgerCommandEnvelope {
+    pub fn is_valid(&self) -> bool {
+        valid_ledger_key(&self.command_id) && self.command.is_valid()
+    }
+}
+
+fn line(value: &str) -> bool {
+    valid_ledger_text(value, LEDGER_LINE_MAX)
+}
+
+/// Create a task in the caller's conversation. The same `task_key` in the
+/// same conversation always names the same task (a later run that creates it
+/// again gets the existing one back when the content is identical).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCreate {
+    pub task_key: String,
+    pub title: String,
+    pub outcome: String,
+    /// Concrete acceptance criteria, evaluated at completion.
+    pub acceptance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<i64>,
+    /// IANA timezone the deadline was given in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<LedgerTaskId>,
+    /// `planned` or `active` (default `active`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<TaskLifecycle>,
+}
+impl TaskCreate {
+    pub fn is_valid(&self) -> bool {
+        valid_ledger_key(&self.task_key)
+            && valid_ledger_text(&self.title, LEDGER_TITLE_MAX)
+            && valid_ledger_text(&self.outcome, LEDGER_TEXT_MAX)
+            && valid_ledger_text(&self.acceptance, LEDGER_TEXT_MAX)
+            && self.priority.is_none_or(|p| p <= LEDGER_PRIORITY_MAX)
+            && self.deadline_ms.is_none_or(|d| d > 0)
+            && self.deadline_timezone.as_deref().is_none_or(|z| {
+                (1..=64).contains(&z.len()) && z.bytes().all(|b| b.is_ascii_graphic())
+            })
+            && self
+                .lifecycle
+                .is_none_or(|l| matches!(l, TaskLifecycle::Planned | TaskLifecycle::Active))
+    }
+}
+
+/// Record accepted progress and the expected next action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCheckpoint {
+    pub task_id: LedgerTaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+    pub checkpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+impl TaskCheckpoint {
+    pub fn is_valid(&self) -> bool {
+        self.expected_revision.is_none_or(|r| r > 0)
+            && valid_ledger_text(&self.checkpoint, LEDGER_CHECKPOINT_MAX)
+            && self.next_step.as_deref().is_none_or(line)
+    }
+}
+
+/// One piece of completion evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    pub kind: EvidenceKind,
+    /// Artifact path/manifest id, receipt id, test name, URL, ...
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// How it was validated.
+    pub validation: String,
+}
+impl Evidence {
+    pub fn is_valid(&self) -> bool {
+        valid_ledger_text(&self.reference, LEDGER_LINE_MAX)
+            && self.sha256.as_deref().is_none_or(valid_ledger_digest)
+            && line(&self.validation)
+    }
+}
+
+/// The acceptance condition was met; evidence is required.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskComplete {
+    pub task_id: LedgerTaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+    pub summary: String,
+    pub evidence: Vec<Evidence>,
+}
+impl TaskComplete {
+    pub fn is_valid(&self) -> bool {
+        self.expected_revision.is_none_or(|r| r > 0)
+            && valid_ledger_text(&self.summary, LEDGER_TEXT_MAX)
+            && (1..=LEDGER_EVIDENCE_MAX).contains(&self.evidence.len())
+            && self.evidence.iter().all(Evidence::is_valid)
+    }
+}
+
+/// Pause, resume, cancel or reopen a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskControlCommand {
+    pub task_id: LedgerTaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+    pub operation: TaskControlOp,
+    /// Pause only: resume after this instant (UTC ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Agent relaying an owner instruction: the owner's own message (its
+    /// author must be the verified owner, in the same conversation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<uuid::Uuid>,
+}
+impl TaskControlCommand {
+    pub fn is_valid(&self) -> bool {
+        self.expected_revision.is_none_or(|r| r > 0)
+            && self.reason.as_deref().is_none_or(line)
+            && match self.operation {
+                TaskControlOp::Pause => self.until_ms.is_none_or(|u| u > 0),
+                _ => self.until_ms.is_none(),
+            }
+    }
+}
+
+/// One option of a choice request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestOption {
+    /// Short stable key, e.g. `a`, `robustness`.
+    pub key: String,
+    pub label: String,
+}
+
+/// The exact material action an approval request covers. Any change of the
+/// action (document version, recipient, price, scope) changes the digest and
+/// invalidates an approval given for the old one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalAction {
+    pub digest: String,
+    pub summary: String,
+}
+
+/// Open (or revise) a request. The stable `request_key` (unique per
+/// conversation) makes another run update the same outstanding need: an
+/// identical repeat is a duplicate; changed content is a new revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestOpen {
+    pub request_key: String,
+    /// None: a thread-scoped request (e.g. direction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<LedgerTaskId>,
+    /// The request kind (`kind` itself names the command).
+    pub request_kind: RequestKind,
+    /// The exact missing information, decision, access or approval.
+    pub question: String,
+    /// Why existing information and authority do not settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<RequestOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    /// What the agent will do after the answer.
+    pub after_answer: String,
+    /// Blocking requests gate their task's continuation (default true).
+    #[serde(default = "yes")]
+    pub blocking: bool,
+    /// Required for (and only for) approval requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ApprovalAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_ms: Option<i64>,
+}
+fn yes() -> bool {
+    true
+}
+impl RequestOpen {
+    pub fn is_valid(&self) -> bool {
+        let options = match self.request_kind {
+            RequestKind::Choice => (2..=LEDGER_OPTIONS_MAX).contains(&self.options.len()),
+            _ => self.options.is_empty(),
+        };
+        let mut keys: Vec<&str> = self.options.iter().map(|o| o.key.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let action = match (&self.action, self.request_kind) {
+            (Some(a), RequestKind::Approval) => {
+                valid_ledger_digest(&a.digest) && valid_ledger_text(&a.summary, LEDGER_TEXT_MAX)
+            }
+            (None, RequestKind::Approval) => false,
+            (Some(_), _) => false,
+            (None, _) => true,
+        };
+        valid_ledger_key(&self.request_key)
+            && valid_ledger_text(&self.question, LEDGER_TEXT_MAX)
+            && self
+                .context
+                .as_deref()
+                .is_none_or(|c| valid_ledger_text(c, LEDGER_TEXT_MAX))
+            && options
+            && keys.len() == self.options.len()
+            && self.options.iter().all(|o| {
+                o.key.len() <= 32
+                    && valid_ledger_key(&o.key)
+                    && valid_ledger_text(&o.label, LEDGER_TITLE_MAX)
+            })
+            && self.recommended.as_deref().is_none_or(line)
+            && line(&self.after_answer)
+            && action
+            && self.expires_ms.is_none_or(|e| e > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestCancel {
+    pub request_id: LedgerRequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The owner's answer to one revision of a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestRespond {
+    pub request_id: LedgerRequestId,
+    pub expected_request_revision: i64,
+    pub response: ResponseValue,
+}
+
+/// The agent's reading of an owner message as the answer to one request
+/// revision. Accepted only when the message is owner-authored, in the same
+/// conversation and newer than the request revision; an approval also needs
+/// the request reference in the message or a single unresolved request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestBindMessage {
+    pub request_id: LedgerRequestId,
+    pub expected_request_revision: i64,
+    pub response: ResponseValue,
+    pub source_message_id: uuid::Uuid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Decline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResponseValue {
+    /// Information, review, access or direction.
+    Text { text: String },
+    /// One option key of a choice request (optional note).
+    Choice {
+        option: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// Approve or decline the exact action digest shown.
+    Approval {
+        decision: ApprovalDecision,
+        action_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+impl ResponseValue {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Text { text } => valid_ledger_text(text, LEDGER_TEXT_MAX),
+            Self::Choice { option, note } => {
+                valid_ledger_key(option) && note.as_deref().is_none_or(line)
+            }
+            Self::Approval {
+                action_digest,
+                note,
+                ..
+            } => valid_ledger_digest(action_digest) && note.as_deref().is_none_or(line),
+        }
+    }
+    /// Which request kinds this value answers.
+    pub fn fits(&self, kind: RequestKind) -> bool {
+        match self {
+            Self::Text { .. } => !matches!(kind, RequestKind::Choice | RequestKind::Approval),
+            Self::Choice { .. } => kind == RequestKind::Choice,
+            Self::Approval { .. } => kind == RequestKind::Approval,
+        }
+    }
+}
+
+/// Durable result of one command; replayed verbatim for a repeated command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerReceipt {
+    pub command_id: String,
+    pub kind: String,
+    /// A state change was applied by this command.
+    pub applied: bool,
+    /// This answer is a replay of an earlier command id.
+    pub duplicate: bool,
+    /// Ledger event sequence after the command (snapshot point).
+    pub event_sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponseRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<ContinuationRef>,
+    /// Short refs (`R-n`) of open blocking requests still gating the task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_blockers: Vec<String>,
+    /// Stable machine code explaining a non-applied outcome, e.g.
+    /// `request_already_answered`, `request_revised`, `task_cancelled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub id: LedgerTaskId,
+    pub short_ref: String,
+    pub revision: i64,
+    pub lifecycle: TaskLifecycle,
+    pub control: TaskControl,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRef {
+    pub id: LedgerRequestId,
+    pub short_ref: String,
+    pub revision: i64,
+    pub state: RequestState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseRef {
+    pub id: LedgerResponseId,
+    pub validation: ResponseValidation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuationRef {
+    pub id: LedgerContinuationId,
+    pub state: ContinuationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<ContinuationHold>,
+    /// The owner input that carries it (queued or carried).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<uuid::Uuid>,
+}
