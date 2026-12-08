@@ -10,10 +10,27 @@ fn statement<'a>(sql: &'a str, start: &str) -> &'a str {
     &sql[from..from + sql[from..].find(";\n").unwrap() + 1]
 }
 
+/// Migration 109 down: drop the task ledger, only while the historical
+/// fixture has no ledger rows.
+pub(crate) async fn downgrade_task_ledger(store: &Store) {
+    use crate::ledger::{ROLLBACK_0109_CHECK, ROLLBACK_0109_DDL};
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0109_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase ledger rows");
+    sqlx::raw_sql(ROLLBACK_0109_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+
 /// Migration 107 down: drop the remembered browser devices, only while the
 /// historical fixture has none (auth_sessions itself is unchanged by 107).
+/// Migration 109 is undone first.
 pub(crate) async fn downgrade_browser_devices(store: &Store) {
     use crate::browser_devices::{ROLLBACK_0107_CHECK, ROLLBACK_0107_DDL};
+    downgrade_task_ledger(store).await;
     let devices: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await

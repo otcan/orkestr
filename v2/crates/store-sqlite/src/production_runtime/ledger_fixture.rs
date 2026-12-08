@@ -1,0 +1,128 @@
+//! Test-only bridge for the task ledger tests (`crate::ledger`): an owner
+//! session, extra conversations, attributed messages and running Deep turns,
+//! built with the same fixtures the agent-timer and thread-ask tests use.
+use super::tests::{setup, Case};
+use super::thread_asks::tests::{asking_turn, conversation, finish, next_turn};
+use crate::Store;
+use orkestr_v2_application::runtime::ProviderAdmission;
+use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, OwnerId};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use uuid::Uuid;
+
+pub(crate) struct LedgerCase {
+    case: Case,
+    browser: String,
+    turns: Mutex<HashMap<ConversationId, ProviderAdmission>>,
+}
+
+impl LedgerCase {
+    pub(crate) async fn new() -> Self {
+        let case = setup().await;
+        let browser = format!("browser:{}", Uuid::new_v4().simple());
+        case.store
+            .save_session(&browser, &case.owner)
+            .await
+            .unwrap();
+        Self {
+            case,
+            browser,
+            turns: Mutex::default(),
+        }
+    }
+    pub(crate) fn store(&self) -> &Store {
+        &self.case.store
+    }
+    pub(crate) fn owner(&self) -> &OwnerId {
+        &self.case.owner
+    }
+    /// The owner's home conversation.
+    pub(crate) fn home(&self) -> &ConversationId {
+        &self.case.conversation
+    }
+    /// A machine session of the owner (as the WhatsApp adapter holds).
+    pub(crate) fn token(&self) -> &str {
+        &self.case.token
+    }
+    /// The owner's interactive browser session.
+    pub(crate) fn browser(&self) -> &str {
+        &self.browser
+    }
+    pub(crate) fn database(&self) -> PathBuf {
+        self.case.root.join("core.sqlite3")
+    }
+    pub(crate) async fn conversation(&self, name: &str) -> ConversationId {
+        conversation(&self.case, name).await
+    }
+    /// Issue the conversation's agent grant (the agent-timer grant).
+    pub(crate) async fn grant(&self, c: &ConversationId) -> String {
+        self.case
+            .store
+            .issue_agent_timer_grant(&self.case.token, &self.case.owner, c)
+            .await
+            .unwrap()
+            .grant
+    }
+    /// A dispatched, running Deep turn of `c`, started by a fresh owner input.
+    pub(crate) async fn running_turn(&self, c: &ConversationId, key: &str) {
+        let (_, turn) = asking_turn(&self.case, c, key).await;
+        self.turns.lock().unwrap().insert(c.clone(), turn);
+    }
+    /// Finish the running turn of `c`, then start the next one, which takes
+    /// the next queued input(s).
+    pub(crate) async fn next_turn(&self, c: &ConversationId, key: &str) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        finish(&self.case, c, &turn, "done", &format!("{key}-done")).await;
+        let next = next_turn(&self.case, c, key).await;
+        self.turns.lock().unwrap().insert(c.clone(), next);
+    }
+    /// The running Deep turn of `c`: its run id and its input message.
+    pub(crate) async fn running_run(&self, c: &ConversationId) -> (Uuid, Uuid) {
+        let (run, input): (String, String) = sqlx::query_as("SELECT id,message_id FROM production_runs WHERE conversation_id=? AND role='deep' AND state IN ('starting','running') ORDER BY rowid DESC LIMIT 1")
+            .bind(c.to_string()).fetch_one(&self.case.store.pool).await.unwrap();
+        (
+            Uuid::parse_str(&run).unwrap(),
+            Uuid::parse_str(&input).unwrap(),
+        )
+    }
+    /// Admit one message with this author; `authenticated` records the owner
+    /// machine session as its request source (like the WhatsApp adapter).
+    pub(crate) async fn message(
+        &self,
+        c: &ConversationId,
+        key: &str,
+        text: &str,
+        author: Option<InputAuthor>,
+        authenticated: bool,
+    ) -> Uuid {
+        let input = MessageInput {
+            client_message_id: key.into(),
+            text: text.into(),
+        };
+        let store = &self.case.store;
+        let owner = &self.case.owner;
+        let admission = if authenticated {
+            store
+                .admit_authenticated_attributed(
+                    &self.case.token,
+                    owner,
+                    c,
+                    &input,
+                    None,
+                    None,
+                    None,
+                    author,
+                    None,
+                )
+                .await
+        } else {
+            store
+                .admit_attributed(owner, c, &input, None, None, None, author)
+                .await
+        };
+        admission.unwrap().receipt.message_id.0
+    }
+    pub(crate) async fn finish(self) {
+        self.case.store.close().await;
+        let _ = std::fs::remove_dir_all(&self.case.root);
+    }
+}
