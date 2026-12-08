@@ -9,7 +9,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createThread, listThreadMessages } from "../packages/core/src/threads.js";
+import { createThread, listThreadMessages, updateThread } from "../packages/core/src/threads.js";
+import { dataPaths } from "../packages/storage/src/paths.js";
 import { createUser } from "../packages/core/src/users.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { resetBridgeUploadRateLimitsForTest } from "../packages/core/src/thread-bridge-uploads.js";
@@ -24,9 +25,15 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 // A clamd stand-in: zINSTREAM, <len><bytes>..., <0>; answers "stream: OK" or
 // "stream: Synthetic.Marker FOUND" (NUL-terminated).
-async function fakeClamd(t, dir) {
+async function fakeClamd(t, dir, { hold = false } = {}) {
   const socketPath = path.join(dir, "clamd.sock");
   const scans = [];
+  // With `hold`, the answer waits until release(); `started` resolves when a
+  // whole stream has arrived (the scan has begun).
+  let release = () => {};
+  const held = new Promise((resolve) => { release = resolve; });
+  let started = () => {};
+  const scanning = new Promise((resolve) => { started = resolve; });
   const server = net.createServer((socket) => {
     let buffer = Buffer.alloc(0);
     let commandSeen = false;
@@ -45,7 +52,9 @@ async function fakeClamd(t, dir) {
         if (length === 0) {
           const bytes = Buffer.concat(body);
           scans.push(bytes.length);
-          socket.end(bytes.includes(MARKER) ? "stream: Synthetic.Marker FOUND\0" : "stream: OK\0");
+          started();
+          const answer = bytes.includes(MARKER) ? "stream: Synthetic.Marker FOUND\0" : "stream: OK\0";
+          if (hold) held.then(() => socket.end(answer)); else socket.end(answer);
           return;
         }
         if (buffer.length < 4 + length) return;
@@ -56,7 +65,7 @@ async function fakeClamd(t, dir) {
   });
   await new Promise((resolve) => server.listen(socketPath, resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  return { socketPath, scans };
+  return { socketPath, scans, release, scanning };
 }
 
 async function fixture(t, extraEnv = {}) {
@@ -125,4 +134,48 @@ test("with clamd on but unreachable, files are refused (fail closed)", async (t)
   const { env, home } = await fixture(t, { ORKESTR_BRIDGE_FILE_SCAN: "clamd", ORKESTR_CLAMD_SOCKET: path.join(os.tmpdir(), "no-such-clamd.sock") });
   assert.equal((await send(env, Buffer.from("a clean note"))).error, "bridge_file_scan_unavailable");
   assert.deepEqual(await artifacts(home), []);
+});
+
+const grantFile = (extra = {}) => JSON.stringify([{ id: "grant-a", ownerUserId: "owner-a", agentId: "agent-a", issuer: "orkestr", authMethod: "orkestr-oauth",
+  enabled: true, expiresAt: "2099-01-01T00:00:00Z", observe: "all", reply: "all", message: "all", files: "all", ...extra }]);
+
+test("send_file re-checks access, encryption and target after a scan that took a while, before storing", async (t) => {
+  for (const [label, change, error] of [
+    ["file access withdrawn during the scan", (env, home) => fs.writeFile(path.join(home, "thread-bridge-grants.json"), grantFile({ files: undefined })), "bridge_files_not_granted"],
+    ["owner turns encryption on during the scan", (env) => fs.writeFile(dataPaths(env).attachmentEncryption,
+      JSON.stringify({ version: 1, keys: [], policies: [{ ownerUserId: "owner-a", enabled: true, required: false }] })), "attachment_encryption_required"],
+    ["thread delegated to a remote runtime during the scan", (env) => updateThread("thread-a", { binding: {
+      connector: "whatsapp", chatId: "example-chat@g.us", responderAccountId: "example-account", remoteBackend: "example-backend",
+      remoteThreadId: "example-remote-thread", remoteRuntimeEnabled: true, mirrorToWhatsApp: false } }, env), "bridge_file_target_changed"],
+  ]) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-clamd-held-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const clamd = await fakeClamd(t, dir, { hold: true });
+    const { env, home } = await fixture(t, { ORKESTR_BRIDGE_FILE_SCAN: "clamd", ORKESTR_CLAMD_SOCKET: clamd.socketPath,
+      ORKESTR_REMOTE_THREAD_BACKENDS_JSON: JSON.stringify({ "example-backend": { baseUrl: "http://adapter.example.test", token: "public-test-token", attachmentUpload: true } }) });
+    const pending = send(env, Buffer.from(`a clean note (${label})`));
+    await clamd.scanning;
+    await change(env, home);
+    clamd.release();
+    assert.equal((await pending).error, error, label);
+    assert.deepEqual(await artifacts(home), [], `${label}: no file stored`);
+    assert.equal((await listThreadMessages("thread-a", env)).length, 0, `${label}: no message`);
+  }
+});
+
+test("with a held scan and nothing changed, send_file succeeds and a retry returns the same message", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-clamd-held-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const clamd = await fakeClamd(t, dir, { hold: true });
+  const { env, home } = await fixture(t, { ORKESTR_BRIDGE_FILE_SCAN: "clamd", ORKESTR_CLAMD_SOCKET: clamd.socketPath });
+  const args = { thread_id: "thread-a", text: "file", file_name: "a.txt", content_base64: Buffer.from("same bytes").toString("base64"), request_id: "held-1" };
+  const pending = call(env, "send_file", args);
+  await clamd.scanning;
+  clamd.release();
+  const first = await pending;
+  assert.equal(first.error, undefined, first.error);
+  const again = await call(env, "send_file", args);
+  assert.deepEqual([again.value.duplicate, again.value.messageId], [true, first.value.messageId]);
+  assert.equal((await artifacts(home)).length, 1);
+  assert.equal((await listThreadMessages("thread-a", env)).filter((message) => message.role === "user").length, 1);
 });

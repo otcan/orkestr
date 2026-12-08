@@ -170,6 +170,14 @@ async function boundedBytes(filePath) {
   return { reason: source.reason === "attachment_too_large" ? "too_large" : "unavailable", size: source.size };
 }
 
+// The same delivery target (local, or the same backend and remote thread).
+function sameDeliveryTarget(before, after, env) {
+  const a = remoteWhatsAppRuntimeBinding(before, env);
+  const b = remoteWhatsAppRuntimeBinding(after, env);
+  if (!a || !b) return !a && !b;
+  return a.backendId === b.backendId && a.remoteThreadId === b.remoteThreadId;
+}
+
 // For a delegated thread the remote runtime must take the file's bytes.
 function assertDeliverable(thread, env) {
   const remote = remoteWhatsAppRuntimeBinding(thread, env);
@@ -202,9 +210,19 @@ export async function sendBridgeFile(threadId, input = {}, principal, env = proc
   let stored = null;
   const sent = await sendBridgeMessage(threadId, { text, requestId: input.requestId, deliverToWhatsApp: input.deliverToWhatsApp }, principal, env, {
     ...options,
-    // Called only after the duplicate check and the rate limit passed.
+    // Called only after the duplicate check and the rate limit passed, right
+    // before the message is stored: the scan above may have taken a while, so
+    // file and message access, the owner's encryption policy (strict) and the
+    // thread's target are read fresh, and the file goes to the thread as it
+    // is now. (Checks, not a transaction: a change after this is seen by the
+    // next call.)
     prepareAttachments: async () => {
-      stored = await materializeSandboxArtifact({ thread, filename: name, buffer: bytes, sha256: digest, env });
+      const current = await fileTarget(threadId, principal, "message", env);
+      if (current.id !== thread.id || current.ownerUserId !== thread.ownerUserId) fail("bridge_file_target_changed", 409);
+      if (!sameDeliveryTarget(thread, current, env)) fail("bridge_file_target_changed", 409);
+      assertDeliverable(current, env);
+      if (await ownerEncryption(current, env)) fail("attachment_encryption_required", 409);
+      stored = await materializeSandboxArtifact({ thread: current, filename: name, buffer: bytes, sha256: digest, env });
       return [{ path: stored.path, name, filename: name, mimetype: type, size: bytes.length, sha256: digest }];
     },
     // The input was not stored: remove a file this request wrote.
