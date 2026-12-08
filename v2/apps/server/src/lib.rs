@@ -66,6 +66,7 @@ mod held_inputs;
 pub mod host_metrics;
 mod intelligence_http;
 pub mod ledger_binding_task;
+mod ledger_http;
 pub mod ledger_observer;
 mod live;
 pub mod live_map;
@@ -742,7 +743,7 @@ pub fn router_with_google_catalog(
     catalog: google_registry_metadata::RegistryCatalog,
 ) -> Router {
     Router::new()
-        .route("/api/v2/health",get(|State(state): State<AppState>| async move { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":native_attach_http::features(&state,&["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","app_links_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1","live_channel_v1","browser_devices_v1"]),"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
+        .route("/api/v2/health",get(|State(state): State<AppState>| async move { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":native_attach_http::features(&state,&["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","app_links_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1","live_channel_v1","browser_devices_v1","task_ledger_v1"]),"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
         .route("/api/v2/setup",get(auth::setup_status).post(auth::setup))
         .route("/api/v2/session",post(auth::session))
         .route("/api/v2/machine/session",post(auth::session))
@@ -825,6 +826,7 @@ pub fn router_with_google_catalog(
         .merge(local_files_http::router())
         .merge(local_files_waiting_http::router())
         .merge(agent_timers_http::router())
+        .merge(ledger_http::router())
         .merge(agent_attachments_http::router())
         .merge(timer_capabilities_http::router())
         .merge(v1_links::router())
