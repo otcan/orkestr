@@ -16,7 +16,10 @@ fn respond_envelope_round_trips_and_validates() {
 
 #[test]
 fn unknown_fields_and_actor_claims_are_refused() {
-    let claimed = respond_json().replace(r#""expected_request_revision""#, r#""actor":"owner","expected_request_revision""#);
+    let claimed = respond_json().replace(
+        r#""expected_request_revision""#,
+        r#""actor":"owner","expected_request_revision""#,
+    );
     assert!(serde_json::from_str::<LedgerCommandEnvelope>(&claimed).is_err());
 }
 
@@ -43,8 +46,14 @@ fn request_open_round_trips_inside_the_command_tag() {
         command: LedgerCommand::RequestOpen(open(RequestKind::Information)),
     };
     let text = serde_json::to_string(&envelope).unwrap();
-    assert!(text.contains(r#""kind":"request.open""#) && text.contains(r#""request_kind":"information""#));
-    assert_eq!(serde_json::from_str::<LedgerCommandEnvelope>(&text).unwrap(), envelope);
+    assert!(
+        text.contains(r#""kind":"request.open""#)
+            && text.contains(r#""request_kind":"information""#)
+    );
+    assert_eq!(
+        serde_json::from_str::<LedgerCommandEnvelope>(&text).unwrap(),
+        envelope
+    );
     for command in [
         LedgerCommand::TaskComplete(TaskComplete {
             task_id: LedgerTaskId(uuid::Uuid::nil()),
@@ -60,11 +69,18 @@ fn request_open_round_trips_inside_the_command_tag() {
         LedgerCommand::RequestRespond(RequestRespond {
             request_id: LedgerRequestId(uuid::Uuid::nil()),
             expected_request_revision: 1,
-            response: ResponseValue::Choice { option: "a".into(), note: None },
+            response: ResponseValue::Choice {
+                option: "a".into(),
+                note: None,
+            },
         }),
     ] {
         let text = serde_json::to_string(&command).unwrap();
-        assert_eq!(serde_json::from_str::<LedgerCommand>(&text).unwrap(), command, "{text}");
+        assert_eq!(
+            serde_json::from_str::<LedgerCommand>(&text).unwrap(),
+            command,
+            "{text}"
+        );
     }
 }
 
@@ -75,8 +91,14 @@ fn request_shapes_follow_their_kind() {
     let mut choice = open(RequestKind::Choice);
     assert!(!choice.is_valid());
     choice.options = vec![
-        RequestOption { key: "a".into(), label: "Benchmark".into() },
-        RequestOption { key: "a".into(), label: "Robustness".into() },
+        RequestOption {
+            key: "a".into(),
+            label: "Benchmark".into(),
+        },
+        RequestOption {
+            key: "a".into(),
+            label: "Robustness".into(),
+        },
     ];
     assert!(!choice.is_valid());
     choice.options[1].key = "b".into();
@@ -84,7 +106,10 @@ fn request_shapes_follow_their_kind() {
     // An approval needs the exact action digest; nothing else may carry one.
     let mut approval = open(RequestKind::Approval);
     assert!(!approval.is_valid());
-    approval.action = Some(ApprovalAction { digest: "a".repeat(64), summary: "Submit v3 to the buyer".into() });
+    approval.action = Some(ApprovalAction {
+        digest: "a".repeat(64),
+        summary: "Submit v3 to the buyer".into(),
+    });
     assert!(approval.is_valid());
     let mut info = open(RequestKind::Information);
     info.action = approval.action.clone();
@@ -93,14 +118,20 @@ fn request_shapes_follow_their_kind() {
 
 #[test]
 fn response_values_fit_only_their_kind() {
-    let text = ResponseValue::Text { text: "Main street 1".into() };
+    let text = ResponseValue::Text {
+        text: "Main street 1".into(),
+    };
     assert!(text.fits(RequestKind::Information) && !text.fits(RequestKind::Approval));
     let approve = ResponseValue::Approval {
         decision: ApprovalDecision::Approve,
         action_digest: "b".repeat(64),
         note: None,
     };
-    assert!(approve.is_valid() && approve.fits(RequestKind::Approval) && !approve.fits(RequestKind::Choice));
+    assert!(
+        approve.is_valid()
+            && approve.fits(RequestKind::Approval)
+            && !approve.fits(RequestKind::Choice)
+    );
     assert!(!ResponseValue::Text { text: "  ".into() }.is_valid());
 }
 
