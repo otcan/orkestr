@@ -16,6 +16,7 @@ pub fn Apps(
     sites: crate::sites_view::SitesCatalog,
     session_scope: Signal<SessionScope>,
     onsites: EventHandler<()>,
+    onledger: EventHandler<()>,
 ) -> Element {
     let mut links = use_signal(Links::default);
     let mut reload = use_signal(|| 0_u64);
@@ -103,6 +104,15 @@ pub fn Apps(
             style { "{include_str!(\"apps.css\")}" }
             p { class: "apps-intro",
                 "Your tools and apps, and the sites your chats published. Each opens in a new tab; sign in there if it asks."
+            }
+            // The Task Ledger (ORK-889): reached from here so the header keeps its fixed controls.
+            section { class: "apps-group", "aria-label": "Needs you",
+                div { class: "apps-group-heading",
+                    h3 { "Needs you" }
+                    button { r#type: "button", class: "apps-all-sites", onclick: move |_| onledger.call(()),
+                        "Open requests waiting for you and your tasks"
+                    }
+                }
             }
             {tools}
             section { class: "apps-group apps-sites", "aria-label": "Published sites",
