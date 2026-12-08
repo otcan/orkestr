@@ -498,8 +498,8 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-    // Exactly schema 106: the later down-steps (0109) first, then the
-    // reviewed 0107 down-step on empty device tables.
+    // Exactly schema 106: the later down-steps (0109, then 0108) first, then
+    // the reviewed 0107 down-step on empty device tables.
     crate::history_import::timers::scan_action::migration_fixture::downgrade_task_ledger(&store)
         .await;
     let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
@@ -507,6 +507,11 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    // Undo 0108 (push subscriptions, A3) first: it references 0107's devices.
+    sqlx::raw_sql(crate::push_subscriptions::ROLLBACK_0108_DDL)
+        .execute(&store.pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(ROLLBACK_0107_DDL)
         .execute(&store.pool)
         .await
