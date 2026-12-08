@@ -6,6 +6,7 @@ use orkestr_v2_store_sqlite::{
 };
 use std::{path::PathBuf, sync::atomic::Ordering};
 mod native;
+mod spawn_deadline;
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Case {
