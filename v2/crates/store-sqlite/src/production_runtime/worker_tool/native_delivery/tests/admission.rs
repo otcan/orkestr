@@ -16,14 +16,14 @@ async fn native_binding_is_atomic_exact_and_replays_metadata_only() {
     assert_eq!(count, 1);
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &c, "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &c, "print(1)", LEASE_MS)
             .await
             .unwrap(),
         OfflinePythonAdmission::Existing(_)
     ));
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &c, "print(2)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &c, "print(2)", LEASE_MS)
             .await,
         Err(RuntimeStoreError::Conflict)
     ));
@@ -31,7 +31,7 @@ async fn native_binding_is_atomic_exact_and_replays_metadata_only() {
     changed.call_id = "another-call".into();
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &changed, "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &changed, "print(1)", LEASE_MS)
             .await,
         Err(RuntimeStoreError::Conflict)
     ));
@@ -39,7 +39,7 @@ async fn native_binding_is_atomic_exact_and_replays_metadata_only() {
     changed.request_id = OfflinePythonNativeRequestId::Text("1".into());
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &changed, "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &changed, "print(1)", LEASE_MS)
             .await,
         Err(RuntimeStoreError::Conflict)
     ));
@@ -52,7 +52,7 @@ async fn native_binding_is_atomic_exact_and_replays_metadata_only() {
     sqlx::raw_sql("CREATE TRIGGER synthetic_fail_native_bind BEFORE INSERT ON worker_tool_results BEGIN SELECT RAISE(ABORT,'synthetic'); END").execute(&f.store.pool).await.unwrap();
     assert!(f
         .handle
-        .delegate_native_offline_python(&f.token, &parent, &call(2), "print(1)", 5000)
+        .delegate_native_offline_python(&f.token, &parent, &call(2), "print(1)", LEASE_MS)
         .await
         .is_err());
     let after: i64 = sqlx::query_scalar("SELECT count(*) FROM worker_tool_delegations")
@@ -83,7 +83,7 @@ async fn current_auth_native_scope_and_budgets_precede_replay() {
         }
         assert!(f
             .handle
-            .delegate_native_offline_python(&f.token, &parent, &bad, "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &bad, "print(1)", LEASE_MS)
             .await
             .is_err());
     }
@@ -92,14 +92,14 @@ async fn current_auth_native_scope_and_budgets_precede_replay() {
     }
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &call(33), "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &call(33), "print(1)", LEASE_MS)
             .await,
         Err(RuntimeStoreError::Busy)
     ));
     f.store.revoke_session(&f.token).await.unwrap();
     assert!(matches!(
         f.handle
-            .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", LEASE_MS)
             .await,
         Err(RuntimeStoreError::Unauthorized)
     ));
@@ -157,7 +157,7 @@ async fn uncorrelated_legacy_completion_cannot_issue_native_result_authority() {
     let (_, parent) = worker(&f).await;
     let OfflinePythonAdmission::Fresh(g) = f
         .handle
-        .delegate_offline_python_from_parent(&f.token, &parent, "legacy", "print(1)", 5000)
+        .delegate_offline_python_from_parent(&f.token, &parent, "legacy", "print(1)", LEASE_MS)
         .await
         .unwrap()
     else {
