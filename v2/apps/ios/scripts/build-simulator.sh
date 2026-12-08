@@ -28,7 +28,8 @@ xcrun simctl io "$device" screenshot build/smoke.png
 xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
 xcrun simctl launch --console-pty "$device" "$bundle" -OrkestrCookieSelfTest > build/cookie-selftest.log 2>&1 &
 launcher=$!
-for _ in $(seq 1 60); do grep -q ORKESTR_COOKIE_SELFTEST build/cookie-selftest.log && break; sleep 1; done
+# Up to 5 server changes, each bounded by the wipe deadline (10 s) plus 15 s.
+for _ in $(seq 1 180); do grep -q ORKESTR_COOKIE_SELFTEST build/cookie-selftest.log && break; sleep 1; done
 kill "$launcher" 2>/dev/null || true
 grep ORKESTR_COOKIE_SELFTEST build/cookie-selftest.log || { echo 'Cookie self-test did not report' >&2; exit 1; }
 grep -q 'ORKESTR_COOKIE_SELFTEST PASS' build/cookie-selftest.log || { echo 'Cookie self-test failed' >&2; exit 1; }
