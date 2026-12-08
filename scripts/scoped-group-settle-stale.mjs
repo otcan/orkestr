@@ -33,8 +33,10 @@ export function settleStaleRoutes({relayDb, journalDb, olderThanDays, now = Date
     db.exec('BEGIN IMMEDIATE');
     try {
       // Re-read under the write lock so a route admitted meanwhile is judged on fresh data.
+      db.exec('CREATE TABLE IF NOT EXISTS route_closed(id TEXT PRIMARY KEY,reason TEXT NOT NULL,closed_ms INTEGER NOT NULL)');
       const update = db.prepare('UPDATE routed SET completed=1 WHERE id=? AND completed=0');
-      for (const row of classify().stale) result.settled += Number(update.run(row.id).changes);
+      const note = db.prepare("INSERT OR IGNORE INTO route_closed(id,reason,closed_ms) VALUES(?,'settled',?)");
+      for (const row of classify().stale) { const changed = Number(update.run(row.id).changes); result.settled += changed; if (changed) note.run(row.id, now); }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return {...result, after: open().length, backup: backupPath};

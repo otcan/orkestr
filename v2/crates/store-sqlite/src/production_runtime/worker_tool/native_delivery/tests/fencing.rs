@@ -138,22 +138,28 @@ async fn wrong_owner_context_and_tampered_call_cannot_consume_or_write() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expired_authority_refuses_output_preparation_and_has_no_result_grant() {
+    // Generous lead so launch/setup on a busy runner cannot consume the grant.
+    const LEASE_MS: u64 = 2_000;
     let f = setup().await;
     let (_, parent) = worker(&f).await;
     let OfflinePythonAdmission::Fresh(g) = f
         .handle
-        .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", 100)
+        .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", LEASE_MS as _)
         .await
         .unwrap()
     else {
         panic!()
     };
+    // The grant was issued before the call above returned, so it expires no
+    // later than this instant plus the lease.
+    let expires_by = tokio::time::Instant::now() + std::time::Duration::from_millis(LEASE_MS);
     let launch = launch(&f, g).await;
     f.handle
         .with_offline_python_fence(&f.token, &launch, || Ok::<_, ()>(()))
         .unwrap()
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+    // Wait explicitly until the authority has really expired.
+    tokio::time::sleep_until(expires_by + std::time::Duration::from_millis(100)).await;
     assert!(matches!(
         f.handle
             .prepare_offline_python_result(&f.token, &launch, &output())
