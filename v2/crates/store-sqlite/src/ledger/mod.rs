@@ -69,10 +69,11 @@ type Conn = SqliteConnection;
 /// rollback tool owns it; this crate never runs it). Run the check and the DDL
 /// in one `BEGIN IMMEDIATE` transaction and refuse unless the check is 0: any
 /// ledger row is owner work an older server could neither show nor keep.
-pub const ROLLBACK_0109_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_enrollments)+(SELECT count(*) FROM ledger_tasks)+(SELECT count(*) FROM ledger_requests)+(SELECT count(*) FROM ledger_responses)+(SELECT count(*) FROM ledger_task_runs)+(SELECT count(*) FROM ledger_continuations)+(SELECT count(*) FROM ledger_events)+(SELECT count(*) FROM ledger_command_receipts)+(SELECT count(*) FROM ledger_message_links)";
+pub const ROLLBACK_0109_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_enrollments)+(SELECT count(*) FROM ledger_tasks)+(SELECT count(*) FROM ledger_requests)+(SELECT count(*) FROM ledger_responses)+(SELECT count(*) FROM ledger_task_runs)+(SELECT count(*) FROM ledger_continuations)+(SELECT count(*) FROM ledger_events)+(SELECT count(*) FROM ledger_command_receipts)+(SELECT count(*) FROM ledger_message_links)+(SELECT count(*) FROM ledger_binding_cursors)";
 /// The DDL of the 0109 down-step; only after `ROLLBACK_0109_CHECK` returned 0.
 /// Indexes and triggers go with their tables; referencing tables drop first.
-pub const ROLLBACK_0109_DDL: &str = "DROP TABLE ledger_message_links;
+pub const ROLLBACK_0109_DDL: &str = "DROP TABLE ledger_binding_cursors;
+DROP TABLE ledger_message_links;
 DROP TABLE ledger_command_receipts;
 DROP TABLE ledger_events;
 DROP TABLE ledger_continuations;
