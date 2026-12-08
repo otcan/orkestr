@@ -108,7 +108,7 @@ async fn one_consumer_wins_and_reopen_cannot_reissue_prepared_or_consumed_result
     ));
     assert!(matches!(
         attached
-            .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", 5000)
+            .delegate_native_offline_python(&f.token, &parent, &call(1), "print(1)", LEASE_MS)
             .await
             .unwrap(),
         OfflinePythonAdmission::Existing(_)

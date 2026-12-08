@@ -6,6 +6,10 @@ mod delivery;
 mod fencing;
 mod upgrade;
 
+// Generous lead so a slow runner cannot expire the grant between setup and the
+// reopen/prepare steps; every fixture grant and replay must use the same value.
+const LEASE_MS: u32 = 20_000;
+
 async fn worker(f: &Case) -> (ProviderAdmission, OfflinePythonParent) {
     let (parent, input) = crate::production_runtime::worker::tests::running(f).await;
     let WorkerDelegationResult::Fresh(grant) = f
@@ -64,7 +68,7 @@ async fn grant(
 ) -> OfflinePythonDelegation {
     let OfflinePythonAdmission::Fresh(grant) = f
         .handle
-        .delegate_native_offline_python(&f.token, parent, call, "print(1)", 5000)
+        .delegate_native_offline_python(&f.token, parent, call, "print(1)", LEASE_MS)
         .await
         .unwrap()
     else {

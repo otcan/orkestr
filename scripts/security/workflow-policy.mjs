@@ -175,7 +175,9 @@ export function validateWorkflow(source, filename = "") {
     for (const event of events) {
       requirePolicy(!["tags", "tags-ignore", "branches-ignore"].some(key => key in (workflow.on[event] || {})), "workflow_ios_branch");
       const branches = workflow.on[event]?.branches;
-      requirePolicy(Array.isArray(branches) && branches.length > 0 && branches.every(branch => typeof branch === "string" && /^v2\/[A-Za-z0-9_/*-]+$/.test(branch)), "workflow_ios_branch");
+      // Exactly `integration` (where V2 pull requests land) or explicit v2/ branches.
+      requirePolicy(Array.isArray(branches) && branches.length > 0 && branches.every(branch => typeof branch === "string" &&
+        (branch === "integration" || /^v2\/[A-Za-z0-9_/*-]+$/.test(branch))), "workflow_ios_branch");
     }
   }
   let actions = 0;
