@@ -22,6 +22,8 @@
 //!
 //! `binding.rs` (ORK-888) binds the owner's own WhatsApp and web replies to
 //! the requests they name, once per message, under the same owner rules.
+//! `rebind.rs` hands a web answer to the next turn once when a system Stop cut
+//! the turn it was queued for.
 mod bind;
 mod binding;
 mod binding_pass;
@@ -31,6 +33,7 @@ mod continue_web;
 mod control;
 mod observe;
 mod query;
+pub(crate) mod rebind;
 mod request;
 mod respond;
 mod retire;
@@ -59,6 +62,8 @@ mod tests_control;
 mod tests_fixture;
 #[cfg(test)]
 mod tests_migration;
+#[cfg(test)]
+mod tests_rebind;
 #[cfg(test)]
 mod tests_respond;
 #[cfg(test)]

@@ -672,6 +672,7 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Web answers.** The owner-authored input and a Core-owned source-continuation intent commit with the answer.
   - The input is fenced to the current Deep run of the same provider session.
   - A real handoff, a restricted chat or a full queue holds it visibly. The owner's Resume retries any hold.
+  - A system Stop (the release train's drain, a platform deadline or shutdown, an operator Stop) of the turn the input was fenced to does not strand it. Core's dispatch fence also accepts the ledger's own queued answer while that turn's session is still live on the same provider and native session, so the next turn on that session takes the same input once. An answer the dispatcher had already withdrawn goes back in line once under its own intent (`continuation.rebound`, the cause is the recorded Stop key). If it can never run, it is retired visibly with a receipt (`continuation.input_retired`) and the continuation stays held for the owner's Resume. The owner's own Stop and a real handoff still hold it, as before.
 - **Pause, cancel and completion by the owner** retire an unstarted ledger input. An observer follows inputs to their runs. A finished run never completes a task.
 - **Interfaces.** The web page "Needs you" is at `#ledger`, linked from Apps; a header entry needs the shell-navigation layout check updated first. The agent tool is `v2/tools/ledger.py`, opted in through `agent_timers.ledger_tool`.
 - **Known limits.**

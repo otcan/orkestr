@@ -132,3 +132,7 @@ impl LedgerCase {
         let _ = std::fs::remove_dir_all(&self.case.root);
     }
 }
+
+#[path = "ledger_stop_fixture.rs"]
+mod stops;
+pub(crate) use stops::Cut;
