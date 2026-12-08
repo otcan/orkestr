@@ -2,21 +2,19 @@
 """Task Ledger of THIS conversation, from a running V2 Deep turn (ORK-887).
 
 Uses only this conversation's agent grant (never owner credentials) against
-the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint, task-complete,
-request-open, request-cancel, bind, pause, resume, cancel, instructions (see
-`ledger.py SUBCOMMAND --help`). Every change prints its command id first, on
-stderr.
+the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
+task-complete, request-open, request-cancel, bind, pause, resume, cancel,
+instructions (see `ledger.py SUBCOMMAND --help`). Every change prints its
+command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
+`snapshot` prints.
 
-TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs `snapshot` prints.
 The command id defaults to a hash of the subcommand and its arguments, so a
 retried call is recorded once. After a failure or a lost response, rerun the
-SAME command with --command-id ID (the id printed first). Repeating an
-identical pause/resume/cancel later needs --expected-revision or a new
---command-id, otherwise it is read as the earlier command.
+SAME command with --command-id ID (the id printed first).
 
-Exit status: 0 applied or already recorded, 2 not applied (stale, conflict,
-rejected or held outcome in the receipt), 1 error (bad arguments, no grant,
-HTTP or network failure). The grant is read from
+Exit status: 0 applied (also when the task is held) or already recorded;
+2 not applied (stale, conflict or rejected in the receipt); 1 error (bad
+arguments, no grant, HTTP or network failure). The grant is read from
 ORKESTR_V2_AGENT_TIMER_GRANT_DIR/<conversation>.grant and never printed.
 """
 import argparse
@@ -34,39 +32,52 @@ GRANT_HEADER = 'X-Orkestr-Agent-Timer-Grant'
 ERROR_EXIT, NOT_APPLIED_EXIT = 1, 2
 EVIDENCE_KINDS = ('artifact', 'receipt', 'test', 'config', 'decision', 'link')
 REQUEST_KINDS = ('information', 'choice', 'approval', 'review', 'access', 'direction')
-# The contract's RequestOpen has a field named `kind`, which collides with the
-# command's own serde tag `kind` (see the note in the PR). The wire name of the
-# request kind is kept in one place so the server's final choice is one edit.
+# RequestOpen's `kind` collides with the command's serde tag; the wire name lives here.
 REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
+OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
 AGENT_INSTRUCTIONS = """Task ledger of this thread (Orkestr ledger tool)
 
-Use ledger.py to record durable tasks and the questions you need the owner to
-answer. Read the state first: ledger.py snapshot
+Record durable tasks and the questions you need the owner to answer. Full
+command line form (use it for every subcommand; read the state first):
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} python3 -I -S -B {tool} \
+    --v2-url {url} --conversation {conversation} snapshot
 
 Rules
-- One task per concrete outcome with checkable acceptance criteria. Several
-  tasks per thread are fine; do not bundle unrelated work into one task.
+- One task per concrete outcome with checkable acceptance criteria.
 - Checkpoint accepted progress and the next step (task-checkpoint); never put
-  reasoning traces or secrets into a checkpoint.
+  reasoning traces or secrets into it.
 - Open a request only when existing information and authority do not settle
-  the question. State the exact missing thing, why, and what you do after the
-  answer. Choices need 2-8 --option KEY=LABEL; an approval needs the exact
-  action digest (--action-digest, --action-summary).
+  the question: state the exact missing thing, why, and what you do after the
+  answer. Choices need 2-8 --option KEY=LABEL; an approval needs
+  --action-digest and --action-summary.
 - request-open prints a reference such as R-4. Your reply is the ONLY delivery
   to WhatsApp: include that reference and the question in your reply text.
-- Never claim an owner approval or answer. Only `bind` the owner's own message
-  to a request, and only when it clearly answers that request; the server
-  verifies the author. An unanswered request stays open.
+- Never claim an owner approval or answer. Approvals belong to the owner only:
+  in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
+  never bind one. Use `bind` only for the owner's own message that you are
+  serving in this turn and that clearly answers that request (it must name the
+  R-n unless it is the only open request). The server records the owner's
+  words, not yours; for a choice request add --choice KEY. An unanswered
+  request stays open.
 - Complete a task only with evidence (task-complete --evidence
   KIND:REFERENCE:VALIDATION[:SHA256]). A successful run is not a completed
   task: complete it only when its acceptance criteria are met and shown.
 - Report exactly what the tool printed; if refused, say so and do not retry
   in a loop. grant_file_missing: tell the owner in one line that ledger
-  access is not set up. After a failure or lost answer, rerun the same
-  command with the printed --command-id.
+  access is not set up. After a lost answer, rerun the same command with the
+  printed --command-id. An identical command in a later turn replays the
+  earlier result; add --expected-revision or --command-id for a new attempt.
 """
+
+
+def agent_instructions(args):
+    return AGENT_INSTRUCTIONS.format(
+        grant_dir=os.environ.get('ORKESTR_V2_AGENT_TIMER_GRANT_DIR') or '<grant dir>',
+        tool=os.path.abspath(__file__), url=args.v2_url or '<v2 url>',
+        conversation=args.conversation or '<conversation id>')
+
 
 HINTS = {
     'unauthorized': 'The ledger grant was refused (no Deep run is active or the grant is wrong).',
@@ -79,6 +90,14 @@ HINTS = {
     'ledger_source_not_owner': 'That message was not written by the owner.',
     'ledger_binding_ambiguous': 'Several open requests fit that message; nothing was bound.',
     'ledger_unavailable': 'The ledger is unavailable right now.',
+    'ledger_no_running_turn': 'No Deep turn of this conversation is running, so nothing can be recorded.',
+    'ledger_source_not_current': 'That owner message is not an input of your current turn.',
+    'ledger_source_too_old': 'That owner message is too old to bind.',
+    'ledger_binding_unsupported': 'That answer does not fit the request (a choice must name its option).',
+    'ledger_approval_needs_owner_form': 'Only the owner can approve or decline: in the web app or with R-<n> approve|decline.',
+    'ledger_task_key_conflict': 'That task key is already used for a different task.',
+    'ledger_request_task_changed': 'The request belongs to a different task than before.',
+    'ledger_conversation_unavailable': 'This conversation is not available to the ledger.',
 }
 
 
@@ -140,17 +159,13 @@ def parse_evidence(spec):
     kind, _, rest = spec.partition(':')
     if kind not in EVIDENCE_KINDS or not rest:
         raise LedgerError(0, 'invalid_evidence')
-    digest = None
     head, sep, tail = rest.rpartition(':')
-    if sep and is_digest(tail):
-        digest, rest = tail, head
+    digest = tail if sep and is_digest(tail) else None
+    rest = head if digest else rest
     reference, sep, validation = rest.rpartition(':')
     if not sep or not reference.strip() or not validation.strip():
         raise LedgerError(0, 'invalid_evidence')
-    item = {'kind': kind, 'reference': reference, 'validation': validation}
-    if digest:
-        item['sha256'] = digest
-    return item
+    return {'kind': kind, 'reference': reference, 'validation': validation, **({'sha256': digest} if digest else {})}
 
 
 def parse_option(spec):
@@ -198,9 +213,6 @@ class Client:
         except ValueError:
             raise LedgerError(0, 'invalid_response') from None
 
-    def snapshot(self):
-        return self.call('GET', '/snapshot')
-
     def command(self, command_id, command):
         return self.call('POST', '/commands', {'command_id': command_id, 'command': command})
 
@@ -218,8 +230,7 @@ def build_command(args):
         if (args.deadline is None) != (args.timezone is None):
             raise LedgerError(0, 'deadline_needs_timezone')
         if args.deadline is not None:
-            command['deadline_ms'] = instant_ms(args.deadline)
-            command['deadline_timezone'] = args.timezone
+            command.update(deadline_ms=instant_ms(args.deadline), deadline_timezone=args.timezone)
         if args.planned:
             command['lifecycle'] = 'planned'
         return command
@@ -230,22 +241,18 @@ def build_command(args):
             command['next_step'] = args.next_step
         return command
     if action == 'task-complete':
-        evidence = [parse_evidence(spec) for spec in args.evidence]
-        return {'kind': 'task.complete', 'task_id': uuid_arg(args.task_id, 'invalid_task_id'),
-                **revision, 'summary': args.summary, 'evidence': evidence}
+        return {'kind': 'task.complete', 'task_id': uuid_arg(args.task_id, 'invalid_task_id'), **revision,
+                'summary': args.summary, 'evidence': [parse_evidence(spec) for spec in args.evidence]}
     if action == 'request-open':
         body = {'request_key': args.key}
         if args.task:
             body['task_id'] = uuid_arg(args.task, 'invalid_task_id')
-        body.update({REQUEST_KIND_FIELD: args.kind, 'question': args.question,
-                     'after_answer': args.after_answer})
-        if args.context is not None:
-            body['context'] = args.context
-        options = [parse_option(spec) for spec in args.option]
-        if options:
-            body['options'] = options
-        if args.recommended is not None:
-            body['recommended'] = args.recommended
+        body.update({REQUEST_KIND_FIELD: args.kind, 'question': args.question, 'after_answer': args.after_answer})
+        for field in ('context', 'recommended'):
+            if getattr(args, field) is not None:
+                body[field] = getattr(args, field)
+        if args.option:
+            body['options'] = [parse_option(spec) for spec in args.option]
         if args.non_blocking:
             body['blocking'] = False
         if (args.action_digest is None) != (args.action_summary is None):
@@ -258,27 +265,17 @@ def build_command(args):
             body['expires_ms'] = instant_ms(args.expires)
         return {'kind': 'request.open', **body}
     if action == 'request-cancel':
-        command = {'kind': 'request.cancel', 'request_id': uuid_arg(args.request_id, 'invalid_request_id')}
-        if args.reason is not None:
-            command['reason'] = args.reason
-        return command
+        return {'kind': 'request.cancel', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
+                **({} if args.reason is None else {'reason': args.reason})}
     if action == 'bind':
-        if args.text is not None:
-            if args.note is not None:
-                raise LedgerError(0, 'note_needs_choice_or_approval')
-            response = {'kind': 'text', 'text': args.text}
-        elif args.choice is not None:
+        if args.choice is not None:
             response = {'kind': 'choice', 'option': args.choice}
             if args.note is not None:
                 response['note'] = args.note
-        else:
-            digest = args.approve if args.approve is not None else args.decline
-            if not is_digest(digest):
-                raise LedgerError(0, 'invalid_digest')
-            response = {'kind': 'approval', 'decision': 'approve' if args.approve is not None else 'decline',
-                        'action_digest': digest}
-            if args.note is not None:
-                response['note'] = args.note
+        elif args.note is not None:
+            raise LedgerError(0, 'note_needs_choice')
+        else:  # the server records the owner's own message text instead
+            response = {'kind': 'text', 'text': OWNER_TEXT_PLACEHOLDER}
         return {'kind': 'request.bind_message', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
                 'expected_request_revision': args.revision, 'response': response,
                 'source_message_id': uuid_arg(args.message, 'invalid_message_id')}
@@ -294,50 +291,46 @@ def build_command(args):
 
 
 def receipt_lines(receipt):
-    """Plain wording of a receipt (contract 'Receipt wording') and whether the
-    command took effect (False: stale, conflict, rejected or other no-op)."""
+    """Plain wording of a receipt and whether the command took effect (False:
+    stale, conflict, rejected or other no-op). A replayed receipt is judged by
+    its stored outcome and flagged as the earlier result."""
     note = receipt.get('note')
     response = receipt.get('response') or {}
     validation = response.get('validation')
     cont = receipt.get('continuation') or {}
     blockers = receipt.get('remaining_blockers') or []
-    if receipt.get('duplicate'):
+    replay = ['This is the earlier result of the same command; run snapshot for the current state.'] \
+        if receipt.get('duplicate') else []
+    if note == 'unchanged' or validation == 'duplicate':
         return ['Already recorded; nothing new was started.'], True
     if validation == 'conflict':
-        return ['This request was already answered differently; the answer is kept but not applied.'], False
-    if validation == 'stale' or (receipt.get('applied') is False):
+        return replay + ['This request was already answered differently; the answer is kept but not applied.'], False
+    if validation == 'stale' or receipt.get('applied') is False:
         what = f' ({note})' if note else ''
-        return [f'Not applied{what}. Run snapshot to see the current state and retry if it still applies.'], False
+        return replay + [f'Not applied{what}. Run snapshot to see the current state and retry if it still applies.'], False
     if validation == 'rejected':
-        return ['The answer was refused by validation; the request is open again.'], False
+        return replay + ['The answer was refused by validation; the request is open again.'], False
+    state, hold = cont.get('state'), cont.get('hold')
     if blockers:
-        return [f'Recorded. This still waits for {", ".join(blockers)}.'], True
-    state = cont.get('state')
-    if state == 'held':
-        hold = cont.get('hold')
-        if hold == 'paused':
-            return ['The answer is saved. The task is paused.'], True
-        return [f'The answer is saved. Execution is waiting for {hold or "a hold"}.'], True
-    if state == 'carried':
-        return ['Recorded with the owner message.'], True
-    if state in ('pending', 'queued'):
-        return ['Recorded. The next step is queued.'], True
-    return ['Recorded.'], True
+        line = f'Recorded. This still waits for {", ".join(blockers)}.'
+    elif state == 'held':
+        line = 'The answer is saved. The task is paused.' if hold == 'paused' \
+            else f'The answer is saved. Execution is waiting for {hold or "a hold"}.'
+    elif state == 'carried':
+        line = 'Recorded with the owner message.'
+    elif state in ('pending', 'queued'):
+        line = 'Recorded. The next step is queued.'
+    else:
+        line = 'Recorded.'
+    return replay + [line], True
 
 
 def reference_lines(receipt):
-    lines = []
     task, req = receipt.get('task'), receipt.get('request')
-    if task:
-        lines.append(f'Task {task["short_ref"]} (id {task["id"]}, revision {task["revision"]}, '
-                     f'{task["lifecycle"]}, {task["control"]}).')
-    if req:
-        lines.append(f'Request {req["short_ref"]} (id {req["id"]}, revision {req["revision"]}, {req["state"]}).')
-    return lines
-
-
-REPLY_REMINDER = ('Include {ref} and the question in your reply: the reply is the only delivery '
-                  'to the owner on WhatsApp.')
+    return ([f'Task {task["short_ref"]} (id {task["id"]}, revision {task["revision"]}, '
+             f'{task["lifecycle"]}, {task["control"]}).'] if task else []) + \
+        ([f'Request {req["short_ref"]} (id {req["id"]}, revision {req["revision"]}, {req["state"]}).']
+         if req else [])
 
 
 def summary_lines(args, receipt):
@@ -345,32 +338,28 @@ def summary_lines(args, receipt):
     lines += reference_lines(receipt)
     req = receipt.get('request')
     if args.action == 'request-open' and req and effective:
-        lines.append(REPLY_REMINDER.format(ref=req['short_ref']))
+        lines.append(f'Include {req["short_ref"]} and the question in your reply: it is the only delivery '
+                     'to the owner on WhatsApp.')
     return lines, effective
 
 
 def snapshot_text(snap):
-    out = []
-    if not snap.get('enrolled'):
-        out.append('This conversation is not enrolled in the task ledger.')
+    out = [] if snap.get('enrolled') else ['This conversation is not enrolled in the task ledger.']
     tasks, requests = snap.get('tasks') or [], snap.get('requests') or []
     out.append(f'Tasks: {len(tasks)}  Requests: {len(requests)}  (ledger sequence {snap.get("snapshot_sequence")})')
     for t in tasks:
         out.append(f'{t["short_ref"]} [{t["display"]}] {t["title"]}  (id {t["id"]}, key {t["task_key"]}, '
                    f'revision {t["revision"]}, priority {t["priority"]}, open requests {t["open_requests"]})')
         out.append(f'    outcome: {t["outcome"]}  |  acceptance: {t["acceptance"]}')
-        if t.get('checkpoint'):
-            out.append(f'    checkpoint: {t["checkpoint"]}')
-        if t.get('next_step'):
-            out.append(f'    next step: {t["next_step"]}')
-        if t.get('completion'):
-            out.append(f'    completed: {t["completion"]["summary"]}')
+        for label, value in (('checkpoint', t.get('checkpoint')), ('next step', t.get('next_step')),
+                             ('completed', (t.get('completion') or {}).get('summary'))):
+            if value:
+                out.append(f'    {label}: {value}')
     for r in requests:
         task = f', task {r["task_id"]}' if r.get('task_id') else ''
         out.append(f'{r["short_ref"]} [{r["state"]}, {r["kind"]}, {"blocking" if r["blocking"] else "non-blocking"}] '
                    f'{r["question"]}  (id {r["id"]}, revision {r["revision"]}, key {r["request_key"]}{task})')
-        for o in r.get('options') or []:
-            out.append(f'    option {o["key"]}: {o["label"]}')
+        out += [f'    option {o["key"]}: {o["label"]}' for o in r.get('options') or []]
         if r.get('action'):
             out.append(f'    action digest {r["action"]["digest"]}: {r["action"]["summary"]}')
         ans = r.get('answer')
@@ -379,8 +368,15 @@ def snapshot_text(snap):
     return out
 
 
+class UsageParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f'{self.prog}: error: {message}', file=sys.stderr)
+        raise SystemExit(ERROR_EXIT)
+
+
 def parser():
-    root = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    root = UsageParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     root.add_argument('--v2-url', default=os.environ.get('ORKESTR_V2_URL'))
     root.add_argument('--conversation', default=os.environ.get('ORKESTR_V2_CONVERSATION'))
     root.add_argument('--grant-file')
@@ -391,8 +387,7 @@ def parser():
         p.add_argument('--command-id', help='reuse the id a failed or unanswered call printed')
         return p
 
-    snap = sub.add_parser('snapshot')
-    snap.add_argument('--json', action='store_true', help='print the raw snapshot JSON')
+    sub.add_parser('snapshot').add_argument('--json', action='store_true', help='print the raw snapshot JSON')
     sub.add_parser('instructions')
 
     p = mutation('task-create')
@@ -402,7 +397,7 @@ def parser():
     p.add_argument('--acceptance', required=True)
     p.add_argument('--priority', type=int, choices=range(4), metavar='0-3')
     p.add_argument('--deadline', help='ISO 8601 with an offset; needs --timezone')
-    p.add_argument('--timezone', help='IANA zone the deadline was given in')
+    p.add_argument('--timezone', help='IANA zone of the deadline')
     p.add_argument('--planned', action='store_true', help='create the task as planned, not active')
 
     p = mutation('task-checkpoint')
@@ -437,17 +432,13 @@ def parser():
     p.add_argument('request_id')
     p.add_argument('--reason')
 
-    p = mutation('bind', 'Bind the OWNER\'s own message to a request. It never answers on the owner\'s '
-                 'behalf: the server verifies that the message was written by the owner.')
+    p = mutation('bind', 'Bind the OWNER\'s own message (an input of this turn) to a request. It never answers '
+                 'on the owner\'s behalf: the server records the owner\'s words. Approvals cannot be bound.')
     p.add_argument('request_id')
     p.add_argument('--revision', required=True, type=int, help='the request revision the message answers')
     p.add_argument('--message', required=True, metavar='MESSAGE_ID')
-    answer = p.add_mutually_exclusive_group(required=True)
-    answer.add_argument('--text')
-    answer.add_argument('--choice', metavar='KEY')
-    answer.add_argument('--approve', metavar='DIGEST')
-    answer.add_argument('--decline', metavar='DIGEST')
-    p.add_argument('--note')
+    p.add_argument('--choice', metavar='KEY', help='the option the owner chose (choice requests only)')
+    p.add_argument('--note', help='short note, only together with --choice')
 
     for name in ('pause', 'resume', 'cancel'):
         p = mutation(name)
@@ -467,6 +458,7 @@ def fail(failure, command_id=None):
         line['message'] = HINTS[failure.code]
     if command_id:
         line['command_id'] = command_id
+    if command_id and (failure.status >= 500 or failure.code in ('unreachable', 'invalid_response')):
         line['retry'] = f'rerun the same command with --command-id {command_id}'
     print(json.dumps(line), file=sys.stderr)
     return ERROR_EXIT
@@ -475,22 +467,17 @@ def fail(failure, command_id=None):
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.action == 'instructions':
-        print(AGENT_INSTRUCTIONS, end='')
-        return 0
+        return print(agent_instructions(args), end='') or 0
     command_id = None
     try:
         if not args.v2_url or not args.conversation:
             raise LedgerError(0, 'v2_url_and_conversation_required')
         path = args.grant_file
-        if not path and not os.environ.get('ORKESTR_V2_AGENT_TIMER_GRANT'):
-            path = grant_path(args.conversation)
+        path = path or (None if os.environ.get('ORKESTR_V2_AGENT_TIMER_GRANT') else grant_path(args.conversation))
         client = Client(args.v2_url, args.conversation, read_grant(path))
         if args.action == 'snapshot':
-            snap = client.snapshot()
-            if args.json:
-                print(json.dumps(snap, indent=2, sort_keys=True))
-            else:
-                print('\n'.join(snapshot_text(snap)))
+            snap = client.call('GET', '/snapshot')
+            print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
         command_id = args.command_id or default_command_id(args.action, command)

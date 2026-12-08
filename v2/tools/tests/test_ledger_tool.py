@@ -139,20 +139,12 @@ class LedgerCli(unittest.TestCase):
             (['request-cancel', REQUEST], {'kind': 'request.cancel', 'request_id': REQUEST}),
             (['request-cancel', REQUEST, '--reason', 'moot'],
              {'kind': 'request.cancel', 'request_id': REQUEST, 'reason': 'moot'}),
-            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE, '--text', 'Main street 1'],
+            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE],
              {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
-              'source_message_id': MESSAGE, 'response': {'kind': 'text', 'text': 'Main street 1'}}),
+              'source_message_id': MESSAGE, 'response': {'kind': 'text', 'text': LEDGER.OWNER_TEXT_PLACEHOLDER}}),
             (['bind', REQUEST, '--revision', '2', '--message', MESSAGE, '--choice', 'b', '--note', 'n'],
              {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
               'source_message_id': MESSAGE, 'response': {'kind': 'choice', 'option': 'b', 'note': 'n'}}),
-            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE, '--approve', DIGEST],
-             {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
-              'source_message_id': MESSAGE,
-              'response': {'kind': 'approval', 'decision': 'approve', 'action_digest': DIGEST}}),
-            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE, '--decline', DIGEST, '--note', 'no'],
-             {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
-              'source_message_id': MESSAGE,
-              'response': {'kind': 'approval', 'decision': 'decline', 'action_digest': DIGEST, 'note': 'no'}}),
             (['pause', TASK, '--until', '2026-12-10T08:00:00Z', '--reason', 'wait', '--source-message', MESSAGE,
               '--expected-revision', '4'],
              {'kind': 'task.control', 'task_id': TASK, 'expected_revision': 4, 'operation': 'pause',
@@ -228,7 +220,14 @@ class LedgerCli(unittest.TestCase):
              'The answer is saved. Execution is waiting for no_source_run.', 0),
             (receipt(response={'id': 'r', 'validation': 'accepted'}, continuation={'id': 'c', 'state': 'carried'}),
              'Recorded with the owner message.', 0),
-            (receipt(duplicate=True, applied=False), 'Already recorded; nothing new was started.', 0),
+            (receipt(note='unchanged'), 'Already recorded; nothing new was started.', 0),
+            (receipt(response={'id': 'r', 'validation': 'duplicate'}), 'Already recorded; nothing new was started.', 0),
+            (receipt(duplicate=True, applied=False, note='task_cancelled'),
+             'earlier result of the same command; run snapshot', 2),
+            (receipt(duplicate=True, applied=False, note='task_cancelled'), 'Not applied (task_cancelled)', 2),
+            (receipt(duplicate=True, response={'id': 'r', 'validation': 'accepted'},
+                     continuation={'id': 'c', 'state': 'queued'}),
+             'earlier result of the same command', 0),
             (receipt(applied=False, response={'id': 'r', 'validation': 'conflict'}, note='request_already_answered'),
              'was already answered differently; the answer is kept but not applied', 2),
             (receipt(applied=False, response={'id': 'r', 'validation': 'stale'}, note='request_revised'),
@@ -257,8 +256,11 @@ class LedgerCli(unittest.TestCase):
                 failure = json.loads(lines[1])
                 self.assertEqual((failure['ok'], failure['status'], failure['code']), (False, status, code_name))
                 self.assertEqual(failure['command_id'], json.loads(lines[0])['command_id'])
-                self.assertEqual(failure['retry'],
-                                 f'rerun the same command with --command-id {failure["command_id"]}')
+                if status >= 500:
+                    self.assertEqual(failure['retry'],
+                                     f'rerun the same command with --command-id {failure["command_id"]}')
+                else:
+                    self.assertNotIn('retry', failure)
                 self.assertNotIn(GRANT, err)
 
     def test_unauthorized_and_unreachable(self):
@@ -272,7 +274,9 @@ class LedgerCli(unittest.TestCase):
         self.server.server_close()
         code, _, err = self.run_cli('resume', TASK)
         self.assertEqual(code, 1)
-        self.assertEqual(json.loads(err.splitlines()[1])['code'], 'unreachable')
+        failure = json.loads(err.splitlines()[1])
+        self.assertEqual(failure['code'], 'unreachable')
+        self.assertIn('--command-id', failure['retry'])
 
     def test_evidence_and_argument_errors_send_nothing(self):
         base = ['task-complete', TASK, '--summary', 'S']
@@ -284,8 +288,8 @@ class LedgerCli(unittest.TestCase):
         for argv, expected in (
                 (['task-checkpoint', 'T-1', '--checkpoint', 'C'], 'invalid_task_id'),
                 (['request-cancel', 'R-4'], 'invalid_request_id'),
-                (['bind', REQUEST, '--revision', '1', '--message', 'm', '--text', 't'], 'invalid_message_id'),
-                (['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--approve', 'short'], 'invalid_digest'),
+                (['bind', REQUEST, '--revision', '1', '--message', 'm'], 'invalid_message_id'),
+                (['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--note', 'n'], 'note_needs_choice'),
                 (['task-create', '--key', 'k', '--title', 'T', '--outcome', 'O', '--acceptance', 'A',
                   '--deadline', '2026-12-24T12:00:00Z'], 'deadline_needs_timezone'),
                 (['pause', TASK, '--until', '2026-12-24T12:00:00'], 'time_needs_offset'),
@@ -298,18 +302,39 @@ class LedgerCli(unittest.TestCase):
                 self.assertEqual((code, json.loads(err)['code']), (1, expected))
         self.assertEqual(FakeV2.calls, [])
 
-    def test_missing_evidence_is_an_argparse_error(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            LEDGER.main(['--v2-url', self.url, '--conversation', CONVERSATION, 'task-complete', TASK,
-                         '--summary', 'S'])
+    def test_usage_errors_exit_1(self):
+        for argv in (['task-complete', TASK, '--summary', 'S'],
+                     ['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--approve', DIGEST],
+                     ['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--text', 't'], ['bogus']):
+            with self.subTest(argv=argv[0]), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as caught:
+                LEDGER.main(['--v2-url', self.url, '--conversation', CONVERSATION, *argv])
+            self.assertEqual(caught.exception.code, 1)
+            self.assertIn('error:', err.getvalue())
+        self.assertEqual(FakeV2.calls, [])
+
+    def test_hints_exist_for_store_refusals(self):
+        for code in ('ledger_no_running_turn', 'ledger_source_not_current', 'ledger_source_too_old',
+                     'ledger_binding_unsupported', 'ledger_approval_needs_owner_form', 'ledger_task_key_conflict',
+                     'ledger_request_task_changed', 'ledger_conversation_unavailable'):
+            self.assertIn(code, LEDGER.HINTS)
+
+    def test_file_stays_small(self):
+        self.assertLess(len((ROOT / 'ledger.py').read_text().splitlines()), 500)
 
     def test_instructions_and_help_text(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(LEDGER.main(['instructions']), 0)
+            self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
+                                          'instructions']), 0)
+        flat = ' '.join(out.getvalue().split())
         for text in ('One task per concrete outcome', 'R-4', 'Never claim an owner approval',
-                     'only with evidence', 'A successful run is not a completed task'):
-            self.assertIn(text, ' '.join(out.getvalue().split()))
+                     'only with evidence', 'A successful run is not a completed task',
+                     'Approvals belong to the owner only', 'R-<n> approve|decline', 'serving in this turn',
+                     'replays the earlier result; add --expected-revision or --command-id for a new attempt',
+                     f'python3 -I -S -B {ROOT / "ledger.py"} --v2-url http://x --conversation {CONVERSATION} '
+                     'snapshot', 'ORKESTR_V2_AGENT_TIMER_GRANT_DIR='):
+            self.assertIn(text, flat)
         self.assertIn('Exit status: 0 applied', LEDGER.__doc__)
         bind_help = LEDGER.parser()._subparsers._group_actions[0].choices['bind'].format_help()
         self.assertIn("never answers on the owner's behalf", ' '.join(bind_help.split()))
