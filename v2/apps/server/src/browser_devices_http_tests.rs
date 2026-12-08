@@ -11,11 +11,11 @@ const ORIGIN: &str = "http://127.0.0.1:19883";
 const PASSWORD: &str = "synthetic-password-0000";
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
-struct Case {
-    root: std::path::PathBuf,
-    state: AppState,
+pub(crate) struct Case {
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) state: AppState,
 }
-async fn case() -> Case {
+pub(crate) async fn case() -> Case {
     let root = std::env::temp_dir().join(format!("browser-devices-http-{}", Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let store = Store::open(&root.join("core.sqlite3")).await.unwrap();
@@ -27,23 +27,29 @@ async fn case() -> Case {
     let state = AppState::new(store, "e".repeat(64), ORIGIN.into()).unwrap();
     Case { root, state }
 }
-struct Reply {
-    status: u16,
-    head: String,
-    body: String,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) head: String,
+    pub(crate) body: String,
 }
 impl Reply {
-    fn cookie(&self) -> Option<String> {
+    pub(crate) fn cookie(&self) -> Option<String> {
         self.head
             .lines()
             .find(|line| line.to_ascii_lowercase().starts_with("set-cookie:"))
             .map(|line| line.split_once(':').unwrap().1.trim().to_owned())
     }
-    fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         serde_json::from_str(&self.body).unwrap()
     }
 }
-async fn send(state: &AppState, method: &str, path: &str, headers: &[String], body: &str) -> Reply {
+pub(crate) async fn send(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    headers: &[String],
+    body: &str,
+) -> Reply {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -86,10 +92,10 @@ async fn send(state: &AppState, method: &str, path: &str, headers: &[String], bo
         body,
     }
 }
-fn origin() -> String {
+pub(crate) fn origin() -> String {
     format!("Origin: {ORIGIN}")
 }
-async fn login(case: &Case, remember: Option<bool>) -> (String, String, Reply) {
+pub(crate) async fn login(case: &Case, remember: Option<bool>) -> (String, String, Reply) {
     let mut body = serde_json::json!({"username": "synthetic-owner", "password": PASSWORD});
     if let Some(remember) = remember {
         body["remember"] = remember.into();
@@ -115,7 +121,7 @@ async fn login(case: &Case, remember: Option<bool>) -> (String, String, Reply) {
     let csrf = reply.json()["csrf_token"].as_str().unwrap().to_owned();
     (value, csrf, reply)
 }
-fn cookie(value: &str) -> String {
+pub(crate) fn cookie(value: &str) -> String {
     format!("Cookie: orkestr_v2_session={value}")
 }
 fn max_age(set_cookie: &str) -> i64 {

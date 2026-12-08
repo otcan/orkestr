@@ -93,6 +93,15 @@ async fn current_successor(
     }))
 }
 
+/// SQL twin of the `stop_origin` results below that are not the owner (`internal`,
+/// `release`, `operator`) for a `production_cancellations` row aliased `sc`.
+/// Durable timers (ORK-878) count every other Stop as the owner's, `other`
+/// included: an owner Stop from a client without a canonical UUID key must
+/// still hold them. `request_revision` is set only by the guarded public Stop
+/// route, so `internal` cannot be forged; a public key can read like a runtime
+/// key and still counts as the owner's.
+pub(crate) const NOT_OWNER_STOP_SQL: &str = "(sc.request_revision IS NULL OR sc.request_key GLOB 'release-*' OR sc.request_key GLOB 'forced-release*' OR sc.request_key GLOB 'lead-*' OR sc.request_key GLOB 'lead:*')";
+
 /// Who asked for a run's Stop, from its cancellation record. Only `owner`
 /// ends a superseded run's successors. The release train and operators stop
 /// through the same guarded route as the owner, so the guard alone
@@ -229,5 +238,48 @@ mod stop_origin_tests {
         ] {
             assert_eq!(stop_origin(guarded, key), origin, "{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn sql_twin_names_the_same_non_owner_stops() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let statement = format!(
+            "SELECT {} FROM (SELECT ? AS request_key,? AS request_revision) sc",
+            super::NOT_OWNER_STOP_SQL
+        );
+        for guarded in [false, true] {
+            for key in [
+                "6f9619ff-8b86-4011-b42d-00c04fc964ff",
+                "6F9619FF-8B86-4011-B42D-00C04FC964FF",
+                "isolated-runtime-shutdown",
+                "execution-window-work-deadline",
+                "execution-run-budget-expired",
+                "platform/isolated-runtime-shutdown",
+                "release_train/synthetic-release",
+                "release-043be0906976-6f9619ff-8b86-4011-b42d-00c04fc964ff",
+                "release-db-synthetic",
+                "forced-release-20261111-synthetic",
+                "lead-stop-academic",
+                "lead:force-deploy-stop:5",
+                "xrelease-synthetic",
+                "leadx",
+                "stop:1",
+            ] {
+                let revision = guarded.then_some(0_i64);
+                let not_owner: i64 = sqlx::query_scalar(&statement)
+                    .bind(key)
+                    .bind(revision)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let origin = stop_origin(guarded, key);
+                assert_eq!(
+                    not_owner != 0,
+                    matches!(origin, "internal" | "release" | "operator"),
+                    "{guarded} {key}"
+                );
+            }
+        }
+        pool.close().await;
     }
 }

@@ -20,7 +20,7 @@ import {createRelayReplyFiles} from './whatsapp-scoped-relay-reply-files.js';
 import {quotedGroupInput, relayQuoteLookups, sendQuotedOnce} from './whatsapp-scoped-deep-quote.js'; // Grouped V2 Deep finals.
 import {groupMediaAllowed, groupMediaPolicy} from './whatsapp-scoped-group-inbound-media.js'; // Images and documents.
 import {createProgressBudget, progressPhases, progressPolicy} from './scoped-group-progress.js';
-import {createRouteAge} from './scoped-group-route-age.js';
+import {createRouteAge, createRouteClosing} from './scoped-group-route-age.js';
 import {createMessagePageReader, isSilentNoReply} from './scoped-group-message-pages.js';
 import {createDynamicGroupRegistry, createDynamicGroupView, eligibleGroups, validateDynamicGroups} from './whatsapp-scoped-dynamic-groups.js';
 
@@ -174,8 +174,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   }
 
   const inputThread = createParticipantInput({inbox,db,participants,api,threadFor});
-
-  const progressBudget = createProgressBudget(db, now), routeAge = createRouteAge(db, now), readPage = createMessagePageReader({api, now, log});
+  const progressBudget = createProgressBudget(db, now), routeAge = createRouteAge(db, now), closing = createRouteClosing({db, inbox, key, heldInputIds, routeAge}), readPage = createMessagePageReader({api, now, log});
   async function answersFor(group, route, suppressUpdates = false) {
     // Walk older pages until the parent is found, so a long-running turn cannot
     // lose its final answer merely because another turn produced many messages.
@@ -295,7 +294,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       if (active?.route !== config.routeControl.routeId || !Number.isFinite(Date.parse(input.created_at)) || Date.parse(input.created_at) < Date.parse(active.since)) return;
     }
     let route = db.prepare('SELECT * FROM routed WHERE id=?').get(input.id);
-    if (route?.completed || (admissionOnly && route) || (route && routeAge.expired(input))) return;
+    if (route?.completed || (admissionOnly && route) || closing.expired(route, input, group)) return;
     const {metadata, thread: routeThread} = await inputThread(input, group);
     if (!route) {
       let attachments = [];
@@ -403,6 +402,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       if (answer === progress) progressBudget.delivered(input.id, answer, localCommentary);
       routeAge.answered(input.id, answer);
     }
+    closing.supersede(input, group, messages, answers.filter(a => !localCommentary.includes(a) || a === progress));
   }
 
   // Explicit accepted-run lineage permits a later Rust final without reopening
@@ -418,7 +418,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       const group = groups.get(chatId), newest = chatInputs.at(-1);
       if (!immediate && now() - (lastLatePoll.get(chatId) || 0) < LATE_REPLY_POLL_MS) continue;
       const candidates = completedLateRoutes({inputs: chatInputs, threadId: group.threadId, now, windowMs: LATE_REPLY_WINDOW_MS,
-        readRoute: id => db.prepare('SELECT * FROM routed WHERE id=? AND completed=1').get(id),
+        readRoute: closing.readLateRoute,
         fence: routeFence && fencedGroup(group) ? {read: () => routeFence.current(), routeId: config.routeControl.routeId} : null});
       if (!candidates.length) continue;
       lastLatePoll.set(chatId, now());

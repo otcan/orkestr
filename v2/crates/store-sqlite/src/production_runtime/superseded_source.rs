@@ -16,6 +16,11 @@ use orkestr_v2_contracts::{
 };
 
 pub(crate) const SUPERSEDED_SOURCE_REASON: &str = "source_superseded";
+/// The request-key namespace of the receipts below: `source-superseded:<event id>`.
+/// Only Core writes it (ORK-844). Callers of the owner retirement route choose
+/// their own reason, and have used `source_superseded` for clean-ups, so the
+/// reason alone does not prove that Core retired an input; this key does.
+pub(crate) const SUPERSEDED_SOURCE_KEY_PREFIX: &str = "source-superseded:";
 
 // Ordinary intake uses actor_kind='owner' even for host results. Keep inputs
 // attributed to the owner, including unattributed input from the owner's browser.
@@ -124,7 +129,7 @@ async fn receipt_in(
         .bind(receipt.retirement_id.to_string()).bind(owner.to_string())
         .bind(conversation.to_string()).bind(message.to_string())
         .bind(event.to_string()).bind(sequence)
-        .bind(format!("source-superseded:{}", event.0))
+        .bind(format!("{SUPERSEDED_SOURCE_KEY_PREFIX}{}", event.0))
         .bind(SUPERSEDED_SOURCE_REASON).bind(clock)
         .bind(serde_json::to_string(&receipt).map_err(db)?)
         .execute(&mut *tx).await.map_err(db)?;

@@ -35,6 +35,11 @@ pub(super) fn platform_cut(key: &str) -> bool {
     key.starts_with(RELEASE_TRAIN) || key.starts_with(PLATFORM)
 }
 
+/// SQL twin of [`platform_cut`] for a `production_cancellations` row aliased
+/// `sc`. GLOB, not LIKE: LIKE's `_` would match any character.
+pub(crate) const PLATFORM_CUT_SQL: &str =
+    "(sc.request_key GLOB 'release_train/*' OR sc.request_key GLOB 'platform/*')";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +62,31 @@ mod tests {
         let release = recorded_key("synthetic-release", StopMode::ReleaseTrain);
         assert!(platform_cut(&release));
         assert_eq!(request_key(&release), "synthetic-release");
+    }
+
+    #[tokio::test]
+    async fn sql_twin_decides_like_platform_cut() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let statement = format!("SELECT {PLATFORM_CUT_SQL} FROM (SELECT ? AS request_key) sc");
+        for key in [
+            "owner-stop",
+            "isolated-runtime-shutdown",
+            "release-0123456789ab-00000000-0000-4000-8000-000000000001",
+            "guarded_stop/owner-stop",
+            "platform/isolated-runtime-shutdown",
+            "release_train/synthetic-release",
+            "releaseXtrain/synthetic-release",
+            "Platform/isolated-runtime-shutdown",
+            "x-platform/isolated-runtime-shutdown",
+            "platform",
+        ] {
+            let cut: i64 = sqlx::query_scalar(&statement)
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(cut != 0, platform_cut(key), "{key}");
+        }
+        pool.close().await;
     }
 }

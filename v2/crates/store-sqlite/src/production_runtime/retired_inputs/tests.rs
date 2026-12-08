@@ -360,3 +360,52 @@ async fn retired_input_refuses_pending_window_or_existing_run_without_writes() {
     ));
     assert_eq!(effects(&f.store).await, before);
 }
+
+/// ORK-844: a host-tool broker re-delivers a result only when Core itself
+/// retired it as superseded, which it proves by Core's own receipt key. The
+/// owner route keeps any reason, including Core's, but never that key.
+#[tokio::test]
+async fn owner_retirement_cannot_use_cores_supersede_key() {
+    let f = fixture::setup().await;
+    let old = input(&f, "old").await;
+    let before = effects(&f.store).await;
+    let receipts = "SELECT count(*) FROM owner_input_retirements";
+    for key in [
+        format!("source-superseded:{}", old.event_id.0),
+        "source-superseded:other".to_owned(),
+    ] {
+        let forged = OwnerInputRetirementRequest {
+            request_key: key,
+            reason: crate::production_runtime::superseded_source::SUPERSEDED_SOURCE_REASON.into(),
+        };
+        assert!(matches!(
+            f.store
+                .retire_owner_input_for_browser(&f.token, &f.conversation, &old.message_id, &forged)
+                .await,
+            Err(RuntimeStoreError::InvalidInput)
+        ));
+        let count: i64 = sqlx::query_scalar(receipts)
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert_eq!(effects(&f.store).await, before);
+    let cleanup = OwnerInputRetirementRequest {
+        request_key: "operator-cleanup:old".into(),
+        reason: "source_superseded".into(),
+    };
+    let receipt = f
+        .store
+        .retire_owner_input_for_browser(&f.token, &f.conversation, &old.message_id, &cleanup)
+        .await
+        .unwrap();
+    assert_eq!(receipt.reason, "source_superseded");
+    let key: String =
+        sqlx::query_scalar("SELECT request_key FROM owner_input_retirements WHERE event_id=?")
+            .bind(old.event_id.to_string())
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(key, "operator-cleanup:old");
+}

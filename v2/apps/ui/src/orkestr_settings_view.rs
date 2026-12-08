@@ -42,6 +42,7 @@ pub fn OrkestrSettings(
                 h2 { "This device" }
                 p { class: "settings-scope", "Installing applies to this browser. Remembered devices lists every browser that stays signed in to your account." }
                 crate::install_hint_view::InstallHint {}
+                crate::push_optin_view::PushOptIn { csrf: csrf.clone(), onexpired }
                 crate::devices_view::RememberedDevices { csrf: csrf.clone(), onexpired }
             }
             // Its own heading says the sign-in is shared by the whole server.

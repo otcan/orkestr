@@ -30,6 +30,7 @@ export const scopedRuntimeFiles = Object.freeze([
   'packages/connectors/src/whatsapp-scoped-direct-chats.js',
   'packages/connectors/src/scoped-group-progress.js',
   'packages/connectors/src/scoped-group-route-age.js',
+  'packages/connectors/src/whatsapp-scoped-group-route-close.js',
   'packages/connectors/src/scoped-group-message-pages.js',
   'packages/connectors/src/scoped-group-inbox.js',
   'packages/connectors/src/scoped-group-input-intake.js',

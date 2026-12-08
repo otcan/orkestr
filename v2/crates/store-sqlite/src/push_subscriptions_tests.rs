@@ -383,3 +383,175 @@ async fn the_0108_down_step_refuses_subscriptions() {
     assert_eq!(left, 0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn endpoints_with_a_user_name_or_without_a_host_are_refused_and_never_shown() {
+    let (root, store, owner) = fixture().await;
+    let (token, _) = remembered(&store, &owner).await;
+    for endpoint in [
+        "https://user@push.example.test/send/1",
+        "https://user:secret@push.example.test/send/1",
+        "https:///send/1",
+    ] {
+        let refused = PushSubscription {
+            endpoint: endpoint.into(),
+            ..subscription(1)
+        };
+        assert!(!store
+            .set_push_subscription(&owner, &token, &refused)
+            .await
+            .unwrap());
+        let shown = format!("{refused:?}");
+        assert!(
+            !shown.contains("user") && !shown.contains("secret"),
+            "{shown}"
+        );
+    }
+    assert_eq!(count(&store).await, 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn operator_password_recovery_ends_every_subscription_of_the_owner() {
+    let (root, store, owner) = fixture().await;
+    for n in [1, 2] {
+        let (token, _) = remembered(&store, &owner).await;
+        assert!(store
+            .set_push_subscription(&owner, &token, &subscription(n))
+            .await
+            .unwrap());
+    }
+    assert_eq!(count(&store).await, 2);
+    assert_eq!(
+        store
+            .recover_owner_password("synthetic-owner", "replacement-hash", true)
+            .await
+            .unwrap(),
+        crate::owner_password::PasswordChange::Changed
+    );
+    assert_eq!(count(&store).await, 0);
+    assert!(store.push_targets(&owner).await.unwrap().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A second owner on the same store (production setup is a singleton; the
+/// fixture bypasses only that CHECK, as tracker/review_annotation_tests.rs does).
+async fn second_owner(store: &Store) -> OwnerId {
+    let second = OwnerId(Uuid::new_v4());
+    let mut conn = store.pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints=ON")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO owners(id,username,password_hash,singleton) VALUES(?,'synthetic-second-owner',?,2)")
+        .bind(second.to_string())
+        .bind(HASH)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints=OFF")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    second
+}
+
+#[tokio::test]
+async fn one_owner_never_sees_or_changes_another_owners_subscription() {
+    let (root, store, owner) = fixture().await;
+    let second = second_owner(&store).await;
+    let (mine, _) = remembered(&store, &owner).await;
+    let (theirs, _) = remembered(&store, &second).await;
+    assert!(store
+        .set_push_subscription(&owner, &mine, &subscription(1))
+        .await
+        .unwrap());
+    assert!(store
+        .set_push_subscription(&second, &theirs, &subscription(2))
+        .await
+        .unwrap());
+    // Each owner's targets are its own.
+    let first_targets = store.push_targets(&owner).await.unwrap();
+    let second_targets = store.push_targets(&second).await.unwrap();
+    assert_eq!(first_targets.len(), 1);
+    assert_eq!(second_targets.len(), 1);
+    assert_eq!(first_targets[0].subscription, subscription(1));
+    assert_eq!(second_targets[0].subscription, subscription(2));
+    // Another owner's token or target changes nothing.
+    assert!(!store
+        .set_push_subscription(&second, &mine, &subscription(3))
+        .await
+        .unwrap());
+    assert!(!store.has_push_subscription(&second, &mine).await.unwrap());
+    assert!(!store
+        .delete_push_subscription(&second, &mine)
+        .await
+        .unwrap());
+    assert!(!store
+        .push_target_is_current(&second, &first_targets[0])
+        .await
+        .unwrap());
+    assert_eq!(count(&store).await, 2);
+    // One owner's password change leaves the other's subscription.
+    assert_eq!(
+        store
+            .change_owner_password(&mine, HASH, "replacement-hash")
+            .await
+            .unwrap(),
+        crate::owner_password::PasswordChange::Changed
+    );
+    assert_eq!(store.push_targets(&owner).await.unwrap(), Vec::new());
+    assert_eq!(store.push_targets(&second).await.unwrap(), second_targets);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn expired_devices_get_no_pushes_and_the_sweep_removes_their_subscriptions() {
+    let (root, store, owner) = fixture().await;
+    let (expiring, expiring_device) = remembered(&store, &owner).await;
+    let (live, _) = remembered(&store, &owner).await;
+    for (token, n) in [(&expiring, 1), (&live, 2)] {
+        assert!(store
+            .set_push_subscription(&owner, token, &subscription(n))
+            .await
+            .unwrap());
+    }
+    let before = store.push_targets(&owner).await.unwrap();
+    assert_eq!(before.len(), 2);
+    sqlx::query("UPDATE browser_devices SET expires_at=unixepoch()-1 WHERE id=?")
+        .bind(&expiring_device)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    // Not a target any more, and not current for a dispatch already read.
+    let targets = store.push_targets(&owner).await.unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].subscription, subscription(2));
+    let stale = before
+        .iter()
+        .find(|target| target.device_id == expiring_device)
+        .unwrap();
+    assert!(!store.push_target_is_current(&owner, stale).await.unwrap());
+    // Its row stays until the sweep, which removes only it.
+    assert_eq!(count(&store).await, 2);
+    assert_eq!(store.sweep_push_subscriptions().await.unwrap(), 1);
+    assert_eq!(count(&store).await, 1);
+    assert_eq!(store.sweep_push_subscriptions().await.unwrap(), 0);
+    assert_eq!(store.push_targets(&owner).await.unwrap(), targets);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn clearing_removes_every_subscription() {
+    let (root, store, owner) = fixture().await;
+    for n in [1, 2] {
+        let (token, _) = remembered(&store, &owner).await;
+        assert!(store
+            .set_push_subscription(&owner, &token, &subscription(n))
+            .await
+            .unwrap());
+    }
+    assert_eq!(store.clear_push_subscriptions().await.unwrap(), 2);
+    assert_eq!(count(&store).await, 0);
+    std::fs::remove_dir_all(root).unwrap();
+}

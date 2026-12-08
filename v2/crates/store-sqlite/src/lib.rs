@@ -30,7 +30,8 @@ pub use conversation_posts::{PostListing, PostReceipt};
 mod conversations;
 mod restricted;
 pub use restricted::{
-    RestrictedApprovalStatus, RestrictedContextRow, RestrictedRunnerThread, SESSION_GRANT_TTL_MS,
+    PendingApproval, RestrictedApprovalStatus, RestrictedContextRow, RestrictedRunnerThread,
+    SESSION_GRANT_TTL_MS,
 };
 mod sidebar;
 pub use sidebar::{EventTime, SidebarConversation, SidebarConversations};

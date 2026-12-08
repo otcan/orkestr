@@ -106,6 +106,35 @@ fn publish(temporary: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Strict base64url decoding without padding: only the URL-safe alphabet, no
+/// impossible length and no stray bits in the last character.
+pub fn b64url_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 4 == 1 {
+        return None;
+    }
+    let mut bits = 0_u32;
+    let mut count = 0;
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+        bits &= (1 << count) - 1;
+    }
+    (bits == 0).then_some(out)
+}
+
 pub struct Vapid {
     pair: EcdsaKeyPair,
 }
@@ -193,26 +222,7 @@ mod tests {
         root
     }
     fn decode(text: &str) -> Vec<u8> {
-        let value = |c: u8| match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
-            _ => panic!("not base64url"),
-        };
-        let mut bits = 0_u32;
-        let mut count = 0;
-        let mut out = Vec::new();
-        for c in text.bytes() {
-            bits = (bits << 6) | u32::from(value(c));
-            count += 6;
-            if count >= 8 {
-                count -= 8;
-                out.push((bits >> count) as u8);
-            }
-        }
-        out
+        b64url_decode(text).expect("base64url")
     }
 
     #[test]
@@ -227,6 +237,9 @@ mod tests {
         ] {
             assert_eq!(b64url(input), expected);
             assert_eq!(decode(expected), input);
+        }
+        for refused in ["Z", "Zh", "Zm9=", "Zm9v+", "Zm 9v", "Zm/v"] {
+            assert_eq!(b64url_decode(refused), None, "{refused}");
         }
     }
 

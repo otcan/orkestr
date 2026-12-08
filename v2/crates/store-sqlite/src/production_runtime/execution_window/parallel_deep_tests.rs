@@ -11,6 +11,9 @@ use orkestr_v2_contracts::{
 #[path = "platform_stop_tests.rs"]
 mod platform_stop;
 
+#[path = "platform_stop_timer_tests.rs"]
+mod platform_stop_timers;
+
 async fn switch(w: &Window, on: bool) {
     let current =
         w.f.store

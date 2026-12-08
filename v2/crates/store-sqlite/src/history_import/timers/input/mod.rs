@@ -13,6 +13,35 @@ pub struct TimerInputReceipt {
     pub claim: TimerClaimReceipt,
     pub input: Receipt,
     pub duplicate: bool,
+    /// System Stops this occurrence is the first of its generation to fire
+    /// across; reported once after commit (`report_system_stop_crossing`).
+    pub system_stop_crossing: Option<SystemStopCrossing>,
+}
+/// Stop boundaries not made by the owner (runtime, release-train or operator
+/// Stops) after a timer generation's enable cut and after its previous input
+/// (ORK-878). They do not revoke it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemStopCrossing {
+    /// The Stop sequence the owner's enable captured.
+    pub enable_cut: i64,
+    pub boundaries: i64,
+    /// Event sequence of the latest of those boundaries.
+    pub last_boundary_sequence: i64,
+}
+/// One operator line, after the admission committed. Identifiers only.
+pub(crate) fn report_system_stop_crossing(receipt: &TimerInputReceipt) {
+    if let Some(stop) = receipt.system_stop_crossing {
+        eprintln!(
+            "INFO orkestr-v2-store timer_fired_across_system_stop namespace={} generation={} conversation={} claim={} enable_cut={} boundaries={} last_boundary_sequence={}",
+            receipt.claim.namespace,
+            receipt.claim.generation,
+            receipt.claim.conversation_id,
+            receipt.claim.claim_id,
+            stop.enable_cut,
+            stop.boundaries,
+            stop.last_boundary_sequence
+        );
+    }
 }
 /// Transaction-reported transition status; consumers must not renew grants on replay.
 #[derive(Clone, Debug)]
@@ -28,6 +57,57 @@ async fn watermark(
     sqlx::query_scalar("SELECT COALESCE(max(e.sequence),0) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=?")
         .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut **tx).await.map_err(unavailable)
 }
+/// SQL predicate: the enable-time Stop cut no longer authorizes timer input.
+///
+/// ORK-878: only the owner's Stop revokes a timer generation's input
+/// authority. A Stop is not the owner's when its cancellation is:
+/// - unguarded: a server runtime Stop (shutdown, deadline, budget). Only the
+///   public Stop route records `request_revision`, so this cannot be forged;
+/// - a Core-recorded `platform/` or `release_train/` cut (`stop_origin`);
+/// - a release-train or operator Stop by its request key
+///   (`source_context::stop_origin`).
+///
+/// Every other boundary still counts as the owner's Stop, unknown keys
+/// included. A cut ahead of every recorded boundary is not this
+/// conversation's history and stays refused, as before.
+pub(super) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
+    format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND ({} OR {}))) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL, crate::source_context::NOT_OWNER_STOP_SQL)
+}
+/// The generation's enable-time Stop cut while no owner Stop followed it.
+async fn current_cut(
+    tx: &mut Transaction<'_, Sqlite>,
+    owner: &OwnerId,
+    namespace: Uuid,
+    generation: i64,
+    conversation: &ConversationId,
+) -> Result<Option<i64>> {
+    let stored: Option<i64> = sqlx::query_scalar("SELECT stop_sequence FROM dormant_timer_input_guards WHERE owner_id=? AND namespace=? AND generation=? AND conversation_id=?")
+        .bind(owner.to_string()).bind(namespace.to_string()).bind(generation).bind(conversation.to_string()).fetch_optional(&mut **tx).await.map_err(unavailable)?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let (owner, conversation) = (owner.to_string(), conversation.to_string());
+    let revoked: i64 = sqlx::query_scalar(&format!("SELECT {}", stop_revoked("?1", "?2", "?3")))
+        .bind(&owner)
+        .bind(&conversation)
+        .bind(stored)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+    Ok((revoked == 0).then_some(stored))
+}
+/// True while no owner Stop followed this generation's enable.
+pub(super) async fn stop_current(
+    tx: &mut Transaction<'_, Sqlite>,
+    owner: &OwnerId,
+    namespace: Uuid,
+    generation: i64,
+    conversation: &ConversationId,
+) -> Result<bool> {
+    Ok(current_cut(tx, owner, namespace, generation, conversation)
+        .await?
+        .is_some())
+}
 pub(super) async fn guard(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
@@ -35,12 +115,29 @@ pub(super) async fn guard(
     generation: i64,
     conversation: &ConversationId,
 ) -> Result<()> {
-    let stored: Option<i64> = sqlx::query_scalar("SELECT stop_sequence FROM dormant_timer_input_guards WHERE owner_id=? AND namespace=? AND generation=? AND conversation_id=?")
-        .bind(owner.to_string()).bind(namespace.to_string()).bind(generation).bind(conversation.to_string()).fetch_optional(&mut **tx).await.map_err(unavailable)?;
-    if stored != Some(watermark(tx, owner, conversation).await?) {
-        return Err(HistoryError::Conflict);
+    if stop_current(tx, owner, namespace, generation, conversation).await? {
+        Ok(())
+    } else {
+        Err(HistoryError::Conflict)
     }
-    Ok(())
+}
+/// Boundaries after the cut and after this generation's previous input. The
+/// guard already refused any owner Stop among them, so all are system Stops.
+async fn system_stop_crossing(
+    tx: &mut Transaction<'_, Sqlite>,
+    owner: &OwnerId,
+    claim: &TimerClaimReceipt,
+    cut: i64,
+) -> Result<Option<SystemStopCrossing>> {
+    let (boundaries, last): (i64, Option<i64>) = sqlx::query_as("SELECT count(*),max(e.sequence) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=? AND e.sequence>max(?,COALESCE((SELECT max(i.scope_sequence) FROM dormant_timer_inputs i WHERE i.owner_id=? AND i.namespace=? AND i.generation=?),0))")
+        .bind(owner.to_string()).bind(claim.conversation_id.to_string()).bind(cut)
+        .bind(owner.to_string()).bind(claim.namespace.to_string()).bind(claim.generation)
+        .fetch_one(&mut **tx).await.map_err(unavailable)?;
+    Ok(last.map(|last_boundary_sequence| SystemStopCrossing {
+        enable_cut: cut,
+        boundaries,
+        last_boundary_sequence,
+    }))
 }
 impl Store {
     /// Explicit owner enable captures the current Deep Stop boundary atomically.
@@ -82,6 +179,7 @@ impl Store {
         self.commit_inbox(tx, &result.claim.conversation_id)
             .await
             .map_err(unavailable)?;
+        report_system_stop_crossing(&result);
         Ok(result)
     }
 }
@@ -159,14 +257,15 @@ async fn admit_with(
     } else {
         claim::in_transaction(tx, owner, &request.claim, now_ms).await?
     };
-    guard(
+    let cut = current_cut(
         tx,
         owner,
         claim.namespace,
         claim.generation,
         &claim.conversation_id,
     )
-    .await?;
+    .await?
+    .ok_or(HistoryError::Conflict)?;
     let digest = hash(&request.text);
     let old = sqlx::query("SELECT * FROM dormant_timer_inputs WHERE claim_id=?")
         .bind(claim.claim_id.to_string())
@@ -178,6 +277,12 @@ async fn admit_with(
             return Err(HistoryError::Conflict);
         }
     }
+    // Only the occurrence's first admission reports; a replay never does.
+    let system_stop_crossing = if old.is_some() {
+        None
+    } else {
+        system_stop_crossing(tx, owner, &claim, cut).await?
+    };
     let input = MessageInput {
         client_message_id: format!("timer:{}", claim.claim_id),
         text: request.text.clone(),
@@ -204,5 +309,6 @@ async fn admit_with(
         claim,
         input: admission.receipt,
         duplicate: admission.duplicate,
+        system_stop_crossing,
     })
 }
