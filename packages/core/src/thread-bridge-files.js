@@ -58,6 +58,7 @@ import { attachmentEncryptionPolicyStrict } from "./attachment-encryption-regist
 import { sendBridgeMessage } from "./thread-bridge-messaging.js";
 import { remoteWhatsAppRuntimeBinding } from "./thread-remote-runtime-binding.js";
 import { backendForBinding } from "./remote-runtime-http.js";
+import { scanBridgeFile } from "./thread-bridge-file-scan.js";
 
 // One file per call, at most 48 KiB: its base64 (64 KiB) fits the MCP request
 // body limit (MCP_MAX_REQUEST_BODY_BYTES, 100 KiB) with the rest of the call.
@@ -194,6 +195,10 @@ export async function sendBridgeFile(threadId, input = {}, principal, env = proc
   if (!REQUEST_ID.test(String(input.requestId || ""))) fail("bridge_message_invalid");
   const thread = await fileTarget(threadId, principal, "message", env);
   assertDeliverable(thread, env);
+  // Like uploads and reads: no plaintext is stored while the owner's
+  // attachment encryption applies (read strictly; a corrupt registry applies).
+  if (await ownerEncryption(thread, env)) fail("attachment_encryption_required", 409);
+  await scanBridgeFile({ buffer: bytes, threadId: thread.id, grantId: principal?.grantId, env });
   let stored = null;
   const sent = await sendBridgeMessage(threadId, { text, requestId: input.requestId, deliverToWhatsApp: input.deliverToWhatsApp }, principal, env, {
     ...options,

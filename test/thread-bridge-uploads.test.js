@@ -13,7 +13,7 @@ import { createUser } from "../packages/core/src/users.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
 import { dataPaths } from "../packages/storage/src/paths.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
-import { beginBridgeUpload } from "../packages/core/src/thread-bridge-uploads.js";
+import { beginBridgeUpload, resetBridgeUploadRateLimitsForTest, sweepBridgeUploads } from "../packages/core/src/thread-bridge-uploads.js";
 import { downloadThreadFile } from "../examples/mcp-file-download/download-thread-file.mjs";
 
 const VERSION = "2026-07-28";
@@ -29,6 +29,7 @@ const ownerPolicy = (enabled) => JSON.stringify({ version: 1, revision: 1, keys:
   policies: [{ ownerUserId: "owner-a", enabled, required: false, revision: 1, updatedAt: "2026-12-08T00:00:00.000Z" }] });
 
 async function fixture(t, { agents = ["a"], extraEnv = {}, threads = {} } = {}) {
+  resetBridgeUploadRateLimitsForTest();
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "orkestr-bridge-uploads-"));
   const env = { ORKESTR_HOME: home, ORKESTR_THREAD_STORE: "sqlite", ORKESTR_THREAD_MESSAGE_STORE: "sqlite", ORKESTR_THREAD_BRIDGE_ENABLED: "1", ORKESTR_AUTO_RUN_THREAD_INPUT: "0", ...extraEnv };
   await writeGrants(home, agents.map((agent) => grantRecord(agent)));
@@ -336,4 +337,37 @@ test("send_file keeps its single-call 48 KiB limit", async (t) => {
   const { env } = await fixture(t);
   const sent = await call(env, "send_file", { thread_id: "thread-a", text: "x", file_name: "big.bin", content_base64: synthetic(CHUNK + 1).toString("base64") });
   assert.equal(sent.error, "bridge_file_too_large");
+});
+
+test("begin and chunk calls are rate limited per grant", async (t) => {
+  const { env } = await fixture(t, { agents: ["a", "b"], extraEnv: { ORKESTR_BRIDGE_UPLOAD_BEGINS_PER_HOUR: "2", ORKESTR_BRIDGE_UPLOAD_CHUNKS_PER_MINUTE: "3" } });
+  const bytes = synthetic(200_000);
+  const first = (await begin(env, bytes, { name: "one.bin" })).value.upload_id;
+  assert.equal((await begin(env, bytes, { name: "two.bin" })).error, undefined);
+  assert.equal((await begin(env, bytes, { name: "three.bin" })).error, "bridge_upload_rate_limited");
+  // Another grant has its own budget.
+  assert.equal((await begin(env, bytes, { name: "b.bin", principal: who("b") })).error, undefined);
+  const answers = await putChunks(env, first, bytes, [0, 1, 2, 3]);
+  assert.deepEqual(answers.map((answer) => answer.error), [undefined, undefined, undefined, "bridge_upload_rate_limited"]);
+});
+
+test("abandoned staging is swept: expired, revoked grant, encryption now on; live uploads stay", async (t) => {
+  const { env, home } = await fixture(t, { agents: ["a", "b", "c"], extraEnv: { ORKESTR_BRIDGE_UPLOAD_TTL_MS: "60000" } });
+  const bytes = synthetic(60_000);
+  const keep = (await begin(env, bytes, { name: "keep.bin" })).value.upload_id;
+  const revoked = (await begin(env, bytes, { name: "revoked.bin", principal: who("b") })).value.upload_id;
+  const expired = (await begin(env, bytes, { name: "expired.bin", principal: who("c") })).value.upload_id;
+  // Expire one by its record, revoke grant b's file access.
+  const metaPath = path.join(home, "bridge-uploads", expired, "meta.json");
+  const meta = JSON.parse(await fs.readFile(metaPath, "utf8"));
+  await fs.writeFile(metaPath, JSON.stringify({ ...meta, expiresAt: "2000-01-01T00:00:00.000Z" }));
+  await writeGrants(home, [grantRecord("a"), grantRecord("b", { files: undefined }), grantRecord("c")]);
+  const result = await sweepBridgeUploads(env);
+  assert.deepEqual(await staged(home), [keep]);
+  assert.equal(result.removed, 2);
+  // The owner turns encryption on: the plaintext staging goes too.
+  await fs.writeFile(dataPaths(env).attachmentEncryption, ownerPolicy(true));
+  await sweepBridgeUploads(env);
+  assert.deepEqual(await staged(home), []);
+  assert.ok(revoked);
 });

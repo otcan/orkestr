@@ -315,3 +315,17 @@ test("a delegated thread gets the file's bytes only through an uploading backend
   assert.deepEqual(input.body.attachments, [{ uploadId: "up-1", sha256: sha256(bytes) }]);
   assert.doesNotMatch(JSON.stringify(input.body), /uploads\/|artifacts/, "no host path reaches the remote agent");
 });
+
+test("send_file refuses while the owner's attachment encryption applies, and stores nothing", async (t) => {
+  for (const [label, setup] of [
+    ["environment", (env) => { env.ORKESTR_ATTACHMENT_ENCRYPTION_REQUIRED = "1"; }],
+    ["corrupt registry", (env, home) => fs.writeFile(path.join(home, "attachment-encryption.json"), "{not json")],
+  ]) {
+    const { env, home } = await fixture(t);
+    await setup(env, home);
+    const sent = await call(env, "send_file", { thread_id: "thread-a", text: "file", file_name: "a.txt", content_base64: Buffer.from("plain").toString("base64") });
+    assert.equal(sent.error, "attachment_encryption_required", label);
+    assert.deepEqual(await artifacts(home), [], `${label}: nothing stored`);
+    assert.equal((await listThreadMessages("thread-a", env)).length, 0, `${label}: nothing sent`);
+  }
+});

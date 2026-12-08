@@ -379,7 +379,13 @@ in authorization responses.
 
 File access is a separate grant permission (`files`), offered unticked on the
 consent page; grants without it get `bridge_files_not_granted`. `send_file`
-takes one file of at most 48 KiB. `read_thread_file` without `offset`/`length`
+takes one file of at most 48 KiB; like uploads it is refused
+(`attachment_encryption_required`) while the owner's attachment encryption
+applies. Optionally, files an assistant sends are scanned with the host's
+clamd before they are stored (`ORKESTR_BRIDGE_FILE_SCAN=clamd`,
+`ORKESTR_CLAMD_SOCKET`): a match gives `bridge_file_rejected_by_scan`, an
+unreachable scanner `bridge_file_scan_unavailable` (nothing goes through on
+doubt). Attachment downloads carry `X-Content-Type-Options: nosniff`. `read_thread_file` without `offset`/`length`
 returns a whole file of at most 48 KiB, as before. With them it returns one range of at most 48 KiB
 of a stored file of at most 10 MiB, with `size`, `offset`, `length`, `eof` and
 the whole file's `sha256`; pass that checksum as `expected_sha256` on later
@@ -415,7 +421,10 @@ disk, and then sends it through the `send_file` message path: idempotency, the
 rate limit, and one more grant and encryption check right before the message
 is stored. A repeated finish returns the same message. Up to 10 MiB per file.
 Staging is private (0700/0600) under the server's home, expires after an hour,
-and is limited per connection and in total. File access, the message grant and
+and is limited per connection and in total; abandoned staging (expired, a
+grant that lost access, encryption now on) is swept at server start and
+periodically. `begin_file_upload` and `put_file_chunk` are rate limited per
+connection (30 begins per hour, 600 chunks per minute by default). File access, the message grant and
 the owner's encryption policy (strict) are checked on every call (at begin
 once more inside the upload queue, right before staging); losing them
 removes the staged data. Expired uploads are removed by the next upload call,

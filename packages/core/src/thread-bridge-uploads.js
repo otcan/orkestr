@@ -56,10 +56,15 @@
 // in-process queue); several server processes sharing one home are not
 // coordinated. The checks are not atomic with the owner's changes: a grant or
 // policy change after the last check before the message is stored applies to
-// the next call. Expired uploads are removed lazily, by the next upload call
-// (any connection), not at the moment they expire. A revoked grant's staged uploads are removed when that grant
-// next calls for them, and otherwise when they expire; every call re-checks
-// the grant, so they cannot be used in between.
+// the next call. Abandoned staging is removed by sweepBridgeUploads at server
+// start and then periodically (expired uploads, and uploads whose grant no
+// longer gives file and message access or whose owner's encryption policy now
+// applies), and lazily by every upload call; between sweeps such data stays on
+// disk, but every call re-checks the grant, so it cannot be used.
+// begin_file_upload and put_file_chunk are rate limited per grant (default 30
+// begins per hour, 600 chunks per minute; bridge_upload_rate_limited), on top
+// of the quotas. An optional clamd scan (thread-bridge-file-scan.js) runs at
+// finish when the operator turns it on.
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -73,6 +78,7 @@ import { getThreadMessage } from "./threads.js";
 import { installSandboxArtifactFile } from "./thread-sandbox-artifacts.js";
 import { remoteWhatsAppRuntimeBinding } from "./thread-remote-runtime-binding.js";
 import { backendForBinding } from "./remote-runtime-http.js";
+import { scanBridgeFile } from "./thread-bridge-file-scan.js";
 
 export const BRIDGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const BRIDGE_UPLOAD_CHUNK_BYTES = BRIDGE_FILE_MAX_BYTES;
@@ -94,7 +100,27 @@ export function bridgeUploadLimits(env = process.env) {
     perGrantBytes: intSetting(env, "ORKESTR_BRIDGE_UPLOAD_MAX_BYTES_PER_GRANT", 20 * 1024 * 1024, 1, 1024 * 1024 * 1024),
     totalUploads: intSetting(env, "ORKESTR_BRIDGE_UPLOAD_MAX_TOTAL", 16, 1, 1000),
     totalBytes: intSetting(env, "ORKESTR_BRIDGE_UPLOAD_MAX_BYTES_TOTAL", 64 * 1024 * 1024, 1, 8 * 1024 * 1024 * 1024),
+    beginsPerHour: intSetting(env, "ORKESTR_BRIDGE_UPLOAD_BEGINS_PER_HOUR", 30, 1, 10_000),
+    chunksPerMinute: intSetting(env, "ORKESTR_BRIDGE_UPLOAD_CHUNKS_PER_MINUTE", 600, 1, 100_000),
   };
+}
+
+// Calls per grant in a sliding window (this process), like send_message's
+// hourly limit: quotas bound the disk, this bounds the write rate.
+const recentCalls = new Map();
+function rateLimit(kind, grantId, max, windowMs, now = Date.now()) {
+  const key = `${kind}\n${grantId}`;
+  const recent = (recentCalls.get(key) || []).filter((stamp) => now - stamp < windowMs);
+  if (recent.length >= max) {
+    recentCalls.set(key, recent);
+    fail("bridge_upload_rate_limited", 429);
+  }
+  recent.push(now);
+  recentCalls.set(key, recent);
+}
+
+export function resetBridgeUploadRateLimitsForTest() {
+  recentCalls.clear();
 }
 
 function root(env) {
@@ -262,6 +288,7 @@ export async function beginBridgeUpload(threadId, input = {}, principal, env = p
     const target = deliveryTarget(thread, env);
     if (encrypted) fail("attachment_encryption_required", 409);
     const limits = bridgeUploadLimits(env);
+    rateLimit("begin", grant.id, limits.beginsPerHour, 60 * 60 * 1000);
     const open = (await sweep(env)).filter((meta) => meta.state === "open");
     const mine = open.filter((meta) => meta.grantId === grant.id);
     const sum = (list) => list.reduce((total, meta) => total + meta.size, 0);
@@ -290,7 +317,8 @@ export async function putBridgeUploadChunk(threadId, input = {}, principal, env 
   const digest = sha256(bytes);
   if (input.sha256 !== undefined && input.sha256 !== digest) fail("bridge_file_checksum_mismatch");
   return exclusive(env, async () => {
-    const { dir, meta } = await openUpload(threadId, input.uploadId, principal, env);
+    const { dir, meta, grant } = await openUpload(threadId, input.uploadId, principal, env);
+    rateLimit("chunk", grant.id, bridgeUploadLimits(env).chunksPerMinute, 60 * 1000);
     if (meta.state !== "open") fail("bridge_upload_finished", 409);
     if (index >= meta.chunks || bytes.length !== chunkLength(meta, index)) fail("bridge_upload_chunk_invalid");
     const answer = (duplicate) => ({ threadId: meta.threadId, upload_id: meta.id, index, received: Object.keys(meta.received).length,
@@ -354,6 +382,13 @@ export async function finishBridgeUpload(threadId, input = {}, principal, env = 
       await removeUpload(env, meta.id);
       fail("bridge_file_checksum_mismatch");
     }
+    // Optional malware scan (thread-bridge-file-scan.js); a match discards the upload.
+    try {
+      await scanBridgeFile({ filePath: dataPath, threadId: thread.id, grantId: meta.grantId, env });
+    } catch (error) {
+      if (error?.message === "bridge_file_rejected_by_scan") await removeUpload(env, meta.id);
+      throw error;
+    }
     let installed = null;
     const sent = await sendBridgeMessage(thread.id, { text, requestId: `upload.${meta.id}`, deliverToWhatsApp: input.deliverToWhatsApp }, principal, env, {
       ...options,
@@ -389,5 +424,36 @@ export async function finishBridgeUpload(threadId, input = {}, principal, env = 
     await writeMeta(dir, meta);
     await fs.rm(dataPath, { force: true });
     return result;
+  });
+}
+
+// Whether an upload's grant still gives this agent file and message access to
+// its thread (read fresh from the grants file; any doubt: no).
+async function grantStillAllows(meta, env) {
+  const grants = await fs.readFile(path.join(dataPaths(env).home, "thread-bridge-grants.json"), "utf8").then(JSON.parse).catch(() => null);
+  const grant = Array.isArray(grants) ? grants.find((entry) => entry && typeof entry === "object" && entry.id === meta.grantId) : null;
+  const scoped = (value) => value === "all" || (Array.isArray(value) && value.includes(meta.threadId));
+  return Boolean(grant) && grant.enabled === true && grant.agentId === meta.agentId && typeof grant.expiresAt === "string" &&
+    Date.parse(grant.expiresAt) > Date.now() && scoped(grant.files) && scoped(grant.message);
+}
+
+// Remove abandoned staging: expired or unreadable uploads, and uploads whose
+// grant no longer allows them or whose owner's encryption policy now applies
+// (strict). Runs at server start and periodically (apps/server/src/server.ts),
+// besides the lazy sweep on every upload call. Returns the number removed.
+export async function sweepBridgeUploads(env = process.env) {
+  if (!await fs.stat(root(env)).catch(() => null)) return { removed: 0 };
+  return exclusive(env, async () => {
+    const before = (await fs.readdir(root(env)).catch(() => [])).filter((name) => UPLOAD_ID.test(name)).length;
+    let removed = 0;
+    for (const meta of await sweep(env)) {
+      const encryption = await attachmentEncryptionPolicyStrict(meta.ownerUserId, env).catch(() => ({ enabled: true }));
+      if (!await grantStillAllows(meta, env) || encryption.enabled !== false) {
+        await removeUpload(env, meta.id);
+        removed += 1;
+      }
+    }
+    const after = (await fs.readdir(root(env)).catch(() => [])).filter((name) => UPLOAD_ID.test(name)).length;
+    return { removed: before - after, revokedOrEncrypted: removed };
   });
 }

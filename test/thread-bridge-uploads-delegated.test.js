@@ -22,7 +22,7 @@ import { createThread, enqueueThreadInput, getThread, listThreadMessages, update
 import { listEvents } from "../packages/storage/src/store.js";
 import { createUser } from "../packages/core/src/users.js";
 import { handleModernMcpRequest } from "../packages/core/src/mcp-modern-protocol.js";
-import { BRIDGE_UPLOAD_MAX_BYTES, beginBridgeUpload, holdBridgeUploadQueueForTest } from "../packages/core/src/thread-bridge-uploads.js";
+import { BRIDGE_UPLOAD_MAX_BYTES, beginBridgeUpload, holdBridgeUploadQueueForTest, resetBridgeUploadRateLimitsForTest } from "../packages/core/src/thread-bridge-uploads.js";
 import { dataPaths } from "../packages/storage/src/paths.js";
 import { closeThreadMessageRegistryCache } from "../packages/storage/src/thread-message-registry.js";
 
@@ -94,6 +94,7 @@ function contractAdapter() {
 }
 
 async function fixture(t, { attachmentUpload = true } = {}) {
+  resetBridgeUploadRateLimitsForTest();
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-uploads-delegated-"));
   const env = {
     HOME: home, ORKESTR_HOME: home, PATH: process.env.PATH, ORKESTR_CLAUDE_CODE_ENABLED: "0", ORKESTR_AUTO_RUN_THREAD_INPUT: "0",

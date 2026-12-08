@@ -77,6 +77,8 @@ The output is one JSON line:
 | `bridge_upload_target_changed` | The thread's delegation (backend or remote thread) or the backend's upload capability changed during the upload. The upload is removed. | Start again. |
 | `bridge_upload_quota_exceeded` | Too many unfinished uploads for this connection or in total. | Finish or let them expire. |
 | `bridge_message_rate_limited` | The bridge's message limit (30 per hour per connection). | Retry later with `--upload-id`. |
+| `bridge_upload_rate_limited` | Too many begins (30 per hour) or chunks (600 per minute) for this connection. | Retry later with `--upload-id`. |
+| `bridge_file_rejected_by_scan`, `bridge_file_scan_unavailable` | The operator's optional malware scan matched the file, or could not run. The upload is removed on a match. | — |
 
 Server limits, which the operator can change: uploads expire after 1 hour
 (`ORKESTR_BRIDGE_UPLOAD_TTL_MS`). An expired upload is removed by the next

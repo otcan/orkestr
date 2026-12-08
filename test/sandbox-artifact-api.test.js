@@ -75,6 +75,7 @@ test("sandbox artifact APIs project controlled downloads and return durable byte
     assert.equal(download.status, 200);
     assert.equal(download.headers.get("content-type"), "application/zip");
     assert.match(download.headers.get("content-disposition") || "", /filename="sample bundle\.zip"/);
+    assert.equal(download.headers.get("x-content-type-options"), "nosniff");
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
   } finally {
     await new Promise((resolve) => server.close(resolve));
