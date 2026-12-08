@@ -68,6 +68,10 @@ export function icon(size, maskable = false) {
   ]);
 }
 
+// The fixed text of every push notification (pushes carry no payload).
+export const NOTICE_TITLE = 'Orkestr needs you';
+export const NOTICE_BODY = 'Open Orkestr to see what is waiting for you.';
+
 export function serviceWorker(jsVersion, wasmVersion) {
   if (!VERSION.test(jsVersion) || !VERSION.test(wasmVersion)) throw new Error('bundle versions required');
   return `// Orkestr UI service worker (generated). Caches only this release's versioned bundle files.
@@ -105,6 +109,30 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || !URLS.has(request.url)) return;
   event.respondWith(caches.open(CACHE).then((cache) => cache.match(request.url)).then((hit) => hit || fetch(request)));
 });
+// Web Push is payload-free: a push only means "Orkestr needs you". Its data is
+// never read, so nothing about a conversation passes through a push service.
+// One tag collapses repeats into a single notification.
+self.addEventListener('push', (event) => {
+  event.waitUntil(self.registration.showNotification(${JSON.stringify(NOTICE_TITLE)}, {
+    body: ${JSON.stringify(NOTICE_BODY)},
+    tag: 'orkestr-needs-you',
+    renotify: true,
+    icon: new URL('/icon-192.png', self.location.href).href,
+  }));
+});
+// A tap focuses an open Orkestr window of this origin and asks it to show
+// what waits, or opens the app root with ?needs-you=1; it never navigates
+// anywhere else. The page asks the server which conversation that is.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const origin = new URL(self.location.href).origin;
+  event.waitUntil(self.clients.matchAll({type: 'window', includeUncontrolled: true}).then((windows) => {
+    const open = windows.find((client) => new URL(client.url).origin === origin);
+    if (!open) return self.clients.openWindow(origin + '/?needs-you=1');
+    open.postMessage({type: 'orkestr-needs-you'});
+    return open.focus();
+  }));
+});
 `;
 }
 
@@ -119,6 +147,8 @@ export function workerEnabled(environment = process.env) {
   throw new Error('ORKESTR_UI_SERVICE_WORKER must be on or off');
 }
 
+// Unregistering the worker also ends its push subscription in the browser, so
+// the kill switch stops notifications as well.
 export function tombstoneWorker() {
   return `// Orkestr UI service worker tombstone (generated): removes the UI caches and itself.
 self.addEventListener('install', () => self.skipWaiting());
@@ -141,7 +171,29 @@ export function registerScript(enabled = true) {
   // Keep the browser's install prompt for Settings > This device (src/install_hint.mjs).
   window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); window.__orkestrInstall = event; });
   window.addEventListener('appinstalled', () => { window.__orkestrInstall = null; });
+  // After a "needs you" notification (the push carries nothing): ask the
+  // server, as the signed-in owner, which conversation waits, and open it.
+  // Before sign-in the answer is 401, so it asks again for two minutes.
+  const needsYou = (tries) => fetch('/api/v2/push/needs-you', {credentials: 'same-origin', cache: 'no-store'})
+    .then((response) => {
+      if (response.status === 401 && tries > 0) return new Promise((done) => setTimeout(() => done(needsYou(tries - 1)), 3000));
+      return response.ok ? response.json().then((body) => {
+        const item = body && Array.isArray(body.items) ? body.items[0] : null;
+        if (item && /^[0-9a-f-]{36}$/.test(item.conversation_id)) location.hash = '#conversation/' + item.conversation_id;
+      }) : null;
+    })
+    .catch(() => {});
+  const params = new URLSearchParams(location.search);
+  if (params.get('needs-you') === '1') {
+    params.delete('needs-you');
+    const rest = params.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    needsYou(40);
+  }
   if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener?.('message', (event) => {
+    if (event.data && event.data.type === 'orkestr-needs-you') needsYou(40);
+  });
   if (${enabled ? "new URLSearchParams(location.search).get('nosw') === '1'" : 'true'}) {
     navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).catch(() => {});
     if (self.caches) caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith('orkestr-ui-')).map((key) => caches.delete(key)))).catch(() => {});
