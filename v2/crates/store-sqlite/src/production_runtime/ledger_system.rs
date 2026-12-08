@@ -82,8 +82,15 @@ impl Store {
                 // Rolled back; retried after a minute, not on every pass.
                 Err(_) => {
                     tick.skipped += 1;
-                    self.ledger_system_backoff(&owner, &id, now + 60_000)
-                        .await?;
+                    // Best effort: a failed backoff write never ends the
+                    // pass; the row is simply tried again next pass.
+                    if let Err(error) = self.ledger_system_backoff(&owner, &id, now + 60_000).await
+                    {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"event":"ledger_system_backoff_failed","continuation":id,"reason":format!("{error:?}")})
+                        );
+                    }
                 }
             }
         }

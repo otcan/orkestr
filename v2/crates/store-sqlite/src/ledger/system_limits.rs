@@ -32,13 +32,31 @@ pub(crate) async fn limits_in(
 /// Consecutive automatic continuations of the conversation: those admitted
 /// after the owner's last own input and after his last accepted answer.
 /// Follow-up turns (thread-ask returns, other system inputs) never reset it.
+/// Bounded: only the latest few admissions are read (no limit exceeds 5),
+/// and only messages from the oldest of them on are searched for the
+/// owner's last input (the conversation's sequence index).
 pub(crate) async fn chain(c: &mut Conn, owner: &str, conversation: &str) -> Result<i64> {
-    sqlx::query_scalar("SELECT count(*) FROM ledger_system_continuations s JOIN messages m ON m.id=s.message_id AND m.owner_id=s.owner_id
- WHERE s.owner_id=?1 AND s.conversation_id=?2 AND s.state='admitted'
- AND m.sequence>coalesce((SELECT max(o.sequence) FROM messages o JOIN message_authors a ON a.message_id=o.id AND a.author='owner' WHERE o.owner_id=?1 AND o.conversation_id=?2),0)
- AND s.admitted_ms>coalesce((SELECT max(r.created_ms) FROM ledger_responses r JOIN ledger_requests q ON q.id=r.request_id AND q.owner_id=r.owner_id WHERE r.owner_id=?1 AND q.conversation_id=?2 AND r.actor='owner' AND r.validation='accepted'),0)")
-        .bind(owner).bind(conversation)
-        .fetch_one(c).await.map_err(unavailable)
+    let latest: Vec<(i64, i64)> = sqlx::query_as("SELECT m.sequence,s.admitted_ms FROM ledger_system_continuations s JOIN messages m ON m.id=s.message_id AND m.owner_id=s.owner_id WHERE s.owner_id=? AND s.conversation_id=? AND s.admitted_ms IS NOT NULL ORDER BY s.admitted_ms DESC LIMIT ?")
+        .bind(owner).bind(conversation).bind(i64::from(LEDGER_SYSTEM_HOP_CEILING) + 1)
+        .fetch_all(&mut *c).await.map_err(unavailable)?;
+    let (Some(oldest), Some(earliest)) = (
+        latest.iter().map(|(sequence, _)| *sequence).min(),
+        latest.iter().map(|(_, at)| *at).min(),
+    ) else {
+        return Ok(0);
+    };
+    let owner_input: Option<i64> = sqlx::query_scalar("SELECT max(o.sequence) FROM messages o WHERE o.conversation_id=? AND o.owner_id=? AND o.sequence>=? AND EXISTS(SELECT 1 FROM message_authors a WHERE a.message_id=o.id AND a.author='owner')")
+        .bind(conversation).bind(owner).bind(oldest)
+        .fetch_one(&mut *c).await.map_err(unavailable)?;
+    let owner_answer: Option<i64> = sqlx::query_scalar("SELECT max(r.created_ms) FROM ledger_requests q JOIN ledger_responses r ON r.request_id=q.id AND r.owner_id=q.owner_id WHERE q.owner_id=? AND q.conversation_id=? AND r.actor='owner' AND r.validation='accepted' AND r.created_ms>=?")
+        .bind(owner).bind(conversation).bind(earliest)
+        .fetch_one(&mut *c).await.map_err(unavailable)?;
+    let (input, answer) = (owner_input.unwrap_or(0), owner_answer.unwrap_or(0));
+    let count = latest
+        .iter()
+        .filter(|(sequence, at)| *sequence > input && *at > answer)
+        .count();
+    i64::try_from(count).map_err(unavailable)
 }
 
 /// Whether the task waits for the owner's direction (an open blocking
@@ -49,8 +67,9 @@ pub(crate) async fn needs_direction(c: &mut Conn, owner: &str, task: LedgerTaskI
         .fetch_one(c).await.map_err(unavailable)
 }
 
-/// Open (once per key) the owner's blocking Needs-you `direction` request
-/// that replaces an automatic continuation past the chain limit. It is
+/// Open the owner's blocking Needs-you `direction` request that replaces
+/// automatic continuations past the chain limit (at most one open per
+/// conversation; an existing one is returned). It is
 /// opened by the system, never with the agent's authority, and fenced to
 /// `run` (else the conversation's latest Deep run) so the owner's web answer
 /// continues the task like any answer.
@@ -68,8 +87,10 @@ pub(crate) async fn open_direction(
 ) -> Result<LedgerRequest> {
     let conversation = task.conversation_id.to_string();
     let request_key = format!("system-hop:{key}");
+    // One open direction request per conversation: a later continuation at
+    // the limit joins it instead of opening another.
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=?",
+        "SELECT id FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2 AND (request_key=?3 OR (kind='direction' AND substr(request_key,1,11)='system-hop:' AND state IN ('open','response_received'))) ORDER BY state IN ('open','response_received') DESC,number DESC LIMIT 1",
     )
     .bind(owner)
     .bind(&conversation)

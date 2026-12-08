@@ -27,7 +27,7 @@ pub(crate) enum Gate {
     Admit(MessageInput),
     /// Not now: the row stays scheduled with its deferral and retry time.
     Deferred,
-    /// Closed without admission (owner Stop, closed task).
+    /// Closed without admission (owner Stop, closed task, owner direction).
     Closed,
 }
 
@@ -54,7 +54,7 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     }
     let (limits, _) = limits_in(c, &me, &conversation).await?;
     let now = facts.now;
-    let deferral = if limits.disabled() {
+    let held = if limits.disabled() {
         Some((SystemDeferral::Disabled, now + 15 * MINUTE_MS))
     } else if task.control == TaskControl::Paused {
         Some((SystemDeferral::Paused, now + MINUTE_MS))
@@ -62,16 +62,28 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         Some((SystemDeferral::NotEnrolled, now + 5 * MINUTE_MS))
     } else if facts.unavailable || !granted(c, &me, &conversation).await? {
         Some((SystemDeferral::ConversationUnavailable, now + 5 * MINUTE_MS))
-    } else if let Some(until) = timers_paused(c, &me, &conversation, now).await? {
-        Some((
-            SystemDeferral::TimersPaused,
-            until.min(now + 15 * MINUTE_MS),
-        ))
-    } else if needs_direction(c, &me, task.id).await? {
-        Some((SystemDeferral::NeedsDirection, now + 5 * MINUTE_MS))
-    } else if chain(c, &me, &conversation).await? >= i64::from(limits.max_hops) {
-        // Past the chain limit nothing continues by itself, a wait neither:
-        // the owner is asked once, and his answer resets the chain.
+    } else {
+        timers_paused(c, &me, &conversation, now)
+            .await?
+            .map(|until| {
+                (
+                    SystemDeferral::TimersPaused,
+                    until.min(now + 15 * MINUTE_MS),
+                )
+            })
+    };
+    if let Some((deferral, retry)) = held {
+        defer(c, &me, due, deferral, retry.max(now + 1), now).await?;
+        return Ok(Gate::Deferred);
+    }
+    // Past the chain limit, or while the task waits for the owner's
+    // direction, nothing continues by itself, a wait neither: one direction
+    // request per conversation asks the owner, and this continuation is
+    // closed as replaced. The owner's answer continues the work through his
+    // own input (M1), never through this system continuation.
+    if needs_direction(c, &me, task.id).await?
+        || chain(c, &me, &conversation).await? >= i64::from(limits.max_hops)
+    {
         let step = match due.cause {
             SystemCause::WaitElapsed => "a scheduled check",
             SystemCause::DependencySatisfied => "a met dependency",
@@ -88,8 +100,10 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
             now,
         )
         .await?;
-        Some((SystemDeferral::NeedsDirection, now + 5 * MINUTE_MS))
-    } else if carried(c, &me, task.id).await? {
+        replace_by_direction(c, &me, due, now).await?;
+        return Ok(Gate::Closed);
+    }
+    let deferral = if carried(c, &me, task.id).await? {
         Some((SystemDeferral::Carried, now + MINUTE_MS))
     } else if let Some(retry) = limited(c, &me, &conversation, now, &limits).await? {
         Some(retry)
@@ -130,6 +144,30 @@ async fn close(c: &mut Conn, owner: &str, due: &Due, why: SystemClosed, now: i64
         &due.id,
         0,
         event,
+        now,
+    )
+    .await
+}
+
+/// Closed in favour of the owner's direction request: never admitted later,
+/// whatever the owner answers (his answer is his own input). A wait goes
+/// with it.
+async fn replace_by_direction(c: &mut Conn, owner: &str, due: &Due, now: i64) -> Result<()> {
+    sqlx::query("UPDATE ledger_system_continuations SET state='superseded',closed='replaced',deferral=NULL,retry_ms=NULL,updated_ms=? WHERE id=? AND state='scheduled'")
+        .bind(now).bind(&due.id)
+        .execute(&mut *c).await.map_err(unavailable)?;
+    sqlx::query("UPDATE ledger_dependencies SET state='superseded',updated_ms=? WHERE id=? AND kind='scheduled_time' AND state='waiting'")
+        .bind(now).bind(&due.dependency)
+        .execute(&mut *c).await.map_err(unavailable)?;
+    let conversation = due.conversation.to_string();
+    system_event(
+        c,
+        owner,
+        &conversation,
+        "continuation",
+        &due.id,
+        0,
+        "continuation.system_replaced_by_direction",
         now,
     )
     .await

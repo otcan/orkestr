@@ -167,6 +167,13 @@ pub(super) async fn task_wait(
     if command.until_ms <= ctx.now || command.until_ms > ctx.now + LEDGER_WAIT_MAX_MS {
         return Err(ResourceError::Conflict("ledger_wait_out_of_range"));
     }
+    // The owner turned automatic continuations off here: a wait could never
+    // continue the task, so it is refused plainly instead of kept silently.
+    let (limits, _) =
+        super::system_limits::limits_in(c, &ctx.owner, &task.conversation_id.to_string()).await?;
+    if limits.disabled() {
+        return Err(ResourceError::Conflict("ledger_system_continuations_off"));
+    }
     let mut receipt = ctx.receipt("task.wait");
     let open: Option<(String, i64, String, String)> = sqlx::query_as("SELECT id,until_ms,timezone,description FROM ledger_dependencies WHERE task_id=? AND owner_id=? AND kind='scheduled_time' AND state='waiting'")
         .bind(task.id.to_string()).bind(&ctx.owner)

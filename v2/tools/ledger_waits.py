@@ -74,6 +74,8 @@ HINTS = {
     'ledger_upstream_not_completed': 'The task this depends on is not completed yet.',
     'ledger_run_budget_spent': 'This turn already caused 3 automatic continuations; report instead of adding more.',
     'upstream_needs_task_outcome': 'Use --upstream exactly with --kind task_outcome.',
+    'ledger_system_continuations_off': 'The owner turned automatic continuations off in this conversation: '
+                                       'a wait cannot continue the task. Ask the owner instead.',
 }
 
 NOTES = {

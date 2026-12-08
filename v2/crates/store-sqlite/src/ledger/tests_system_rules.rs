@@ -99,57 +99,143 @@ async fn a_revoked_agent_grant_holds_admission() {
     lab.finish().await;
 }
 
-#[tokio::test]
-async fn the_chain_survives_follow_up_turns_and_waits_until_the_owner_directs() {
-    let mut lab = Lab::new().await;
+/// Three automatic continuations admitted (and run, with a member's
+/// follow-up between them), then two more waits come due at the limit.
+async fn at_the_limit(lab: &mut Lab) -> (Store, Vec<LedgerTaskId>, [LedgerContinuationId; 2]) {
     let mut tasks = Vec::new();
-    for name in ["a", "b", "c", "d"] {
+    for name in ["a", "b", "c", "d", "e"] {
         tasks.push(lab.task(name).await);
     }
     for (n, task) in tasks.iter().take(3).enumerate() {
-        scheduled_wait(&lab, &format!("w{n}"), *task).await;
+        scheduled_wait(lab, &format!("w{n}"), *task).await;
     }
     due_now(lab.store()).await;
-    let sup = supervisor(&lab).await;
+    let sup = supervisor(lab).await;
     assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 3);
     // Follow-up turns that are not the owner's never reset the chain.
     lab.next_turn("system-a").await;
     lab.message("member-1", "a member's note", Some(InputAuthor::Member))
         .await;
     lab.next_turn("system-b").await;
-    // A fourth automatic continuation, by a wait as well, needs direction.
-    let fourth = scheduled_wait(&lab, "w3", tasks[3]).await;
+    let fourth = scheduled_wait(lab, "w3", tasks[3]).await;
+    let fifth = scheduled_wait(lab, "w4", tasks[4]).await;
     due_now(lab.store()).await;
+    // Neither continues by itself, a wait neither: both are closed as
+    // replaced by one direction request for the conversation.
     let tick = sup.advance_ledger_system(false).await.unwrap();
-    assert_eq!((tick.admitted, tick.deferred), (0, 1));
-    assert_eq!(
-        row(lab.store(), fourth).await.deferral,
-        Some(SystemDeferral::NeedsDirection)
-    );
-    // While the direction request is open the continuation keeps waiting;
-    // the request is opened once.
-    due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().deferred, 1);
-    let detail = lab.detail(tasks[3]).await;
-    let asked: Vec<_> = detail
-        .requests
-        .iter()
-        .filter(|r| r.kind == RequestKind::Direction)
-        .collect();
-    assert_eq!(asked.len(), 1);
-    assert!(asked[0].blocking && asked[0].state == RequestState::Open);
-    // The owner's answer ends the chain: no longer held for direction.
-    lab.owner("dir-1", respond(asked[0].id, 1, text("Go on with it")))
+    assert_eq!((tick.admitted, tick.closed), (0, 2));
+    for id in [fourth, fifth] {
+        let k = row(lab.store(), id).await;
+        assert_eq!(
+            (k.state, k.closed),
+            (
+                SystemContinuationState::Superseded,
+                Some(SystemClosed::Replaced)
+            )
+        );
+    }
+    let directions = lab
+        .count("SELECT count(*) FROM ledger_requests WHERE kind='direction' AND state='open'")
+        .await;
+    assert_eq!(directions, 1, "one direction request per conversation");
+    let replaced = lab
+        .count("SELECT count(*) FROM ledger_events WHERE event='continuation.system_replaced_by_direction'")
+        .await;
+    assert_eq!(replaced, 2);
+    (sup, tasks, [fourth, fifth])
+}
+
+async fn system_inputs(lab: &Lab) -> i64 {
+    lab.count("SELECT count(*) FROM messages WHERE substr(request_key,1,14)='ledger-system:'")
+        .await
+}
+
+async fn direction(lab: &Lab) -> LedgerRequest {
+    let id: String = sqlx::query_scalar("SELECT id FROM ledger_requests WHERE kind='direction'")
+        .fetch_one(&lab.store().pool)
         .await
         .unwrap();
-    due_now(lab.store()).await;
-    sup.advance_ledger_system(false).await.unwrap();
-    let after = row(lab.store(), fourth).await;
-    assert!(
-        after.state == SystemContinuationState::Admitted
-            || after.deferral != Some(SystemDeferral::NeedsDirection),
-        "{after:?}"
+    let row = sqlx::query("SELECT * FROM ledger_requests WHERE id=?")
+        .bind(id)
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+    super::rows::request(&row).unwrap()
+}
+
+/// The owner answers the direction request: his answer is recorded as his
+/// own and continues (if at all) through his own input (M1 `ledger:` key);
+/// nothing replaced comes back as a system turn.
+async fn answered(text_of_answer: &str) {
+    let mut lab = Lab::new().await;
+    let (sup, _, replaced) = at_the_limit(&mut lab).await;
+    let asked = direction(&lab).await;
+    let answer = lab
+        .owner("dir-1", respond(asked.id, 1, text(text_of_answer)))
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.response.unwrap().validation,
+        ResponseValidation::Accepted
     );
+    let k = answer.continuation.expect("the answer's own continuation");
+    if let Some(message) = k.message_id {
+        let (key, author): (String, String) = sqlx::query_as("SELECT m.request_key,a.author FROM messages m JOIN message_authors a ON a.message_id=m.id WHERE m.id=?")
+            .bind(message.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+        assert!(key.starts_with("ledger:") && author == "owner", "{key}");
+    }
+    due_now(lab.store()).await;
+    assert_eq!(
+        sup.advance_ledger_system(false).await.unwrap(),
+        crate::LedgerSystemTick::default()
+    );
+    for id in replaced {
+        assert_eq!(
+            row(lab.store(), id).await.state,
+            SystemContinuationState::Superseded
+        );
+    }
+    assert_eq!(system_inputs(&lab).await, 3, "no system input after it");
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_continue_answer_goes_through_the_owners_own_input() {
+    answered("Yes, continue with it").await;
+}
+
+#[tokio::test]
+async fn a_stop_answer_admits_nothing_system_originated() {
+    answered("No, stop here").await;
+}
+
+#[tokio::test]
+async fn cancelling_the_direction_request_admits_nothing() {
+    let mut lab = Lab::new().await;
+    let (sup, _, _) = at_the_limit(&mut lab).await;
+    let asked = direction(&lab).await;
+    lab.owner(
+        "cancel-1",
+        LedgerCommand::RequestCancel(RequestCancel {
+            request_id: asked.id,
+            reason: None,
+        }),
+    )
+    .await
+    .unwrap();
+    // Even the owner's next message (which resets the chain) brings back
+    // nothing that was replaced.
+    lab.message("owner-later", "hello", Some(InputAuthor::Owner))
+        .await;
+    due_now(lab.store()).await;
+    assert_eq!(
+        sup.advance_ledger_system(false).await.unwrap(),
+        crate::LedgerSystemTick::default()
+    );
+    assert_eq!(system_inputs(&lab).await, 3);
     lab.finish().await;
 }
 
@@ -182,6 +268,24 @@ async fn only_the_owner_overrides_the_limits_and_zero_disables() {
         row(lab.store(), id).await.deferral,
         Some(SystemDeferral::Disabled)
     );
+    // Off: a new wait is refused plainly; a met dependency is recorded and
+    // schedules nothing. The held one runs only if the owner turns it on.
+    let off_task = lab.task("off").await;
+    assert_eq!(
+        lab.agent("w-off", wait(off_task, lab_now() + HOUR)).await,
+        Err(ResourceError::Conflict("ledger_system_continuations_off"))
+    );
+    lab.agent("d-off", record(off_task, "fact", None))
+        .await
+        .unwrap();
+    let met = lab.agent("s-off", satisfy(off_task, "fact")).await.unwrap();
+    assert_eq!(
+        (met.applied, met.note.as_deref()),
+        (true, Some("system_continuations_off"))
+    );
+    assert!(met.system_continuation.is_none());
+    due_now(lab.store()).await;
+    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 0);
     // One per hour: the first is admitted, the next waits for the hour.
     let one = LedgerSystemLimits {
         per_hour: 1,
