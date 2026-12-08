@@ -42,15 +42,17 @@ pub(super) const UNRUNNABLE: &str =
 /// waits, cut by a system Stop. `spent`: rebound once already for this input.
 /// `permanent`: its fence can never hold again (a new provider generation, a
 /// retired, reset or replaced binding, another provider). Only rows that are
-/// spent, permanently fenced or on a live binding are read, so an answer
-/// waiting on a lost or blocked binding costs no write lock per pass.
+/// spent, permanently fenced or on a live binding outside a restricted chat
+/// are read, so an answer that must wait (a lost or blocked binding, a
+/// restricted chat) costs no write lock per pass.
 fn stranded() -> String {
     format!("SELECT * FROM (SELECT k.id,k.owner_id,k.conversation_id,k.message_id,k.updated_ms,i.event_id,sc.request_key AS cause,
   EXISTS(SELECT 1 FROM ledger_events e WHERE e.entity_id=k.id AND e.entity='continuation' AND e.event='continuation.rebound'
    AND e.sequence>coalesce((SELECT max(l.sequence) FROM ledger_events l WHERE l.entity_id=k.id AND l.entity='continuation' AND l.event='continuation.queued'),0)) AS spent,
   (f.expected_provider_generation<>COALESCE(s.provider_generation,0) OR b.id IS NULL OR b.state='retired' OR b.provider_kind<>r.provider_kind
    OR b.native_session_id IS NOT r.native_session_id OR r.provider_kind<>COALESCE(s.provider,'codex') OR r.deep_slot<>0) AS permanent,
-  coalesce(b.state IN ('ready','busy'),0) AS live
+  coalesce(b.state IN ('ready','busy'),0)
+   AND NOT EXISTS(SELECT 1 FROM restricted_threads rt WHERE rt.conversation_id=k.conversation_id AND rt.enabled=1) AS live
  FROM ledger_continuations k
  JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
  JOIN reasoning_inbox i ON i.message_id=m.id AND i.conversation_id=m.conversation_id

@@ -183,6 +183,13 @@ async fn continue_one(
     let mut point = sqlx::Connection::begin(&mut *c)
         .await
         .map_err(unavailable)?;
+    // Queued before the admission, in its savepoint: Core's dispatch fence,
+    // which the admission runs for the new intent, accepts a ledger answer
+    // of a queued continuation only (`fence::answer_survives_system_stop`).
+    // A refused admission rolls it back with the input.
+    sqlx::query("UPDATE ledger_continuations SET state='queued',hold=NULL,updated_ms=? WHERE id=? AND state IN ('pending','held')")
+        .bind(log.now).bind(id)
+        .execute(&mut *point).await.map_err(unavailable)?;
     let admitted = admit_with_request_source_in(
         &mut point,
         owner,
@@ -201,7 +208,7 @@ async fn continue_one(
         Ok(admission) if !admission.duplicate => {
             point.commit().await.map_err(unavailable)?;
             let message = admission.receipt.message_id.to_string();
-            sqlx::query("UPDATE ledger_continuations SET state='queued',hold=NULL,message_id=?,updated_ms=? WHERE id=? AND state IN ('pending','held')")
+            sqlx::query("UPDATE ledger_continuations SET state='queued',hold=NULL,message_id=?,updated_ms=? WHERE id=? AND state='queued'")
                 .bind(&message).bind(log.now).bind(id)
                 .execute(&mut *c).await.map_err(unavailable)?;
             // The input already is this answer: the WhatsApp binding pass

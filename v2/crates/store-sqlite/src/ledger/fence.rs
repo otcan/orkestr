@@ -44,9 +44,12 @@ fn survives(r: &str) -> String {
 }
 
 /// The message `id` (an SQL expression) is a task ledger web answer: an
-/// owner-authored `ledger:` input that a ledger continuation carries.
+/// owner-authored input whose key `ledger:<continuation>[:r<n>]` names a
+/// continuation of the same owner and conversation. It stays one after the
+/// ledger retires or replaces it (pause, cancel, completion, a retry), when
+/// the continuation no longer points at it.
 fn answer(id: &str) -> String {
-    format!("EXISTS(SELECT 1 FROM messages lm JOIN message_authors la ON la.message_id=lm.id AND la.author='owner' JOIN ledger_continuations lk ON lk.message_id=lm.id AND lk.owner_id=lm.owner_id AND lk.conversation_id=lm.conversation_id WHERE lm.id={id} AND substr(lm.request_key,1,7)='ledger:')")
+    format!("EXISTS(SELECT 1 FROM messages lm JOIN message_authors la ON la.message_id=lm.id AND la.author='owner' JOIN ledger_continuations lk ON lk.id=substr(lm.request_key,8,36) AND lk.owner_id=lm.owner_id AND lk.conversation_id=lm.conversation_id WHERE lm.id={id} AND substr(lm.request_key,1,7)='ledger:')")
 }
 
 const RUN: &str = "FROM production_runs r JOIN session_bindings b ON b.id=r.session_id AND b.owner_id=r.owner_id AND b.conversation_id=r.conversation_id LEFT JOIN conversation_settings s ON s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id WHERE r.id=?1 AND r.owner_id=?2 AND r.conversation_id=?3";
@@ -70,9 +73,9 @@ pub(crate) async fn run_survives_system_stop(
         .map_err(crate::db)
 }
 
-/// Dispatch (`source_continuation::validate`): `message` is the ledger's own
-/// owner-authored answer of a `queued` continuation, fenced to `run`, which
-/// survives its system Stop. The caller has already checked the provider
+/// Dispatch (`source_continuation::validate`, which the admission of its
+/// intent also runs): `message` is the ledger's own owner-authored answer of
+/// a `queued` continuation, fenced to `run`, which survives its system Stop. The caller has already checked the provider
 /// generation and the fence's copy of the run.
 pub(crate) async fn answer_survives_system_stop(
     tx: &mut SqliteConnection,
@@ -81,7 +84,9 @@ pub(crate) async fn answer_survives_system_stop(
     run: &RunId,
     message: &MessageId,
 ) -> crate::Result<bool> {
-    let sql = format!("SELECT EXISTS(SELECT 1 {RUN} AND {} AND {} AND EXISTS(SELECT 1 FROM ledger_continuations k WHERE k.message_id=?4 AND k.owner_id=r.owner_id AND k.conversation_id=r.conversation_id AND k.state='queued'))", survives("r"), answer("?4"));
+    // Its continuation is queued and carries it, or is being queued with it:
+    // the admission runs this check before `continue_web` records the input.
+    let sql = format!("SELECT EXISTS(SELECT 1 {RUN} AND {} AND EXISTS(SELECT 1 FROM messages lm JOIN message_authors la ON la.message_id=lm.id AND la.author='owner' JOIN ledger_continuations k ON k.id=substr(lm.request_key,8,36) AND k.owner_id=lm.owner_id AND k.conversation_id=lm.conversation_id WHERE lm.id=?4 AND lm.owner_id=r.owner_id AND lm.conversation_id=r.conversation_id AND substr(lm.request_key,1,7)='ledger:' AND k.state='queued' AND (k.message_id IS NULL OR k.message_id=lm.id)))", survives("r"));
     sqlx::query_scalar(&sql)
         .bind(run.to_string())
         .bind(owner.to_string())

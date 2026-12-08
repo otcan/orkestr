@@ -14,7 +14,7 @@ use orkestr_v2_contracts::{ExecutionWindowRequest, InputAuthor, MessageInput, Ru
 
 /// The release train's resume of the cut `run`: one automatic input fenced
 /// to it and admitted with the Root-recorded grant (ORK-792).
-async fn resume(lab: &Lab, run: Uuid, key: &str) -> Uuid {
+pub(super) async fn resume(lab: &Lab, run: Uuid, key: &str) -> Uuid {
     let grant = ReleasedContinuation {
         source_run_id: RunId(run),
         provider_generation: 0,
@@ -41,7 +41,7 @@ async fn resume(lab: &Lab, run: Uuid, key: &str) -> Uuid {
         .0
 }
 
-async fn fenced_to(lab: &Lab, message: Uuid) -> String {
+pub(super) async fn fenced_to(lab: &Lab, message: Uuid) -> String {
     sqlx::query_scalar("SELECT source_run_id FROM source_admission_fences WHERE message_id=?")
         .bind(message.to_string())
         .fetch_one(&lab.store().pool)
@@ -50,7 +50,7 @@ async fn fenced_to(lab: &Lab, message: Uuid) -> String {
 }
 
 /// The running turn takes `first`; once it is accepted the next one `second`.
-async fn in_turn_order(lab: &Lab, first: Uuid, second: Uuid) {
+pub(super) async fn in_turn_order(lab: &Lab, first: Uuid, second: Uuid) {
     lab.case.start_turn(&lab.c, "turn-2").await;
     assert_eq!(lab.case.running_run(&lab.c).await.1, first);
     lab.case.finish_turn(&lab.c, "turn-2").await;

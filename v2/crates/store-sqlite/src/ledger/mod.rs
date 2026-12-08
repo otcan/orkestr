@@ -70,6 +70,8 @@ mod tests_rebind;
 #[cfg(test)]
 mod tests_rebind_release;
 #[cfg(test)]
+mod tests_rebind_resume;
+#[cfg(test)]
 mod tests_respond;
 #[cfg(test)]
 mod tests_tasks;
