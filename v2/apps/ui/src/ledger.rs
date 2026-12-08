@@ -167,10 +167,13 @@ pub fn conversation_label(items: &[NeedsYouItem], id: &str) -> String {
 fn hold_label(hold: ContinuationHold) -> &'static str {
     match hold {
         ContinuationHold::Paused => "the pause to end",
-        ContinuationHold::SourceSuperseded => "a newer run to settle",
+        ContinuationHold::SourceSuperseded => {
+            "a retry: the chat's agent session changed (press Resume to retry)"
+        }
         ContinuationHold::NoSourceRun => "a run to continue from",
         ContinuationHold::ConversationUnavailable => "the conversation to become available",
         ContinuationHold::NeedsOwnerSession => "your session",
+        ContinuationHold::QueueFull => "room in the work queue (press Resume to retry)",
     }
 }
 
