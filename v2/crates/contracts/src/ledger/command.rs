@@ -27,6 +27,11 @@ pub enum LedgerCommand {
     RequestCancel(RequestCancel),
     #[serde(rename = "request.respond")]
     RequestRespond(RequestRespond),
+    /// Agent only: bind the owner's own message to a request. The server
+    /// verifies the message author is the owner; the agent's interpretation
+    /// never creates authority of its own.
+    #[serde(rename = "request.bind_message")]
+    RequestBindMessage(RequestBindMessage),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
@@ -38,6 +43,7 @@ impl LedgerCommand {
             Self::RequestOpen(_) => "request.open",
             Self::RequestCancel(_) => "request.cancel",
             Self::RequestRespond(_) => "request.respond",
+            Self::RequestBindMessage(_) => "request.bind_message",
         }
     }
     /// Shape validation only; state rules are the store's.
@@ -50,6 +56,9 @@ impl LedgerCommand {
             Self::RequestOpen(c) => c.is_valid(),
             Self::RequestCancel(c) => c.reason.as_ref().is_none_or(line),
             Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
+            Self::RequestBindMessage(c) => {
+                c.expected_request_revision > 0 && c.response.is_valid() && !c.source_message_id.is_nil()
+            }
         }
     }
 }
@@ -291,6 +300,19 @@ pub struct RequestRespond {
     pub request_id: LedgerRequestId,
     pub expected_request_revision: i64,
     pub response: ResponseValue,
+}
+
+/// The agent's reading of an owner message as the answer to one request
+/// revision. Accepted only when the message is owner-authored, in the same
+/// conversation and newer than the request revision; an approval also needs
+/// the request reference in the message or a single unresolved request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestBindMessage {
+    pub request_id: LedgerRequestId,
+    pub expected_request_revision: i64,
+    pub response: ResponseValue,
+    pub source_message_id: uuid::Uuid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
