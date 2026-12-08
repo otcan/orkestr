@@ -93,17 +93,22 @@ pub const FAST_TURN_NOTE: &str = "[Fast reply: give a useful, concise first answ
 - Reply in the language of the owner's message: the language the current message itself is written in, not the language of the history, the chat rules, attachments, screenshots, quoted or pasted text, or the sender's name or phone number. Chat rules about the language of messages to other people apply to drafts for them, not to this reply. Use at most three short sentences.]";
 
 /// Fast gets its role note; a Deep turn without chat rules gets the house
-/// rules once configured (`house_rules`); Worker input is sent unchanged.
+/// rules once configured, and a Deep turn of a conversation enrolled in the
+/// task ledger its ledger note (`house_rules`); Worker input is sent unchanged.
 pub(crate) fn turn_text(
     role: orkestr_v2_contracts::runtime::Role,
     conversation: &str,
     text: &str,
+    ledger_enrolled: bool,
 ) -> String {
     match role {
         orkestr_v2_contracts::runtime::Role::Fast => format!("{FAST_TURN_NOTE}\n\n{text}"),
-        orkestr_v2_contracts::runtime::Role::Deep => {
-            house_rules::deep_text(house_rules::configured(), conversation, text)
-        }
+        orkestr_v2_contracts::runtime::Role::Deep => house_rules::deep_text(
+            house_rules::configured(),
+            conversation,
+            text,
+            ledger_enrolled,
+        ),
         orkestr_v2_contracts::runtime::Role::Worker => text.to_owned(),
     }
 }
@@ -116,6 +121,7 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         binding.role,
         &binding.conversation_id.to_string(),
         capability.text(),
+        capability.ledger_enrolled(),
     );
     match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
@@ -239,12 +245,12 @@ mod fast_contract_tests {
         assert!(FAST_TURN_NOTE.starts_with('[') && FAST_TURN_NOTE.ends_with(']'));
         assert!(FAST_TURN_NOTE.len() + 2 <= orkestr_v2_store_sqlite::FAST_NOTE_RESERVE);
         let input = "x".repeat(orkestr_v2_store_sqlite::FAST_INPUT_BUDGET);
-        let fast = turn_text(Role::Fast, C, &input);
+        let fast = turn_text(Role::Fast, C, &input, false);
         assert!(fast.len() <= 32_768);
         let prefix = format!("{FAST_TURN_NOTE}\n\n");
         assert_eq!(fast.strip_prefix(&prefix), Some(input.as_str()));
-        assert_eq!(turn_text(Role::Deep, C, &input), input);
-        assert_eq!(turn_text(Role::Worker, C, &input), input);
+        assert_eq!(turn_text(Role::Deep, C, &input, false), input);
+        assert_eq!(turn_text(Role::Worker, C, &input, false), input);
     }
 
     #[test]
@@ -253,8 +259,8 @@ mod fast_contract_tests {
 [WhatsApp attachments imported into this conversation's attachment store, manifest 00000000-0000-4000-8000-000000000001:\n\
 - image.jpg (image/jpeg, 1024 bytes, reference 00000000-0000-4000-8000-000000000002, local file /synthetic/media/0000.jpg)\n\
 Open the local file to see an attachment (for an image use your image viewing tool).]";
-        let deep = turn_text(Role::Deep, C, input);
-        let fast = turn_text(Role::Fast, C, input);
+        let deep = turn_text(Role::Deep, C, input, false);
+        let fast = turn_text(Role::Fast, C, input, false);
         assert_eq!(deep, input);
         assert_eq!(fast, format!("{FAST_TURN_NOTE}\n\n{input}"));
         // The whole input, including every attachment reference, follows the
@@ -264,6 +270,6 @@ Open the local file to see an attachment (for an image use your image viewing to
             deep
         );
         assert!(fast.contains("local file /synthetic/media/0000.jpg"));
-        assert_eq!(turn_text(Role::Worker, C, input), input);
+        assert_eq!(turn_text(Role::Worker, C, input, false), input);
     }
 }

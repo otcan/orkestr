@@ -59,6 +59,8 @@ mod tests_continue_recovery;
 #[cfg(test)]
 mod tests_control;
 #[cfg(test)]
+mod tests_enrolled_turns;
+#[cfg(test)]
 mod tests_fixture;
 #[cfg(test)]
 mod tests_migration;

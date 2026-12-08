@@ -136,3 +136,5 @@ impl LedgerCase {
 #[path = "ledger_stop_fixture.rs"]
 mod stops;
 pub(crate) use stops::Cut;
+#[path = "ledger_dispatch_fixture.rs"]
+mod dispatches;

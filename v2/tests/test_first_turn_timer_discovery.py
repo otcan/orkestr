@@ -32,7 +32,7 @@ fn main() {
         local_files_tool: None,
         ledger_tool: None,
     });
-    print!("{}", house_rules::deep_text(house_rules::configured(), &args[3], &args[4]));
+    print!("{}", house_rules::deep_text(house_rules::configured(), &args[3], &args[4], false));
 }
 '''
 
