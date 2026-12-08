@@ -47,8 +47,12 @@ python3 accept_candidate.py archive-check $ARGS --report 1-archive.json    # no 
 python3 accept_candidate.py preflight     $ARGS --report 2-preflight.json  # guards; nothing loaded
 python3 accept_candidate.py synthetic     $ARGS --report 3-synthetic.json  # fresh install, synthetic owner
 python3 accept_candidate.py owner-handoff $ARGS --report 4-handoff.json    # attended owner sign-in
-# after the owner's result is recorded as passed:
-python3 accept_candidate.py cleanup       $ARGS --run-id <from 4-handoff.json> --report 5-cleanup.json
+# only after the owner's attended result is recorded as passed:
+python3 accept_candidate.py cleanup       $ARGS --run-id <from 4-handoff.json> --handoff-report 4-handoff.json \
+        --owner-result passed --report 5-cleanup.json
+# a handoff that failed part way (its failure report), only when you decide to remove it:
+python3 accept_candidate.py cleanup       $ARGS --run-id <from 4-handoff.json> --handoff-report 4-handoff.json \
+        --authorize-partial-cleanup --report 5-cleanup.json
 ```
 
 What each step does:
@@ -70,9 +74,18 @@ What each step does:
   - The runner never reads the setup token, signs in or calls a provider.
   - **Access to the loopback port is a separate step owned by the coordinator**:
     an SSH port forward, or a private HTTPS route, never public.
-- **`cleanup`** removes only the container, volumes and image of that run. It
-  also handles a handoff that stopped part way, using the run id from the
-  failure report.
+- **`cleanup`** removes only the container, volumes and image of that run.
+  It runs these checks in order:
+  1. It needs that run's own report (`--handoff-report`) matching every
+     input, and an explicit decision: `--owner-result passed`, or
+     `--authorize-partial-cleanup` for a failure report. Without them, the
+     state and credentials stay.
+  2. It pins and checks the local engine and its platform before looking at
+     anything. A remote `DOCKER_HOST` or context is refused.
+  3. It removes nothing unless the engine holds only that run's exactly named
+     and labelled container and volumes, plus its recorded image. At least
+     one labelled container or volume must exist: a matching image digest
+     alone is not proof of ownership.
 
 Every report is JSON. It contains the state, a fixed refusal reason, the
 inputs, the checks and the sha256 of the three scripts, and never secrets.

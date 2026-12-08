@@ -25,8 +25,17 @@ Modes (one per call; each writes one JSON report, secrets excluded):
                   running for the owner's attended sign-in; the report holds a
                   checklist. The runner never reads the setup token, never
                   signs in, never calls a provider.
-  cleanup         After the owner flow was recorded as passed: removes only the
-                  container, volumes and image labelled/recorded for --run-id.
+  cleanup         Removes one owner-handoff run's resources, and nothing else.
+                  Needs that run's own report (--handoff-report) matching
+                  every input, and an explicit decision: --owner-result passed
+                  after an attended pass, or --authorize-partial-cleanup for a
+                  handoff that failed part way. Before any inventory it pins
+                  and checks the local engine and its platform (no remote
+                  engine or context). It refuses, removing nothing, unless
+                  the engine holds only that run's exactly named and labelled
+                  container/volumes and the recorded image, with at least one
+                  labelled container or volume (an image digest alone is no
+                  proof of ownership).
 
 Private access to the loopback port (SSH port forward or a private HTTPS
 route) is a separate, coordinator-owned step; this runner opens nothing.
@@ -201,11 +210,16 @@ def check_host(expected_platform, approved_host):
     return kind
 
 
-def check_engine(expected_platform):
+def pin_engine(expected_platform):
+    """The local engine (no remote endpoint or context) with the native platform."""
     mac.pin_local_engine()
     if mac.docker('info', '--format', '{{.OSType}}|{{.Architecture}}') not in (
             'linux|' + arch for arch in ENGINE_ARCH[expected_platform]):
         raise Refusal('unsupported_engine_platform')
+
+
+def check_engine(expected_platform):
+    pin_engine(expected_platform)
     if mac.docker('container', 'ls', '--all', '--quiet'):
         raise Refusal('engine_has_existing_containers')
     if mac.docker('volume', 'ls', '--quiet'):
@@ -289,7 +303,8 @@ def checklist(name, run_id, approved_host):
         'Owner: create the owner account, choose Connect models, approve the provider sign-in on your own device, '
         'send a first message and confirm a real answer.',
         'Record the result (passed or failed) with the run id %s. On failure leave everything as it is.' % run_id,
-        'After a recorded pass: accept_candidate.py cleanup --run-id %s --approved-disposable-host %s ...' % (run_id, approved_host),
+        'After a recorded pass: accept_candidate.py cleanup --run-id %s --handoff-report <this report> --owner-result passed '
+        '--approved-disposable-host %s ... (same candidate inputs); without that, everything stays.' % (run_id, approved_host),
     ]
 
 
@@ -353,7 +368,8 @@ def owner_handoff(args, report, loaded):
     except Refusal as error:
         # Keep what was created for review; `cleanup --run-id` removes it.
         details = getattr(error, 'details', {}) or {}
-        raise refusal(str(error), run_id=run_id, container=name, **details) from None
+        raise refusal(str(error), run_id=run_id, container=name, loaded_image_id=loaded, image_id=args.image_id,
+                      archive_sha256=args.archive_sha256, **details) from None
 
 
 def start_for_owner(args, report, loaded, run_id, name):
@@ -376,28 +392,74 @@ def start_for_owner(args, report, loaded, run_id, name):
     return report
 
 
-def cleanup(args, report):
+def cleanup_authority(args, report):
+    """The handoff run this cleanup may remove, from that run's own report;
+    refuses (nothing touched, no Docker call) unless it matches every input
+    and the decision to clean up is explicit."""
     run_id = args.run_id or ''
     if not re.fullmatch('[0-9a-f]{12}', run_id):
         raise Refusal('run_id_required')
-    containers = mac.docker('container', 'ls', '--all', '--quiet', '--filter', f'label={LABEL}={run_id}').split()
-    volumes = mac.docker('volume', 'ls', '--quiet', '--filter', f'label={LABEL}={run_id}').split()
-    images = [image for image in loaded_images() if image in set(report['accepted_loaded_ids'])]
-    # A run creates at most one container and two volumes; a partly failed
-    # handoff may have fewer. Anything else is not this run's to remove.
-    if len(containers) > 1 or len(volumes) > 2 or not (containers or volumes or images):
-        raise Refusal('owned_resources_not_found_exactly')
-    for container in containers:
-        mac.docker('rm', '--force', container)
+    if not args.handoff_report:
+        raise Refusal('handoff_report_required')
+    try:
+        handoff = json.loads(Path(args.handoff_report).read_text())
+    except (OSError, ValueError):
+        raise Refusal('handoff_report_unreadable') from None
+    container = 'orkestr-candidate-' + run_id
+    if (not isinstance(handoff, dict) or handoff.get('mode') != 'owner-handoff' or handoff.get('run_id') != run_id
+            or handoff.get('container') != container or handoff.get('source') != args.source
+            or handoff.get('image_id') != args.image_id or handoff.get('archive_sha256') != args.archive_sha256
+            or handoff.get('loaded_image_id') not in set(report['accepted_loaded_ids'])):
+        raise Refusal('handoff_report_does_not_match_this_run')
+    if handoff.get('state') == 'awaiting_owner':
+        if args.owner_result != 'passed':
+            raise Refusal('cleanup_not_authorized_state_preserved')
+    elif handoff.get('state') == 'refused_or_failed':
+        if not args.authorize_partial_cleanup:
+            raise Refusal('cleanup_not_authorized_state_preserved')
+    else:
+        raise Refusal('handoff_report_does_not_match_this_run')
+    return run_id, container, handoff['loaded_image_id']
+
+
+def labelled(kind):
+    """(name, run label) of every container or volume on the engine."""
+    if kind == 'container':
+        raw = mac.docker('container', 'ls', '--all', '--no-trunc', '--format', '{{.Names}}|{{.Label "%s"}}' % LABEL)
+    else:
+        raw = mac.docker('volume', 'ls', '--format', '{{.Name}}|{{.Label "%s"}}' % LABEL)
+    return [tuple(line.split('|', 1)) if '|' in line else (line, '') for line in raw.splitlines() if line.strip()]
+
+
+def cleanup(args, report):
+    run_id, container, image = cleanup_authority(args, report)
+    pin_engine(args.platform)
+    report['checks'].append('local_engine_native_platform')
+    # The complete inventory, before anything is removed: only this run's
+    # exactly named and labelled resources and its recorded image.
+    containers = labelled('container')
+    volumes = labelled('volume')
+    images = loaded_images()
+    owned_volumes = {container + '-state', container + '-credentials'}
+    unrelated = ([name for name, label in containers if name != container or label != run_id]
+                 + [name for name, label in volumes if name not in owned_volumes or label != run_id]
+                 + [found for found in images if found != image])
+    if unrelated:
+        raise refusal('unrelated_resources_on_engine_nothing_removed', unrelated_count=len(unrelated))
+    if not containers and not volumes:
+        raise Refusal('no_run_labelled_resources_nothing_removed')
+    for name, _ in containers:
+        mac.docker('rm', '--force', name)
     if volumes:
-        mac.docker('volume', 'rm', *volumes)
-    for image in images:
-        mac.docker('image', 'rm', image)
+        mac.docker('volume', 'rm', *[name for name, _ in volumes])
+    for found in images:
+        mac.docker('image', 'rm', found)
     if mac.docker('container', 'ls', '--all', '--quiet') or mac.docker('volume', 'ls', '--quiet') \
             or mac.docker('image', 'ls', '--all', '--quiet'):
         raise Refusal('cleanup_not_empty')
     report['checks'].append('owned_resources_removed_engine_empty')
-    report.update(state='cleaned', passed=True, run_id=run_id)
+    report.update(state='cleaned', passed=True, run_id=run_id,
+                  removed={'containers': len(containers), 'volumes': len(volumes), 'images': len(images)})
     return report
 
 
@@ -411,6 +473,11 @@ def main(argv=None):
     parser.add_argument('--platform', required=True)
     parser.add_argument('--approved-disposable-host', default='')
     parser.add_argument('--run-id', default='')
+    parser.add_argument('--handoff-report', default='', help='cleanup: the owner-handoff run\'s own report')
+    parser.add_argument('--owner-result', choices=['passed', 'failed'], default=None,
+                        help='cleanup: the attended owner result for a running handoff')
+    parser.add_argument('--authorize-partial-cleanup', action='store_true',
+                        help='cleanup: remove a handoff that failed part way')
     parser.add_argument('--report', type=Path, default=Path('candidate-acceptance.json'))
     args = parser.parse_args(argv)
     try:

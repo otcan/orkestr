@@ -354,37 +354,6 @@ class Modes(Base):
             self.assertEqual(self.report()['reason'], reason)
             self.assertFalse(any(call[0] == 'rm' or call[:2] in (('volume', 'rm'), ('image', 'rm')) for call in calls))
 
-    def test_cleanup_removes_only_resources_labelled_for_the_run(self):
-        run_id = 'abcdef012345'
-        removed = {}
-
-        def ls(args):
-            if '--filter' in args:
-                assert args[args.index('--filter') + 1] == f'label=orkestr.acceptance.run={run_id}'
-                return 'c1' if args[0] == 'container' else 'v1\nv2'
-            return '' if removed.get('done') else 'x'
-
-        def image_rm(args):
-            removed['done'] = True
-            return ''
-        docker, calls = self.engine({'container ls': ls, 'volume ls': ls,
-                                     'image ls': lambda args: '' if removed.get('done') else self.image_id, 'image rm': image_rm})
-        with docker:
-            self.assertEqual(runner.main(self.args('cleanup', run_id=run_id)), 0)
-        self.assertIn(('rm', '--force', 'c1'), calls)
-        self.assertIn(('volume', 'rm', 'v1', 'v2'), calls)
-        self.assertIn(('image', 'rm', self.image_id), calls)
-        self.assertEqual(self.report()['state'], 'cleaned')
-
-    def test_cleanup_refuses_without_an_exact_owned_set(self):
-        docker, calls = self.engine({'container ls': 'c1\nc2', 'volume ls': 'v1\nv2'})
-        with docker:
-            self.assertEqual(runner.main(self.args('cleanup', run_id='abcdef012345')), 2)
-            self.assertEqual(self.report()['reason'], 'owned_resources_not_found_exactly')
-            self.assertEqual(runner.main(self.args('cleanup', run_id='../x')), 2)
-            self.assertEqual(self.report()['reason'], 'run_id_required')
-        self.assertFalse(any('rm' in call for call in calls))
-
     def test_unexpected_errors_withhold_details(self):
         with patch.object(runner, 'check_archive', side_effect=RuntimeError('/secret/path token=abc')):
             self.assertEqual(runner.main(self.args('archive-check')), 2)
@@ -441,7 +410,7 @@ class Fixes(Base):
                                                'images': [self.image_id]})
         self.assertFalse(any('rm' in call for call in calls))
 
-    def test_a_partly_failed_handoff_reports_its_run_id_and_cleanup_removes_what_exists(self):
+    def test_a_partly_failed_handoff_reports_its_run_id_and_identity(self):
         names = {}
 
         def volume_create(args):
@@ -456,17 +425,135 @@ class Fixes(Base):
         run_id = report['run_id']
         self.assertTrue(report['container'].endswith(run_id))
         self.assertFalse(any('rm' in call for call in calls), 'kept for review')
-        # cleanup: no container, two labelled volumes, the loaded image.
-        removed = {}
+        # The failure report records what cleanup needs to prove ownership.
+        self.assertEqual((report['loaded_image_id'], report['image_id'], report['archive_sha256']),
+                         (self.image_id, self.image_id, self.archive_sha))
 
-        def ls(args):
-            if '--filter' in args:
-                return '' if args[0] == 'container' else 'v1\nv2'
-            return '' if removed.get('done') else 'x'
-        docker, calls = self.engine({'container ls': ls, 'volume ls': ls, 'image rm': lambda args: removed.update(done=True) or '',
-                                     'image ls': lambda args: '' if removed.get('done') else self.image_id})
+
+class CleanupGuard(Base):
+    """cleanup: receipt and decision first, then the local engine, then the
+    complete inventory; any doubt removes nothing."""
+    RUN = 'abcdef012345'
+
+    def handoff_report(self, **changes):
+        value = {'mode': 'owner-handoff', 'state': 'awaiting_owner', 'run_id': self.RUN, 'container': 'orkestr-candidate-' + self.RUN,
+                 'source': SOURCE, 'image_id': self.image_id, 'archive_sha256': self.archive_sha, 'loaded_image_id': self.image_id}
+        value.update(changes)
+        self.reports = getattr(self, 'reports', 0) + 1
+        path = self.dir / f'handoff-{self.reports}.json'
+        path.write_text(json.dumps(value))
+        return str(path)
+
+    def inventory(self, containers=None, volumes=None, images=None):
+        name = 'orkestr-candidate-' + self.RUN
+        containers = [f'{name}|{self.RUN}'] if containers is None else containers
+        volumes = [f'{name}-state|{self.RUN}', f'{name}-credentials|{self.RUN}'] if volumes is None else volumes
+        images = [self.image_id] if images is None else images
+        state = {'gone': False}
+
+        def answer(listing):
+            return lambda args: '' if state['gone'] else '\n'.join(listing)
+        removals = []
+
+        def remove(args):
+            removals.append(args)
+            if args[:2] == ('image', 'rm'):
+                state['gone'] = True
+            return ''
+        docker, calls = self.engine({'container ls --all --no-trunc --format': answer(containers), 'volume ls --format': answer(volumes),
+                                     'image ls': answer(images), 'container ls --all --quiet': answer(containers),
+                                     'volume ls --quiet': answer(volumes), 'rm': remove, 'volume rm': remove, 'image rm': remove})
+        return docker, calls, removals
+
+    def cleanup(self, **changes):
+        changes.setdefault('run_id', self.RUN)
+        args = self.args('cleanup', **{key: value for key, value in changes.items() if not isinstance(value, bool)})
+        if changes.get('partial') is True:
+            args.append('--authorize-partial-cleanup')
+        return runner.main(args)
+
+    def mutations(self, calls):
+        return [call for call in calls if call[0] == 'rm' or call[:2] in (('volume', 'rm'), ('image', 'rm'), ('volume', 'create'))]
+
+    def test_a_remote_engine_or_context_is_refused_before_any_inventory(self):
+        for environment, reason in [
+            ({'DOCKER_HOST': 'tcp://10.0.0.5:2375', 'DOCKER_CONTEXT': ''}, 'local_docker_endpoint_required'),
+            ({'DOCKER_HOST': 'ssh://builder@example.test', 'DOCKER_CONTEXT': ''}, 'local_docker_endpoint_required'),
+        ]:
+            docker, calls, removals = self.inventory()
+            with docker, patch.dict(os.environ, environment):
+                self.assertEqual(self.cleanup(handoff_report=self.handoff_report(), owner_result='passed'), 2)
+            self.assertEqual(self.report()['reason'], reason)
+            self.assertFalse(any(call[:2] in (('container', 'ls'), ('volume', 'ls'), ('image', 'ls')) for call in calls), 'no inventory')
+            self.assertEqual(removals, [])
+        # A context that points at a remote engine.
+        docker, calls, removals = self.inventory()
+        context = {'context inspect': 'tcp://203.0.113.9:2376'}
+        with patch.dict(os.environ, {'DOCKER_HOST': '', 'DOCKER_CONTEXT': 'remote'}), \
+                patch.object(runner.mac, 'docker', side_effect=lambda *args: context.get(' '.join(args[:2]), '')) as fake:
+            self.assertEqual(self.cleanup(handoff_report=self.handoff_report(), owner_result='passed'), 2)
+        self.assertEqual(self.report()['reason'], 'local_docker_endpoint_required')
+        self.assertTrue(all(call.args[:2] == ('context', 'inspect') for call in fake.call_args_list))
+        # The wrong engine platform.
+        docker, calls, removals = self.inventory()
+        with docker, patch.object(runner.platform, 'machine', return_value='x86_64'):
+            with patch.dict(os.environ, {'DOCKER_HOST': 'unix:///synthetic-docker.sock'}):
+                engine = patch.object(runner.mac, 'docker', side_effect=lambda *args: 'linux|aarch64' if args[0] == 'info' else '')
+                with engine:
+                    self.assertEqual(self.cleanup(handoff_report=self.handoff_report(), owner_result='passed'), 2)
+        self.assertEqual(self.report()['reason'], 'unsupported_engine_platform')
+
+    def test_without_a_matching_receipt_or_an_explicit_decision_nothing_is_touched(self):
+        for changes, reason in [
+            ({}, 'handoff_report_required'),
+            ({'handoff_report': str(self.dir / 'missing.json'), 'owner_result': 'passed'}, 'handoff_report_unreadable'),
+            ({'handoff_report': self.handoff_report(run_id='0' * 12), 'owner_result': 'passed'}, 'handoff_report_does_not_match_this_run'),
+            ({'handoff_report': self.handoff_report(source='b' * 40), 'owner_result': 'passed'}, 'handoff_report_does_not_match_this_run'),
+            ({'handoff_report': self.handoff_report(loaded_image_id='sha256:' + 'e' * 64), 'owner_result': 'passed'}, 'handoff_report_does_not_match_this_run'),
+            ({'handoff_report': self.handoff_report(mode='synthetic'), 'owner_result': 'passed'}, 'handoff_report_does_not_match_this_run'),
+            ({'handoff_report': self.handoff_report()}, 'cleanup_not_authorized_state_preserved'),
+            ({'handoff_report': self.handoff_report(), 'owner_result': 'failed'}, 'cleanup_not_authorized_state_preserved'),
+            ({'handoff_report': self.handoff_report(state='refused_or_failed'), 'owner_result': 'passed'}, 'cleanup_not_authorized_state_preserved'),
+            ({'run_id': '../x', 'handoff_report': self.handoff_report(), 'owner_result': 'passed'}, 'run_id_required'),
+        ]:
+            docker, calls, removals = self.inventory()
+            with docker:
+                self.assertEqual(self.cleanup(**changes), 2, reason)
+            self.assertEqual(self.report()['reason'], reason)
+            self.assertEqual(calls, [], f'{reason}: no Docker call at all')
+
+    def test_unrelated_resources_or_a_digest_alone_remove_nothing(self):
+        name = 'orkestr-candidate-' + self.RUN
+        for inventory, reason in [
+            ({'containers': [f'{name}|{self.RUN}', 'database|']}, 'unrelated_resources_on_engine_nothing_removed'),
+            ({'containers': [f'{name}|0123456789ab']}, 'unrelated_resources_on_engine_nothing_removed'),
+            ({'volumes': [f'{name}-state|{self.RUN}', 'pgdata|']}, 'unrelated_resources_on_engine_nothing_removed'),
+            ({'volumes': [f'{name}-extra|{self.RUN}']}, 'unrelated_resources_on_engine_nothing_removed'),
+            ({'images': [self.image_id, 'sha256:' + 'f' * 64]}, 'unrelated_resources_on_engine_nothing_removed'),
+            ({'containers': [], 'volumes': []}, 'no_run_labelled_resources_nothing_removed'),
+        ]:
+            docker, calls, removals = self.inventory(**inventory)
+            with docker:
+                self.assertEqual(self.cleanup(handoff_report=self.handoff_report(), owner_result='passed'), 2, reason)
+            self.assertEqual(self.report()['reason'], reason)
+            self.assertEqual(removals, [], f'{reason}: nothing removed')
+
+    def test_an_attended_pass_removes_exactly_the_runs_resources(self):
+        name = 'orkestr-candidate-' + self.RUN
+        docker, calls, removals = self.inventory()
         with docker:
-            self.assertEqual(runner.main(self.args('cleanup', run_id=run_id)), 0)
-        self.assertIn(('volume', 'rm', 'v1', 'v2'), calls)
-        self.assertFalse(any(call[:2] == ('rm', '--force') for call in calls))
-        self.assertIn(('image', 'rm', self.image_id), calls)
+            self.assertEqual(self.cleanup(handoff_report=self.handoff_report(), owner_result='passed'), 0)
+        self.assertEqual(removals, [('rm', '--force', name), ('volume', 'rm', name + '-state', name + '-credentials'),
+                                    ('image', 'rm', self.image_id)])
+        self.assertEqual(self.report()['removed'], {'containers': 1, 'volumes': 2, 'images': 1})
+        # The engine was pinned before the first inventory call.
+        first_inventory = next(index for index, call in enumerate(calls) if call[:2] in (('container', 'ls'), ('volume', 'ls')))
+        self.assertTrue(any(call[0] == 'info' for call in calls[:first_inventory]))
+
+    def test_an_authorized_partial_failure_removes_what_that_run_left(self):
+        name = 'orkestr-candidate-' + self.RUN
+        docker, calls, removals = self.inventory(containers=[], volumes=[f'{name}-state|{self.RUN}'])
+        with docker:
+            self.assertEqual(self.cleanup(handoff_report=self.handoff_report(state='refused_or_failed', reason='command_failed'),
+                                          partial=True), 0)
+        self.assertEqual(removals, [('volume', 'rm', name + '-state'), ('image', 'rm', self.image_id)])
