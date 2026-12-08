@@ -75,6 +75,12 @@ impl LedgerCase {
         let next = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), next);
     }
+    /// Finish the running turn of `c` (accepted, its run succeeded) without
+    /// starting another one.
+    pub(crate) async fn finish_turn(&self, c: &ConversationId, key: &str) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        finish(&self.case, c, &turn, "done", &format!("{key}-finished")).await;
+    }
     /// The running Deep turn of `c`: its run id and its input message.
     pub(crate) async fn running_run(&self, c: &ConversationId) -> (Uuid, Uuid) {
         let (run, input): (String, String) = sqlx::query_as("SELECT id,message_id FROM production_runs WHERE conversation_id=? AND role='deep' AND state IN ('starting','running') ORDER BY rowid DESC LIMIT 1")

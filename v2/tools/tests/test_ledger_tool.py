@@ -1,0 +1,373 @@
+"""Offline checks for the agent-side Task Ledger tool."""
+import contextlib
+import http.server
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+import unittest.mock
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('ledger', ROOT / 'ledger.py')
+LEDGER = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(LEDGER)
+
+GRANT = 'ab' * 32
+CONVERSATION = '00000000-0000-4000-8000-00000000000a'
+TASK = '00000000-0000-4000-8000-0000000000a1'
+REQUEST = '00000000-0000-4000-8000-0000000000b1'
+MESSAGE = '00000000-0000-4000-8000-0000000000c1'
+DIGEST = 'cd' * 32
+SHA = 'ef' * 32
+PREFIX = f'/api/v2/conversations/{CONVERSATION}/ledger'
+
+
+def snapshot():
+    return {'conversation_id': CONVERSATION, 'enrolled': True, 'snapshot_sequence': 7, 'tasks': [{
+        'id': TASK, 'short_ref': 'T-1', 'task_key': 'report', 'title': 'Write report', 'outcome': 'A report',
+        'acceptance': 'Published', 'display': 'working', 'revision': 3, 'priority': 1, 'open_requests': 1,
+        'checkpoint': 'Draft done', 'next_step': 'Publish'}], 'requests': [{
+        'id': REQUEST, 'short_ref': 'R-4', 'request_key': 'addr', 'kind': 'information', 'state': 'open',
+        'question': 'Which address?', 'blocking': True, 'revision': 2, 'task_id': TASK, 'options': []}]}
+
+
+def receipt(**extra):
+    base = {'command_id': 'x', 'kind': 'task.create', 'applied': True, 'duplicate': False, 'event_sequence': 8}
+    base.update(extra)
+    return base
+
+
+REQ_REF = {'id': REQUEST, 'short_ref': 'R-4', 'revision': 1, 'state': 'open'}
+TASK_REF = {'id': TASK, 'short_ref': 'T-1', 'revision': 1, 'lifecycle': 'active', 'control': 'enabled'}
+
+
+class FakeV2(http.server.BaseHTTPRequestHandler):
+    calls = []
+    answer = (201, receipt(task=TASK_REF))
+
+    def log_message(self, *_):
+        pass
+
+    def _reply(self, status, body):
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _handle(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        assert self.headers.get('Origin') is None and self.headers.get('Authorization') is None
+        assert self.headers.get('Cookie') is None
+        if self.headers.get('X-Orkestr-Agent-Timer-Grant') != GRANT:
+            return self._reply(401, {'code': 'unauthorized'})
+        FakeV2.calls.append((self.command, self.path, body))
+        if self.path == PREFIX + '/snapshot' and self.command == 'GET':
+            return self._reply(200, snapshot())
+        if self.path == PREFIX + '/commands' and self.command == 'POST':
+            return self._reply(*FakeV2.answer)
+        return self._reply(404, {'code': 'ledger_not_found'})
+
+    do_GET = _handle
+    do_POST = _handle
+
+
+class LedgerCli(unittest.TestCase):
+    def setUp(self):
+        FakeV2.calls = []
+        FakeV2.answer = (201, receipt(task=TASK_REF))
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeV2)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        env = unittest.mock.patch.dict(os.environ, {'ORKESTR_V2_AGENT_TIMER_GRANT': GRANT})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = LEDGER.main(['--v2-url', self.url, '--conversation', CONVERSATION, *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def sent(self):
+        self.assertEqual(len(FakeV2.calls), 1)
+        method, path, body = FakeV2.calls[0]
+        self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
+        return body
+
+    def test_command_bodies(self):
+        cases = [
+            (['task-create', '--key', 'report', '--title', 'T', '--outcome', 'O', '--acceptance', 'A'],
+             {'kind': 'task.create', 'task_key': 'report', 'title': 'T', 'outcome': 'O', 'acceptance': 'A'}),
+            (['task-create', '--key', 'k', '--title', 'T', '--outcome', 'O', '--acceptance', 'A', '--priority', '3',
+              '--deadline', '2026-12-24T12:00:00+01:00', '--timezone', 'Europe/Berlin', '--planned'],
+             {'kind': 'task.create', 'task_key': 'k', 'title': 'T', 'outcome': 'O', 'acceptance': 'A',
+              'priority': 3, 'deadline_ms': 1798110000000, 'deadline_timezone': 'Europe/Berlin',
+              'lifecycle': 'planned'}),
+            (['task-checkpoint', TASK, '--checkpoint', 'C'],
+             {'kind': 'task.checkpoint', 'task_id': TASK, 'checkpoint': 'C'}),
+            (['task-checkpoint', TASK, '--checkpoint', 'C', '--next-step', 'N', '--expected-revision', '3'],
+             {'kind': 'task.checkpoint', 'task_id': TASK, 'expected_revision': 3, 'checkpoint': 'C',
+              'next_step': 'N'}),
+            (['task-complete', TASK, '--summary', 'S', '--evidence', 'test:suite one:passed',
+              '--evidence', f'link:https://example.org/x:opened:{SHA}', '--expected-revision', '2'],
+             {'kind': 'task.complete', 'task_id': TASK, 'expected_revision': 2, 'summary': 'S', 'evidence': [
+                 {'kind': 'test', 'reference': 'suite one', 'validation': 'passed'},
+                 {'kind': 'link', 'reference': 'https://example.org/x', 'validation': 'opened', 'sha256': SHA}]}),
+            (['request-open', '--key', 'addr', '--kind', 'information', '--question', 'Q', '--after-answer', 'A'],
+             {'kind': 'request.open', 'request_key': 'addr', 'request_kind': 'information', 'question': 'Q',
+              'after_answer': 'A'}),
+            (['request-open', '--key', 'c', '--task', TASK, '--kind', 'choice', '--question', 'Q', '--context', 'X',
+              '--option', 'a=Benchmark', '--option', 'b=Robust = fast', '--recommended', 'a', '--after-answer', 'A',
+              '--non-blocking', '--expires', '2026-12-25T00:00:00Z'],
+             {'kind': 'request.open', 'request_key': 'c', 'task_id': TASK, 'request_kind': 'choice', 'question': 'Q',
+              'after_answer': 'A', 'context': 'X', 'recommended': 'a', 'blocking': False,
+              'options': [{'key': 'a', 'label': 'Benchmark'}, {'key': 'b', 'label': 'Robust = fast'}],
+              'expires_ms': 1798156800000}),
+            (['request-open', '--key', 'ap', '--kind', 'approval', '--question', 'Q', '--after-answer', 'A',
+              '--action-digest', DIGEST, '--action-summary', 'Send v3'],
+             {'kind': 'request.open', 'request_key': 'ap', 'request_kind': 'approval', 'question': 'Q',
+              'after_answer': 'A', 'action': {'digest': DIGEST, 'summary': 'Send v3'}}),
+            (['request-cancel', REQUEST], {'kind': 'request.cancel', 'request_id': REQUEST}),
+            (['request-cancel', REQUEST, '--reason', 'moot'],
+             {'kind': 'request.cancel', 'request_id': REQUEST, 'reason': 'moot'}),
+            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE],
+             {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
+              'source_message_id': MESSAGE, 'response': {'kind': 'text', 'text': LEDGER.OWNER_TEXT_PLACEHOLDER}}),
+            (['bind', REQUEST, '--revision', '2', '--message', MESSAGE, '--choice', 'b', '--note', 'n'],
+             {'kind': 'request.bind_message', 'request_id': REQUEST, 'expected_request_revision': 2,
+              'source_message_id': MESSAGE, 'response': {'kind': 'choice', 'option': 'b', 'note': 'n'}}),
+            (['pause', TASK, '--until', '2026-12-10T08:00:00Z', '--reason', 'wait', '--source-message', MESSAGE,
+              '--expected-revision', '4'],
+             {'kind': 'task.control', 'task_id': TASK, 'expected_revision': 4, 'operation': 'pause',
+              'until_ms': 1796889600000, 'reason': 'wait', 'source_message_id': MESSAGE}),
+            (['resume', TASK], {'kind': 'task.control', 'task_id': TASK, 'operation': 'resume'}),
+            (['cancel', TASK, '--reason', 'obsolete'],
+             {'kind': 'task.control', 'task_id': TASK, 'operation': 'cancel', 'reason': 'obsolete'}),
+        ]
+        for argv, command in cases:
+            with self.subTest(argv=argv[0]):
+                FakeV2.calls = []
+                code, _, _ = self.run_cli(*argv)
+                body = self.sent()
+                self.assertEqual(body['command'], command)
+                self.assertEqual(set(body), {'command_id', 'command'})
+                self.assertEqual(code, 0)
+
+    def test_times_are_epoch_milliseconds(self):
+        self.run_cli('pause', TASK, '--until', '2026-12-10T08:00:00+01:00')
+        self.assertEqual(self.sent()['command']['until_ms'], 1796886000000)
+
+    def test_command_id_is_deterministic_and_overridable(self):
+        argv = ('task-checkpoint', TASK, '--checkpoint', 'C')
+        _, _, err1 = self.run_cli(*argv)
+        _, _, err2 = self.run_cli(*argv)
+        self.run_cli('task-checkpoint', TASK, '--checkpoint', 'other')
+        ids = [call[2]['command_id'] for call in FakeV2.calls]
+        self.assertEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[0], ids[2])
+        self.assertRegex(ids[0], r'^agent-[0-9a-f]{40}$')
+        self.assertEqual(json.loads(err1.splitlines()[0]), {'command_id': ids[0]})
+        self.assertEqual(err1.splitlines()[0], err2.splitlines()[0])
+        FakeV2.calls = []
+        self.run_cli(*argv, '--command-id', 'agent-mine')
+        self.assertEqual(self.sent()['command_id'], 'agent-mine')
+
+    def test_headers_never_expose_owner_credentials(self):
+        code, out, err = self.run_cli('snapshot', '--json')
+        self.assertEqual(code, 0)
+        self.assertEqual(FakeV2.calls[0][:2], ('GET', PREFIX + '/snapshot'))
+        self.assertEqual(json.loads(out)['snapshot_sequence'], 7)
+        self.assertNotIn(GRANT, out + err)
+
+    def test_snapshot_summary(self):
+        code, out, _ = self.run_cli('snapshot')
+        self.assertEqual(code, 0)
+        for text in ('T-1 [working] Write report', TASK, 'R-4 [open, information, blocking] Which address?',
+                     'checkpoint: Draft done', 'next step: Publish'):
+            self.assertIn(text, out)
+
+    def test_request_open_prints_reference_and_reply_reminder(self):
+        FakeV2.answer = (201, receipt(kind='request.open', request=REQ_REF,
+                                      continuation={'id': 'c', 'state': 'carried'}))
+        code, out, err = self.run_cli('request-open', '--key', 'a', '--kind', 'information',
+                                      '--question', 'Q', '--after-answer', 'A')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['request']['short_ref'], 'R-4')
+        self.assertIn('Request R-4', err)
+        self.assertIn('Include R-4 and the question in your reply', err)
+        self.assertIn('only delivery', err)
+
+    def test_receipt_wording_and_exit_codes(self):
+        cases = [
+            (receipt(response={'id': 'r', 'validation': 'accepted'}, continuation={'id': 'c', 'state': 'queued'}),
+             'Recorded. The next step is queued.', 0),
+            (receipt(response={'id': 'r', 'validation': 'accepted'}, remaining_blockers=['R-2', 'R-3']),
+             'Recorded. This still waits for R-2, R-3.', 0),
+            (receipt(response={'id': 'r', 'validation': 'accepted'},
+                     continuation={'id': 'c', 'state': 'held', 'hold': 'paused'}),
+             'The answer is saved. The task is paused.', 0),
+            (receipt(response={'id': 'r', 'validation': 'accepted'},
+                     continuation={'id': 'c', 'state': 'held', 'hold': 'no_source_run'}),
+             'The answer is saved. Execution is waiting for no_source_run.', 0),
+            (receipt(response={'id': 'r', 'validation': 'accepted'}, continuation={'id': 'c', 'state': 'carried'}),
+             'Recorded with the owner message.', 0),
+            (receipt(note='unchanged'), 'Already recorded; nothing new was started.', 0),
+            (receipt(response={'id': 'r', 'validation': 'duplicate'}), 'Already recorded; nothing new was started.', 0),
+            (receipt(duplicate=True, applied=False, note='task_cancelled'),
+             'earlier result of the same command; run snapshot', 2),
+            (receipt(duplicate=True, applied=False, note='task_cancelled'), 'Not applied (task_cancelled)', 2),
+            (receipt(duplicate=True, response={'id': 'r', 'validation': 'accepted'},
+                     continuation={'id': 'c', 'state': 'queued'}),
+             'earlier result of the same command', 0),
+            (receipt(applied=False, response={'id': 'r', 'validation': 'conflict'}, note='request_already_answered'),
+             'was already answered differently; the answer is kept but not applied', 2),
+            (receipt(applied=False, response={'id': 'r', 'validation': 'stale'}, note='request_revised'),
+             'Not applied (request_revised). Run snapshot', 2),
+            (receipt(applied=False, note='task_cancelled'), 'Not applied (task_cancelled)', 2),
+        ]
+        for answer, wording, expected in cases:
+            with self.subTest(wording=wording):
+                FakeV2.answer = (200 if answer['duplicate'] else 201, answer)
+                code, out, err = self.run_cli('resume', TASK)
+                self.assertEqual(code, expected)
+                self.assertIn(wording, err)
+                self.assertEqual(json.loads(out)['ok'], True)
+                self.assertNotIn('resumed', err.lower().replace('task_cancelled', ''))
+
+    def test_errors_map_to_secret_free_json_with_rerun_hint(self):
+        for status, code_name in ((404, 'ledger_not_found'), (409, 'ledger_revision_conflict'),
+                                  (409, 'ledger_owner_paused'), (503, 'ledger_unavailable'),
+                                  (400, 'ledger_invalid')):
+            with self.subTest(code=code_name):
+                FakeV2.answer = (status, {'code': code_name, 'message': 'secret ' + GRANT})
+                code, out, err = self.run_cli('cancel', TASK)
+                self.assertEqual((code, out), (1, ''))
+                lines = err.strip().splitlines()
+                self.assertEqual(len(lines), 2)
+                failure = json.loads(lines[1])
+                self.assertEqual((failure['ok'], failure['status'], failure['code']), (False, status, code_name))
+                self.assertEqual(failure['command_id'], json.loads(lines[0])['command_id'])
+                if status >= 500:
+                    self.assertEqual(failure['retry'],
+                                     f'rerun the same command with --command-id {failure["command_id"]}')
+                else:
+                    self.assertNotIn('retry', failure)
+                self.assertNotIn(GRANT, err)
+
+    def test_unauthorized_and_unreachable(self):
+        with unittest.mock.patch.dict(os.environ, {'ORKESTR_V2_AGENT_TIMER_GRANT': 'cd' * 32}):
+            code, _, err = self.run_cli('snapshot')
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)['code'], 'unauthorized')
+        self.assertIn('grant was refused', err)
+        self.assertNotIn('cd' * 32, err)
+        self.server.shutdown()
+        self.server.server_close()
+        code, _, err = self.run_cli('resume', TASK)
+        self.assertEqual(code, 1)
+        failure = json.loads(err.splitlines()[1])
+        self.assertEqual(failure['code'], 'unreachable')
+        self.assertIn('--command-id', failure['retry'])
+
+    def test_evidence_and_argument_errors_send_nothing(self):
+        base = ['task-complete', TASK, '--summary', 'S']
+        for bad in ('bogus:ref:ok', 'test', 'test:onlyone', 'test::ok', f'test:ref:{SHA}', 'link:ref:'):
+            with self.subTest(evidence=bad):
+                code, _, err = self.run_cli(*base, '--evidence', bad)
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(err)['code'], 'invalid_evidence')
+        for argv, expected in (
+                (['task-checkpoint', 'T-1', '--checkpoint', 'C'], 'invalid_task_id'),
+                (['request-cancel', 'R-4'], 'invalid_request_id'),
+                (['bind', REQUEST, '--revision', '1', '--message', 'm'], 'invalid_message_id'),
+                (['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--note', 'n'], 'note_needs_choice'),
+                (['task-create', '--key', 'k', '--title', 'T', '--outcome', 'O', '--acceptance', 'A',
+                  '--deadline', '2026-12-24T12:00:00Z'], 'deadline_needs_timezone'),
+                (['pause', TASK, '--until', '2026-12-24T12:00:00'], 'time_needs_offset'),
+                (['request-open', '--key', 'k', '--kind', 'choice', '--question', 'Q', '--after-answer', 'A',
+                  '--option', 'nolabel'], 'invalid_option'),
+                (['request-open', '--key', 'k', '--kind', 'approval', '--question', 'Q', '--after-answer', 'A',
+                  '--action-digest', DIGEST], 'action_needs_digest_and_summary')):
+            with self.subTest(argv=argv[0], expected=expected):
+                code, _, err = self.run_cli(*argv)
+                self.assertEqual((code, json.loads(err)['code']), (1, expected))
+        self.assertEqual(FakeV2.calls, [])
+
+    def test_usage_errors_exit_1(self):
+        for argv in (['task-complete', TASK, '--summary', 'S'],
+                     ['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--approve', DIGEST],
+                     ['bind', REQUEST, '--revision', '1', '--message', MESSAGE, '--text', 't'], ['bogus']):
+            with self.subTest(argv=argv[0]), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as caught:
+                LEDGER.main(['--v2-url', self.url, '--conversation', CONVERSATION, *argv])
+            self.assertEqual(caught.exception.code, 1)
+            self.assertIn('error:', err.getvalue())
+        self.assertEqual(FakeV2.calls, [])
+
+    def test_hints_exist_for_store_refusals(self):
+        for code in ('ledger_no_running_turn', 'ledger_source_not_current', 'ledger_source_too_old',
+                     'ledger_binding_unsupported', 'ledger_approval_needs_owner_form', 'ledger_task_key_conflict',
+                     'ledger_request_task_changed', 'ledger_conversation_unavailable'):
+            self.assertIn(code, LEDGER.HINTS)
+
+    def test_file_stays_small(self):
+        self.assertLess(len((ROOT / 'ledger.py').read_text().splitlines()), 500)
+
+    def test_instructions_and_help_text(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
+                                          'instructions']), 0)
+        flat = ' '.join(out.getvalue().split())
+        for text in ('One task per concrete outcome', 'R-4', 'Never claim an owner approval',
+                     'only with evidence', 'A successful run is not a completed task',
+                     'Approvals belong to the owner only', 'R-<n> approve|decline', 'serving in this turn',
+                     'replays the earlier result; add --expected-revision or --command-id for a new attempt',
+                     f'python3 -I -S -B {ROOT / "ledger.py"} --v2-url http://x --conversation {CONVERSATION} '
+                     'snapshot', 'ORKESTR_V2_AGENT_TIMER_GRANT_DIR='):
+            self.assertIn(text, flat)
+        self.assertIn('Exit status: 0 applied', LEDGER.__doc__)
+        bind_help = LEDGER.parser()._subparsers._group_actions[0].choices['bind'].format_help()
+        self.assertIn("never answers on the owner's behalf", ' '.join(bind_help.split()))
+
+
+class LedgerGrant(unittest.TestCase):
+    def test_grant_file_lookup_never_prints_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f'{CONVERSATION}.grant'
+            path.write_text(GRANT)
+            path.chmod(0o600)
+            env = {'ORKESTR_V2_AGENT_TIMER_GRANT_DIR': tmp}
+            self.assertEqual(LEDGER.grant_path(CONVERSATION, env), path)
+            self.assertEqual(LEDGER.read_grant(path), GRANT)
+            path.chmod(0o640)
+            with self.assertRaises(LEDGER.LedgerError) as caught:
+                LEDGER.read_grant(path)
+            self.assertEqual(caught.exception.code, 'grant_file_must_be_private')
+            self.assertNotIn(GRANT, str(caught.exception))
+            with self.assertRaises(LEDGER.LedgerError) as caught:
+                LEDGER.read_grant(Path(tmp) / 'absent.grant')
+            self.assertEqual(caught.exception.code, 'grant_file_missing')
+
+    def test_missing_grant_is_reported_without_sending(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.dict(os.environ, {'ORKESTR_V2_AGENT_TIMER_GRANT_DIR': tmp}), \
+                contextlib.redirect_stderr(err):
+            os.environ.pop('ORKESTR_V2_AGENT_TIMER_GRANT', None)
+            code = LEDGER.main(['--v2-url', 'http://127.0.0.1:1', '--conversation', CONVERSATION, 'snapshot'])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err.getvalue())['code'], 'grant_file_missing')
+
+
+if __name__ == '__main__':
+    unittest.main()

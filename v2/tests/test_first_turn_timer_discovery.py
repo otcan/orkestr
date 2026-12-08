@@ -30,6 +30,7 @@ fn main() {
         grant_dir: args[1].clone(),
         v2_url: args[2].clone(),
         local_files_tool: None,
+        ledger_tool: None,
     });
     print!("{}", house_rules::deep_text(house_rules::configured(), &args[3], &args[4]));
 }

@@ -115,7 +115,8 @@ async fn pause_and_resume_keep_the_owner_in_charge() {
             .await,
         Err(ResourceError::Conflict("ledger_owner_paused"))
     );
-    // An answer while paused holds its continuation; a web resume releases it.
+    // An answer while paused holds its continuation; a web resume releases
+    // it and queues the owner's input for it.
     let r2 = lab.open("ask-2", ask("vat", Some(task))).await;
     let held = lab
         .owner("w2", respond(r2.id, 1, text("DE000000000")))
@@ -140,8 +141,9 @@ async fn pause_and_resume_keep_the_owner_in_charge() {
         .unwrap();
     assert_eq!(
         (released.state, released.hold),
-        (ContinuationState::Pending, None)
+        (ContinuationState::Queued, None)
     );
+    assert!(released.message_id.is_some());
     assert_eq!(detail.task.control, TaskControl::Enabled);
     let idle = lab
         .owner("r6", control(task, TaskControlOp::Resume, None))

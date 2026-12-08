@@ -8,6 +8,7 @@
 use super::command::{
     cancel_continuations, cancel_requests, check_revision, shift_continuations, Ctx, Shift,
 };
+use super::retire::{settle_queued, Settle, CANCELLED};
 use super::rows::{load_task, ref_of_task};
 use super::*;
 
@@ -35,10 +36,12 @@ pub(super) async fn task_control(
         TaskControlOp::Cancel => cancel(c, ctx, &task, owner_authority).await?,
         TaskControlOp::Reopen => reopen(c, ctx, &task, owner_authority).await?,
     };
-    if let Err(note) = applied {
-        receipt.note = Some(note.into());
-    } else {
-        receipt.applied = true;
+    match applied {
+        Err(note) => receipt.note = Some(note.into()),
+        Ok(note) => {
+            receipt.applied = true;
+            receipt.note = note.map(Into::into);
+        }
     }
     ctx.link(c, task.id).await?;
     let task = load_task(c, &ctx.owner, task.id.0).await?;
@@ -46,8 +49,9 @@ pub(super) async fn task_control(
     Ok(receipt)
 }
 
-/// `Ok(Err(note))`: nothing to change (not applied, with its note).
-type Outcome = Result<std::result::Result<(), &'static str>>;
+/// `Ok(Err(note))`: nothing to change (not applied, with its note);
+/// `Ok(Ok(note))`: applied, with a note when a queued input stays.
+type Outcome = Result<std::result::Result<Option<&'static str>, &'static str>>;
 
 async fn bump(
     c: &mut Conn,
@@ -115,26 +119,23 @@ async fn pause(
         run: None,
         message: None,
     };
-    let open = "state IN ('pending','queued')";
-    shift_continuations(c, &ctx.log(), task, open, held, "continuation.held").await?;
-    Ok(Ok(()))
-}
-
-async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
-    if task.control != TaskControl::Paused {
-        return Ok(Err("not_paused"));
-    }
-    if !owner_authority && task.paused_by != Some(LedgerActor::Agent) {
-        return Err(ResourceError::Conflict("ledger_owner_paused"));
-    }
-    bump(
+    shift_continuations(
         c,
-        ctx,
+        &ctx.log(),
         task,
-        "control='enabled',paused_by=NULL,paused_until_ms=NULL",
-        "task.resumed",
+        "state='pending'",
+        held,
+        "continuation.held",
     )
     .await?;
+    // A queued one is held only once its input is retired (`retire.rs`).
+    Ok(Ok(settle_queued(c, ctx, task, Settle::Pause).await?))
+}
+
+/// Lifts a pause. The owner's own resume is also his retry: it releases
+/// every continuation held for another reason (superseded source, refused
+/// conversation, full queue), also on a task that is not paused.
+async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
     // The running turn carries what the pause held; an owner's own message
     // carries it likewise; a web resume leaves it pending for the scheduler.
     let (shift, event) = match ctx.caller {
@@ -169,9 +170,36 @@ async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
             "continuation.released",
         ),
     };
-    let held = "state='held' AND hold='paused'";
+    let retry = ctx.caller.is_owner();
+    if task.control != TaskControl::Paused {
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state='held' AND hold<>'paused'")
+            .bind(task.id.to_string()).bind(&ctx.owner)
+            .fetch_one(&mut *c).await.map_err(unavailable)?;
+        if !retry || held == 0 || task.lifecycle.is_closed() {
+            return Ok(Err("not_paused"));
+        }
+        let other = "state='held' AND hold<>'paused'";
+        shift_continuations(c, &ctx.log(), task, other, shift, event).await?;
+        return Ok(Ok(Some("retried")));
+    }
+    if !owner_authority && task.paused_by != Some(LedgerActor::Agent) {
+        return Err(ResourceError::Conflict("ledger_owner_paused"));
+    }
+    bump(
+        c,
+        ctx,
+        task,
+        "control='enabled',paused_by=NULL,paused_until_ms=NULL",
+        "task.resumed",
+    )
+    .await?;
+    let held = if retry {
+        "state='held'"
+    } else {
+        "state='held' AND hold='paused'"
+    };
     shift_continuations(c, &ctx.log(), task, held, shift, event).await?;
-    Ok(Ok(()))
+    Ok(Ok(None))
 }
 
 async fn cancel(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
@@ -184,10 +212,8 @@ async fn cancel(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
         _ => {}
     }
     bump(c, ctx, task, "lifecycle='cancelled'", "task.cancelled").await?;
-    let log = ctx.log();
-    cancel_requests(c, &log, task).await?;
-    cancel_continuations(c, &log, task).await?;
-    Ok(Ok(()))
+    cancel_requests(c, &ctx.log(), task).await?;
+    Ok(Ok(cancel_continuations(c, ctx, task, CANCELLED).await?))
 }
 
 async fn reopen(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority: bool) -> Outcome {
@@ -205,5 +231,5 @@ async fn reopen(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
         "task.reopened",
     )
     .await?;
-    Ok(Ok(()))
+    Ok(Ok(None))
 }

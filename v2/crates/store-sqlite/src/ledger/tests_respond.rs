@@ -223,7 +223,7 @@ async fn an_approval_binds_to_its_exact_action_digest() {
     assert_eq!(current.request.unwrap().state, RequestState::Satisfied);
     assert_eq!(
         current.continuation.unwrap().state,
-        ContinuationState::Pending
+        ContinuationState::Queued
     );
     // A thread-scoped approval declined: declined, and the thread replans.
     let t = lab.open("appr-3", approval("publish", None, 'c')).await;
@@ -279,7 +279,7 @@ async fn two_blockers_give_exactly_one_continuation() {
         .await
         .unwrap();
     assert!(last.remaining_blockers.is_empty());
-    assert_eq!(last.continuation.unwrap().state, ContinuationState::Pending);
+    assert_eq!(last.continuation.unwrap().state, ContinuationState::Queued);
     let detail = lab.detail(task).await;
     assert_eq!(detail.continuations.len(), 1);
     assert_eq!(
@@ -290,7 +290,7 @@ async fn two_blockers_give_exactly_one_continuation() {
 }
 
 #[tokio::test]
-async fn an_owner_message_takes_over_a_pending_continuation_only() {
+async fn a_handed_off_continuation_is_never_reused() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
     let r1 = lab.open("ask-1", ask("address", Some(task))).await;
@@ -300,23 +300,26 @@ async fn an_owner_message_takes_over_a_pending_continuation_only() {
     };
     let r2 = lab.open("ask-2", side("colour")).await;
     let r3 = lab.open("ask-3", side("font")).await;
-    let web = lab
+    // The web answer hands its continuation to the scheduler at once.
+    let queued = lab
         .owner("w1", respond(r1.id, 1, text("Main street 1")))
         .await
+        .unwrap()
+        .continuation
         .unwrap();
-    let pending = web.continuation.unwrap();
-    assert_eq!(pending.state, ContinuationState::Pending);
-    // The owner's WhatsApp answer to another request: his own turn carries
-    // the pending continuation; no second row appears.
+    assert_eq!(queued.state, ContinuationState::Queued);
+    // The owner's WhatsApp answer to another request: his own message
+    // carries the next epoch; the queued one is left alone.
     let message = lab
         .message("wa-1", "R-2: blue", Some(InputAuthor::Owner))
         .await;
-    let whatsapp = lab
+    let carried = lab
         .whatsapp("wa-cmd-1", respond(r2.id, 1, text("Blue")), message)
         .await
+        .unwrap()
+        .continuation
         .unwrap();
-    let carried = whatsapp.continuation.unwrap();
-    assert_eq!(carried.id, pending.id);
+    assert_ne!(carried.id, queued.id);
     assert_eq!(
         (carried.state, carried.message_id),
         (ContinuationState::Carried, Some(message))
@@ -326,20 +329,15 @@ async fn an_owner_message_takes_over_a_pending_continuation_only() {
             .await,
         0
     );
-    assert_eq!(
-        lab.count("SELECT count(*) FROM ledger_continuations").await,
-        1
-    );
-    // A carried continuation is in the runtime's hands: the next answer
-    // opens the next epoch instead of reusing it.
+    // A carried continuation is in the runtime's hands too.
     let next = lab
         .owner("w2", respond(r3.id, 1, text("Serif")))
         .await
         .unwrap()
         .continuation
         .unwrap();
-    assert_ne!(next.id, pending.id);
-    assert_eq!(next.state, ContinuationState::Pending);
+    assert!(next.id != queued.id && next.id != carried.id);
+    assert_eq!(next.state, ContinuationState::Queued);
     let detail = lab.detail(task).await;
     let keys: Vec<_> = detail
         .continuations
@@ -350,7 +348,8 @@ async fn an_owner_message_takes_over_a_pending_continuation_only() {
         keys,
         [
             format!("task:{task}:epoch:1"),
-            format!("task:{task}:epoch:2")
+            format!("task:{task}:epoch:2"),
+            format!("task:{task}:epoch:3")
         ]
     );
     lab.finish().await;

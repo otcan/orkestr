@@ -36,7 +36,7 @@ async fn a_restart_keeps_state_and_replays_the_original_receipt() {
     assert_eq!(detail.requests[0].state, RequestState::Satisfied);
     assert_eq!(detail.responses.len(), 1);
     assert_eq!(detail.continuations.len(), 1);
-    assert_eq!(detail.continuations[0].state, ContinuationState::Pending);
+    assert_eq!(detail.continuations[0].state, ContinuationState::Queued);
     // The agent's earlier command replays too (its turn is still running).
     let created = reopened
         .ledger_agent_command(

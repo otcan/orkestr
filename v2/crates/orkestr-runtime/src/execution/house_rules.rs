@@ -46,6 +46,10 @@ pub struct DeepHouseRules {
     /// `<grant_dir>/<conversation>.local-files.grant`, sits beside the agent
     /// grant. `None` leaves the local folder bullets out.
     pub local_files_tool: Option<String>,
+    /// The installed task ledger tool (`v2/tools/ledger.py`, ORK-887). It
+    /// uses the agent grant. `None` (the default) leaves the ledger bullet
+    /// out; the server only writes ledger state for enrolled conversations.
+    pub ledger_tool: Option<String>,
 }
 
 static CONFIGURED: OnceLock<DeepHouseRules> = OnceLock::new();
@@ -69,17 +73,32 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
         v2_url,
         grant_dir,
         local_files_tool,
+        ledger_tool,
     } = rules;
     let local_files = local_files_tool
         .as_deref()
         .map(|tool| local_files_rules(tool, v2_url, grant_dir, conversation))
+        .unwrap_or_default();
+    let ledger = ledger_tool
+        .as_deref()
+        .map(|tool| ledger_rules(tool, v2_url, grant_dir, conversation))
         .unwrap_or_default();
     format!(
         "- Never answer with a Markdown link, a sandbox: link or a path to a file on this host: the owner can open none of them, in the web app or on WhatsApp.
 - To give the owner a file, put it inside your working directory and attach it yourself during this turn (never through a Root request, sudo or another user: the grant works only for you):
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {reply_attach_tool} --v2-url {v2_url} --conversation {conversation} --workspace \"$PWD\" attach \"<file>\"
   End your reply with the [orkestr-attachment ...] lines it prints, unchanged, each on its own line, and name the files in your text without their paths.
-- If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}"
+- If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}{ledger}"
+    )
+}
+
+/// The task ledger bullet (ORK-887), appended to the file rules.
+fn ledger_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &str) -> String {
+    format!(
+        "
+- Task ledger (only when its snapshot says this conversation is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
+  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give."
     )
 }
 
@@ -144,7 +163,27 @@ mod tests {
             v2_url: "http://127.0.0.1:19822".into(),
             grant_dir: "/srv/synthetic/agent-grants".into(),
             local_files_tool: Some("/opt/synthetic/local_files.py".into()),
+            ledger_tool: None,
         }
+    }
+
+    #[test]
+    fn the_ledger_bullet_appears_only_when_configured() {
+        assert!(!files_rules(&rules(), CONVERSATION).contains("Task ledger"));
+        let with = DeepHouseRules {
+            ledger_tool: Some("/opt/synthetic/ledger.py".into()),
+            ..rules()
+        };
+        let section = files_rules(&with, CONVERSATION);
+        assert!(section.contains(&format!(
+            "ORKESTR_V2_AGENT_TIMER_GRANT_DIR=/srv/synthetic/agent-grants PYTHONDONTWRITEBYTECODE=1 \
+python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
+--conversation {CONVERSATION} instructions"
+        )));
+        assert!(section.contains("put its R-n reference and the question in your reply"));
+        assert!(section.contains("Never record an answer or approval the owner did not give"));
+        let text = deep_text(Some(&with), CONVERSATION, "hello");
+        assert!(text.contains("/opt/synthetic/ledger.py"));
     }
 
     #[test]
