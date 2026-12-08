@@ -10,6 +10,8 @@ pub(super) struct Lab {
     pub c: ConversationId,
     pub grant: String,
     pub run: Uuid,
+    /// The input message the running turn was admitted for.
+    pub input: Uuid,
 }
 
 pub(super) fn env(id: &str, command: LedgerCommand) -> LedgerCommandEnvelope {
@@ -126,10 +128,10 @@ impl Lab {
         let c = case.conversation("Ledger").await;
         let grant = case.grant(&c).await;
         case.running_turn(&c, "turn-1").await;
-        let run = case.running_run(&c).await;
+        let (run, input) = case.running_run(&c).await;
         assert!(case
             .store()
-            .ledger_enroll(case.token(), case.owner(), &c, true)
+            .ledger_enroll(case.browser(), case.owner(), &c, true)
             .await
             .unwrap());
         Self {
@@ -137,6 +139,7 @@ impl Lab {
             c,
             grant,
             run,
+            input,
         }
     }
     pub fn store(&self) -> &Store {
@@ -149,7 +152,7 @@ impl Lab {
     }
     pub async fn owner(&self, id: &str, command: LedgerCommand) -> Result<LedgerReceipt> {
         self.store()
-            .ledger_owner_command(self.case.token(), self.case.owner(), &env(id, command))
+            .ledger_owner_command(self.case.browser(), self.case.owner(), &env(id, command))
             .await
     }
     /// The owner caller a WhatsApp intake would use (PR-D) for its own message.
@@ -199,9 +202,14 @@ impl Lab {
         tokio::time::sleep(Duration::from_millis(5)).await;
         id
     }
+    /// Finish the running turn and start the next one with the queued input(s).
+    pub async fn next_turn(&mut self, key: &str) {
+        self.case.next_turn(&self.c, key).await;
+        (self.run, self.input) = self.case.running_run(&self.c).await;
+    }
     pub async fn detail(&self, task: LedgerTaskId) -> LedgerTaskDetail {
         self.store()
-            .ledger_task_detail(self.case.token(), self.case.owner(), &task)
+            .ledger_task_detail(self.case.browser(), self.case.owner(), &task)
             .await
             .unwrap()
     }

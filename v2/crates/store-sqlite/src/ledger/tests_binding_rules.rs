@@ -81,7 +81,7 @@ async fn references_never_cross_conversations_or_predate_the_request_or_enrollme
     let other_grant = case.grant(&other).await;
     case.running_turn(&other, "turn-other").await;
     assert!(store
-        .ledger_enroll(case.token(), case.owner(), &other, true)
+        .ledger_enroll(case.browser(), case.owner(), &other, true)
         .await
         .unwrap());
     let task = lab.task("report").await;
@@ -118,12 +118,12 @@ async fn references_never_cross_conversations_or_predate_the_request_or_enrollme
     }
     // Accepted while the conversation was not enrolled: never considered.
     assert!(store
-        .ledger_enroll(case.token(), case.owner(), &lab.c, false)
+        .ledger_enroll(case.browser(), case.owner(), &lab.c, false)
         .await
         .unwrap());
     let before = lab.message("before", "R-1: Old street 9", owner).await;
     assert!(store
-        .ledger_enroll(case.token(), case.owner(), &lab.c, true)
+        .ledger_enroll(case.browser(), case.owner(), &lab.c, true)
         .await
         .unwrap());
     let late = lab.message("late", "R-1: Main street 1", owner).await;
@@ -180,7 +180,7 @@ async fn several_named_requests_are_ambiguous_and_nothing_is_guessed() {
 
 #[tokio::test]
 async fn the_owner_answers_the_revision_they_saw_and_agent_bindings_stay() {
-    let lab = Lab::new().await;
+    let mut lab = Lab::new().await;
     let task = lab.task("cover").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     let owner = Some(InputAuthor::Owner);
@@ -203,10 +203,12 @@ async fn the_owner_answers_the_revision_they_saw_and_agent_bindings_stay() {
     );
     assert_eq!(detail.requests[0].state, RequestState::Open);
     assert_eq!(link(lab.store(), old).await.unwrap().0, "explicit_ref");
-    // The agent bound the next message before the pass saw it.
+    // The agent bound the next message (an input of its new turn) before the
+    // pass saw it.
     let said = lab
         .message("said", "It is Main street 2 (R-1)", owner)
         .await;
+    lab.next_turn("turn-2").await;
     let bound = lab
         .agent("bind-1", bind(r.id, 2, text("Main street 2"), said))
         .await

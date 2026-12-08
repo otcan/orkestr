@@ -1,6 +1,5 @@
 //! Answers: replay and compatible duplicates, conflicts, stale revisions,
 //! approval digests, several blockers, and agent-bound owner messages.
-use super::respond::names_request;
 use super::tests_fixture::*;
 use super::*;
 use orkestr_v2_contracts::InputAuthor;
@@ -291,94 +290,68 @@ async fn two_blockers_give_exactly_one_continuation() {
 }
 
 #[tokio::test]
-async fn an_agent_binds_only_a_fresh_verified_owner_message() {
+async fn an_owner_message_takes_over_a_pending_continuation_only() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
-    let early = lab
-        .message("early", "Main street 1", Some(InputAuthor::Owner))
-        .await;
-    let r = lab.open("ask-1", ask("address", Some(task))).await;
-    let answer = |message| bind(r.id, 1, text("Main street 1"), message);
-    assert_eq!(
-        lab.agent("b0", answer(early)).await,
-        Err(ResourceError::Conflict("ledger_source_too_old"))
-    );
-    for (key, author) in [
-        ("m1", Some(InputAuthor::Member)),
-        ("m2", Some(InputAuthor::V1Agent)),
-        ("m3", Some(InputAuthor::V1Owner)),
-        ("m4", None),
-    ] {
-        let message = lab.message(key, "Main street 1", author).await;
-        assert_eq!(
-            lab.agent(&format!("b-{key}"), answer(message)).await,
-            Err(ResourceError::Conflict("ledger_source_not_owner")),
-            "{key}"
-        );
-    }
-    let said = lab
-        .message("o1", "It is Main street 1", Some(InputAuthor::Owner))
-        .await;
-    let bound = lab.agent("b1", answer(said)).await.unwrap();
-    assert!(bound.applied);
-    let continuation = bound.continuation.unwrap();
-    assert_eq!(
-        (continuation.state, continuation.message_id),
-        (ContinuationState::Carried, Some(said))
-    );
-    let response = &lab.detail(task).await.responses[0];
-    assert_eq!(
-        (response.actor, response.channel),
-        (LedgerActor::Owner, LedgerChannel::Whatsapp)
-    );
-    assert_eq!(
-        (response.binding, response.source_message_id),
-        (Some(MessageBinding::AgentProposed), Some(said))
-    );
-    // Approvals: with two unresolved, only a message naming the request binds.
-    let a1 = lab.open("appr-1", approval("send", Some(task), 'a')).await;
-    let a2 = lab.open("appr-2", approval("publish", None, 'b')).await;
-    let vague = lab
-        .message("o2", "yes, go ahead", Some(InputAuthor::Owner))
-        .await;
-    let go = |request: LedgerRequestId, digest, message| {
-        bind(
-            request,
-            1,
-            approve(digest, ApprovalDecision::Approve),
-            message,
-        )
+    let r1 = lab.open("ask-1", ask("address", Some(task))).await;
+    let side = |key: &str| RequestOpen {
+        blocking: false,
+        ..ask(key, Some(task))
     };
-    assert_eq!(
-        lab.agent("b2", go(a1.id, 'a', vague)).await,
-        Err(ResourceError::Conflict("ledger_binding_ambiguous"))
-    );
-    let named = lab
-        .message("o3", "r-2 approved.", Some(InputAuthor::Owner))
+    let r2 = lab.open("ask-2", side("colour")).await;
+    let r3 = lab.open("ask-3", side("font")).await;
+    let web = lab
+        .owner("w1", respond(r1.id, 1, text("Main street 1")))
+        .await
+        .unwrap();
+    let pending = web.continuation.unwrap();
+    assert_eq!(pending.state, ContinuationState::Pending);
+    // The owner's WhatsApp answer to another request: his own turn carries
+    // the pending continuation; no second row appears.
+    let message = lab
+        .message("wa-1", "R-2: blue", Some(InputAuthor::Owner))
         .await;
-    assert!(
-        lab.agent("b3", go(a1.id, 'a', named))
-            .await
-            .unwrap()
-            .applied
+    let whatsapp = lab
+        .whatsapp("wa-cmd-1", respond(r2.id, 1, text("Blue")), message)
+        .await
+        .unwrap();
+    let carried = whatsapp.continuation.unwrap();
+    assert_eq!(carried.id, pending.id);
+    assert_eq!(
+        (carried.state, carried.message_id),
+        (ContinuationState::Carried, Some(message))
     );
-    // Now the only unresolved request: the plain "yes" binds to it.
-    assert_eq!(a2.short_ref, "R-3");
-    assert!(
-        lab.agent("b4", go(a2.id, 'b', vague))
-            .await
-            .unwrap()
-            .applied
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations WHERE state='pending'")
+            .await,
+        0
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations").await,
+        1
+    );
+    // A carried continuation is in the runtime's hands: the next answer
+    // opens the next epoch instead of reusing it.
+    let next = lab
+        .owner("w2", respond(r3.id, 1, text("Serif")))
+        .await
+        .unwrap()
+        .continuation
+        .unwrap();
+    assert_ne!(next.id, pending.id);
+    assert_eq!(next.state, ContinuationState::Pending);
+    let detail = lab.detail(task).await;
+    let keys: Vec<_> = detail
+        .continuations
+        .iter()
+        .map(|k| k.dedupe_key.clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            format!("task:{task}:epoch:1"),
+            format!("task:{task}:epoch:2")
+        ]
     );
     lab.finish().await;
-}
-
-#[test]
-fn request_references_match_whole_words_only() {
-    assert!(names_request("R-12 approved", "R-12"));
-    assert!(names_request("ok (r-12).", "R-12"));
-    assert!(!names_request("R-123 approved", "R-12"));
-    assert!(!names_request("xR-12 approved", "R-12"));
-    assert!(!names_request("R-1-2", "R-12"));
-    assert!(!names_request("approved", "R-12"));
 }

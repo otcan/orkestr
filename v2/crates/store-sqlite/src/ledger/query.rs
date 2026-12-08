@@ -2,7 +2,8 @@
 //! and the agent's snapshot of its own conversation. Each read is one
 //! transaction, so its parts agree with its `snapshot_sequence`.
 use super::rows::{
-    continuation, event, load_task, request, requests_with_answers, response, task, TASK_SELECT,
+    continuation, display_of, event, load_task, request, requests_with_answers, response, task,
+    DISPLAY_SELECT, TASK_SELECT,
 };
 use super::*;
 use sqlx::{sqlite::SqliteRow, Row};
@@ -16,6 +17,9 @@ const NEEDS_YOU: &str = "SELECT r.*,t.title AS task_title,t.number AS task_numbe
  ORDER BY coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number LIMIT ?";
 
 const AGENT_REQUEST_WINDOW_MS: i64 = 86_400_000;
+/// Active tasks the overview derives display counts for (most recently
+/// updated first); counts beyond it are left out, never guessed.
+const OVERVIEW_ACTIVE_MAX: i64 = 5_000;
 
 fn column<'r, T>(row: &'r SqliteRow, name: &str) -> Result<T>
 where
@@ -65,13 +69,9 @@ impl Store {
                 conversation_title: column(row, "conversation_title")?,
             });
         }
-        let active = sqlx::query(&format!(
-            "{TASK_SELECT} WHERE t.owner_id=? AND t.lifecycle NOT IN ('completed','cancelled')"
-        ))
-        .bind(&me)
-        .fetch_all(&mut *c)
-        .await
-        .map_err(unavailable)?;
+        let active = sqlx::query(&format!("{DISPLAY_SELECT} WHERE t.owner_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.updated_ms DESC LIMIT ?"))
+            .bind(&me).bind(OVERVIEW_ACTIVE_MAX)
+            .fetch_all(&mut *c).await.map_err(unavailable)?;
         let closed: Vec<(String, i64)> = sqlx::query_as("SELECT lifecycle,count(*) FROM ledger_tasks WHERE owner_id=? AND lifecycle IN ('completed','cancelled') GROUP BY lifecycle")
             .bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?;
         let mut counts: Vec<(DisplayState, u32)> =
@@ -81,8 +81,8 @@ impl Store {
                 entry.1 += n;
             }
         };
-        for task in tasks_of(&active)? {
-            add(task.display, 1);
+        for row in &active {
+            add(display_of(row)?, 1);
         }
         for (lifecycle, n) in closed {
             let state = DisplayState::parse(&lifecycle).ok_or(ResourceError::Unavailable)?;
@@ -238,7 +238,9 @@ impl Store {
             .bind(&me).bind(&here).bind(i64::from(LEDGER_PAGE_MAX))
             .fetch_all(&mut *c).await.map_err(unavailable)?;
         let tasks = tasks_of(&rows)?;
-        let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY number LIMIT ?")
+        // Unresolved first, newest first, so a page cut drops only the
+        // oldest already-resolved ones.
+        let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY state IN ('open','response_received') DESC, number DESC LIMIT ?")
             .bind(&me).bind(&here).bind(now_ms() - AGENT_REQUEST_WINDOW_MS).bind(i64::from(LEDGER_PAGE_MAX))
             .fetch_all(&mut *c).await.map_err(unavailable)?;
         let requests = requests_with_answers(c, &me, &rows).await?;
