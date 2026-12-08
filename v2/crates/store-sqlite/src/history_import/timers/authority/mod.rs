@@ -129,6 +129,7 @@ impl Store {
         self.commit_inbox(tx, &result.claim.conversation_id)
             .await
             .map_err(unavailable)?;
+        input::report_system_stop_crossing(&result);
         Ok(result)
     }
 }

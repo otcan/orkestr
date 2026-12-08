@@ -78,6 +78,9 @@ impl Store {
             })?;
         }
         tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        if let Some(admitted) = &result {
+            crate::history_import::timers::input::report_system_stop_crossing(admitted);
+        }
         Ok(result)
     }
 }
