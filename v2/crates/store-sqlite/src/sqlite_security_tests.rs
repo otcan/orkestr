@@ -19,6 +19,27 @@ impl Drop for Directory {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+/// Close `store` once every pooled connection is back in the pool, so that
+/// `close` really closes all of them before the test reopens the file.
+///
+/// A query on the pool hands its connection back in a spawned task that pings
+/// it first. If `close` runs while such a return is in flight, the connection
+/// can reach the idle queue after `close` stopped looking. It then stays open
+/// until the store is dropped and closes on its own thread, unlinking `-wal`
+/// and `-shm`. A `Store::open` at that moment can stat a sidecar mid-unlink,
+/// read a link count of 0 and refuse it as a hard link (`Invalid`).
+async fn close_settled(store: Store) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while store.pool.num_idle() < store.pool.size() as usize {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a pooled connection never came back"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    store.close().await;
+    assert_eq!(store.pool.size(), 0, "close left a connection open");
+}
 #[tokio::test]
 async fn linked_bundled_engine_contains_the_wal_page_initialization_fix() {
     let dir = Directory::new();
@@ -71,7 +92,7 @@ async fn real_migrations_full_wal_commit_rollback_and_current_reopen_survive_upg
         migrations as usize,
         sqlx::migrate!("./migrations").iter().count()
     );
-    store.close().await;
+    close_settled(store).await;
     for current in [true, false] {
         let reopened = if current {
             Store::open_current(&path).await.unwrap()
@@ -89,6 +110,6 @@ async fn real_migrations_full_wal_commit_rollback_and_current_reopen_survive_upg
             .await
             .unwrap();
         assert_eq!(integrity, "ok");
-        reopened.close().await;
+        close_settled(reopened).await;
     }
 }
