@@ -13,6 +13,8 @@
 //!   opened from Orkestr settings.
 //! - `#sites`: the sites and apps the owner's chats published (ORK-834),
 //!   opened from Orkestr settings, a chat's Site link or the Apps page.
+//! - `#ledger`: the Task Ledger, "Needs you": requests waiting for the owner
+//!   and the tasks they belong to (ORK-889), opened from the header.
 //! - `#apps`: the owner's tools and apps the host lists (for example the
 //!   credential store's own UI) and his live sites, opened from the header.
 //!
@@ -39,10 +41,11 @@ pub enum Tab {
     Credentials,
     Sites,
     Apps,
+    Ledger,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 16] = [
+    pub const ALL: [Tab; 17] = [
         Tab::Chat,
         Tab::Work,
         Tab::Files,
@@ -59,6 +62,7 @@ impl Tab {
         Tab::Credentials,
         Tab::Sites,
         Tab::Apps,
+        Tab::Ledger,
     ];
     /// Always visible in a conversation's heading.
     pub const PRIMARY: [Tab; 3] = [Tab::Chat, Tab::Work, Tab::Files];
@@ -74,7 +78,8 @@ impl Tab {
     ];
     /// Owner-wide views, opened from the app header (Credentials and Sites
     /// from Orkestr settings; Sites also from Apps).
-    pub const GLOBAL: [Tab; 6] = [
+    pub const GLOBAL: [Tab; 7] = [
+        Tab::Ledger,
         Tab::VirtualDesks,
         Tab::Host,
         Tab::OrkestrSettings,
@@ -113,6 +118,7 @@ impl Tab {
             Tab::Credentials => "Credentials",
             Tab::Sites => "Sites",
             Tab::Apps => "Apps",
+            Tab::Ledger => "Needs you",
         }
     }
     pub fn slug(self) -> &'static str {
@@ -133,6 +139,7 @@ impl Tab {
             Tab::Credentials => "credentials",
             Tab::Sites => "sites",
             Tab::Apps => "apps",
+            Tab::Ledger => "ledger",
         }
     }
     pub fn from_label(label: &str) -> Option<Tab> {
@@ -152,6 +159,7 @@ pub enum Route {
     Credentials,
     Sites,
     Apps,
+    Ledger,
     Conversation {
         id: String,
         tab: Tab,
@@ -209,6 +217,7 @@ impl Route {
             ["credentials"] => Some(Route::Credentials),
             ["sites"] => Some(Route::Sites),
             ["apps"] => Some(Route::Apps),
+            ["ledger"] => Some(Route::Ledger),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::from_slug(slug)?,
@@ -240,6 +249,7 @@ impl Route {
             Route::Credentials => "#credentials".into(),
             Route::Sites => "#sites".into(),
             Route::Apps => "#apps".into(),
+            Route::Ledger => "#ledger".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
             Route::V1Thread { thread } => format!("#v1/{thread}"),

@@ -43,6 +43,10 @@ mod host_metrics_view;
 mod host_overview;
 mod install_hint_view;
 mod intelligence_view;
+mod ledger_card;
+mod ledger_detail;
+mod ledger_post;
+mod ledger_view;
 mod live;
 mod live_map_view;
 mod local_files_view;
@@ -127,6 +131,8 @@ pub struct GlobalViews {
     pub sites: Signal<u64>,
     /// Bumped by the header's Apps button: the owner's tools, apps and sites.
     pub apps: Signal<u64>,
+    /// Bumped by the header's Needs you button: the Task Ledger (ORK-889).
+    pub ledger: Signal<u64>,
     pub shown: Signal<Option<orkestr_v2_ui::route::Tab>>,
 }
 
@@ -168,6 +174,7 @@ fn App() -> Element {
         credentials: Signal::new(0),
         sites: Signal::new(0),
         apps: Signal::new(0),
+        ledger: Signal::new(0),
         shown: Signal::new(None),
     });
     // The view named by the URL at load; the workspace opens it once mounted.
@@ -289,6 +296,11 @@ fn App() -> Element {
                             // "Desks" on narrow phones, so Settings fits on the same row.
                             span { class: "global-link-qualifier", "Virtual " }
                             span { class: "global-link-noun", "desks" }
+                        }
+                        button { r#type: "button", class: "global-link global-ledger", title: "Needs you: requests waiting for your answer and your tasks",
+                            "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
+                            onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
+                            "Needs you"
                         }
                         // The owner's tools and apps the host lists (the vault's own UI,
                         // dashboards) and his published sites, each opened in a new tab.

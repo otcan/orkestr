@@ -34,6 +34,7 @@ pub fn Workspace(
         Some(Route::Credentials) => Tab::Credentials,
         Some(Route::Sites) => Tab::Sites,
         Some(Route::Apps) => Tab::Apps,
+        Some(Route::Ledger) => Tab::Ledger,
         _ => Tab::Chat,
     });
     let mut host_charts = use_signal(|| matches!(initial, Some(Route::Host { charts: true, .. })));
@@ -113,6 +114,7 @@ pub fn Workspace(
     });
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
+    use_page_request(global_views.ledger, move || open_page(Tab::Ledger));
     // Published sites (ORK-834): the open chat's Site link and the Sites page.
     let sites = crate::sites_view::use_sites_catalog(session_scope);
     // The URL follows the view: each change the owner makes is a history entry.
@@ -128,6 +130,7 @@ pub fn Workspace(
             None if tab() == Tab::Credentials => Route::Credentials,
             None if tab() == Tab::Sites => Route::Sites,
             None if tab() == Tab::Apps => Route::Apps,
+            None if tab() == Tab::Ledger => Route::Ledger,
             None if tab() == Tab::Host => Route::Host {
                 charts: host_charts(),
                 range: host_range(),
@@ -178,13 +181,15 @@ pub fn Workspace(
                 page @ (Route::OrkestrSettings
                 | Route::Credentials
                 | Route::Sites
-                | Route::Apps) => {
+                | Route::Apps
+                | Route::Ledger) => {
                     wanted.set(None);
                     linked.set(None);
                     tab.set(match page {
                         Route::Credentials => Tab::Credentials,
                         Route::Sites => Tab::Sites,
                         Route::Apps => Tab::Apps,
+                        Route::Ledger => Tab::Ledger,
                         _ => Tab::OrkestrSettings,
                     });
                 }
@@ -423,6 +428,9 @@ pub fn Workspace(
                             crate::credentials_view::Credentials { key: "credentials-{session_scope.read().generation()}", csrf, session_scope, onexpired }
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
+                        } else if tab() == Tab::Ledger {
+                            // Owner-wide: requests waiting for the owner, never under a chat (ORK-889).
+                            crate::ledger_view::Ledger { key: "ledger-{session_scope.read().generation()}", csrf, session_scope, onexpired }
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
                             crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
