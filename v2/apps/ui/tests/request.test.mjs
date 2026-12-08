@@ -440,3 +440,43 @@ test('the owner\'s tools and apps list is one fixed same-origin read', async () 
         ['GET','/api/v2/app-links?all=1'],['GET','/api/v2/app-links/../vault'],['GET','https://vault.example.com/ui/']])
         await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
+
+test('the task ledger allows its fixed reads and one POST, with CSRF only on the POST', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    for (const [method, path] of [
+        ['GET', '/api/v2/ledger'],
+        ['GET', '/api/v2/ledger/tasks'],
+        ['GET', '/api/v2/ledger/tasks?closed=false'],
+        ['GET', '/api/v2/ledger/tasks?closed=true&limit=50'],
+        ['GET', `/api/v2/ledger/tasks?conversation=${id}&closed=false`],
+        ['GET', `/api/v2/ledger/tasks/${id}`],
+        ['POST', '/api/v2/ledger/commands'],
+    ]) {
+        await execute({recv: async () => ({...base, method, path, csrf: 'synthetic-csrf', body: method === 'POST' ? {command_id: 'web-1'} : null})}, async (actual, options) => {
+            assert.equal(actual, path);
+            assert.equal(options.credentials, 'same-origin');
+            assert.equal(options.headers.Authorization, undefined);
+            assert.equal(options.headers['x-orkestr-csrf'], method === 'POST' ? 'synthetic-csrf' : undefined);
+            return Response.json({ok: true});
+        });
+    }
+    for (const [method, path] of [
+        ['POST', '/api/v2/ledger'],
+        ['PUT', '/api/v2/ledger/commands'],
+        ['GET', '/api/v2/ledger/commands'],
+        ['DELETE', `/api/v2/ledger/tasks/${id}`],
+        ['POST', `/api/v2/ledger/tasks/${id}`],
+        ['GET', '/api/v2/ledger/'],
+        ['GET', '/api/v2/ledger/events?after=0'],
+        ['GET', '/api/v2/ledger/tasks?closed=maybe'],
+        ['GET', '/api/v2/ledger/tasks?closed=false&x=1'],
+        ['GET', '/api/v2/ledger/tasks/not-a-task'],
+        ['GET', `/api/v2/ledger/tasks/${id}/extra`],
+        ['GET', `/api/v2/ledger/tasks/${id}/../x`],
+        ['POST', '/api/v2/ledger/commands?x=1'],
+        ['POST', '/api/v2/ledger/commands/'],
+        ['GET', '//example.invalid/api/v2/ledger'],
+    ]) {
+        await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
+    }
+});

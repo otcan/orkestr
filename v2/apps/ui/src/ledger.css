@@ -1,0 +1,29 @@
+/* Task Ledger: "Needs you" cards and the task list. Plain, one column on phones. */
+.ledger-page { max-width: 56rem; margin: 0 auto; padding: 1rem 1.1rem 2rem; display: flex; flex-direction: column; gap: 1.1rem; }
+.ledger-section h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.ledger-section h3, .ledger-detail h3 { font-size: 1rem; margin: 0; }
+.ledger-detail h4 { font-size: .85rem; margin: .8rem 0 .2rem; color: var(--muted); }
+.ledger-cards, .ledger-tasks, .ledger-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.ledger-list { gap: .3rem; font-size: .88rem; }
+.ledger-card, .ledger-detail, .ledger-confirm { padding: .9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); display: grid; gap: .4rem; }
+.ledger-card p, .ledger-detail p { margin: 0; overflow-wrap: anywhere; }
+.ledger-meta, .ledger-status { color: var(--muted); font-size: .85rem; }
+.ledger-after { color: var(--info-text); font-size: .88rem; }
+.ledger-question { font-weight: 600; }
+.ledger-error { margin: 0; padding: .5rem .75rem; border: 1px solid var(--danger-border); border-radius: var(--radius-sm); background: var(--danger-soft); color: var(--danger-text); font-size: .88rem; }
+.ledger-receipts { padding: .5rem .75rem; border: 1px solid var(--info-border); border-radius: var(--radius-sm); background: var(--info-soft); color: var(--info-text); display: grid; gap: .3rem; font-size: .9rem; }
+.ledger-receipts p { margin: 0; }
+.ledger-receipts button { justify-self: start; }
+.ledger-answer { display: grid; gap: .4rem; }
+.ledger-label { display: grid; gap: .2rem; font-size: .78rem; color: var(--muted); }
+.ledger-label textarea, .ledger-label input { width: 100%; box-sizing: border-box; }
+.ledger-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.ledger-actions button, .ledger-detail-head button, .ledger-receipts button { min-height: 2.5rem; }
+.ledger-group { display: grid; gap: .4rem; margin-bottom: .8rem; }
+.ledger-task { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: .15rem .6rem; text-align: left; padding: .6rem .8rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.ledger-task[aria-pressed=true] { border-color: var(--accent); }
+.ledger-task-title { font-weight: 600; overflow-wrap: anywhere; }
+.ledger-task-state { font-size: .8rem; color: var(--accent-text); }
+.ledger-task-next, .ledger-task-meta { grid-column: 1 / -1; font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
+.ledger-detail-head { display: flex; justify-content: space-between; gap: .6rem; align-items: start; }
+.ledger-response { font-size: .85rem; color: var(--muted); }
