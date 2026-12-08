@@ -1,0 +1,642 @@
+# Orkestr Task Ledger: Product Plan and Architecture
+
+**Prepared for:** Can  
+**Date:** 8 December 2026  
+**Status:** Implementation proposal, with repository evidence and an ordered delivery backlog  
+**Repository baseline inspected:** `otcan/orkestr`, integration commit `f16ad10291760f86b052e337755181d347bc5cbb`
+
+## 1. Decision and product contract
+
+Build a persistent task ledger into Orkestr V2. Make the web app, WhatsApp and agent tools use the same task and request commands. Preserve existing WhatsApp conversations and normal progress updates. Add a global view that lets Can return after several hours and immediately understand what needs action, what finished, what is waiting and what stopped unexpectedly.
+
+The feature succeeds when Can can answer a request through either WhatsApp or the web app and the appropriate authorized work continues without an additional instruction to keep going. The system must distinguish recording an answer, validating it, queueing work and observing that execution actually started.
+
+### Recommended decisions
+
+| Decision | Recommendation |
+| --- | --- |
+| Authoritative work state | Persistent tasks, requests, dependencies and event history in the existing V2 store |
+| WhatsApp | Full two-way interface, including ordinary conversation, task steering, answers and progress |
+| Existing notification preferences | Preserve them during migration; offer optional verbosity and digest controls |
+| Main web view | Needs you, with a catch-up section and access to all work |
+| Unit of work | A concrete outcome that can span multiple agent runs; several tasks may belong to one thread |
+| Continuation | Durable intent linked to the existing execution queue and checked again at dispatch |
+| Completion | Acceptance criteria plus evidence appropriate to the task |
+| Initial infrastructure | Current Rust application, SQLx/SQLite, Dioxus UI and existing WhatsApp connector |
+| First release | One complete request, response and continuation path through both interfaces |
+| Cross-agent expansion | Reuse current thread asks; introduce broader task-scoped coordination only through an explicit policy design |
+
+### Product invariants
+
+1. Reading, delivering or dismissing a message never resolves a task or request.
+2. A completed agent turn never automatically means the user's task is complete.
+3. WhatsApp outages do not lose task state or stop otherwise eligible work.
+4. An answer must be committed before the system acknowledges that it was recorded.
+5. A repeated answer or delivery cannot create a second logical command or continuation.
+6. User pause, cancellation and authorization boundaries remain effective at execution time.
+7. Agent prose is an interpretation or report; runtime and domain receipts establish authoritative state.
+8. A future possible approval does not appear as an actionable request before the proposed action is ready.
+9. Ordinary conversation remains available without requiring commands or task IDs.
+10. Every unresolved blocker has a responsible actor, a resolution condition, or an explicit unknown that needs reconciliation.
+
+## 2. What the current implementation already provides
+
+These are findings from the pinned repository revision, not a verification of the currently deployed server configuration.
+
+| Existing component | Evidence | Consequence for this feature |
+| --- | --- | --- |
+| Rust V2 workspace with contracts, application, SQLite store, server and UI | [S1], [S2] | Add the ledger at these existing boundaries |
+| SQLite adapter with synchronous durability, transactions and a change feed | [S3] | Store task transitions, events and outbound intents in the same transaction |
+| Application storage port that does not wait for provider execution during admission | [S4] | Return a persistence receipt before waiting for a model |
+| Durable execution-window queue | [S5] | Link continuation to this queue; retain its admission checks |
+| Source continuation that commits input and intent together and rechecks source identity | [S6] | Reuse this pattern for responses and resumptions |
+| Cross-thread asks with grants, source identity, correlation and fixed outcomes | [S7], [S8] | Link dependencies to existing asks and preserve their policy |
+| WhatsApp groups bound through the existing relay to Rust conversations | [S9] | Extend the adapter while keeping existing chat bindings |
+| Connector gateway with durable routing and one WhatsApp browser owner | [S10] | Have one delivery owner per destination and prevent duplicate mirrors |
+
+Two existing names must not mislead the implementation. `worker_tasks` are tied to a parent execution and short-lived dispatch claims; they are not user tasks that persist across many runs [S11]. `conversation_trackers` implement a job-application tracker with company, role and application states; they offer useful storage patterns but not the generic ledger schema [S12].
+
+There is a specific integration question around automatic continuation. The window dispatcher documents an in-memory authenticated credential, while the durable timer controller obtains a supervisor issuer for restart-safe admission [S13], [S14]. These components must be traced through the actual deployment before promising browser-independent continuation. The required implementation gate is an end-to-end test after browser closure, session expiry and server restart. Reuse an appropriate supervisor capability or introduce a narrow ledger-continuation capability. A persisted queue row alone is not authority to execute.
+
+## 3. User experience
+
+### 3.1 Global ledger
+
+The default page has three layers:
+
+1. **Needs you:** unresolved, currently actionable requests addressed to Can, ordered by explicit urgency and impact.
+2. **Since your last review:** completed outcomes, material changes, new blockers and recovered or failed runs.
+3. **All work:** tasks grouped by thread, with filters for working, queued, external waiting, paused, recovery and completed work.
+
+Counts should state their units. “Four requests across three tasks” is clearer than “four blocked threads.” A thread can have Task A waiting for Can while Task B continues. Filter counts can overlap; the interface must not imply that they are a partition of all work.
+
+Each task row shows title, thread, current stage, next action, responsible actor, waiting age, deadline where present and last verified update. Expanding it reveals its requests, dependency conditions, artifacts, recent events and execution state. The original conversation remains available for context.
+
+Sort Needs you using visible inputs: deadline, user priority, waiting age and work unlocked. Show the explanation for urgency. Agent suggestions can assist prioritization but cannot quietly change the user's priorities.
+
+### 3.2 Actionable request card
+
+An actionable request contains:
+
+- The desired outcome and a concise progress checkpoint.
+- The exact missing information, decision, access or approval.
+- Why existing information and authority do not settle it.
+- A recommended answer or option where useful.
+- The minimum response needed from the user.
+- What the agent will do next, and any remaining blockers.
+- Relevant documents, evidence and links to the originating conversation.
+- Request revision and current validity, stored internally.
+
+Illustrative request, not a live status report:
+
+> **Academic research: choose the next experiment**  
+> The current benchmark report is ready.  
+> **Recommendation:** Run the higher-dimensional comparison next.  
+> **Need from you:** Choose that experiment or the robustness study.  
+> **After your answer:** The selected work will enter the authorized execution queue.  
+> **Still waiting on anything else?** No.
+
+An approval request should already include the material being approved. A request to submit a proposal needs the specific document version, recipient or destination, scope and material terms. Preparatory work should be completed before the user is asked.
+
+### 3.3 Waiting versus needing the user
+
+Use explicit waiting reasons: another task, another agent, an external reply, a scheduled check, missing execution capacity, expired access or recovery after a failure.
+
+For example, a tender task awaiting a buyer clarification should show that dependency and the next check. A possible later submission approval belongs in its plan. The approval becomes actionable after the clarification has been assessed and the exact submission is ready.
+
+Every timed wait has a stored next-check time, timezone and trigger policy. Prefer an actual event when available. Timed checks use the existing durable scheduler. Repeated checks that find no change do not create a fresh request each time.
+
+### 3.4 Catch-up
+
+“What did I miss?” combines current unresolved state with changes since an explicit review cursor. It should answer:
+
+- What needs my response now, including older unanswered items?
+- What completed, and where are the results?
+- What changed enough to affect a previous decision?
+- What is waiting, for whom and until when?
+- What stopped unexpectedly?
+
+The database supplies counts, states and event references. An LLM can phrase a concise summary, but it does not invent the queue. Store the snapshot event sequence used for a summary. An explicit catch-up review advances its cursor only through a fully presented contiguous event interval. Opening a task detail or a filtered page does not advance the global cursor, and pagination cannot skip unseen events. WhatsApp delivery and read receipts never advance it. Unresolved requests remain visible after review.
+
+### 3.5 When an agent needs its next task
+
+Each active thread needs a standing objective, authorization bounds, a backlog and a next-work policy. After a run ends, the planner should:
+
+1. Reconcile what was completed and what remains.
+2. Continue an eligible existing task within the objective.
+3. Propose a bounded next task when the objective supports it.
+4. Ask for direction only when the authorized queue is exhausted or a genuine decision is needed.
+
+“Needs direction” is a thread-scoped action request with concrete options. It must not be inferred simply because a thread is idle. A paused or intentionally finished thread should stay quiet. Planning has a bounded work budget and stops on a valid wait condition rather than generating endless new tasks.
+
+## 4. WhatsApp as a full interface
+
+### 4.1 Default behavior
+
+Keep the current thread chats and groups. Preserve normal conversation and the current frequency of updates during migration. The ledger adds structured persistence underneath that experience.
+
+WhatsApp supports these core operations:
+
+| User message or action | Result |
+| --- | --- |
+| “What needs me across everything?” | Owner-only global action queue, routed to an appropriate private surface |
+| “What happened since this morning?” | Catch-up from a specified time or saved review cursor |
+| “What is this task waiting for?” | Current dependencies, responsible actors and next checks |
+| A reply with missing information | Record and validate the answer against the linked request |
+| “Use option B” | Resolve the named or unambiguously referenced decision |
+| “Approve the version you just showed me” | Approve the exact current proposal when identity and context establish it |
+| “Hold this until Friday” | Pause the specified work until an explicit, acknowledged date and timezone |
+| “Drop this task and prioritize the benchmark” | Cancel and reprioritize the identified tasks, reporting each result |
+| A voice note or document | Preserve the original, normalize it and link the accepted input to the task |
+| “Keep normal updates coming” | Adjust communication preferences without changing task authority |
+
+Optional notification controls are separate: progress frequency, milestone updates, decision alerts, quiet hours and additional digests. Conversation stays available in every mode. A muted digest or quiet period never pauses execution.
+
+Cross-thread catch-up is restricted to an owner-appropriate audience. A client group can discuss its own tasks but should not receive private status from unrelated threads. An optional private central Orkestr chat is useful; adopting the feature should not require moving existing conversations.
+
+### 4.2 Actionable messages and reply binding
+
+An actionable WhatsApp message carries a short reference and an understandable question:
+
+> **Proposal preparation · R-42 · Information needed**  
+> I need the legal address to finish the cover page.  
+> Reply with the address, or tell me which saved company profile to use.  
+> After validation I will finish the document. Submission still requires a separate approval.
+
+Store the canonical message ID, adapter/account/chat identity, provider message ID, task ID, request ID, request revision and action-scope digest. A quote or reply binds to that exact request revision.
+
+Resolve the target in this order:
+
+1. A verified interactive response bound to a specific request, where supported.
+2. The provider's reply-to message relationship.
+3. An explicit task or request reference in the message.
+4. A unique match within the authorized conversation context.
+5. A short clarification if the target or intended action is ambiguous.
+
+An unambiguous owner reply to a fully specified request should apply immediately within the existing policy. A vague “yes” with multiple plausible requests must not pick the latest one arbitrarily.
+
+Version the request and proposed action independently from ordinary task progress. Unrelated progress does not invalidate an unchanged approval. Changes to price, recipient, material scope or document content invalidate approval for the changed action.
+
+For old replies: acknowledge an already-applied answer without executing again; explain a superseded request and provide the current one; preserve cancellation; require a current decision when the previous authorization expired. The task reference is an identifier, not a permission grant.
+
+### 4.3 Conversation intake, voice and files
+
+The incoming path first stores the original message and trusted sender envelope. It deduplicates by adapter, account and provider identity, then normalizes text, voice or files. Interpretation proposes one of: ordinary discussion, status query, task instruction, request response or evidence attachment. Shared command handlers validate any mutation.
+
+Ordinary discussion continues through the existing conversation route. The ledger should record explicit work commitments and user instructions at a useful outcome level; it should not convert every sentence or model thought into a task.
+
+Voice handling retains the original recording and links its transcript to any resulting command. Clarify material transcription uncertainty such as an unclear amount or task name. Do not require confirmation of every voice instruction. One message that addresses several tasks produces separately tracked results and clear unresolved ambiguities.
+
+Files needed for continuation require durable artifact references, provenance and content hashes where relevant. Temporary provider URLs are insufficient as the only evidence. Reuse the current staged-attachment and resource-access mechanisms. Credential entry and interactive login can hand off to the existing secure browser flow while the request and result remain visible in WhatsApp.
+
+### 4.4 Transport capabilities
+
+The first implementation should use text, existing reply relationships and short references as the baseline. Buttons are optional. Preserve supported groups, voice and files through the actual deployed adapter and explicitly test them.
+
+The inspected repository uses a scoped WhatsApp relay and connector worker [S9], [S10]. Do not assume the deployed path is Meta Cloud API. If a Meta adapter is used, apply its rules within that adapter: service-window/template requirements, delivery receipts and group limitations [S15], [S16]. Meta's current Groups API does not support interactive messages [S16]. The ledger's core workflow must therefore work without buttons.
+
+### 4.5 One communication owner
+
+An actionable assistant message and a ledger notification should be one canonical communication, with one delivery intent per destination. They must not be independently mirrored by two services.
+
+Distinguish queued, accepted by provider, delivered, read, failed and uncertain delivery. Recheck a queued request before sending so an obsolete question is not presented as current. Preserve ordering where the adapter can, and make each actionable message self-contained because networks can reorder delivery. Rate limits defer sending with backoff; they do not erase a task or pause independent work.
+
+Do not blindly resend uncertain messages. Reconcile through the existing transport journal. The current connector explicitly avoids automatic resend of unconfirmed WhatsApp delivery [S10]. An outgoing echo is not new user input and must not start another agent turn.
+
+## 5. Domain model
+
+### 5.1 Core objects
+
+| Object | Purpose | Important data |
+| --- | --- | --- |
+| Task | A durable outcome | Owner, thread, title, outcome, acceptance criteria, lifecycle, control state, priority, deadline, checkpoint, revision |
+| Run link | Connect work to existing execution attempts | Task ID, existing run ID, assigned step, attempt result and evidence |
+| Action request | An input or decision needed from a person or agent | Scope, kind, addressee, exact question, response shape, blocking role, readiness conditions, state, revision |
+| Dependency | A condition required for a task or request | Prerequisite reference, satisfaction rule, evidence, optional next check |
+| Response | A submitted answer before or after validation | Request revision, authenticated actor, source message, content or artifact references, validation outcome |
+| Event | A durable account of a transition | Entity, version, actor, event type, causation, source/evidence references, time and sequence |
+| Continuation link | Explain and deduplicate scheduled follow-up | Trigger event, task step/epoch, existing queue identity, checkpoint and authority reference |
+| Channel link/delivery | Correlate messages with domain records | Provider identity, canonical message, request revision, delivery intent and result |
+| Review cursor | Personal catch-up progress | Owner, scope, last reviewed event sequence |
+
+Tasks can have parent tasks, but a separate general-purpose Goal hierarchy is unnecessary initially. Thread objectives provide the higher-level context. Independent work in one thread should have separate tasks or steps, so one blocked outcome does not freeze all useful work.
+
+Action requests may be scoped directly to a thread for next-direction questions. Information requests can serve several tasks through explicit dependency links. For instance, one validated company address may satisfy several document tasks. Sharing an answer does not imply sharing its content with every thread; access and relevance are checked individually. Approvals remain bound to their specific material actions and are not generalized by an information-sharing rule.
+
+Cancelling Task A disables A's dependency and continuation eligibility, but does not cancel a shared request still needed by Task B. An answer can still satisfy B while A remains cancelled. A paused consumer must not prevent validation for another active, authorized consumer. Shared validation requires valid request-level or active-consumer authority; it cannot borrow a revoked grant from the cancelled task. If no eligible consumer remains, keep the information record without scheduling dependent work.
+
+### 5.2 State semantics
+
+Persist a small task lifecycle: `planned`, `active`, `completed`, `cancelled`. Persist control separately: enabled, paused, and optional resume-after condition. Reopening a completed task is an explicit revision with an event; an old message cannot do it implicitly.
+
+Derive user-facing operational state from the underlying records:
+
+| Display | Meaning |
+| --- | --- |
+| Needs you | A current, actionable request addressed to the user is unresolved |
+| Working | A valid runtime observation identifies active work on the task |
+| Queued | Eligible work is waiting for the existing runtime or capacity |
+| Waiting | A prerequisite is unsatisfied; show who or what can resolve it |
+| Paused | An explicit user or applicable policy control prevents continuation |
+| Needs recovery | Execution failed, lost its lease or needs reconciliation |
+| Completed | The recorded acceptance condition has been met with evidence |
+| Unverified | Imported or stale information lacks a current authoritative assessment |
+
+Operational properties can coexist. A nonblocking decision request can be open while the agent works elsewhere. A thread rollup must preserve that distinction.
+
+A request moves from `open` to `response_received` to `satisfied`. If validation finds missing or invalid information, retain the response and return the request to `open` with the precise remaining question. Other terminal outcomes are `declined`, `cancelled`, `superseded` and `expired`. Readiness is a separate predicate: a request template or plan step is not actionable until its prerequisites hold. A declined approval is a valid response but does not enable the rejected action. It triggers cancellation or replanning according to the answer.
+
+Use the existing runtime's execution states. A successful run can advance, block or finish a task. Link the run result explicitly; do not map success directly to task completion.
+
+### 5.3 Request types
+
+Use a constrained initial set: information, choice, approval, review, access and direction. External waits and runtime capacity are dependency conditions, not fake human requests. Agents should first use already authorized information and tools before escalating an answerable question.
+
+Each request has a stable logical key, such as task plus requirement key, so another run updates the same outstanding need. Text similarity can suggest merges but cannot be the primary deduplication rule. Reopening a genuinely changed requirement creates a new revision or superseding request and retains its history.
+
+### 5.4 Completion and checkpoints
+
+Acceptance criteria must be concrete enough to evaluate. Evidence can be a tested artifact, a submission receipt, a verified configuration change or an accepted decision, depending on the task. Record artifact identity and validation method. An agent assertion alone should not establish a receipt from an external service.
+
+A continuation checkpoint includes objective, accepted progress, artifacts, remaining steps, newly supplied information, applicable constraints and expected next action. It contains operational context, not private reasoning traces. If the original provider session is unavailable or superseded, rehydration into a different session is an explicit, policy-checked recovery path, never a silent substitution.
+
+## 6. Application architecture
+
+Implement the ledger as modules inside the existing V2 application. Keep the current connector process boundary. The following diagram shows task commands and ledger-related delivery; ordinary conversational messages keep their existing execution route.
+
+```mermaid
+flowchart TB
+    WA["WhatsApp"] --> AD["Existing channel adapter"]
+    WEB["Web ledger"] --> CMD["Shared task commands"]
+    MCP["Agents and MCP"] --> CMD
+    AD --> CMD
+    CMD --> DB[("V2 SQLite state and events")]
+    DB --> READ["Ledger and catch-up queries"]
+    READ --> WEB
+    DB --> QUEUE["Existing durable execution queue"]
+    QUEUE --> RUN["Existing agent runtime"]
+    RUN --> CMD
+    DB --> OUT["Committed delivery intents"]
+    OUT --> AD
+    AD --> WA
+```
+
+### 6.1 Proposed code placement
+
+These are proposed module locations, not claims that the files already exist.
+
+| Location | Responsibility |
+| --- | --- |
+| `v2/crates/contracts/src/ledger/` | Shared task, request, response, event, command and receipt types |
+| `v2/crates/application/` | Ledger application/storage ports and command invariants |
+| `v2/crates/store-sqlite/src/ledger/` | Transactions, queries, reconciliation, deduplication and migration logic |
+| `v2/crates/store-sqlite/migrations/` | Additive schema changes and indexes |
+| `v2/apps/server/src/ledger_http/` | Authenticated API, agent tools and ledger queries |
+| `v2/apps/server/src/window_runtime/` | Continuation admission, queue linkage and run observations |
+| `v2/apps/ui/src/ledger/` | Global ledger, thread task view and request forms |
+| Existing `packages/connectors/` WhatsApp path | Correlation, command intake and delivery integration |
+| Existing connected-assistant MCP facade | Scoped ledger reads and writes with preserved actor identity |
+
+Use the existing relational database with current rows and an append-only event history. Full event sourcing, a new broker and a second execution scheduler are unnecessary for this feature. A process-local change notification can improve responsiveness, but restart recovery always reads durable state.
+
+SQLite is a reasonable starting point for the existing single-host architecture. Keep transactions short, index owner/status and owner/thread queries, and paginate the event log. WAL supports concurrent readers with its documented single-host constraints; it is not a shared database file for multi-host deployment [S17]. A future deployment that needs independent writers across hosts should reassess the persistence adapter based on measured needs.
+
+### 6.2 Logical persistence additions
+
+Physical table names are tentative until the source audit checks reusable existing tables.
+
+| Logical table | Main constraints |
+| --- | --- |
+| `ledger_tasks` | Owner and conversation foreign keys; positive revision; explicit lifecycle and control state |
+| `ledger_requests` | Owner-scoped request ID; stable logical key; independent request revision; addressee and material action digest |
+| `ledger_responses` | Source command identity; targeted request revision; original actor; validation status and evidence |
+| `ledger_dependencies` | Owner-scoped edges; satisfaction conditions; evidence; no task/dependency cycles |
+| `ledger_task_runs` | Links to existing runtime IDs; task step and attempt context |
+| `ledger_events` | Monotonic sequence; entity/version; actor and causation; append-only |
+| `ledger_command_receipts` | Unique actor/scope/request key; semantic digest; durable result for replay |
+| `ledger_continuations` | Explicit purpose and scope; stable deduplication identity; link to existing queue/message/event; observed disposition |
+| `ledger_outbox` | Unique event/destination/purpose; payload reference; delivery lifecycle |
+| `ledger_message_links` | Adapter/account/provider ID uniqueness; canonical message; task/request revision correlation |
+| `ledger_review_cursors` | Owner and review scope; monotonic reviewed sequence |
+
+Use compound foreign keys or equivalent validation to prevent references crossing owners. The server validates all transitions; tools do not write tables directly. Retain request and command identities for as long as their replay or historical reply is relevant. Deleting a chat message must not silently erase the task or the minimal receipt needed to prevent replay.
+
+`ledger_continuations` is a correlation and deduplication table, not a second executable queue. Supported purposes include `validate_response`, `continue_task_step` and `replan_thread`. Validation identity includes request revision and response ID; task continuation uses the step's eligibility epoch; thread replanning uses the triggering direction request or work-policy event. Each points to the existing execution queue, whose scheduler remains the sole launch owner.
+
+Start dependency evaluation with explicit, typed conditions: a specified request satisfied, a task acceptance criterion met, an external fact verified, an authorized action approved or a scheduled time reached. All required conditions must hold unless the plan explicitly defines an alternative. Do not execute arbitrary model-authored expressions as eligibility rules. Bind satisfaction to the relevant evidence or prerequisite version, so a changed upstream fact triggers reassessment instead of leaving a stale green check.
+
+### 6.3 Command and receipt contract
+
+Every mutation has a stable client command key, a semantic digest and expected relevant revision. Authentication supplies the actor and permissions; they are not trusted from a model-supplied JSON field. Repeating the same key and payload returns the original receipt. Reusing the key with a different payload returns a conflict.
+
+Illustrative request:
+
+```json
+{
+  "command_id": "client-generated-stable-id",
+  "kind": "request.respond",
+  "request_id": "R-42",
+  "expected_request_revision": 3,
+  "response": {"kind": "choice", "value": "option_b"},
+  "source": {"canonical_message_id": "message-reference"}
+}
+```
+
+The source reference is resolved and checked against the authenticated intake record. It is not proof of identity by itself. A browser request uses the existing owner session and CSRF conventions. Connector and agent calls use the existing scoped capability model.
+
+Illustrative committed receipt:
+
+```json
+{
+  "command_id": "client-generated-stable-id",
+  "applied": true,
+  "duplicate": false,
+  "event_sequence": 18421,
+  "request_state": "satisfied",
+  "continuation": {"state": "queued", "reference": "queue-reference"},
+  "remaining_blockers": []
+}
+```
+
+Use a distinct `response_received` receipt if further validation is necessary. A receipt can also say that the answer was accepted but another prerequisite still prevents progress. Starting work is confirmed later by the runtime.
+
+### 6.4 Initial API and tool surface
+
+Proposed HTTP endpoints:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/v2/ledger` | Owner-scoped overview with task/request counts and freshness |
+| `GET /api/v2/ledger/tasks` | Paginated tasks filtered by thread, lifecycle and attention |
+| `GET /api/v2/ledger/tasks/{id}` | Task, requests, dependencies, artifacts and current runtime observations |
+| `POST /api/v2/ledger/commands` | Shared typed mutation entry point |
+| `GET /api/v2/ledger/events?after=...` | Authorized, cursor-based event changes |
+| `GET /api/v2/ledger/catch-up?after=...` | Current unresolved items plus material changes at a snapshot sequence |
+| `POST /api/v2/ledger/reviews` | Advance an explicit reviewed cursor |
+
+Recommended agent/MCP commands are `task_create`, `task_update`, `task_checkpoint`, `request_open`, `request_respond`, `dependency_record`, `task_complete`, `task_control`, `task_list` and `ledger_catch_up`. The tool surface can consolidate names if existing conventions favor fewer tools. All of them call the same application handlers.
+
+Avoid a generic `task_resolve` that conflates supplying data, approving an action, fulfilling a dependency and completing work. Those actions have different semantics and authority.
+
+## 7. Reliable automatic continuation
+
+### 7.1 Transactional response handling
+
+For a response that can be validated synchronously, one short database transaction:
+
+1. Verifies actor, owner, conversation and target request.
+2. Checks idempotency, current request revision and relevant controls.
+3. Records the response and its provenance.
+4. Applies the validated request transition and dependency satisfaction.
+5. Evaluates whether a useful task step is now eligible.
+6. Inserts its continuation record and existing execution-queue intent, or records why it cannot be queued.
+7. Appends the event and acknowledgement/delivery intent.
+8. Commits and returns the receipt.
+
+The original inbound message can already be committed in the intake journal. The domain mutation and any intended scheduling/message effects must commit together. This avoids a response being stored while its continuation is lost between two writes. The transactional outbox pattern addresses this database/message dual-write problem; its consumers still need idempotency [S18].
+
+Expensive validation, such as reading an uploaded document, runs outside the transaction. The first transaction records `response_received` and durably queues validation. Validation is exempt only from the specific unmet prerequisite it is evaluating; it still obeys applicable pause/cancel controls, request validity and current grants. For shared requests, use the active-consumer rules in section 5.1. A second transaction commits the result against the expected request revision and response ID, so a stale validator cannot accept a superseded answer. Valid evidence enables the task when appropriate. Invalid evidence records the rejection and returns the request to `open` with a precise remaining question. For simple typed information or a valid exact-scope approval, validation can complete in the first transaction.
+
+### 7.2 Execution admission
+
+The existing scheduler remains responsible for launching work. The ledger contributes attributed inputs and eligibility information. It must not launch its own parallel provider processes.
+
+At dispatch, recheck task lifecycle, user pause/cancellation, dependency state, source identity, provider/session generation, relevant grants, budget and execution capacity. Retain existing runtime isolation and workspace rules. If a conversation already has a suitable running turn, deliver or queue the new attributed input through its supported follow-up mechanism. Otherwise use the existing queue.
+
+Treat notification preferences and execution controls independently. Turning off updates does not disable continuation. Conversely, an owner stop cannot be overridden merely because a dependency later becomes satisfied. Distinguish an intentional owner stop from a recoverable interruption using existing runtime semantics.
+
+Deduplicate by logical eligibility epoch or task step, not by arbitrary retries. Multiple satisfied requirements may enable one continuation. A new input arriving during a run must still be recorded and consumed, but must not accidentally create another competing run against the same session or worktree.
+
+### 7.3 Durable authority
+
+Use the existing supervisor/controller authority where it can express the intended scope. If it cannot, implement a narrowly scoped continuation capability containing owner, conversation, task or task step, originating authorization, allowed operation, applicable resource grants, generation and revocation conditions.
+
+Authorization is checked when the response is accepted and again when work starts. A controller performs the dispatch as a controller; it never relabels an automation as a fresh owner instruction. A capability to continue preparation does not imply permission to submit, spend or contact someone.
+
+Check authorization again at the externally consequential action boundary. The action must carry its current approval/capability reference, material action digest and revocation generation. The tool or connector admission path validates them immediately before admitting the external effect. This covers a pause, revocation or proposal change after the run started. Once an action has already been issued to an external service, cancellation prevents subsequent work but cannot promise to retract that issued request; record and reconcile its outcome.
+
+A browser session must not be required for a previously authorized background continuation. If the actual deployment cannot establish valid authority after restart, show a specific hold and preserve the request/queue state. Do not silently downgrade that state to idle or completed. Test this path rather than assuming it from a durable timer admission [S13], [S14].
+
+### 7.4 Acknowledgements
+
+Use accurate phrases throughout web and WhatsApp:
+
+| Observed fact | Appropriate acknowledgement |
+| --- | --- |
+| Input persisted, validation pending | “Received. I am checking the document.” |
+| Validated and queued | “Recorded. The next step is queued.” |
+| Another prerequisite remains | “Recorded. This still waits for the buyer's reply.” |
+| Runtime actually starts | “Work has resumed on the document.” |
+| Runtime cannot start | “The answer is saved. Execution is waiting for access/capacity/recovery.” |
+| Task acceptance met | “Completed,” with the result or evidence |
+
+Where queueing and execution occur close together, combine delivery into one accurate update. The system should not generate unnecessary status chatter just to expose every internal transition.
+
+### 7.5 Conflicts, corrections and failures
+
+| Situation | Required behavior |
+| --- | --- |
+| Duplicate WhatsApp input | Return the prior command outcome; no second domain mutation |
+| Same answer through web and WhatsApp | Treat the second compatible response as already applied |
+| Different simultaneous answers | Revision conflict; preserve the new message and explain the current answer |
+| Correction to earlier information | Create a superseding response, invalidate affected preparation and reassess eligibility |
+| Material proposal change after approval | Invalidate authorization for the changed action |
+| Old reply after cancellation | Retain cancellation and explain the task state |
+| Crash after answer commit | Reconcile durable intent and continue once eligible |
+| Crash before commit | No acknowledgement of successful persistence; retry safely |
+| WhatsApp delivery fails | Keep request and work state; surface the delivery issue separately |
+| Agent heartbeat disappears | Reconcile runtime before marking recovery or retrying |
+| Provider/session changes | Revalidate source fences; explicit recovery if original continuation is no longer valid |
+| External action times out | Record unknown outcome and inspect the external receipt before retry |
+
+Exactly-once internal command application is achievable through transactions and deduplication. Exactly-once external side effects cannot be promised merely because the ledger has an outbox. Use provider idempotency or external receipts where available, and keep uncertain outcomes visible. A correction cannot undo an action that already happened; report that boundary and plan any remediation separately.
+
+### 7.6 Connector handoff
+
+The V2 store and the existing connector journal may live in separate processes and stores. Do not pretend there is one transaction spanning them. Commit a delivery intent in V2, then hand it to the connector using a stable operation reference. The connector owns transport delivery and returns a durable receipt. Retrying that handoff reuses the same reference. Reconcile uncertain acknowledgement rather than sending a new logical message.
+
+## 8. Agent behavior and cross-thread work
+
+At the start of a run, the agent receives a compact snapshot of its tasks, applicable requests, newly satisfied dependencies and relevant checkpoint. Before ending the run, it records a meaningful disposition: progress with a next step, completed outcome with evidence, an explicit dependency, a valid pause, or a request for direction.
+
+The runtime checks whether that disposition is present. If an agent exits without one, surface reconciliation needed; do not fabricate completion. Older agents can use a compatibility extraction step, but inferred states are marked unverified until the owning agent or a trusted validator reconciles them.
+
+Agents can supply information and evidence for another task within existing permissions. They cannot convert their own messages into Can's approval. Preserve owner, group participant, connected assistant, worker and automation identities through every relay.
+
+Current cross-thread asks already have grants, request correlation, audit, cycle controls and one-hop constraints. They also require a running Deep turn serving verified owner-authored input [S7], [S8]. The first release should link to those existing asks without weakening that rule.
+
+Later, task-scoped coordination can authorize a bounded dependency request across specified threads, with permitted data, allowed outcomes, time/budget limits and hop/cycle controls. That is a deliberate new capability. An agent's desire to resolve a blocker is not itself authority to request arbitrary work or share unrelated data.
+
+Use a shared dependency when one fact genuinely unblocks several tasks. Validate its relevance and version per task. Keep task dependencies acyclic; detect cycles before inserting edges. A third-party answer can satisfy an information condition if the verification rule permits it, but never a personal approval condition by attribution alone.
+
+## 9. Migration and adoption
+
+Start with selected low-risk threads behind feature flags. Preserve current chat/group bindings, notification settings and owner controls.
+
+### Stage A: Compatibility and source reconciliation
+
+Confirm the deployed V2 revision, current connector path, attachment capabilities, scheduler authority and task-related implementations. Pin the development baseline and record any difference from this audit. Classify live threads by runtime so legacy conversations can be represented accurately without claiming native ledger integration.
+
+Select three to five pilot threads with different patterns: sustained research, a document awaiting input, an external scheduled wait, independent parallel tasks and a thread that regularly needs a next objective. Begin with internal preparation work before using consequential external actions.
+
+### Stage B: Shadow records
+
+Existing conversations can suggest candidate tasks and blockers. Import only relevant active commitments and retain source references. Ask the owning agent to reconcile current state. Keep uncertain candidates marked unverified, and do not send a burst of old notifications or resume old work merely because it was extracted.
+
+Historical statements of approval are context to reconcile against existing authorization records. They are not freshly granted execution authority. Match duplicates by explicit task/request identity where available; use assisted matching only as a review aid.
+
+### Stage C: Canonical pilot
+
+Enable task writes, requests and continuation for the selected threads. Once a conversation is enrolled, structured ledger state is authoritative for its tasks. Link relevant narrative messages to that state. Legacy extraction should not race a native agent update or independently rewrite it.
+
+Preserve one notification owner. The enrollment change must ensure a ledger request and an existing conversation mirror cannot both send the same update. Ordinary conversational replies continue to work throughout.
+
+### Stage D: Expansion
+
+After the pilot passes the acceptance gate, expand by groups of threads. Show integration coverage so a global dashboard distinguishes observed ledger tasks from conversations still awaiting reconciliation. “No action needed” must not hide an unconnected or stale thread.
+
+Rollback disables new ledger automation and retains all recorded state. First identify pending continuations and uncertain external actions. Keep an authorized read/response or operator reconciliation path for outstanding requests. Do not lose accepted answers or replay completed effects when toggling a feature flag. Prefer feature rollback on the migration-aware binary. Use an earlier release only after separately testing that it opens and correctly handles the migrated database. An additive migration alone does not establish binary compatibility. Database restoration and external-effect reconciliation are a distinct recovery procedure.
+
+## 10. Delivery backlog
+
+The sequence below is a proposed engineering backlog, not a set of already-created tickets or assigned external work.
+
+| Work item | Deliverable | Dependencies | Exit criterion |
+| --- | --- | --- | --- |
+| L0: Integration contract | Deployed baseline, actor model, queue authority and connector ownership map | None | One reviewed end-to-end sequence and explicit unknowns |
+| L1: Domain and persistence | Task/request/dependency schemas, revisions, command receipts and event history | L0 | Multi-task state and concurrent command tests pass |
+| L2: Continuation integration | Atomic response/queue linkage, validation jobs, source fences and run links | L1 | Restart and pause/cancel tests prove correct continuation |
+| L3: Agent tools | Typed tools, checkpoints, request creation and completion evidence | L1; L2 for resumption | An agent can manage one task through its full lifecycle |
+| L4: WhatsApp integration | Reply correlation, command intake, canonical delivery and preserved chat | L1; L2 for resumption | A reply in an existing chat resolves the same request as web |
+| L5: Minimal web ledger | Needs you, task details, response forms and live updates | L1 | User can answer and inspect current work without reading transcript |
+| L6: First integrated pilot | L2 through L5 on selected threads | L2, L3, L4, L5 | Full request/answer/resume/result loop passes in both directions |
+| L7: Multi-task catch-up | Global and per-thread filters, review cursor, evidence-linked summaries | L6 | Four-hour absence scenario is understandable and complete |
+| L8: Planning and dependencies | Next-task policy, multiple blockers, scheduled/external waits | L6 | One blocker resolves without accidentally clearing another |
+| L9: Controlled cross-thread resolution | Existing ask links, shared dependency resolution; separately scoped expansion if needed | L8 | Information can unblock work without granting unauthorized approval |
+| L10: Operational hardening | Recovery, metrics, retention, backups, compatibility and rollout controls | L6; exercised during L7-L9 | Pilot gates pass under restart, duplication and channel outage |
+
+### Parallel workstreams
+
+After L0 and contract agreement, use one integrator for the core/store/runtime path, one engineer or agent for WhatsApp, one for UI/catch-up, and an independent reviewer for failure scenarios. UI and adapter work can proceed against fixed command contracts and fixtures while the core is implemented. Schema and continuation semantics have one integration owner to prevent incompatible versions.
+
+The first milestone must include WhatsApp response handling and actual continuation. A dashboard-only milestone does not demonstrate the user's central requirement.
+
+### Planning estimate
+
+As a planning estimate, allow roughly one to two weeks for a credible end-to-end pilot and another one to two weeks for broader behavior and operational qualification, assuming the existing runtime and connector can be extended cleanly. These are engineering estimates, not measured delivery dates. The largest uncertainty is the deployed continuation-authority path and its interaction with existing execution controls. Re-estimate after L0. Parallel agents can accelerate isolated implementation; they do not remove integration and observation time.
+
+## 11. Acceptance criteria
+
+### 11.1 First vertical slice
+
+One agent registers a durable task and a concrete request. The request appears in the web ledger and the thread's current WhatsApp chat. Can replies in either interface. The answer persists, validation succeeds, one logical continuation is scheduled, the runtime reports its start, the task produces a verifiable result, and both interfaces show consistent state.
+
+Repeat the slice with the browser closed and a server restart between answer commit and execution. If current policy prevents execution, the interface must report the precise hold; the feature's automatic-continuation gate remains unpassed until the approved background path works.
+
+### 11.2 Required failure and interaction tests
+
+| Test | Expected outcome |
+| --- | --- |
+| Same inbound WhatsApp message delivered repeatedly | One logical command and one eligible continuation |
+| Same request answered through both interfaces | Compatible duplicate acknowledged; no double execution |
+| Conflicting simultaneous answers | Revision conflict and a preserved second input |
+| Two requests in one thread and an ambiguous “yes” | A short clarification; no guessed approval |
+| Voice instruction with clear task/action | Normal processing without routine reconfirmation |
+| Material voice ambiguity | Clarification limited to the unclear detail |
+| Uploaded file requires validation | Validation runs while the main task remains gated |
+| Corrected response or request revision while validation is running | Stale validation cannot satisfy the revised request |
+| Two blocking dependencies, one answered | The other remains visible and effective |
+| One of two tasks sharing an information request is cancelled | Only the active authorized task can proceed when the answer arrives |
+| Request becomes obsolete before delayed notification | Send current context or suppress the stale request |
+| Old approval after artifact or price changes | Changed action remains unauthorized |
+| Approval revoked after run starts but before external action admission | The external action is refused under the current grant and action digest |
+| Old reply after task cancellation | Task remains cancelled |
+| Owner pause races continuation dispatch | Existing control check prevents or handles execution according to runtime semantics |
+| Crash immediately after accepted answer | Durable intent survives; no lost response |
+| Browser logout and server restart | Authorized continuation starts without relying on the old browser credential |
+| Runtime provider/session generation changes | Explicit fencing or validated recovery, no silent reassignment |
+| One-hour WhatsApp outage | Ledger and eligible execution continue; delivery state is visible |
+| Outgoing message returns through a relay | No new owner instruction or execution loop |
+| Model turn succeeds but outcome is unfinished | Task stays active with an accurate disposition |
+| Stale heartbeat or missing runtime observation | Recovery/unknown state, not an indefinite Working badge |
+| External effect times out | Reconciliation before retry; uncertain result remains visible |
+| Connected assistant says “Can approved” | Statement cannot create owner approval |
+| Shared group asks for a global overview | Scope-appropriate result or private handoff |
+| Existing free conversation and status questions | Continue to function after ledger activation |
+| Task A finishes while Task B remains active | Correct independent task states and thread rollup |
+| Next-work policy finds authorized queued work | Continue without asking Can to repeat “keep going” |
+| Four-hour catch-up after heavy message traffic | All unresolved requests plus material outcomes are visible |
+| Recent task detail opened before older catch-up pages | Global cursor does not skip the older unseen activity |
+| Task import or feature rollback | No retroactive authority, duplicate notification flood or lost answer |
+
+Use domain transition and concurrency tests, integration tests against the actual dispatcher/connector boundaries, and a small set of user journey checks. Prioritize crash points, provenance and race conditions over tests that simply repeat field assignments.
+
+### 11.3 Proposed service targets
+
+These are initial engineering targets to measure on the actual deployment, not claims about current performance:
+
+- Commit a normal typed response and return its server receipt within 500 ms at p95 under the pilot load, excluding media processing and model interpretation.
+- Reflect committed state in an open web ledger within two seconds at p95 when connected.
+- Hand an eligible continuation to the existing runtime queue promptly; investigate a queue handoff older than 30 seconds when there is no recorded hold.
+- Never silently leave an accepted answer without a validation, continuation or visible remaining-blocker disposition.
+- Use heartbeat freshness from the runtime's actual lease policy rather than an arbitrary universal timeout.
+- Let Can understand a representative several-hour absence within about two minutes in a usability exercise.
+
+Validate behavior with representative synthetic volume, such as 100 threads and 1,000 open tasks, before expanding. These are test fixtures, not a claim about Can's current task count. Measure SQLite contention and query plans before considering infrastructure changes.
+
+## 12. Operations and ongoing reliability
+
+Expose counters and age distributions for open requests, received-but-unvalidated responses, eligible-but-unqueued work, queue-to-run delay, failed/uncertain deliveries, duplicate commands, stale execution observations and rejected transitions. Separate infrastructure symptoms from tasks that are legitimately waiting.
+
+Use a bounded reconciler for mismatches: active task without a disposition, response without validation/continuation, queued work with no matching runtime receipt, expired lease or obsolete notification. Reconciliation may queue a safe retry under existing policy, or record a specific recovery hold. It never grants itself wider authority.
+
+Back up the ledger with the existing V2 database and associated artifacts, using a SQLite-consistent backup method. Retain the connector journal and its correlation identifiers according to its own backup process. Test restoration of an open request, a queued continuation and an uncertain delivery. Database restoration alone does not justify replaying external actions.
+
+Store instants in UTC and retain source IANA timezone and original date interpretation for deadlines and scheduled actions. Display them in the user's selected timezone, with source timezone when relevant. A phrase such as “Friday evening” should be converted into a visible scheduled time before it controls execution.
+
+Respect existing owner and resource boundaries for queries, attachments and notifications. Keep private artifacts referenced through authorized access. Redact secrets from routine event payloads and metrics. Domain history should preserve the minimum provenance needed to explain actions; content retention and deletion follow the application's existing policies. Read cursors are per user, so a future second authorized user does not mark Can's queue as reviewed.
+
+## 13. Decisions that remain for implementation discovery
+
+The product direction is settled enough to build. These remaining items are technical checks for L0:
+
+1. Which V2 commit and execution composition are actually deployed for each pilot thread?
+2. Which existing supervisor/controller path can authorize ledger continuation after logout and restart?
+3. Which reply-to, attachment and voice capabilities does the active WhatsApp adapter expose reliably?
+4. Which current message/outbox and command-receipt tables should be reused rather than duplicated?
+5. How should the current connected-assistant MCP facade express task write scopes while preserving actor identity?
+6. Which selected threads are suitable for shadow reconciliation and the first low-risk pilot?
+
+The later cross-thread policy expansion is a separate design decision. Existing one-hop owner-commanded asks provide an initial boundary. Wider autonomous coordination needs an explicit task-scoped grant model before enabling it.
+
+## 14. Definition of ready
+
+The feature is ready for general use when Can can return after hours away, inspect one current action queue, answer through WhatsApp or the web, and see the expected authorized work continue with evidence. Routine WhatsApp conversation remains intact. Failures, waiting conditions and uncertain external outcomes are visible rather than hidden behind optimistic status text.
+
+This proposal specifies implementation and validation. It does not report that the feature has been built, deployed, assigned to live Orkestr agents or added to an external issue tracker.
+
+## Source register
+
+Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.
+
+- **S1:** [Rust V2 workspace](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/Cargo.toml).
+- **S2:** [Dioxus UI manifest](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/apps/ui/Cargo.toml).
+- **S3:** [Authoritative SQLite adapter](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/src/lib.rs).
+- **S4:** [Application storage port](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/application/src/lib.rs).
+- **S5:** [Durable execution-window queue schema](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/migrations/0047_execution_window_queue.sql).
+- **S6:** [Atomic source continuation and dispatch validation](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/src/source_continuation.rs).
+- **S7:** [Cross-thread asks schema and author provenance](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/migrations/0078_thread_asks.sql).
+- **S8:** [Thread-ask API and admission rules](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/apps/server/src/thread_asks_http.rs).
+- **S9:** [Current WhatsApp chat provisioning and relay design](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/docs/v2/new-whatsapp-chat.md).
+- **S10:** [Connector MCP gateway and durable delivery ownership](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/docs/connectors-mcp.md).
+- **S11:** [Execution-scoped worker tasks](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/migrations/0026_worker_tasks.sql).
+- **S12:** [Job-application conversation tracker](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/crates/store-sqlite/migrations/0074_conversation_trackers.sql).
+- **S13:** [Execution-window dispatcher and credential handling](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/apps/server/src/window_runtime/dispatch.rs).
+- **S14:** [Durable timer controller and supervisor authorization](https://github.com/otcan/orkestr/blob/f16ad10291760f86b052e337755181d347bc5cbb/v2/apps/server/src/timer_http/durable.rs).
+- **S15:** [Meta service-message types, customer-service windows and delivery semantics](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages/).
+- **S16:** [Meta Groups API capabilities and restrictions](https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/).
+- **S17:** [SQLite WAL documentation](https://www.sqlite.org/wal.html).
+- **S18:** [AWS explanation of the transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html).
+- **S19:** [Meta WhatsApp webhook retries and duplicate delivery](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview/). Meta documents that retries can produce duplicates; this is an additional reason for adapter-specific durable deduplication, not an assertion that the current relay uses Meta webhooks.
+
+
