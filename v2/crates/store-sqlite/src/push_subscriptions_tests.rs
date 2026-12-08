@@ -402,7 +402,10 @@ async fn endpoints_with_a_user_name_or_without_a_host_are_refused_and_never_show
             .await
             .unwrap());
         let shown = format!("{refused:?}");
-        assert!(!shown.contains("user") && !shown.contains("secret"), "{shown}");
+        assert!(
+            !shown.contains("user") && !shown.contains("secret"),
+            "{shown}"
+        );
     }
     assert_eq!(count(&store).await, 0);
     std::fs::remove_dir_all(root).unwrap();
@@ -480,7 +483,10 @@ async fn one_owner_never_sees_or_changes_another_owners_subscription() {
         .await
         .unwrap());
     assert!(!store.has_push_subscription(&second, &mine).await.unwrap());
-    assert!(!store.delete_push_subscription(&second, &mine).await.unwrap());
+    assert!(!store
+        .delete_push_subscription(&second, &mine)
+        .await
+        .unwrap());
     assert!(!store
         .push_target_is_current(&second, &first_targets[0])
         .await
