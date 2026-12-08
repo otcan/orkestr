@@ -3,52 +3,7 @@
 //! duplicates, a superseded or refused source, and a restart.
 use super::tests_fixture::*;
 use super::*;
-use crate::production_runtime::ledger_fixture::{LedgerCase, LedgerTurn};
 use orkestr_v2_contracts::InputAuthor;
-
-/// The owner's browser session (owner mutations come from the web UI).
-pub(super) struct Web(String);
-impl Web {
-    pub async fn new(lab: &Lab) -> Self {
-        let token = format!("browser:{}", "cd".repeat(32));
-        lab.store()
-            .save_session(&token, lab.case.owner())
-            .await
-            .unwrap();
-        Self(token)
-    }
-    pub async fn command(
-        &self,
-        lab: &Lab,
-        id: &str,
-        command: LedgerCommand,
-    ) -> Result<LedgerReceipt> {
-        lab.store()
-            .ledger_owner_command(&self.0, lab.case.owner(), &env(id, command))
-            .await
-    }
-}
-
-/// An enrolled conversation whose running first turn the test can finish.
-pub(super) async fn lab_with_turn() -> (Lab, LedgerTurn, Web) {
-    let case = LedgerCase::new().await;
-    let c = case.conversation("Ledger").await;
-    let grant = case.grant(&c).await;
-    let turn = case.started_turn(&c, "turn-1").await;
-    let lab = Lab {
-        case,
-        c,
-        grant,
-        run: turn.run(),
-    };
-    let web = Web::new(&lab).await;
-    assert!(lab
-        .store()
-        .ledger_enroll(&web.0, lab.case.owner(), &lab.c, true)
-        .await
-        .unwrap());
-    (lab, turn, web)
-}
 
 pub(super) const LEDGER_INPUTS: &str =
     "SELECT count(*) FROM messages WHERE substr(request_key,1,7)='ledger:'";
@@ -57,7 +12,6 @@ pub(super) const WINDOW_INTENTS: &str = "SELECT count(*) FROM execution_window_q
 #[tokio::test]
 async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() {
     let lab = Lab::new().await;
-    let web = Web::new(&lab).await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     let answer = || respond(r.id, 1, text("Main street 1"));
@@ -65,7 +19,7 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
     sqlx::query("CREATE TRIGGER test_receipt_fails BEFORE INSERT ON ledger_command_receipts BEGIN SELECT RAISE(ABORT,'forced'); END")
         .execute(&lab.store().pool).await.unwrap();
     assert_eq!(
-        web.command(&lab, "w1", answer()).await,
+        lab.owner("w1", answer()).await,
         Err(ResourceError::Unavailable)
     );
     assert_eq!(lab.count(LEDGER_INPUTS).await, 0);
@@ -80,7 +34,7 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
         .execute(&lab.store().pool)
         .await
         .unwrap();
-    let answered = web.command(&lab, "w1", answer()).await.unwrap();
+    let answered = lab.owner("w1", answer()).await.unwrap();
     assert!(answered.applied);
     let k = answered.continuation.clone().unwrap();
     assert_eq!(k.state, ContinuationState::Queued);
@@ -106,11 +60,11 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
     assert_eq!(detail.task.display, DisplayState::Working);
     assert_eq!(detail.continuations[0].message_id, Some(message));
     // A replay returns the stored receipt, already queued, and adds nothing.
-    let replay = web.command(&lab, "w1", answer()).await.unwrap();
+    let replay = lab.owner("w1", answer()).await.unwrap();
     assert!(replay.duplicate);
     assert_eq!(replay.continuation, answered.continuation);
     // A compatible repeat under a new command id is applied once only.
-    let again = web.command(&lab, "w2", answer()).await.unwrap();
+    let again = lab.owner("w2", answer()).await.unwrap();
     assert!(!again.applied);
     assert_eq!(
         again.response.unwrap().validation,
@@ -126,16 +80,15 @@ async fn a_web_answer_admits_one_owner_input_and_its_window_intent_atomically() 
 
 #[tokio::test]
 async fn a_superseded_source_keeps_the_answer_and_holds_the_continuation() {
-    let (lab, first, web) = lab_with_turn().await;
+    let mut lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     // The asking turn ends and a later, unrelated turn takes the session.
-    lab.case.finish_turn(&lab.c, &first, "turn-1").await;
     lab.message("later", "Something else", Some(InputAuthor::Owner))
         .await;
-    lab.case.next_turn(&lab.c, "turn-2").await;
-    let answered = web
-        .command(&lab, "w1", respond(r.id, 1, text("Main street 1")))
+    lab.next_turn("turn-2").await;
+    let answered = lab
+        .owner("w1", respond(r.id, 1, text("Main street 1")))
         .await
         .unwrap();
     assert!(answered.applied);
@@ -160,14 +113,13 @@ async fn a_superseded_source_keeps_the_answer_and_holds_the_continuation() {
 #[tokio::test]
 async fn a_restricted_conversation_holds_the_continuation_and_rolls_back_the_input() {
     let lab = Lab::new().await;
-    let web = Web::new(&lab).await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     sqlx::query("INSERT INTO restricted_threads(conversation_id,owner_id,enabled,revision,policy_json,session_id,updated_at_ms) VALUES(?,?,1,1,'{}','synthetic-restricted',0)")
         .bind(lab.c.to_string()).bind(lab.case.owner().to_string())
         .execute(&lab.store().pool).await.unwrap();
-    let answered = web
-        .command(&lab, "w1", respond(r.id, 1, text("Main street 1")))
+    let answered = lab
+        .owner("w1", respond(r.id, 1, text("Main street 1")))
         .await
         .unwrap();
     assert!(answered.applied);
@@ -191,13 +143,12 @@ async fn a_restricted_conversation_holds_the_continuation_and_rolls_back_the_inp
 #[tokio::test]
 async fn a_restart_keeps_the_queued_input_and_its_window_intent() {
     let lab = Lab::new().await;
-    let web = Web::new(&lab).await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
     let answer = env("w1", respond(r.id, 1, text("Main street 1")));
     let first = lab
         .store()
-        .ledger_owner_command(&web.0, lab.case.owner(), &answer)
+        .ledger_owner_command(lab.case.browser(), lab.case.owner(), &answer)
         .await
         .unwrap();
     let message = first.continuation.clone().unwrap().message_id.unwrap();
@@ -207,7 +158,7 @@ async fn a_restart_keeps_the_queued_input_and_its_window_intent() {
         .bind(message.to_string()).fetch_one(&reopened.pool).await.unwrap();
     assert_eq!((state.as_str(), inbox.as_str()), ("queued", "queued"));
     let detail = reopened
-        .ledger_task_detail(&web.0, lab.case.owner(), &task)
+        .ledger_task_detail(lab.case.browser(), lab.case.owner(), &task)
         .await
         .unwrap();
     assert_eq!(
@@ -218,7 +169,7 @@ async fn a_restart_keeps_the_queued_input_and_its_window_intent() {
         (ContinuationState::Queued, Some(message))
     );
     let replay = reopened
-        .ledger_owner_command(&web.0, lab.case.owner(), &answer)
+        .ledger_owner_command(lab.case.browser(), lab.case.owner(), &answer)
         .await
         .unwrap();
     assert!(replay.duplicate);
@@ -231,18 +182,14 @@ async fn a_restart_keeps_the_queued_input_and_its_window_intent() {
 
 #[tokio::test]
 async fn a_thread_scoped_approval_input_names_the_exact_action() {
-    let lab = Lab::new().await;
-    let web = Web::new(&lab).await;
+    let mut lab = Lab::new().await;
     let r = lab.open("appr-1", approval("publish", None, 'b')).await;
     let declined = ResponseValue::Approval {
         decision: ApprovalDecision::Decline,
         action_digest: "b".repeat(64),
         note: Some("Wait for the new price".into()),
     };
-    let answered = web
-        .command(&lab, "a1", respond(r.id, 1, declined))
-        .await
-        .unwrap();
+    let answered = lab.owner("a1", respond(r.id, 1, declined)).await.unwrap();
     let k = answered.continuation.unwrap();
     assert_eq!(k.state, ContinuationState::Queued);
     let body: String = sqlx::query_scalar("SELECT text FROM messages WHERE id=?")
@@ -254,15 +201,13 @@ async fn a_thread_scoped_approval_input_names_the_exact_action() {
         body,
         "[Task ledger · answer to R-1 (revision 1)]\nQuestion: Which value for publish?\nAnswer: Declined: Send version 3 to the synthetic buyer (digest bbbbbbbbbbbb)\nNote: Wait for the new price\nAfter this answer: Continue the report."
     );
-    // The agent cannot bind that input to another request as a new answer.
-    let other = lab.open("appr-2", approval("send", None, 'c')).await;
-    let approve = ResponseValue::Approval {
-        decision: ApprovalDecision::Approve,
-        action_digest: "c".repeat(64),
-        note: None,
-    };
+    // In the next turn, whose input it is, the agent cannot bind that input
+    // to another request as a new answer.
+    lab.next_turn("turn-2").await;
+    assert_eq!(Some(lab.input), k.message_id);
+    let other = lab.open("ask-2", ask("colour", None)).await;
     assert_eq!(
-        lab.agent("b1", bind(other.id, 1, approve, k.message_id.unwrap()))
+        lab.agent("b1", bind(other.id, 1, text("Blue"), lab.input))
             .await,
         Err(ResourceError::Conflict("ledger_source_is_answer"))
     );

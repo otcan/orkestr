@@ -170,17 +170,23 @@ pub(super) async fn respond(
 }
 
 /// An agent may bind only a verified owner message of the request's
-/// conversation, accepted after the request's current revision was opened;
-/// an approval also needs the request's `R-n` in the message, or the request
-/// must be the conversation's only unresolved one.
+/// conversation that is an input of its running Deep turn and was accepted
+/// after the request's current revision was opened. Approvals are never
+/// agent-bound: the owner approves the exact digest in the web app or with
+/// the explicit WhatsApp form. A choice also needs the request's `R-n` in the
+/// message, or the request must have been the conversation's only unresolved
+/// request when the message was accepted.
 async fn bind_checks(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     request: &LedgerRequest,
     message: Uuid,
 ) -> Result<Recorder> {
+    if request.kind == RequestKind::Approval {
+        return Err(ResourceError::Conflict("ledger_approval_needs_owner_form"));
+    }
     let conversation = request.conversation_id.to_string();
-    let found = owner_message(c, &ctx.owner, &conversation, message).await?;
+    let found = relayed_message(c, ctx.caller, &conversation, message).await?;
     // The input a web answer admitted already is that answer: it never
     // answers another request.
     if is_ledger_input(c, message).await? {
@@ -189,12 +195,15 @@ async fn bind_checks(
     let revised: i64 = sqlx::query_scalar("SELECT coalesce(max(occurred_ms),?) FROM ledger_events WHERE owner_id=? AND entity='request' AND entity_id=? AND event IN ('request.opened','request.revised')")
         .bind(request.updated_ms).bind(&ctx.owner).bind(request.id.to_string())
         .fetch_one(&mut *c).await.map_err(unavailable)?;
-    if !found.accepted_ms.is_some_and(|accepted| accepted > revised) {
-        return Err(ResourceError::Conflict("ledger_source_too_old"));
-    }
-    if request.kind == RequestKind::Approval && !names_request(&found.text, &request.short_ref) {
-        let unresolved: Vec<String> = sqlx::query_scalar("SELECT id FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND state IN ('open','response_received') LIMIT 2")
-            .bind(&ctx.owner).bind(&conversation)
+    let accepted = match found.accepted_ms {
+        Some(accepted) if accepted > revised => accepted,
+        _ => return Err(ResourceError::Conflict("ledger_source_too_old")),
+    };
+    if request.kind == RequestKind::Choice && !names_request(&found.text, &request.short_ref) {
+        // Unresolved when the message arrived: the request's latest state
+        // event before that instant opened or revised it.
+        let unresolved: Vec<String> = sqlx::query_scalar("SELECT r.id FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?2 AND (SELECT e.event FROM ledger_events e WHERE e.entity='request' AND e.entity_id=r.id AND e.occurred_ms<?3 AND e.event IN ('request.opened','request.revised','request.satisfied','request.declined','request.cancelled','request.expired','request.superseded') ORDER BY e.sequence DESC LIMIT 1) IN ('request.opened','request.revised') LIMIT 2")
+            .bind(&ctx.owner).bind(&conversation).bind(accepted)
             .fetch_all(&mut *c).await.map_err(unavailable)?;
         if unresolved != [request.id.to_string()] {
             return Err(ResourceError::Conflict("ledger_binding_ambiguous"));
@@ -342,11 +351,34 @@ async fn continue_after(
             if !remaining.is_empty() {
                 return Ok((None, remaining));
             }
-            let open = sqlx::query("SELECT * FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state IN ('pending','queued','held') ORDER BY created_ms LIMIT 1")
+            // Reuse only a continuation nothing has taken over yet (pending
+            // or held). The owner's own message takes a pending one over:
+            // his turn carries it. Queued, carried or started ones are in
+            // the runtime's hands: the next epoch gets its own.
+            let open = sqlx::query("SELECT * FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state IN ('pending','held') ORDER BY created_ms LIMIT 1")
                 .bind(task.id.to_string()).bind(log.owner)
                 .fetch_optional(&mut *c).await.map_err(unavailable)?;
             if let Some(open) = open {
-                return Ok((Some(ref_of_continuation(&continuation(&open)?)), Vec::new()));
+                let mut open = continuation(&open)?;
+                if let (ContinuationState::Pending, Some(message)) = (open.state, carrier) {
+                    sqlx::query("UPDATE ledger_continuations SET state='carried',message_id=?,updated_ms=? WHERE id=?")
+                        .bind(message.to_string()).bind(log.now).bind(open.id.to_string())
+                        .execute(&mut *c).await.map_err(unavailable)?;
+                    let id = open.id.to_string();
+                    let conversation = request.conversation_id.to_string();
+                    log.append(
+                        c,
+                        &conversation,
+                        "continuation",
+                        &id,
+                        0,
+                        "continuation.carried",
+                    )
+                    .await?;
+                    open.state = ContinuationState::Carried;
+                    open.message_id = Some(message);
+                }
+                return Ok((Some(ref_of_continuation(&open)), Vec::new()));
             }
             let epoch: i64 = sqlx::query_scalar("UPDATE ledger_tasks SET eligibility_epoch=eligibility_epoch+1 WHERE id=? RETURNING eligibility_epoch")
                 .bind(task.id.to_string())

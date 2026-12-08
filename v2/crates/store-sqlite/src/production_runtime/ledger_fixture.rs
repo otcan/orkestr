@@ -1,60 +1,97 @@
 //! Test-only bridge for the task ledger tests (`crate::ledger`): an owner
-//! session, extra conversations, attributed messages and a running Deep turn,
+//! session, extra conversations, attributed messages and running Deep turns,
 //! built with the same fixtures the agent-timer and thread-ask tests use.
 use super::tests::{setup, Case};
-use super::thread_asks::tests::{asking_turn, conversation};
+use super::thread_asks::tests::{asking_turn, conversation, finish, next_turn};
 use crate::Store;
+use orkestr_v2_application::runtime::ProviderAdmission;
 use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, OwnerId};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
-pub(crate) struct LedgerCase(Case);
+pub(crate) struct LedgerCase {
+    case: Case,
+    browser: String,
+    turns: Mutex<HashMap<ConversationId, ProviderAdmission>>,
+}
 
 impl LedgerCase {
     pub(crate) async fn new() -> Self {
-        Self(setup().await)
+        let case = setup().await;
+        let browser = format!("browser:{}", Uuid::new_v4().simple());
+        case.store
+            .save_session(&browser, &case.owner)
+            .await
+            .unwrap();
+        Self {
+            case,
+            browser,
+            turns: Mutex::default(),
+        }
     }
     pub(crate) fn store(&self) -> &Store {
-        &self.0.store
+        &self.case.store
     }
     pub(crate) fn owner(&self) -> &OwnerId {
-        &self.0.owner
+        &self.case.owner
     }
     /// The owner's home conversation.
     pub(crate) fn home(&self) -> &ConversationId {
-        &self.0.conversation
+        &self.case.conversation
     }
-    /// The owner session token (a machine session).
+    /// A machine session of the owner (as the WhatsApp adapter holds).
     pub(crate) fn token(&self) -> &str {
-        &self.0.token
+        &self.case.token
+    }
+    /// The owner's interactive browser session.
+    pub(crate) fn browser(&self) -> &str {
+        &self.browser
     }
     pub(crate) fn database(&self) -> PathBuf {
-        self.0.root.join("core.sqlite3")
+        self.case.root.join("core.sqlite3")
     }
     pub(crate) async fn conversation(&self, name: &str) -> ConversationId {
-        conversation(&self.0, name).await
+        conversation(&self.case, name).await
     }
     /// Issue the conversation's agent grant (the agent-timer grant).
     pub(crate) async fn grant(&self, c: &ConversationId) -> String {
-        self.0
+        self.case
             .store
-            .issue_agent_timer_grant(&self.0.token, &self.0.owner, c)
+            .issue_agent_timer_grant(&self.case.token, &self.case.owner, c)
             .await
             .unwrap()
             .grant
     }
     /// A dispatched, running Deep turn of `c`, started by a fresh owner input.
     pub(crate) async fn running_turn(&self, c: &ConversationId, key: &str) {
-        asking_turn(&self.0, c, key).await;
+        let (_, turn) = asking_turn(&self.case, c, key).await;
+        self.turns.lock().unwrap().insert(c.clone(), turn);
     }
-    /// The production run id of the running Deep turn of `c`.
-    pub(crate) async fn running_run(&self, c: &ConversationId) -> Uuid {
-        let id: String = sqlx::query_scalar("SELECT id FROM production_runs WHERE conversation_id=? AND role='deep' AND state IN ('starting','running') ORDER BY rowid DESC LIMIT 1")
-            .bind(c.to_string()).fetch_one(&self.0.store.pool).await.unwrap();
-        Uuid::parse_str(&id).unwrap()
+    /// Finish the running turn of `c`, then start the next one, which takes
+    /// the next queued input(s).
+    pub(crate) async fn next_turn(&self, c: &ConversationId, key: &str) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        finish(&self.case, c, &turn, "done", &format!("{key}-done")).await;
+        let next = next_turn(&self.case, c, key).await;
+        self.turns.lock().unwrap().insert(c.clone(), next);
+    }
+    /// Finish the running turn of `c` (accepted, its run succeeded) without
+    /// starting another one.
+    pub(crate) async fn finish_turn(&self, c: &ConversationId, key: &str) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        finish(&self.case, c, &turn, "done", &format!("{key}-finished")).await;
+    }
+    /// The running Deep turn of `c`: its run id and its input message.
+    pub(crate) async fn running_run(&self, c: &ConversationId) -> (Uuid, Uuid) {
+        let (run, input): (String, String) = sqlx::query_as("SELECT id,message_id FROM production_runs WHERE conversation_id=? AND role='deep' AND state IN ('starting','running') ORDER BY rowid DESC LIMIT 1")
+            .bind(c.to_string()).fetch_one(&self.case.store.pool).await.unwrap();
+        (
+            Uuid::parse_str(&run).unwrap(),
+            Uuid::parse_str(&input).unwrap(),
+        )
     }
     /// Admit one message with this author; `authenticated` records the owner
-    /// session as its request source (a machine credential, like the adapter).
+    /// machine session as its request source (like the WhatsApp adapter).
     pub(crate) async fn message(
         &self,
         c: &ConversationId,
@@ -67,12 +104,13 @@ impl LedgerCase {
             client_message_id: key.into(),
             text: text.into(),
         };
-        let store = &self.0.store;
+        let store = &self.case.store;
+        let owner = &self.case.owner;
         let admission = if authenticated {
             store
                 .admit_authenticated_attributed(
-                    &self.0.token,
-                    &self.0.owner,
+                    &self.case.token,
+                    owner,
                     c,
                     &input,
                     None,
@@ -84,35 +122,13 @@ impl LedgerCase {
                 .await
         } else {
             store
-                .admit_attributed(&self.0.owner, c, &input, None, None, None, author)
+                .admit_attributed(owner, c, &input, None, None, None, author)
                 .await
         };
         admission.unwrap().receipt.message_id.0
     }
     pub(crate) async fn finish(self) {
-        self.0.store.close().await;
-        let _ = std::fs::remove_dir_all(&self.0.root);
-    }
-}
-
-/// A Deep turn the continuation tests drive to its end (ORK-886).
-pub(crate) struct LedgerTurn(orkestr_v2_application::runtime::ProviderAdmission);
-impl LedgerTurn {
-    pub(crate) fn run(&self) -> Uuid {
-        self.0.run.run_id.0
-    }
-}
-impl LedgerCase {
-    /// Like `running_turn`, keeping the turn so the test can finish it.
-    pub(crate) async fn started_turn(&self, c: &ConversationId, key: &str) -> LedgerTurn {
-        LedgerTurn(asking_turn(&self.0, c, key).await.1)
-    }
-    /// The next Deep turn of `c`: it claims and admits the next queued input.
-    pub(crate) async fn next_turn(&self, c: &ConversationId, key: &str) -> LedgerTurn {
-        LedgerTurn(super::thread_asks::tests::next_turn(&self.0, c, key).await)
-    }
-    /// Complete and accept a turn: its run succeeds.
-    pub(crate) async fn finish_turn(&self, c: &ConversationId, turn: &LedgerTurn, key: &str) {
-        super::thread_asks::tests::finish(&self.0, c, &turn.0, "synthetic reply", key).await;
+        self.case.store.close().await;
+        let _ = std::fs::remove_dir_all(&self.case.root);
     }
 }

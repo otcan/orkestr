@@ -37,27 +37,32 @@ impl Ctx<'_> {
             note: None,
         }
     }
-    /// The caller may act in `conversation`, and it is enrolled. An agent
-    /// sees only its own conversation (anything else is not found); an owner
-    /// caller's own source message must be a verified owner message there.
+    /// The caller may act in `conversation`. An agent sees only its own
+    /// conversation (anything else is not found) and only while it is
+    /// enrolled; the owner keeps answering, cancelling and completing in an
+    /// unenrolled one (so unenrolling or a rollback never locks him out). An
+    /// owner caller's own source message must be a verified owner message.
     pub async fn enter(&self, c: &mut Conn, conversation: &str) -> Result<()> {
         match self.caller {
             Caller::Agent {
                 conversation: own, ..
-            } if own.to_string() != conversation => return Err(ResourceError::NotFound),
+            } => {
+                if own.to_string() != conversation {
+                    return Err(ResourceError::NotFound);
+                }
+                if !enrolled(c, &self.owner, conversation).await? {
+                    return Err(ResourceError::Conflict("ledger_not_enrolled"));
+                }
+            }
             Caller::Owner {
                 source_message: Some(message),
                 ..
             } => {
                 owner_message(c, &self.owner, conversation, *message).await?;
             }
-            _ => {}
+            Caller::Owner { .. } => {}
         }
-        if enrolled(c, &self.owner, conversation).await? {
-            Ok(())
-        } else {
-            Err(ResourceError::Conflict("ledger_not_enrolled"))
-        }
+        Ok(())
     }
     /// An agent caller touching a task links its running Deep run to it.
     pub async fn link(&self, c: &mut Conn, task: LedgerTaskId) -> Result<()> {
@@ -297,8 +302,12 @@ pub(super) async fn blockers(
     Ok(numbers.into_iter().map(request_ref).collect())
 }
 
+/// The existing task is exactly the one this create describes, including its
+/// current lifecycle (a repeat never silently stands for a closed or
+/// differently staged task).
 fn same_task(task: &LedgerTask, command: &TaskCreate) -> bool {
-    task.title == command.title
+    task.lifecycle == command.lifecycle.unwrap_or(TaskLifecycle::Active)
+        && task.title == command.title
         && task.outcome == command.outcome
         && task.acceptance == command.acceptance
         && task.priority == command.priority.unwrap_or(1)

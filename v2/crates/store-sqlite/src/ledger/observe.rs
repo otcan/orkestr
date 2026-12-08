@@ -13,20 +13,24 @@
 //! task: only `task.complete` does.
 use super::*;
 
-/// One continuation that needs a step, with the facts that decide it.
-const CANDIDATES: &str = "SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,i.state AS inbox_state,i.admitted_run_id,p.state AS run_state
+/// One continuation that needs a step, with the facts that decide it. The
+/// run that took the input: the one that admitted it, or the running turn
+/// it was steered into.
+const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
+ SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,k.updated_ms,i.state AS inbox_state,
+  coalesce(i.admitted_run_id,(SELECT s.run_id FROM production_steering s WHERE s.message_id=k.message_id AND s.owner_id=k.owner_id AND s.state IN ('delivery_unknown','acknowledged'))) AS admitted_run_id
  FROM ledger_continuations k
  LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
  LEFT JOIN reasoning_inbox i ON i.message_id=m.id AND i.conversation_id=m.conversation_id
- LEFT JOIN production_runs p ON p.id=coalesce(i.admitted_run_id,k.run_id) AND p.owner_id=k.owner_id
- WHERE k.state IN ('queued','carried','started') AND (
-  (i.admitted_run_id IS NOT NULL AND (k.state<>'started' OR k.run_id IS NOT i.admitted_run_id))
-  OR (i.admitted_run_id IS NULL AND i.state='retired')
-  OR (k.state='started' AND k.message_id IS NOT NULL AND i.admitted_run_id IS NULL AND i.state='queued')
-  OR (k.state='carried' AND k.message_id IS NULL AND k.run_id IS NOT NULL)
-  OR (k.state='started' AND p.state IN ('succeeded','failed','cancelled')
-      AND (k.message_id IS NULL OR i.admitted_run_id=k.run_id)))
- ORDER BY k.updated_ms,k.id LIMIT ?";
+ WHERE k.state IN ('queued','carried','started')) x
+ LEFT JOIN production_runs p ON p.id=coalesce(x.admitted_run_id,x.run_id) AND p.owner_id=x.owner_id
+ WHERE (x.admitted_run_id IS NOT NULL AND (x.state<>'started' OR x.run_id IS NOT x.admitted_run_id))
+  OR (x.admitted_run_id IS NULL AND x.inbox_state='retired')
+  OR (x.state='started' AND x.message_id IS NOT NULL AND x.admitted_run_id IS NULL AND x.inbox_state='queued')
+  OR (x.state='carried' AND x.message_id IS NULL AND x.run_id IS NOT NULL)
+  OR (x.state='started' AND p.state IN ('succeeded','failed','cancelled')
+      AND (x.message_id IS NULL OR x.admitted_run_id=x.run_id))
+ ORDER BY x.updated_ms,x.id LIMIT ?";
 
 #[derive(sqlx::FromRow)]
 struct Candidate {
