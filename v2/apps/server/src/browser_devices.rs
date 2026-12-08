@@ -124,4 +124,4 @@ pub async fn revoke(
 
 #[cfg(test)]
 #[path = "browser_devices_http_tests.rs"]
-mod tests;
+pub(crate) mod tests;

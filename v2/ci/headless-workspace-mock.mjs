@@ -11,6 +11,7 @@ import { liveAnswerApi } from './headless-live-answer.mjs';
 import { agentAttachmentApi, markedPayload } from './headless-agent-attachments.mjs';
 import { credentialsApi } from './headless-credentials-mock.mjs';
 import { devicesApi, deviceState } from './headless-devices-mock.mjs';
+import { pushApi, pushMockState } from './headless-push-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
 import { appLinksApi } from './headless-apps-mock.mjs';
 import { workspaceFilesApi } from './headless-workspace-files-mock.mjs';
@@ -55,7 +56,7 @@ export function createState() {
   const queued = { [C]: [{ conversation_id: C, request_key: 'synthetic-queued', input_message_id: uuid(301), input_event_id: uuid(302),
     input_request_key: 'synthetic-input', state: 'queued', position: 2, queued_at_ms: 2000, window_id: null, withdrawal: null }] };
   // windowMode: 'accept' admits; 'uncertain' answers 503 after the request is seen.
-  return { ...deviceState(), archived, messages, window, queued, trackers: {}, requests: [], intake: {}, intakePosts: [], intakeLoseNext: false, windowPosts: [], windowMode: 'accept', windowDelayMs: 0, marks: [],
+  return { ...deviceState(), ...pushMockState(), archived, messages, window, queued, trackers: {}, requests: [], intake: {}, intakePosts: [], intakeLoseNext: false, windowPosts: [], windowMode: 'accept', windowDelayMs: 0, marks: [],
     // v1Posts: every POST seen; v1Inputs: admitted once per key. The first post's answer is lost (504).
     v1Posts: [], v1Inputs: [], v1LoseFirst: true, v1Polls: 0, uploads: [],
     // ORK-786: a conversation's execution status as the test sets it
@@ -280,10 +281,12 @@ async function api(state, req, res, url) {
     status: 'ok', product: 'orkestr-v2', build: {format: 'orkestr-v2-build-identity-v1',
       component: 'server', version: '9.8.7-test', source_commit: 'f'.repeat(40), compiled_at_unix: 1700000000},
     deployment: {format: 'orkestr-v2-deployment-times-v1',server: {source_commit:'f'.repeat(40),deployed_at_unix:1700000300}},
+    ...(state.pushOffered ? {features: ['push_v1']} : {}),
   });
   if (await trackerApi(state, req, res, url, { json, body })) return;
   if (await credentialsApi(state, req, res, url, { json, body })) return;
   if (await devicesApi(state, req, res, url, { json })) return;
+  if (await pushApi(state, req, res, url, { json, body })) return;
   if (await sitesApi(state, req, res, url, { json })) return;
   if (await appLinksApi(state, req, res, url, { json })) return;
   if (path === '/api/v2/desktops' && req.method === 'GET') return json(res,200,{
