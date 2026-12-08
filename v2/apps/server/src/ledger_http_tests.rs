@@ -1,0 +1,230 @@
+use super::*;
+use crate::conversation_resources_http::tests::send;
+use crate::timer_capabilities_http::tests::fixture;
+use serde_json::{json, Value};
+
+fn task_create(command_id: &str) -> String {
+    json!({"command_id": command_id, "command": {
+        "kind": "task.create", "task_key": "cover-page", "title": "Proposal cover page",
+        "outcome": "A finished cover page", "acceptance": "Cover page PDF with the legal address"}})
+    .to_string()
+}
+
+fn request_open(command_id: &str, task: &str) -> String {
+    json!({"command_id": command_id, "command": {
+        "kind": "request.open", "request_key": "legal-address", "task_id": task,
+        "request_kind": "information",
+        "question": "Which legal address goes on the cover page?",
+        "after_answer": "Finish the cover page."}})
+    .to_string()
+}
+
+fn respond(command_id: &str, request: &str, revision: i64, text: &str) -> String {
+    json!({"command_id": command_id, "command": {
+        "kind": "request.respond", "request_id": request,
+        "expected_request_revision": revision,
+        "response": {"kind": "text", "text": text}}})
+    .to_string()
+}
+
+async fn grant_header(case: &crate::conversation_resources_http::tests::Case) -> String {
+    let (status, issued) = send(
+        &case.state,
+        "PUT",
+        &case.path("/agent-timer-grant"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    assert!(status == 200 || status == 201, "{issued}");
+    format!(
+        "{}: {}",
+        orkestr_v2_contracts::AGENT_TIMER_GRANT_HEADER,
+        issued["grant"].as_str().unwrap()
+    )
+}
+
+async fn enroll(case: &crate::conversation_resources_http::tests::Case) {
+    let (status, value) = send(
+        &case.state,
+        "PUT",
+        &case.path("/ledger/enrollment"),
+        &[&case.auth()],
+        r#"{"enrolled":true}"#,
+    )
+    .await;
+    assert_eq!(
+        (status, value["enrolled"].as_bool()),
+        (200, Some(true)),
+        "{value}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt() {
+    let case = fixture::running(false).await;
+    let grant = grant_header(&case).await;
+    let agent = case.path("/ledger/commands");
+    // Not enrolled yet: the agent's write is refused with a stable code.
+    let (status, value) = send(&case.state, "POST", &agent, &[&grant], &task_create("a-1")).await;
+    assert_eq!(
+        (status, value["code"].as_str()),
+        (409, Some("ledger_not_enrolled")),
+        "{value}"
+    );
+    enroll(&case).await;
+
+    let (status, created) = send(&case.state, "POST", &agent, &[&grant], &task_create("a-1")).await;
+    assert_eq!(status, 201, "{created}");
+    let task = created["task"]["id"].as_str().unwrap().to_owned();
+    let (status, opened) = send(
+        &case.state,
+        "POST",
+        &agent,
+        &[&grant],
+        &request_open("a-2", &task),
+    )
+    .await;
+    assert_eq!(status, 201, "{opened}");
+    let request = opened["request"]["id"].as_str().unwrap().to_owned();
+    assert!(opened["request"]["short_ref"]
+        .as_str()
+        .unwrap()
+        .starts_with("R-"));
+
+    // The owner sees exactly that request in Needs you.
+    let (status, overview) = send(&case.state, "GET", "/api/v2/ledger", &[&case.auth()], "").await;
+    assert_eq!(status, 200, "{overview}");
+    let items = overview["needs_you"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["request"]["id"].as_str(), Some(request.as_str()));
+
+    // An agent can never answer for the owner.
+    let (status, _) = send(
+        &case.state,
+        "POST",
+        &agent,
+        &[&grant],
+        &respond("a-3", &request, 1, "Main street 1"),
+    )
+    .await;
+    assert_eq!(status, 401);
+
+    let owner = "/api/v2/ledger/commands";
+    let body = respond("web-1", &request, 1, "Main street 1");
+    let (status, receipt) = send(&case.state, "POST", owner, &[&case.auth()], &body).await;
+    assert_eq!(status, 201, "{receipt}");
+    assert_eq!(receipt["applied"], Value::Bool(true));
+    assert_eq!(receipt["response"]["validation"].as_str(), Some("accepted"));
+    assert_eq!(receipt["request"]["state"].as_str(), Some("satisfied"));
+    assert!(receipt["continuation"].is_object(), "{receipt}");
+    // Replay: the same receipt, 200, nothing new.
+    let (status, again) = send(&case.state, "POST", owner, &[&case.auth()], &body).await;
+    assert_eq!(status, 200);
+    assert_eq!(again["duplicate"], Value::Bool(true));
+    assert_eq!(again["continuation"], receipt["continuation"]);
+    // Same key, other payload: conflict.
+    let other = respond("web-1", &request, 1, "Other street 2");
+    let (status, value) = send(&case.state, "POST", owner, &[&case.auth()], &other).await;
+    assert_eq!(
+        (status, value["code"].as_str()),
+        (409, Some("ledger_command_conflict"))
+    );
+    // A different answer under a new key is preserved, not applied.
+    let conflicting = respond("web-2", &request, 1, "Other street 2");
+    let (status, value) = send(&case.state, "POST", owner, &[&case.auth()], &conflicting).await;
+    assert_eq!(status, 201, "{value}");
+    assert_eq!(value["applied"], Value::Bool(false));
+    assert_eq!(value["response"]["validation"].as_str(), Some("conflict"));
+
+    // Detail shows the request, both responses and the task's events.
+    let (status, detail) = send(
+        &case.state,
+        "GET",
+        &format!("/api/v2/ledger/tasks/{task}"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["responses"].as_array().map(Vec::len), Some(2));
+    assert!(!detail["events"].as_array().unwrap().is_empty());
+    let (status, events) = send(
+        &case.state,
+        "GET",
+        "/api/v2/ledger/events?after=0&limit=50",
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(events["events"].as_array().unwrap().len() >= 4);
+}
+
+#[tokio::test]
+async fn agent_routes_take_the_grant_alone_and_owner_routes_never_take_it() {
+    let case = fixture::running(false).await;
+    let grant = grant_header(&case).await;
+    enroll(&case).await;
+    let auth = case.auth();
+    let cookie = format!("Cookie: orkestr_v2_session={}", case.cookie);
+    let agent = case.path("/ledger/commands");
+    for (headers, expected) in [
+        (vec![auth.as_str()], 401),
+        (vec![grant.as_str(), auth.as_str()], 401),
+        (vec![grant.as_str(), cookie.as_str()], 403),
+        (vec![], 401),
+    ] {
+        let (status, _) = send(&case.state, "POST", &agent, &headers, &task_create("x")).await;
+        assert_eq!(status, expected, "{headers:?}");
+    }
+    let (status, _) = send(&case.state, "GET", "/api/v2/ledger", &[&grant], "").await;
+    assert_eq!(status, 401);
+    let (status, snapshot) = send(
+        &case.state,
+        "GET",
+        &case.path("/ledger/snapshot"),
+        &[&grant],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["enrolled"], Value::Bool(true));
+}
+
+#[tokio::test]
+async fn malformed_commands_and_listings_are_invalid() {
+    let case = fixture::running(false).await;
+    let auth = case.auth();
+    for body in [
+        "{}",
+        r#"{"command_id":"","command":{"kind":"request.cancel","request_id":"6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"}}"#,
+        r#"{"command_id":"k","actor":"owner","command":{"kind":"request.cancel","request_id":"6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"}}"#,
+    ] {
+        let (status, value) = send(
+            &case.state,
+            "POST",
+            "/api/v2/ledger/commands",
+            &[&auth],
+            body,
+        )
+        .await;
+        assert_eq!(
+            (status, value["code"].as_str()),
+            (400, Some("ledger_invalid")),
+            "{body}"
+        );
+    }
+    for path in [
+        "/api/v2/ledger/tasks?limit=0",
+        "/api/v2/ledger/tasks?limit=100000",
+        "/api/v2/ledger/events?after=-1",
+        "/api/v2/ledger/tasks/not-a-uuid",
+    ] {
+        let (status, _) = send(&case.state, "GET", path, &[&auth], "").await;
+        assert_eq!(status, 400, "{path}");
+    }
+    let (status, value) = send(&case.state, "GET", "/api/v2/ledger/tasks", &[&auth], "").await;
+    assert_eq!(status, 200);
+    assert_eq!(value["tasks"].as_array().map(Vec::len), Some(0));
+}
