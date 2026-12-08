@@ -138,7 +138,7 @@ CREATE TABLE ledger_continuations (
  purpose TEXT NOT NULL CHECK(purpose IN ('continue_task_step','validate_response','replan_thread')),
  dedupe_key TEXT NOT NULL CHECK(length(dedupe_key) BETWEEN 1 AND 200),
  state TEXT NOT NULL CHECK(state IN ('pending','queued','carried','held','started','finished','cancelled')),
- hold TEXT CHECK(hold IS NULL OR hold IN ('paused','source_superseded','no_source_run','conversation_unavailable','needs_owner_session')),
+ hold TEXT CHECK(hold IS NULL OR hold IN ('paused','source_superseded','no_source_run','conversation_unavailable','needs_owner_session','queue_full')),
  message_id TEXT,
  run_id TEXT,
  created_ms INTEGER NOT NULL,
