@@ -103,6 +103,16 @@ class ArchiveIdentity(unittest.TestCase):
         sha, image = save_archive(self.dir / 'a.tar')
         self.assertEqual(runner.check_archive(self.dir / 'a.tar', sha, image, 'linux/amd64')['image_id'], image)
 
+    def test_the_image_workflows_gzip_archive_is_accepted(self):
+        # v2-image.yml: docker save ... | gzip -1 > orkestr-oss-test-<arch>.tar.gz
+        import gzip
+        sha, image = save_archive(self.dir / 'a.tar', arch='arm64')
+        (self.dir / 'a.tar.gz').write_bytes(gzip.compress((self.dir / 'a.tar').read_bytes(), compresslevel=1))
+        gz_sha = hashlib.sha256((self.dir / 'a.tar.gz').read_bytes()).hexdigest()
+        self.assertEqual(runner.check_archive(self.dir / 'a.tar.gz', gz_sha, image, 'linux/arm64')['image_id'], image)
+        with self.assertRaisesRegex(runner.Refusal, 'archive_sha256_mismatch'):
+            runner.check_archive(self.dir / 'a.tar.gz', sha, image, 'linux/arm64')
+
     def test_identity_platform_secret_and_format_refusals(self):
         sha, image = save_archive(self.dir / 'a.tar')
         cases = [

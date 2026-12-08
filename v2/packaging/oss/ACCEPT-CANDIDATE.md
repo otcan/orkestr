@@ -10,6 +10,10 @@ installer and does not publish anything.
 ## What you need
 
 - the source commit (40 hex characters);
+- the archive itself: a `docker save` file, plain or gzip-compressed. The
+  image workflow (`v2-image.yml`) uploads
+  `orkestr-oss-test-<arch>.tar.gz` with its `.sha256` file as the
+  `v2-test-image-<arch>-<run id>` artifact;
 - the image archive, with its sha256 and the image ID it must contain
   (`sha256:…`, the config digest);
 - the platform: `linux/amd64` or `linux/arm64`.
