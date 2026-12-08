@@ -195,7 +195,8 @@ Only `.github/workflows/v2-ios.yml` may use the exact GitHub-hosted image
 `macos-15`. Other workflows retain the Ubuntu-only runner allowlist (plus the exact AWS
 runner selections in the V2 build and test workflows). Floating, larger,
 other self-hosted and dynamic runner selections remain rejected. This file
-must use only pull-request/push triggers with explicit `v2/` branch filters,
+must use only pull-request/push triggers with branch filters that are exactly
+`integration` (the branch V2 pull requests target) or explicit `v2/` branches,
 read-only contents permissions and the existing reviewed immutable action pins;
 checkout must disable credential persistence. No secrets, signing, provisioning
 profiles, certificates, TestFlight or App Store operations are authorized.

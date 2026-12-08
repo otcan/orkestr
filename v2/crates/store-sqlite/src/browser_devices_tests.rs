@@ -430,7 +430,7 @@ async fn the_rollback_down_step_refuses_devices_and_drops_only_empty_tables() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(found, 2, "one device and one link");
+    assert_eq!(found, 3, "one device, one link and the 0108 table");
     tx.rollback().await.unwrap();
     assert_eq!(
         store.authenticate(&remembered).await.unwrap(),
@@ -449,7 +449,7 @@ async fn the_rollback_down_step_refuses_devices_and_drops_only_empty_tables() {
         .fetch_one(&store.pool)
         .await
         .unwrap();
-    assert_eq!(found, 1);
+    assert_eq!(found, 2, "the revoked device and the 0108 table");
     // Empty tables: the DDL drops exactly the two tables and the 0107 record.
     sqlx::query("DELETE FROM browser_devices")
         .execute(&store.pool)
@@ -460,6 +460,23 @@ async fn the_rollback_down_step_refuses_devices_and_drops_only_empty_tables() {
         .save_verified_session(&plain, &owner, HASH)
         .await
         .unwrap());
+    // 0108 still exists: the 0107 down-step is refused until 0108 is undone.
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(found, 1, "push_subscriptions (0108) must be undone first");
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let subscriptions: i64 = sqlx::query_scalar(crate::push_subscriptions::ROLLBACK_0108_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(subscriptions, 0);
+    sqlx::raw_sql(crate::push_subscriptions::ROLLBACK_0108_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&mut *tx)
@@ -498,20 +515,26 @@ async fn a_106_database_upgrades_to_107_and_keeps_ordinary_sessions() {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-    // Exactly schema 106: the later down-steps (0110, 0109, then 0108)
-    // first, then the reviewed 0107 down-step on empty device tables.
+    // Exactly schema 106: 0110 and 0109 first (`downgrade_task_ledger`),
+    // then 0108 (push subscriptions, A3: it references 0107's devices, and
+    // the 0107 check refuses while its table exists), then the reviewed 0107
+    // down-step on empty device tables.
     crate::history_import::timers::scan_action::migration_fixture::downgrade_task_ledger(&store)
         .await;
     let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
         .fetch_one(&store.pool)
         .await
         .unwrap();
-    assert_eq!(found, 0);
-    // Undo 0108 (push subscriptions, A3) first: it references 0107's devices.
+    assert_eq!(found, 1);
     sqlx::raw_sql(crate::push_subscriptions::ROLLBACK_0108_DDL)
         .execute(&store.pool)
         .await
         .unwrap();
+    let found: i64 = sqlx::query_scalar(ROLLBACK_0107_CHECK)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(found, 0);
     sqlx::raw_sql(ROLLBACK_0107_DDL)
         .execute(&store.pool)
         .await
