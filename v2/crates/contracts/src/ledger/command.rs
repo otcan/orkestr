@@ -54,7 +54,7 @@ impl LedgerCommand {
             Self::TaskComplete(c) => c.is_valid(),
             Self::TaskControl(c) => c.is_valid(),
             Self::RequestOpen(c) => c.is_valid(),
-            Self::RequestCancel(c) => c.reason.as_ref().is_none_or(line),
+            Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
             Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
             Self::RequestBindMessage(c) => {
                 c.expected_request_revision > 0
@@ -70,7 +70,7 @@ impl LedgerCommandEnvelope {
     }
 }
 
-fn line(value: &String) -> bool {
+fn line(value: &str) -> bool {
     valid_ledger_text(value, LEDGER_LINE_MAX)
 }
 
@@ -130,7 +130,7 @@ impl TaskCheckpoint {
     pub fn is_valid(&self) -> bool {
         self.expected_revision.is_none_or(|r| r > 0)
             && valid_ledger_text(&self.checkpoint, LEDGER_CHECKPOINT_MAX)
-            && self.next_step.as_ref().is_none_or(line)
+            && self.next_step.as_deref().is_none_or(line)
     }
 }
 
@@ -194,7 +194,7 @@ pub struct TaskControlCommand {
 impl TaskControlCommand {
     pub fn is_valid(&self) -> bool {
         self.expected_revision.is_none_or(|r| r > 0)
-            && self.reason.as_ref().is_none_or(line)
+            && self.reason.as_deref().is_none_or(line)
             && match self.operation {
                 TaskControlOp::Pause => self.until_ms.is_none_or(|u| u > 0),
                 _ => self.until_ms.is_none(),
@@ -286,7 +286,7 @@ impl RequestOpen {
                     && valid_ledger_key(&o.key)
                     && valid_ledger_text(&o.label, LEDGER_TITLE_MAX)
             })
-            && self.recommended.as_ref().is_none_or(line)
+            && self.recommended.as_deref().is_none_or(line)
             && line(&self.after_answer)
             && action
             && self.expires_ms.is_none_or(|e| e > 0)
@@ -354,13 +354,13 @@ impl ResponseValue {
         match self {
             Self::Text { text } => valid_ledger_text(text, LEDGER_TEXT_MAX),
             Self::Choice { option, note } => {
-                valid_ledger_key(option) && note.as_ref().is_none_or(line)
+                valid_ledger_key(option) && note.as_deref().is_none_or(line)
             }
             Self::Approval {
                 action_digest,
                 note,
                 ..
-            } => valid_ledger_digest(action_digest) && note.as_ref().is_none_or(line),
+            } => valid_ledger_digest(action_digest) && note.as_deref().is_none_or(line),
         }
     }
     /// Which request kinds this value answers.

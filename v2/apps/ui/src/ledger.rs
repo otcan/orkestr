@@ -135,11 +135,11 @@ fn hold_label(hold: ContinuationHold) -> &'static str {
 /// What the owner is told after sending a response (spec 7.4).
 pub fn receipt_text(receipt: &LedgerReceipt) -> String {
     let validation = receipt.response.as_ref().map(|r| r.validation);
-    if receipt.duplicate || validation == Some(ResponseValidation::Duplicate) {
-        return "Already recorded; nothing new was started.".into();
+    const DUPLICATE: &str = "Already recorded; nothing new was started.";
+    if receipt.duplicate {
+        return DUPLICATE.into();
     }
     match validation {
-        Some(ResponseValidation::Duplicate) => unreachable_duplicate(),
         Some(ResponseValidation::Conflict) => {
             "This request was already answered differently; your answer is kept but not applied."
                 .into()
@@ -149,6 +149,7 @@ pub fn receipt_text(receipt: &LedgerReceipt) -> String {
             "This answer was not accepted; the request is still open.".into()
         }
         Some(ResponseValidation::Accepted | ResponseValidation::Pending) => accepted_text(receipt),
+        Some(ResponseValidation::Duplicate) => DUPLICATE.into(),
         None => other_text(receipt),
     }
 }
@@ -310,8 +311,4 @@ pub fn control_options(task: &LedgerTask) -> Vec<(TaskControlOp, &'static str)> 
         TaskControl::Paused => (TaskControlOp::Resume, "Resume"),
     };
     vec![first, (TaskControlOp::Cancel, "Cancel task")]
-}
-
-fn unreachable_duplicate() -> String {
-    "Already recorded; nothing new was started.".into()
 }
