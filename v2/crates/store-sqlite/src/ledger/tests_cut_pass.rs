@@ -24,7 +24,7 @@ async fn request_by_key(lab: &Lab, key: &str) -> LedgerRequest {
 /// either the observer held it before the pass (its withdrawn intent), or
 /// the pass retired it while its continuation was queued. Held
 /// `source_superseded` after it; its notice.
-async fn passed_over_answer(
+pub(super) async fn passed_over_answer(
     lab: &Lab,
     r: &RequestRef,
     observed_first: bool,
@@ -53,7 +53,7 @@ async fn passed_over_answer(
     );
     (
         answer,
-        request_by_key(lab, &format!("answer-cut:{id}")).await,
+        request_by_key(lab, &format!("answer-cut:{id}:{answer}")).await,
     )
 }
 

@@ -22,26 +22,33 @@ async fn age_hold(lab: &Lab, message: Uuid, age_ms: i64) {
     assert_eq!(rows, 1);
 }
 
-async fn notices(lab: &Lab) -> Vec<LedgerRequest> {
-    sqlx::query("SELECT * FROM ledger_requests WHERE request_key GLOB 'answer-*' ORDER BY number")
-        .fetch_all(&lab.store().pool)
+pub(super) async fn notices(lab: &Lab) -> Vec<LedgerRequest> {
+    let mut c = lab.store().pool.acquire().await.unwrap();
+    let rows = sqlx::query(
+        "SELECT * FROM ledger_requests WHERE request_key GLOB 'answer-*' ORDER BY number",
+    )
+    .fetch_all(&mut *c)
+    .await
+    .unwrap();
+    super::rows::requests_with_answers(&mut c, &lab.case.owner().to_string(), &rows)
         .await
         .unwrap()
-        .iter()
-        .map(|r| super::rows::request(r).unwrap())
-        .collect()
 }
 
-async fn held_notice(lab: &Lab, message: Uuid) -> LedgerRequest {
+pub(super) async fn notice_key(lab: &Lab, kind: &str, message: Uuid) -> String {
     let id: String = sqlx::query_scalar("SELECT id FROM ledger_continuations WHERE message_id=?")
         .bind(message.to_string())
         .fetch_one(&lab.store().pool)
         .await
         .unwrap();
+    format!("answer-{kind}:{id}:{message}")
+}
+
+pub(super) async fn held_notice(lab: &Lab, message: Uuid) -> LedgerRequest {
     let mut found = notices(lab).await;
     assert_eq!(found.len(), 1);
     let notice = found.pop().unwrap();
-    assert_eq!(notice.request_key, format!("answer-held:{id}"));
+    assert_eq!(notice.request_key, notice_key(lab, "held", message).await);
     assert_eq!(
         (notice.kind, notice.blocking, notice.state),
         (RequestKind::Direction, false, RequestState::Open)
@@ -49,7 +56,7 @@ async fn held_notice(lab: &Lab, message: Uuid) -> LedgerRequest {
     notice
 }
 
-async fn strand(lab: &Lab, r: &RequestRef) -> Uuid {
+pub(super) async fn strand(lab: &Lab, r: &RequestRef) -> Uuid {
     let message = answered(lab, r.id).await;
     // The dispatcher withdrew the intent with input_unavailable. No Stop
     // or cut hold is involved, and the original input is still queued.
@@ -58,7 +65,7 @@ async fn strand(lab: &Lab, r: &RequestRef) -> Uuid {
     message
 }
 
-async fn observe_aged(lab: &Lab, message: Uuid) {
+pub(super) async fn observe_aged(lab: &Lab, message: Uuid) {
     age_hold(lab, message, AFTER_GRACE).await;
     assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
 }
@@ -137,7 +144,7 @@ async fn owner_resume_closes_the_stranded_notice_and_runs_the_answer_once() {
     lab.finish().await;
 }
 
-async fn resume(lab: &Lab, task: LedgerTaskId, command: &str) -> Uuid {
+pub(super) async fn resume(lab: &Lab, task: LedgerTaskId, command: &str) -> Uuid {
     let receipt = lab
         .owner(command, control(task, TaskControlOp::Resume, None))
         .await
@@ -149,7 +156,7 @@ async fn resume(lab: &Lab, task: LedgerTaskId, command: &str) -> Uuid {
 }
 
 #[tokio::test]
-async fn a_restranded_answer_reopens_its_notice_once() {
+async fn a_new_input_stranded_after_resume_gets_its_own_notice_once() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
@@ -164,25 +171,20 @@ async fn a_restranded_answer_reopens_its_notice_once() {
     assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
     observe_aged(&lab, fresh).await;
     assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
-    let reopened = held_notice(&lab, fresh).await;
-    assert_eq!(reopened.id, first.id);
-    assert_eq!(reopened.revision, first.revision + 1);
-    let detail = lab.detail(task).await;
+    let found = notices(&lab).await;
+    assert_eq!(found.len(), 2);
     assert_eq!(
-        detail
-            .events
-            .iter()
-            .filter(|e| e.entity_id == reopened.id.0
-                && e.entity_revision == reopened.revision
-                && e.event == "request.revised")
-            .count(),
-        1
+        (found[0].id, found[0].state),
+        (first.id, RequestState::Cancelled)
     );
+    assert_eq!(found[0].revision, first.revision);
+    assert_eq!(found[1].request_key, notice_key(&lab, "held", fresh).await);
+    assert_eq!((found[1].state, found[1].revision), (RequestState::Open, 1));
     lab.finish().await;
 }
 
 #[tokio::test]
-async fn a_closed_stranded_notice_allows_a_cut_notice_and_a_later_cut_reopens_it() {
+async fn each_input_passed_over_at_a_cut_gets_its_own_notice() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
@@ -199,7 +201,7 @@ async fn a_closed_stranded_notice_allows_a_cut_notice_and_a_later_cut_reopens_it
         (stranded.id, RequestState::Cancelled)
     );
     let cut = &found[1];
-    assert!(cut.request_key.starts_with("answer-cut:"));
+    assert_eq!(cut.request_key, notice_key(&lab, "cut", fresh).await);
     assert_eq!(cut.state, RequestState::Open);
 
     let earlier = lab
@@ -211,12 +213,14 @@ async fn a_closed_stranded_notice_allows_a_cut_notice_and_a_later_cut_reopens_it
     assert_eq!(input, earlier);
     pass_over_after_stop(&lab, running, fresh).await;
     let found = notices(&lab).await;
-    assert_eq!(found.len(), 2);
+    assert_eq!(found.len(), 3);
     assert_eq!(found[0].state, RequestState::Cancelled);
     assert_eq!(
         (found[1].id, found[1].revision, found[1].state),
-        (cut.id, cut.revision + 1, RequestState::Open)
+        (cut.id, cut.revision, RequestState::Cancelled)
     );
+    assert_eq!(found[2].request_key, notice_key(&lab, "cut", fresh).await);
+    assert_eq!((found[2].state, found[2].revision), (RequestState::Open, 1));
     lab.finish().await;
 }
 
@@ -318,7 +322,7 @@ async fn a_newer_answer_closes_the_stranded_notice_and_only_it_runs() {
     lab.finish().await;
 }
 
-async fn assert_runs_once(lab: &Lab, original: Uuid, fresh: Uuid) {
+pub(super) async fn assert_runs_once(lab: &Lab, original: Uuid, fresh: Uuid) {
     assert_ne!(original, fresh);
     lab.case.start_turn(&lab.c, "turn-2").await;
     assert_eq!(lab.case.running_run(&lab.c).await.1, fresh);
@@ -347,7 +351,7 @@ async fn an_answer_without_a_task_is_only_asked_to_be_answered_again() {
     lab.finish().await;
 }
 
-async fn age_cut(lab: &Lab, message: Uuid, age_ms: i64) {
+pub(super) async fn age_cut(lab: &Lab, message: Uuid, age_ms: i64) {
     let changed = sqlx::query("UPDATE events SET occurred_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',printf('-%.3f seconds',?1/1000.0))
         WHERE id=(SELECT boundary_event_id FROM production_held_inputs WHERE message_id=?2)")
         .bind(age_ms)

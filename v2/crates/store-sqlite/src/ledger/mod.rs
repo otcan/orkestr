@@ -53,6 +53,8 @@ mod system_gate;
 mod system_inputs;
 mod system_limits;
 #[cfg(test)]
+mod tests_answer_notice_lifecycle;
+#[cfg(test)]
 mod tests_auth;
 #[cfg(test)]
 mod tests_bind;

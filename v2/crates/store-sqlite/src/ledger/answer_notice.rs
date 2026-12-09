@@ -6,13 +6,30 @@ use crate::production_runtime::cut_release::{occurred_ms, release_stop, CUT_RELE
 
 const GRACE_MS: i64 = 10 * 60 * 1000;
 
+// Either kind covers this input permanently and an open notice covers the
+// continuation. Older keys omitted the input ID. For those, compare the
+// notice event with the last web admission, which replaced the input.
+const NOTICE_EXISTS: &str = "EXISTS(
+ SELECT 1 FROM ledger_requests q WHERE q.owner_id=k.owner_id AND q.conversation_id=k.conversation_id
+ AND (q.request_key IN ('answer-cut:'||k.id,'answer-held:'||k.id)
+   OR q.request_key GLOB 'answer-cut:'||k.id||':*'
+   OR q.request_key GLOB 'answer-held:'||k.id||':*')
+ AND (q.state IN ('open','response_received')
+   OR q.request_key IN ('answer-cut:'||k.id||':'||k.message_id,'answer-held:'||k.id||':'||k.message_id)
+   OR (q.request_key IN ('answer-cut:'||k.id,'answer-held:'||k.id)
+     AND EXISTS(SELECT 1 FROM ledger_events e WHERE e.entity_id=q.id AND e.entity='request'
+       AND e.event IN ('request.opened','request.revised')
+       AND e.sequence>coalesce((SELECT max(a.sequence) FROM ledger_events a WHERE a.entity_id=k.id
+         AND a.entity='continuation' AND a.event='continuation.queued'),0)))))";
+
 // The owner, state and age use the existing continuation index. The cut's
 // durable timestamp bounds suppression even if the server never accepts it.
 fn candidates_sql() -> String {
     let cut_ms = occurred_ms("cut");
     let release_cut = release_stop("sc");
-    format!("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,coalesce(l.request_id,k.request_id) AS request_id
+    format!("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.message_id,coalesce(l.request_id,k.request_id) AS request_id
  FROM ledger_continuations k
+ JOIN ledger_enrollments n ON n.owner_id=k.owner_id AND n.conversation_id=k.conversation_id
  JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
  JOIN reasoning_inbox i ON i.message_id=m.id AND i.conversation_id=m.conversation_id
  LEFT JOIN ledger_message_links l ON l.owner_id=m.owner_id AND l.message_id=m.id
@@ -20,9 +37,7 @@ fn candidates_sql() -> String {
   AND k.state='held' AND k.hold='source_superseded' AND k.updated_ms<=?
   AND (k.response_id IS NOT NULL OR l.response_id IS NOT NULL)
   AND substr(m.request_key,1,7)='ledger:'
-  AND NOT EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=k.owner_id AND q.conversation_id=k.conversation_id
-    AND q.state IN ('open','response_received')
-    AND q.request_key IN ('answer-cut:'||k.id,'answer-held:'||k.id))
+  AND NOT {NOTICE_EXISTS}
   AND NOT EXISTS(SELECT 1 FROM production_held_inputs h
     JOIN production_stop_boundaries b ON b.event_id=h.boundary_event_id AND b.conversation_id=h.conversation_id
     JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id
@@ -38,6 +53,7 @@ pub(super) struct Answer {
     owner_id: String,
     conversation_id: String,
     pub task_id: Option<String>,
+    message_id: String,
     request_id: Option<String>,
 }
 
@@ -120,19 +136,20 @@ impl Answer {
     }
 }
 
-/// A cut pass may arrive after the grace period. Respect either open notice.
+/// A cut pass may arrive after the grace period. Respect an existing
+/// notice for the input or an open notice for the continuation.
 pub(super) async fn notice_cut(c: &mut Conn, answer: &Answer, now: i64) -> Result<()> {
-    let existing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key IN (?,?) AND state IN ('open','response_received'))",
-    )
-    .bind(&answer.owner_id)
-    .bind(&answer.conversation_id)
-    .bind(format!("answer-cut:{}", answer.id))
-    .bind(format!("answer-held:{}", answer.id))
+    let eligible: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(
+        SELECT 1 FROM ledger_continuations k
+        JOIN ledger_enrollments n ON n.owner_id=k.owner_id AND n.conversation_id=k.conversation_id
+        WHERE k.id=? AND NOT {NOTICE_EXISTS})"
+    ))
+    .bind(&answer.id)
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
-    if !existing {
+    if eligible {
         answer_notice(c, answer, Reason::Cut, now).await?;
     }
     Ok(())
@@ -191,20 +208,8 @@ async fn answer_notice(c: &mut Conn, answer: &Answer, reason: Reason, now: i64) 
             "The turn it was queued for ended before the answer could run. Nothing retries it by itself.",
         ),
     };
-    let request_key = format!("{prefix}{}", answer.id);
+    let request_key = format!("{prefix}{}:{}", answer.id, answer.message_id);
     let question = format!("Your answer{answered} could not run{why}; {next}.");
-    let revised: Option<(String, i64)> = sqlx::query_as("UPDATE ledger_requests SET state='open',revision=revision+1,updated_ms=?1,
-        question=?2,context=?3,answer_response_id=NULL,
-        opened_run_id=(SELECT id FROM production_runs WHERE owner_id=?4 AND conversation_id=?5 AND role='deep' ORDER BY rowid DESC LIMIT 1)
-        WHERE owner_id=?4 AND conversation_id=?5 AND request_key=?6 AND state NOT IN ('open','response_received') RETURNING id,revision")
-        .bind(now).bind(&question).bind(context).bind(&answer.owner_id).bind(&answer.conversation_id).bind(&request_key)
-        .fetch_optional(&mut *c).await.map_err(unavailable)?;
-    if let Some((id, revision)) = revised {
-        sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'request',?,?,'request.revised','system','system',NULL,?)")
-            .bind(&answer.owner_id).bind(&answer.conversation_id).bind(id).bind(revision).bind(now)
-            .execute(c).await.map_err(unavailable)?;
-        return Ok(true);
-    }
     let asked = Direction {
         request_key: &request_key,
         question: &question,
@@ -233,12 +238,15 @@ pub(super) async fn close_answer_notice(
     conversation: &str,
     continuation: &str,
 ) -> Result<()> {
-    let notices: Vec<(String, i64)> = sqlx::query_as("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE owner_id=? AND conversation_id=? AND request_key IN (?,?) AND state IN ('open','response_received') RETURNING id,revision")
+    let notices: Vec<(String, i64)> = sqlx::query_as("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE owner_id=? AND conversation_id=?
+        AND state IN ('open','response_received') AND (request_key IN (?,?) OR request_key GLOB ? OR request_key GLOB ?) RETURNING id,revision")
         .bind(log.now)
         .bind(log.owner)
         .bind(conversation)
         .bind(format!("answer-cut:{continuation}"))
         .bind(format!("answer-held:{continuation}"))
+        .bind(format!("answer-cut:{continuation}:*"))
+        .bind(format!("answer-held:{continuation}:*"))
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     for (id, revision) in notices {
         log.append(

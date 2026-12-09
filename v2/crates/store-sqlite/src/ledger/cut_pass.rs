@@ -11,13 +11,13 @@
 //! - An owner's web answer (M1, a `ledger:` input): the observer holds its
 //!   continuation `source_superseded`, so the task's Resume by the owner
 //!   admits it once more (`continue_web.rs`), as for any stranded answer
-//!   (`rebind.rs`). One non-blocking notice (`answer-cut:<id>`) in Needs you
+//!   (`rebind.rs`). One non-blocking notice (`answer-cut:<continuation>:<input>`) in Needs you
 //!   says so (without a task, only that he can answer again). It is closed
 //!   once the answer moves on: the Resume or a newer answer admitted it
 //!   again, or his own message carries a newer answer
 //!   (`answer_notice.rs`), so it never invites a second run.
 //!
-//! Request keys stay stable per continuation. A failed ask is logged as an
+//! Answer notice keys stay stable per input. A failed ask is logged as an
 //! ALERT and not retried: the input stays retired.
 use super::answer_notice::{notice_cut, Answer};
 use super::rows::load_task;
@@ -54,7 +54,7 @@ struct Passed {
 }
 
 async fn ask(c: &mut Conn, owner: &str, message: &str, now: i64) -> Result<()> {
-    let found: Vec<Passed> = sqlx::query_as("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.request_id,m.request_key FROM ledger_continuations k JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.message_id=? AND k.owner_id=? AND k.state IN ('queued','held')")
+    let found: Vec<Passed> = sqlx::query_as("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.request_id,k.message_id,m.request_key FROM ledger_continuations k JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.message_id=? AND k.owner_id=? AND k.state IN ('queued','held')")
         .bind(message).bind(owner)
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     for k in found {
