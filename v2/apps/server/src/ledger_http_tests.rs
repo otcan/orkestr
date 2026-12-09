@@ -123,9 +123,15 @@ async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
     assert_eq!(status, 200, "{snapshot}");
     assert_eq!(snapshot["total"], LEDGER_PAGE_MAX + 1);
     assert_eq!(snapshot["truncated"], true);
-    assert_eq!(snapshot["by_conversation"][&conversation], LEDGER_PAGE_MAX + 1);
+    assert_eq!(
+        snapshot["by_conversation"][&conversation],
+        LEDGER_PAGE_MAX + 1
+    );
     assert_eq!(shown_ids(&snapshot), ids[..LEDGER_PAGE_MAX as usize]);
-    assert_eq!(send(&case.state, "GET", path, &[&cookie], "").await.1, snapshot);
+    assert_eq!(
+        send(&case.state, "GET", path, &[&cookie], "").await.1,
+        snapshot
+    );
 
     let answer = respond("answer", &ids[0], 1, "Use the address on file.");
     assert_eq!(

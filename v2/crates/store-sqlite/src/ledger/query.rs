@@ -9,7 +9,8 @@ use super::*;
 use sqlx::{sqlite::SqliteRow, Row};
 
 /// Fields shared by the oldest-first web cards and the priority-ordered overview.
-const NEEDS_YOU: &str = "SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title
+const NEEDS_YOU: &str =
+    "SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title
  FROM ledger_requests r
  LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
  LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id

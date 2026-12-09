@@ -293,7 +293,10 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
     assert_eq!(list.total(), 3);
     assert_eq!(
         list.total(),
-        groups.iter().map(|(_, rows)| rows.len() as u64).sum::<u64>()
+        groups
+            .iter()
+            .map(|(_, rows)| rows.len() as u64)
+            .sum::<u64>()
     );
 }
 

@@ -2,7 +2,9 @@
 use crate::ledger_post::{self, Pending, Send};
 use crate::transport::{self, Failure};
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{LedgerOverview, LedgerTask, LedgerTaskDetail, NeedsYouSnapshot};
+use orkestr_v2_contracts::ledger::{
+    LedgerOverview, LedgerTask, LedgerTaskDetail, NeedsYouSnapshot,
+};
 use orkestr_v2_ui::{ledger, route::Tab, session_scope::SessionScope};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -142,7 +144,9 @@ pub fn use_ledger(
             }
             match result {
                 Ok(snapshot) => {
-                    requests.snapshot.set(Some(ledger::NeedsYou::from_snapshot(snapshot)));
+                    requests
+                        .snapshot
+                        .set(Some(ledger::NeedsYou::from_snapshot(snapshot)));
                     requests.read_error.set(String::new());
                 }
                 Err(e) if e.status == 401 => {
