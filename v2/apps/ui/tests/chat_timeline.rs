@@ -171,6 +171,35 @@ mod web_replies {
     };
 
     #[test]
+    fn canonical_quote_header_hides_and_only_a_loaded_original_can_be_opened() {
+        use orkestr_v2_ui::chat_timeline::loaded_quote_target;
+        use std::collections::BTreeMap;
+        let id = "00000000-0000-4000-8000-000000000022";
+        let mut quote = quote(id, QuoteAuthor::Other, "A participant's message");
+        let text = format!("[Replying to an earlier message: \"A participant's message\"] [quoted message id: {id}]\n\nThanks");
+        assert_eq!(without_reply_line(&text), "Thanks");
+        assert_eq!(QuoteAuthor::from_actor("member"), QuoteAuthor::Other);
+        assert_eq!(QuoteAuthor::from_actor("v1_agent"), QuoteAuthor::Assistant);
+        let loaded = BTreeMap::from([(id.to_owned(), "loaded-row-id".to_owned())]);
+        assert_eq!(loaded_quote_target(&quote, &loaded), Some("loaded-row-id"));
+        assert_eq!(loaded_quote_target(&quote, &BTreeMap::new()), None);
+        quote.unavailable = true;
+        assert_eq!(loaded_quote_target(&quote, &loaded), None);
+    }
+
+    #[test]
+    fn editing_a_conversations_draft_preserves_the_quote() {
+        let target = quote("message-1", QuoteAuthor::Owner, "Earlier question");
+        let mut draft = orkestr_v2_ui::Draft {
+            quote: Some(target.clone()),
+            ..Default::default()
+        };
+        draft.edit("An answer".into());
+        assert_eq!(draft.quote.as_ref(), Some(&target));
+        assert_eq!(draft.text, "An answer");
+    }
+
+    #[test]
     fn a_web_reply_reads_like_a_whatsapp_reply_and_is_a_valid_quote() {
         let own = quote(
             "run-1",
@@ -188,7 +217,7 @@ mod web_replies {
         assert_eq!(reply_line(&mine), "[Replying to your message: \"my note\"]");
         assert_eq!(quote_label(&mine), "Replying to you");
         let other = quote("m-2", QuoteAuthor::Other, "member note");
-        assert_eq!(quote_label(&other), "Replying to an earlier message");
+        assert_eq!(quote_label(&other), "Replying to a participant");
         let text = with_reply_line("no need", &own);
         assert_eq!(
             text,

@@ -10,6 +10,10 @@ use orkestr_v2_application::IntakeStore;
 use serde::Deserialize;
 use std::convert::Infallible;
 
+#[cfg(test)]
+#[path = "web_quote_http_tests.rs"]
+mod web_quote_tests;
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {

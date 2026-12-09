@@ -203,7 +203,7 @@ fn V1Composer(
     let preview_key = key.clone();
     let attach_thread = thread.clone();
     rsx! {
-        crate::outbox_view::ReplyPreview { draft_key: preview_key }
+        crate::outbox_view::ReplyPreview { draft_key: preview_key, composer: "v1-composer" }
         form { class: "message-composer v1-composer", onsubmit: move |event| {
             event.prevent_default();
             if !session_scope.read().is_current(owner) { return; }

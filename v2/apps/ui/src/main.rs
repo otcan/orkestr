@@ -72,6 +72,7 @@ mod provider_handoff_view;
 mod provider_quota_panel;
 mod provider_sign_in_view;
 mod push_optin_view;
+mod reply_quote_view;
 mod restricted_view;
 mod rich_text_view;
 mod run_updates_view;

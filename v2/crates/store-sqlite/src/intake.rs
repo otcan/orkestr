@@ -4,6 +4,7 @@ use orkestr_v2_contracts::MessageRequest;
 
 mod attributed;
 mod reply_context;
+mod web_quote;
 use attributed::admission_arguments_valid;
 pub(crate) use attributed::admit_with_request_source_in;
 use orkestr_v2_contracts::ledger::WhatsappLedgerReply;

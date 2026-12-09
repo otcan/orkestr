@@ -122,7 +122,10 @@ pub fn quote_label(quote: &ReplyTo) -> &'static str {
     } else if quote.author.as_deref() == Some(OWNER_AUTHOR) {
         "Replying to you"
     } else {
-        "Replying to an earlier message"
+        match quote.author.as_deref() {
+            Some("participant") => "Replying to a participant",
+            _ => "Replying to an earlier message",
+        }
     }
 }
 
@@ -137,6 +140,36 @@ pub enum QuoteAuthor {
     Owner,
     Assistant,
     Other,
+}
+
+impl QuoteAuthor {
+    pub fn from_actor(actor: &str) -> Self {
+        match actor {
+            "owner" | "v1_owner" => Self::Owner,
+            "v1_agent" => Self::Assistant,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Owner => "You",
+            Self::Assistant => "Assistant",
+            Self::Other => "Participant",
+        }
+    }
+}
+
+/// A quote can jump only to a currently visible original.
+pub fn loaded_quote_target<'a>(
+    quote: &ReplyTo,
+    loaded: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    quote
+        .message_id
+        .as_deref()
+        .filter(|_| !quote.unavailable)
+        .and_then(|id| loaded.get(id).map(String::as_str))
 }
 
 /// Collapse whitespace and cut to `max` characters with an ellipsis.
@@ -285,8 +318,17 @@ impl Row {
     pub fn is_replyable(&self) -> bool {
         match self {
             Self::Input(row) => row.revisions.notice.is_none() && !row.revisions.deleted,
-            Self::Reply(_) | Self::Update(_) => true,
-            Self::Post(_) => false,
+            Self::Reply(row) => !row.payload_removed && row.payload_id.is_some(),
+            Self::Update(row) => !row.payload_removed,
+            Self::Post(_) => true,
+        }
+    }
+    pub fn quote_id(&self) -> String {
+        match self {
+            Self::Input(row) => row.id.clone(),
+            Self::Reply(row) => row.completion_event_id.to_string(),
+            Self::Post(row) => row.id.to_string(),
+            Self::Update(row) => row.payload_id.to_string(),
         }
     }
     /// Whether a suppressed reply hides this row: only the reply itself, never

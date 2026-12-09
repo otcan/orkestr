@@ -15,6 +15,22 @@ enum Cursor {
     Before(i64),
 }
 
+/// An accepted chat answer is addressed by its completion event in the UI.
+pub(crate) async fn accepted_quote(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    id: &str,
+) -> sqlx::Result<Option<Option<String>>> {
+    let sql = format!("SELECT p.text FROM ({ACCEPTED} AND a.completion_event_id=?) answer LEFT JOIN production_payloads p ON p.id=answer.payload_id");
+    sqlx::query_scalar(&sql)
+        .bind(owner.to_string())
+        .bind(conversation.to_string())
+        .bind(id)
+        .fetch_optional(tx)
+        .await
+}
+
 impl Store {
     pub async fn accepted_results_authenticated(
         &self,

@@ -28,7 +28,9 @@ pub(crate) fn snapshot_message(r: &SqliteRow) -> Result<Message> {
     Ok(Message {
         message_id: MessageId(parse(r.get("id"))?),
         sequence: r.get("sequence"),
-        actor_kind: r.get("actor_kind"),
+        actor_kind: r
+            .get::<Option<String>, _>("revision_author")
+            .unwrap_or_else(|| r.get("actor_kind")),
         text: r.get("text"),
         reply_to: r
             .get::<Option<String>, _>("reply_to")
