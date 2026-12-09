@@ -222,6 +222,9 @@ async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Result<Vec<He
         .collect())
 }
 
+/// The retirement reason of an input passed over (review of ORK-902).
+const PASSED_OVER: &str = "held by a release cut and passed over; not replayed";
+
 /// What one pass over a cut may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutPassRule {
@@ -329,7 +332,7 @@ impl Store {
         let rows = read_held(&mut conn, boundary).await?;
         drop(conn);
         let (release, pass) = plan(&rows, rule, resumed, skip, limit);
-        if release.is_empty() {
+        if release.is_empty() && pass.skipped.is_empty() {
             return Ok(with_remaining(pass, &rows, 0));
         }
         let mut tx = self.begin_writer().await?;
@@ -354,6 +357,24 @@ impl Store {
             let later = release[at..].iter().map(|i| rows[*i].hold.event_id.clone());
             pass.parked.splice(0..0, later);
             break;
+        }
+        // A passed-over input is retired, so that it can never run later
+        // (after a restart that accepts the cut again) and stays visible.
+        if let Some(first) = rows.first() {
+            let owner = OwnerId(first.owner.parse().map_err(db)?);
+            for hold in &pass.skipped {
+                let conversation = ConversationId(hold.conversation_id.parse().map_err(db)?);
+                let message = orkestr_v2_contracts::MessageId(hold.message_id.parse().map_err(db)?);
+                super::retired_inputs::retire_if_unstarted(
+                    &mut tx,
+                    &owner,
+                    &conversation,
+                    &message,
+                    &format!("cut-pass:{boundary}:{}", hold.message_id),
+                    PASSED_OVER,
+                )
+                .await?;
+            }
         }
         tx.commit().await.map_err(db)?;
         for (hold, held) in &released {

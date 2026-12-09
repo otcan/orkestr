@@ -314,8 +314,21 @@ async fn a_joined_input_blocks_until_the_deadline_then_is_passed_over() {
     assert_eq!(messages(&over), ids(&[later]));
     assert_eq!(over.skipped[0].message_id, joined.to_string());
     assert!(held(&case, joined).await);
+    // It is retired: visible, and never run, even when a restart accepts the
+    // cut again and a fresh pass would otherwise release it.
+    let state: String = sqlx::query_scalar("SELECT state FROM reasoning_inbox WHERE message_id=?")
+        .bind(joined.to_string())
+        .fetch_one(&case.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "retired");
     case.start_turn(&c, "turn-2").await;
     assert_eq!(case.running_run(&c).await.1, later);
+    let mut case = case;
+    case.restart().await;
+    let again = pass(&case, &cut, false).await;
+    assert!(again.released.is_empty() && again.blocked.is_none());
+    assert_eq!(again.remaining, 0);
     assert_eq!(run_of(&case, joined).await, None);
     case.finish().await;
 }
