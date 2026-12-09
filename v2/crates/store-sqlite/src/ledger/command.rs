@@ -79,8 +79,8 @@ impl Ctx<'_> {
     }
 }
 
-/// Command kinds each caller may use in M1. An agent never answers for the
-/// owner; tasks and requests are opened by the agent only.
+/// Command kinds available to each authenticated caller. Only agents create
+/// tasks. Coordinators can open and cancel their conversation's cards.
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {

@@ -39,10 +39,10 @@ use orkestr_v2_contracts::ledger::{
 };
 use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 
-/// Ledger bodies are small JSON documents.
 #[path = "ledger_coordinator_http.rs"]
 mod coordinator;
 
+/// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
 
 pub(crate) fn router() -> Router<AppState> {
