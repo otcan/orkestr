@@ -24,7 +24,7 @@ async fn request_by_key(lab: &Lab, key: &str) -> LedgerRequest {
 /// either the observer held it before the pass (its withdrawn intent), or
 /// the pass retired it while its continuation was queued. Held
 /// `source_superseded` after it; its notice.
-async fn passed_over_answer(
+pub(super) async fn passed_over_answer(
     lab: &Lab,
     r: &RequestRef,
     observed_first: bool,
@@ -53,7 +53,7 @@ async fn passed_over_answer(
     );
     (
         answer,
-        request_by_key(lab, &format!("answer-cut:{id}")).await,
+        request_by_key(lab, &format!("answer-cut:{id}:{answer}")).await,
     )
 }
 
@@ -182,6 +182,10 @@ async fn an_answer_without_a_task_is_only_asked_to_be_answered_again() {
             "Your answer to {} could not run during an Orkestr update; answer again.",
             r.short_ref
         )
+    );
+    assert_eq!(
+        notice.context.as_deref(),
+        Some("It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself.")
     );
     lab.finish().await;
 }
