@@ -209,7 +209,12 @@ pub(super) async fn source_binding_released_once(
         .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string())
         .bind(&holder).bind(&holder).bind(&holder)
         .fetch_one(&mut *tx).await.map_err(db)?;
-    Ok(valid == 1)
+    if valid == 1 {
+        return Ok(true);
+    }
+    // ORK-886: task ledger answers fenced to the cut run neither take nor end
+    // its one release continuation.
+    crate::ledger::fence::released_once_past_answers(tx, owner, conversation, run, &holder).await
 }
 
 #[cfg(test)]

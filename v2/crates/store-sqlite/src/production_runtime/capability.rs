@@ -22,6 +22,10 @@ pub struct ConsumedProviderDispatch {
     pub(super) work_deadline_ms: Option<(i64, i64)>,
     /// Set by the window's writer: see `set_extension_ceiling_ms`.
     pub(super) extension_ceiling_ms: Option<i64>,
+    /// A Deep turn of a conversation enrolled in the task ledger, read in the
+    /// dispatch transaction (false on any lookup error and for other roles).
+    /// Context only: it decides whether the turn learns the ledger tool.
+    pub(super) ledger_enrolled: bool,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -56,6 +60,11 @@ impl ConsumedProviderDispatch {
     /// turn works, when later than the current deadline (Unix ms).
     pub fn extension_ceiling_ms(&self) -> Option<i64> {
         self.extension_ceiling_ms
+    }
+    /// Whether this Deep turn's conversation was enrolled in the task ledger
+    /// when it was dispatched (ORK-887). Fail closed: false on any doubt.
+    pub fn ledger_enrolled(&self) -> bool {
+        self.ledger_enrolled
     }
     /// Record the ceiling the window's Deep writer extends the work deadline
     /// to while this turn works (only the server knows it). The current

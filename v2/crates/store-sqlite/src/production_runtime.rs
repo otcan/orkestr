@@ -6,6 +6,7 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 mod execution_window;
 pub(crate) use execution_window::enqueue_trusted_intent;
+pub(crate) use execution_window::{restore_withdrawn_continuation, Restore};
 #[cfg(test)]
 mod historical_guard_fixture;
 pub use execution_window::{
