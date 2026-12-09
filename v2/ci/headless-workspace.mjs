@@ -584,7 +584,8 @@ export const scenarios = [
     await page.waitForSelector('#whatsapp-chat-name');
     assert.match(await text('.new-whatsapp-chat'), /your 2 WhatsApp number/);
     await page.type('#whatsapp-chat-name', 'Synthetic WhatsApp chat');
-    await page.select('#whatsapp-chat-effort', 'low');
+    await page.select('#whatsapp-chat-effort', 'high');
+    await page.type('#whatsapp-chat-model', 'gpt-6.2-sol');
     await page.type('#whatsapp-chat-workspace', '/srv/synthetic');
     await screenshot(label, 'new-whatsapp-chat');
     await clickText('Create WhatsApp chat');
@@ -596,20 +597,31 @@ export const scenarios = [
     assert.equal(state.chatPosts.length, 2);
     assert.equal(state.chatPosts[0].client_request_id, state.chatPosts[1].client_request_id, 'Retry keeps the request id');
     assert.deepEqual({ ...state.chatPosts[0], client_request_id: 'k' }, { client_request_id: 'k', name: 'Synthetic WhatsApp chat',
-      provider: 'codex', model: null, reasoning_effort: 'low', workspace: '/srv/synthetic' });
+      provider: 'codex', model: 'gpt-6.2-sol', reasoning_effort: 'high', workspace: '/srv/synthetic' });
     await page.waitForSelector('#composer');
     await noHorizontalScroll();
   }],
   ['single-agent-settings', async label => {
+    const originalSettings = state.settings;
+    state.settings = { ...originalSettings, model: null, default_model: 'gpt-6.2-sol' };
     const requestStart = state.requests.length;
     await openDrawer(label);
     await choose('Assistant');
-    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'synthetic-model · medium');
+    await page.waitForFunction(() => document.querySelector('.heading-models')?.textContent === 'gpt-6.2-sol (default) · medium');
+    const wraps = await page.$eval('.heading-models', button => {
+      button.style.maxWidth = '3.2rem';
+      const lineHeight = parseFloat(getComputedStyle(button).lineHeight);
+      const visible = button.clientHeight > lineHeight && button.scrollWidth === button.clientWidth;
+      button.style.removeProperty('max-width');
+      return visible;
+    });
+    assert.ok(wraps, 'the versioned model label wraps in a narrow heading');
     await page.$eval('.heading-models', button => button.click());
     await page.waitForSelector('.model-summary[aria-label="Model"]');
     assert.doesNotMatch(await text('.model-summary'), /Deep|Fast/);
     assert.equal(await page.$('#fast-model'), null);
     assert.equal(state.requests.slice(requestStart).some(request => request.includes('/fast/settings')), false);
+    state.settings = originalSettings;
   }],
   ['chat-settings', async label => {
     state.fastConversation = A;

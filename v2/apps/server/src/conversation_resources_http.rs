@@ -2,7 +2,7 @@
 //! V1 worker sub-thread links. Neither admits input nor starts execution.
 use super::*;
 use crate::archived_history_http::owner_credential;
-use axum::extract::{rejection::JsonRejection, Path};
+use axum::extract::{rejection::JsonRejection, Path, RawQuery};
 use orkestr_v2_store_sqlite::ResourceError;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -54,13 +54,21 @@ async fn settings(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
-    let value = state
+    let mut value = state
         .store
         .conversation_settings(&credential, &owner, &conversation(&id)?)
         .await
         .map_err(failure)?;
+    // Retained UI bundles decode the original settings response strictly.
+    if query.as_deref() == Some("include_default_model=true")
+        && value.provider == ConversationProvider::Codex
+        && value.model.is_none()
+    {
+        value.default_model = Some(orkestr_v2_store_sqlite::codex_default_model());
+    }
     Ok(Json(value).into_response())
 }
 

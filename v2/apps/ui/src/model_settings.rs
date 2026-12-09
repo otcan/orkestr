@@ -48,7 +48,7 @@ pub struct RoleModel {
     pub model: Option<String>,
     /// What an unset model means, when Orkestr fixes it. `None`: the
     /// installation's provider decides.
-    pub default_model: Option<&'static str>,
+    pub default_model: Option<String>,
     pub effort: Option<String>,
     pub default_effort: Option<&'static str>,
     /// The model the role's latest run reported, if any.
@@ -60,7 +60,7 @@ impl RoleModel {
         Self {
             provider: settings.provider,
             model: settings.model.clone(),
-            default_model: None,
+            default_model: settings.default_model.clone(),
             effort: settings.reasoning_effort.clone(),
             default_effort: None,
             last,
@@ -70,11 +70,11 @@ impl RoleModel {
     /// The model the next turn requests: the owner's choice, else the known
     /// default. `None` when the installation decides.
     pub fn next_model(&self) -> Option<&str> {
-        self.model.as_deref().or(self.default_model)
+        self.model.as_deref().or(self.default_model.as_deref())
     }
 
     pub fn model_text(&self) -> String {
-        match (&self.model, self.default_model, &self.last) {
+        match (&self.model, &self.default_model, &self.last) {
             (Some(model), _, _) => model.clone(),
             (None, Some(default), _) => format!("{default} (default)"),
             (None, None, Some(last)) => format!("{last} (default)"),
@@ -98,13 +98,14 @@ impl RoleModel {
 
     /// The short heading form: the model, and the effort when it was chosen.
     pub fn short(&self) -> String {
-        let model = self
-            .next_model()
-            .or(self.last.as_deref())
-            .unwrap_or("default");
+        let model = if self.next_model().is_some() {
+            self.model_text()
+        } else {
+            self.last.as_deref().unwrap_or("default").to_owned()
+        };
         match &self.effort {
             Some(effort) => format!("{model} · {effort}"),
-            None => model.to_owned(),
+            None => model,
         }
     }
 

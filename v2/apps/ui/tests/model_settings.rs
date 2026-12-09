@@ -27,6 +27,17 @@ fn an_unset_model_names_what_the_last_reply_used() {
 }
 
 #[test]
+fn the_heading_shows_the_full_configured_default_for_an_unset_model() {
+    let mut response = serde_json::to_value(deep(None, Some("high"))).unwrap();
+    response["default_model"] = json!("gpt-6.2-sol");
+    let settings = serde_json::from_value(response).unwrap();
+    let role = RoleModel::from_settings(&settings, Some("gpt-6.1-sol".into()));
+    assert_eq!(role.short(), "gpt-6.2-sol (default) · high");
+    assert_eq!(role.last_text(), "gpt-6.1-sol");
+    assert!(heading_title(&role).contains("model gpt-6.2-sol (default)"));
+}
+
+#[test]
 fn a_chosen_model_is_shown_and_a_different_last_reply_is_flagged() {
     let role = RoleModel::from_settings(
         &deep(Some("gpt-6.1-sol"), Some("high")),

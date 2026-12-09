@@ -175,13 +175,17 @@ async fn create(
                 .await
                 .map_err(|_| (S::Conversation, StageError("settings_unavailable")))?;
             if current.revision == 0 {
+                let mut settings = request.settings();
+                if settings.provider == ConversationProvider::Codex && settings.model.is_none() {
+                    settings.model = Some(orkestr_v2_store_sqlite::codex_default_model());
+                }
                 state
                     .store
                     .update_conversation_settings(
                         &credential,
                         &owner,
                         &provision.conversation_id,
-                        &request.settings(),
+                        &settings,
                     )
                     .await
                     .map_err(|_| (S::Conversation, StageError("settings_refused")))?;

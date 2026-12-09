@@ -582,7 +582,11 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: B, run_id: uuid(204), revision: 3, observed_at_ms: Date.now(), phase: 'running',
       queue_age_ms: null, progress: null, resources: null, capabilities: { stop: true, steer: true } });
   }
-  if (rest === '/settings' && req.method === 'GET') return json(res, 200, { ...state.settings, conversation_id: id });
+  if (rest === '/settings' && req.method === 'GET') {
+    const { default_model, ...settings } = state.settings;
+    const includeDefault = q.get('include_default_model') === 'true';
+    return json(res, 200, { ...settings, conversation_id: id, default_model: includeDefault ? default_model : undefined });
+  }
   if (rest === '/fast/settings' && req.method === 'GET') return json(res, 200, { ...state.fastSettings, conversation_id: id });
   if (rest === '/fast/settings' && req.method === 'PUT') {
     const update = JSON.parse(await body(req)); state.fastSettingsPuts.push(update);

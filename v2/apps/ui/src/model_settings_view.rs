@@ -31,7 +31,7 @@ pub fn HeadingModels(
         async move {
             let Ok(deep) = request::<ConversationSettings>(
                 "GET",
-                &format!("{base}/settings"),
+                &format!("{base}/settings?include_default_model=true"),
                 Value::Null,
                 "",
                 "",
@@ -40,10 +40,10 @@ pub fn HeadingModels(
             else {
                 return;
             };
-            // An unset model uses the installation default. Show the observed model.
-            let last = match deep.model {
-                Some(_) => None,
-                None => last_model(format!("{base}/execution")).await,
+            let last = if deep.model.is_none() && deep.default_model.is_none() {
+                last_model(format!("{base}/execution")).await
+            } else {
+                None
             };
             if !session_scope.read().is_current(owner) {
                 return;
@@ -81,7 +81,7 @@ pub fn ModelSummary(
         async move {
             let settings = request::<ConversationSettings>(
                 "GET",
-                &format!("{base}/settings"),
+                &format!("{base}/settings?include_default_model=true"),
                 Value::Null,
                 "",
                 "",

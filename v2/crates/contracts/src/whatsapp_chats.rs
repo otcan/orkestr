@@ -18,8 +18,10 @@ pub struct WhatsAppChatRequest {
     pub client_request_id: String,
     pub name: String,
     pub provider: ConversationProvider,
+    /// A Codex chat with no explicit choice stores the installation model.
     #[serde(default)]
     pub model: Option<String>,
+    /// When omitted, the provider chooses its default effort.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     /// Absolute host directory for the chat's work. Recorded as the V1 thread
