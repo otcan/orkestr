@@ -22,6 +22,7 @@ from . import thread_ask_relay
 from . import input_revisions
 from . import deep_group
 from . import held_carry
+from . import timer_cut_hold
 from . import deep_updates
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
@@ -462,7 +463,9 @@ class Worker:
         while True:
             rows = self.timer_inputs(start)
             for row in rows:
-                if cursor is not None and not row.get("held"):
+                # A held occurrence is adopted only when a release cut holds
+                # it: Core may still run it (timer_cut_hold.py).
+                if cursor is not None and (not row.get("held") or timer_cut_hold.adopt(self, row)):
                     self.ledger.enqueue_timer(row)
                 start = row["sequence"]
             if rows:
@@ -834,9 +837,15 @@ class Worker:
             raise Refused("timer_input_mismatch")
         row = rows[0]
         if row.get("held"):
-            # Disabled or handed back before it ran: Core will never execute it.
+            # A release cut's hold: Core runs it after its restart (ORK-902).
+            # It waits, and never opens a window of its own meanwhile.
+            if timer_cut_hold.waits(self, data, row):
+                return False
+            # Disabled or handed back before it ran, or another Stop holds
+            # it: Core will never execute it.
             self.ledger.finish_silently(data, "held")
             return False
+        timer_cut_hold.released(self, data)
         if row.get("window") == "queued":
             # Reading window status keeps the owner session current for the dispatcher.
             self.call("GET", "/window", allowed=(200, 204))

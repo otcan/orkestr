@@ -190,16 +190,21 @@ class WakeTests(Base):
         """A full page may have more behind it; only an empty poll is trusted."""
         self.worker.polls.watch = self.watch
         self.ledger.set_timer_cursor(0)
-        # Held: listed but not run, so only discovery reads timer inputs.
+        # Held: listed but not run, so only discovery reads timer inputs. Its
+        # one-row read of a held row again (timer_cut_hold.adopt) is no poll.
         self.peer.timer_rows = [occurrence(3, held=True)]
+
+        def polls():
+            return len([route for _, route in self.peer.reads if route.startswith("/timer-inputs?") and
+                        "&limit=%d" % worker_module.TIMER_PAGE in route])
         self.worker.run_once(_Stop())
-        self.assertEqual(self.peer.count("/timer-inputs?"), 1)
+        self.assertEqual(polls(), 1)
         self.worker._timers_checked -= worker_module.TIMER_POLL_S
         self.worker.run_once(_Stop())
-        self.assertEqual(self.peer.count("/timer-inputs?"), 2, "found rows: polled again")
+        self.assertEqual(polls(), 2, "found rows: polled again")
         self.worker._timers_checked -= worker_module.TIMER_POLL_S
         self.worker.run_once(_Stop())
-        self.assertEqual(self.peer.count("/timer-inputs?"), 2, "an empty poll: left out")
+        self.assertEqual(polls(), 2, "an empty poll: left out")
 
     def test_a_fired_trigger_always_looks_for_its_timer(self):
         self.worker.polls.watch = self.watch

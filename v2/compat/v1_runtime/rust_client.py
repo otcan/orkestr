@@ -440,6 +440,11 @@ class RustClient:
         """Server features seen at the last identity check (empty before login)."""
         return self.session.features
 
+    @property
+    def source(self):
+        """The server source commit every request is pinned to (`_health`)."""
+        return self.session.source
+
     # Compatibility views used by diagnostics and tests.
     @property
     def _cookie(self):
