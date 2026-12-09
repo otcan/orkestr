@@ -10,7 +10,12 @@
  display: grid;
  grid-template-columns: minmax(0, 1fr) auto;
  /* The composer takes what it needs up to about half the pane, then scrolls. */
- grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(52%);
+ --composer-max-height: 52%;
+ grid-template-rows: minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
+ grid-template-areas: "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
+}
+.conversation-pane.native-conversation:has(> .ledger-strip) {
+ grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
  grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
 }
 .native-conversation > .ledger-strip { grid-area: needs-you; }
@@ -128,7 +133,7 @@
  .native-conversation .jump-latest { right: .8rem; }
 }
 @media (max-width: 52rem), (pointer: coarse) {
- .conversation-pane.native-conversation { grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(56%); }
+ .conversation-pane.native-conversation { --composer-max-height: 56%; }
  .message-composer .composer-context button, .composer-context .local-folder-chip, .message-composer .composer-tools .tool-button, .files-drawer-close, .files-private-toggle, .run-state button, .run-state summary, .message-menu-toggle, .message-menu-item { min-height: 44px; }
  .message-menu-toggle { min-width: 44px; }
  .composer-context { justify-content: flex-start; margin-left: 0; }
