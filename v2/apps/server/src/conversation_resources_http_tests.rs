@@ -120,6 +120,22 @@ async fn settings_round_trip_render_and_auth() {
         ),
         (200, Some(0), Some("codex"))
     );
+    assert!(value["model"].is_null());
+    assert!(value.get("default_model").is_none());
+    let (status, value) = send(
+        &case.state,
+        "GET",
+        &case.path("/settings?include_default_model=true"),
+        &[&auth],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(value["model"].is_null());
+    assert_eq!(
+        value["default_model"],
+        orkestr_v2_store_sqlite::codex_default_model()
+    );
     let update = serde_json::json!({"expected_revision":0,"provider":"claude","model":"claude-opus-4.1",
         "reasoning_effort":"high","honor_no_reply":true,"reply_prefix":"orkestr:","reply_footer":"-- v2"});
     let (status, value) = send(

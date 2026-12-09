@@ -205,8 +205,8 @@ fn request(id: u128, name: &str) -> WhatsAppChatRequest {
         client_request_id: Uuid::from_u128(id).to_string(),
         name: name.into(),
         provider: ConversationProvider::Codex,
-        model: Some("synthetic-model".into()),
-        reasoning_effort: Some("low".into()),
+        model: Some("gpt-6.2-sol".into()),
+        reasoning_effort: Some("high".into()),
         workspace: Some("/srv/synthetic-workspace".into()),
     }
 }
@@ -287,7 +287,7 @@ async fn new_chat_is_wired_to_v2_once_and_resumes_after_a_refusal() {
             settings.model.as_deref(),
             settings.reasoning_effort.as_deref()
         ),
-        (Some("synthetic-model"), Some("low"))
+        (Some("gpt-6.2-sol"), Some("high"))
     );
     {
         let calls = &v1_peer.lock().unwrap().calls;
@@ -369,7 +369,14 @@ async fn new_chat_is_wired_to_v2_once_and_resumes_after_a_refusal() {
 
     // An adapter refusal stops after the group; the retry continues there.
     adapter_peer.lock().unwrap().adapter_refuses = true;
-    let (status, second) = post(&state, &headers, request(2, "Synthetic second")).await;
+    let default_request = serde_json::from_value(json!({
+        "client_request_id": Uuid::from_u128(2).to_string(),
+        "name": "Synthetic second",
+        "provider": "codex",
+        "workspace": "/srv/synthetic-workspace"
+    }))
+    .unwrap();
+    let (status, second) = post(&state, &headers, default_request).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(
         (second.stage, second.error.as_deref()),
@@ -385,6 +392,17 @@ async fn new_chat_is_wired_to_v2_once_and_resumes_after_a_refusal() {
         (status, second.stage, second.error),
         (StatusCode::CREATED, WhatsAppChatStage::RelayPending, None)
     );
+    let settings = state
+        .store
+        .conversation_settings(&credential, &owner, &second.conversation_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        settings.model,
+        Some(orkestr_v2_store_sqlite::codex_default_model())
+    );
+    assert_eq!(settings.reasoning_effort, None);
+    assert_eq!(settings.revision, 1, "retry keeps the original settings");
     assert_eq!(
         count(&v1_peer, "POST", "/api/threads"),
         2,
