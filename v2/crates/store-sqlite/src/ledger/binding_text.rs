@@ -154,33 +154,27 @@ pub(super) fn chosen(answer: &str, options: &[RequestOption]) -> Option<String> 
     choice(answer, options, true)
 }
 
-pub(super) fn choice(
-    answer: &str,
-    options: &[RequestOption],
-    allow_option_prefix: bool,
-) -> Option<String> {
-    fn norm(value: &str) -> String {
-        let words: Vec<&str> = value
-            .trim()
-            .trim_end_matches(['.', '!'])
+pub(super) fn choice(answer: &str, options: &[RequestOption], legacy: bool) -> Option<String> {
+    let norm = |value: &str| {
+        let value = value.trim();
+        let value = if legacy {
+            value.trim_end_matches(['.', '!'])
+        } else {
+            value
+        };
+        value
             .split_whitespace()
-            .collect();
-        words.join(" ").to_lowercase()
-    }
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
     let said = norm(answer);
-    let named: Vec<&RequestOption> = options
-        .iter()
-        .filter(|option| {
-            let key = norm(&option.key);
-            said == key
-                || said == norm(&option.label)
-                || (allow_option_prefix && said == format!("option {key}"))
-        })
-        .collect();
-    match named[..] {
-        [option] if !said.is_empty() => Some(option.key.clone()),
-        _ => None,
-    }
+    let mut named = options.iter().filter(|option| {
+        let key = norm(&option.key);
+        said == key || said == norm(&option.label) || (legacy && said == format!("option {key}"))
+    });
+    let option = named.next()?;
+    (!said.is_empty() && named.next().is_none()).then(|| option.key.clone())
 }
 
 /// The explicit approval form `R-<n> approve` / `R-<n> decline`: only the

@@ -213,6 +213,7 @@ async fn unlisted_wrong_ambiguous_stale_and_unverified_forms_cannot_bind() {
         ("1 yes / no", &[(1, 1)], false),
         ("2 Benchmark and Robustness", &[(2, 1)], false),
         ("2 yes", &[(2, 1)], false),
+        ("2 Benchmark!", &[(2, 1)], false),
         ("2 ", &[(2, 1)], false),
         ("yes", &[(1, 1), (2, 1)], true),
         ("1 yes R-2", &[(1, 1)], true),
@@ -257,7 +258,7 @@ async fn unlisted_wrong_ambiguous_stale_and_unverified_forms_cannot_bind() {
     pass(lab.store()).await;
     assert_eq!(lab.count("SELECT count(*) FROM ledger_responses").await, 0);
 
-    let other = lab.case.conversation("Another chat").await;
+    let other = lab.case.conversation("Other").await;
     let of_other = Lab { c: other, ..lab };
     of_other
         .store()
