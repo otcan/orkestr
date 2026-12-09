@@ -48,6 +48,13 @@ pub(crate) fn coordinator_input_retired(conversation: &crate::ConversationId) {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn coordinator_pin_invalid() {
+    if should_log("coordinator_pin_invalid") {
+        eprintln!("orkestr-v2-server coordinator_pin_invalid (requires a numeric heartbeat_uid)");
+    }
+}
+
 pub(crate) fn unavailable(error: &dyn Any, site: &'static str) {
     let (class, sqlite_code) = classify(error);
     if should_log(class) {
