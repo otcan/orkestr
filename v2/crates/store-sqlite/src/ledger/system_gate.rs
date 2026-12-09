@@ -4,7 +4,7 @@
 //! it; otherwise the system input is admitted (`system_admit.rs`).
 use super::rows::load_task;
 use super::system_admit::{render, system_event, Due, SYSTEM_INPUT_KEY};
-use super::system_limits::{chain, limits_in, needs_direction, open_direction};
+use super::system_limits::{chain, limits_in, needs_direction, next_step, open_direction};
 use super::*;
 use crate::history_import::timers::input::stop_revoked;
 use orkestr_v2_contracts::MessageInput;
@@ -12,6 +12,8 @@ use orkestr_v2_contracts::MessageInput;
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
+/// A release cut's holds are released minutes after the new process started.
+const CUT_RETRY_MS: i64 = 30_000;
 
 /// Facts the pass reads with runtime authority before the gate.
 pub(crate) struct Facts {
@@ -19,8 +21,17 @@ pub(crate) struct Facts {
     pub unavailable: bool,
     /// The owner's execution-window queue has no room.
     pub queue_full: bool,
+    /// A release cut this process accepted (ORK-902) still holds inputs of
+    /// the conversation (`production_runtime/ledger_system.rs`).
+    pub held_by_cut: bool,
     pub now: i64,
 }
+
+/// The visible event of a deferral for a release cut's held inputs; the
+/// deferral itself is `conversation_unavailable` (migration 0110 fixes the
+/// set of reasons).
+pub(super) const DEFERRED_BY_CUT: &str = "continuation.system_deferred_by_release_cut";
+const DEFERRED: &str = "continuation.system_deferred";
 
 pub(crate) enum Gate {
     /// Admit this input now.
@@ -55,13 +66,26 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     let (limits, _) = limits_in(c, &me, &conversation).await?;
     let now = facts.now;
     let held = if limits.disabled() {
-        Some((SystemDeferral::Disabled, now + 15 * MINUTE_MS))
+        Some((SystemDeferral::Disabled, now + 15 * MINUTE_MS, DEFERRED))
     } else if task.control == TaskControl::Paused {
-        Some((SystemDeferral::Paused, now + MINUTE_MS))
+        Some((SystemDeferral::Paused, now + MINUTE_MS, DEFERRED))
     } else if !enrolled(c, &me, &conversation).await? {
-        Some((SystemDeferral::NotEnrolled, now + 5 * MINUTE_MS))
+        Some((SystemDeferral::NotEnrolled, now + 5 * MINUTE_MS, DEFERRED))
     } else if facts.unavailable || !granted(c, &me, &conversation).await? {
-        Some((SystemDeferral::ConversationUnavailable, now + 5 * MINUTE_MS))
+        Some((
+            SystemDeferral::ConversationUnavailable,
+            now + 5 * MINUTE_MS,
+            DEFERRED,
+        ))
+    } else if facts.held_by_cut {
+        // Until the cut's held inputs were released (after the cut turn's
+        // resume) or passed over: admitted now, this turn would run ahead of
+        // them and count as that resume. Nothing is spent of the caps.
+        Some((
+            SystemDeferral::ConversationUnavailable,
+            now + CUT_RETRY_MS,
+            DEFERRED_BY_CUT,
+        ))
     } else {
         timers_paused(c, &me, &conversation, now)
             .await?
@@ -69,11 +93,12 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
                 (
                     SystemDeferral::TimersPaused,
                     until.min(now + 15 * MINUTE_MS),
+                    DEFERRED,
                 )
             })
     };
-    if let Some((deferral, retry)) = held {
-        defer(c, &me, due, deferral, retry.max(now + 1), now).await?;
+    if let Some((deferral, retry, event)) = held {
+        defer(c, &me, due, (deferral, event), retry.max(now + 1), now).await?;
         return Ok(Gate::Deferred);
     }
     // Past the chain limit, or while the task waits for the owner's
@@ -84,16 +109,12 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     if needs_direction(c, &me, task.id).await?
         || chain(c, &me, &conversation).await? >= i64::from(limits.max_hops)
     {
-        let step = match due.cause {
-            SystemCause::WaitElapsed => "a scheduled check",
-            SystemCause::DependencySatisfied => "a met dependency",
-        };
         open_direction(
             c,
             &me,
             &task,
             &due.id,
-            step,
+            next_step(due.cause),
             limits.max_hops,
             None,
             None,
@@ -113,7 +134,7 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         None
     };
     if let Some((deferral, retry)) = deferral {
-        defer(c, &me, due, deferral, retry.max(now + 1), now).await?;
+        defer(c, &me, due, (deferral, DEFERRED), retry.max(now + 1), now).await?;
         return Ok(Gate::Deferred);
     }
     Ok(Gate::Admit(MessageInput {
@@ -173,19 +194,24 @@ async fn replace_by_direction(c: &mut Conn, owner: &str, due: &Due, now: i64) ->
     .await
 }
 
-/// A deferral sets the retry time; an event marks only a new reason.
+/// A deferral sets the retry time; an event marks only a new reason (a new
+/// deferral, or the same one for another cause: its event differs from the
+/// continuation's last one).
 async fn defer(
     c: &mut Conn,
     owner: &str,
     due: &Due,
-    deferral: SystemDeferral,
+    (deferral, event): (SystemDeferral, &str),
     retry: i64,
     now: i64,
 ) -> Result<()> {
     sqlx::query("UPDATE ledger_system_continuations SET deferral=?,retry_ms=?,updated_ms=? WHERE id=? AND state='scheduled'")
         .bind(deferral.as_str()).bind(retry).bind(now).bind(&due.id)
         .execute(&mut *c).await.map_err(unavailable)?;
-    if due.deferral.as_deref() != Some(deferral.as_str()) {
+    let last: Option<String> = sqlx::query_scalar("SELECT event FROM ledger_events WHERE entity_id=? AND entity='continuation' AND owner_id=? ORDER BY sequence DESC LIMIT 1")
+        .bind(&due.id).bind(owner)
+        .fetch_optional(&mut *c).await.map_err(unavailable)?;
+    if due.deferral.as_deref() != Some(deferral.as_str()) || last.as_deref() != Some(event) {
         let conversation = due.conversation.to_string();
         system_event(
             c,
@@ -194,7 +220,7 @@ async fn defer(
             "continuation",
             &due.id,
             0,
-            "continuation.system_deferred",
+            event,
             now,
         )
         .await?;

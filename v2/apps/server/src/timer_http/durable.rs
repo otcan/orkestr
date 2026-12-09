@@ -81,6 +81,9 @@ pub struct DurableTimerController {
     thread_ask_refusal: Option<String>,
     /// Last logged ledger pass refusal, likewise.
     ledger_refusal: Option<String>,
+    /// The release cuts this process accepted (ORK-902): the ledger pass
+    /// admits nothing in a conversation they still hold inputs of.
+    cut_releases: Option<Arc<crate::cut_release::CutReleases>>,
     /// Rotation over open requests; process-local, never authority.
     thread_ask_cursor: orkestr_v2_store_sqlite::ThreadAskCursor,
     #[cfg(test)]
@@ -116,6 +119,7 @@ impl DurableTimerController {
             timeout_retry: None,
             thread_ask_refusal: None,
             ledger_refusal: None,
+            cut_releases: None,
             thread_ask_cursor: Default::default(),
             #[cfg(test)]
             test_scan_delay: None,
@@ -141,6 +145,14 @@ impl DurableTimerController {
     /// Defer every fire while `paused` answers true (deploy drain).
     pub fn with_pause(mut self, paused: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         self.paused = Some(paused);
+        self
+    }
+    /// The release cuts this process accepted (ORK-902), for the ledger pass.
+    pub(crate) fn with_cut_releases(
+        mut self,
+        cut_releases: Arc<crate::cut_release::CutReleases>,
+    ) -> Self {
+        self.cut_releases = Some(cut_releases);
         self
     }
     /// Queue a Deep window intent with every admitted occurrence and wake the
@@ -342,9 +354,15 @@ impl DurableTimerController {
                 }
             }
         }
+        let release_cuts = self
+            .cut_releases
+            .as_ref()
+            .map(|cuts| cuts.accepted_cuts())
+            .unwrap_or_default();
         result.ledger = ledger_pass::advance(
             &self.supervisor,
             self.queue_window,
+            &release_cuts,
             &mut self.ledger_refusal,
         )
         .await;

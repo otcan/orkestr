@@ -16,6 +16,12 @@
 //! `held(source_superseded)`, which an owner resume retries (`rebind.rs`
 //! re-queues it once itself when a system Stop cut its source turn). A
 //! finished run never completes a task: only `task.complete` does.
+//!
+//! A system continuation (ORK-896) whose input a release cut passed over
+//! (retired with `cut-pass:`, ORK-902) is cancelled like any retired input,
+//! and its task's owner is asked for direction once
+//! (`system_limits::open_cut_direction`): nothing else would ever continue
+//! it, and nothing is scheduled again by itself.
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The
@@ -27,6 +33,7 @@ const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
   EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:')
    AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:' AND q.state<>'withdrawn') AS withdrawn,
   EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,18)='source-superseded:') AS superseded,
+  EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,9)='cut-pass:') AS passed_over,
   coalesce(i.admitted_run_id,(SELECT s.run_id FROM production_steering s WHERE s.message_id=k.message_id AND s.owner_id=k.owner_id AND s.state IN ('delivery_unknown','acknowledged'))) AS admitted_run_id
  FROM ledger_continuations k
  LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
@@ -57,6 +64,7 @@ struct Candidate {
     ledger_input: bool,
     withdrawn: bool,
     superseded: bool,
+    passed_over: bool,
 }
 
 enum Step {
@@ -179,5 +187,8 @@ async fn apply(c: &mut Conn, k: &Candidate, step: Step, now: i64) -> Result<bool
     sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,?,'system','system',NULL,?)")
         .bind(&k.owner_id).bind(&k.conversation_id).bind(&k.id).bind(event).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
+    if matches!(step, Step::Cancel) && k.ledger_input && k.passed_over {
+        super::system_limits::open_cut_direction(c, &k.owner_id, &k.id, now).await?;
+    }
     Ok(true)
 }

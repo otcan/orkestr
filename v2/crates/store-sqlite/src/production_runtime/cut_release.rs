@@ -50,7 +50,10 @@
 //! each input is released exactly once. Nothing here launches anything: the
 //! existing dispatcher admits the released inputs in FIFO order and repeats
 //! every source predicate. A Deep turn that answers such an input after a
-//! newer message was already answered says so (`cut_release_note`).
+//! newer message was already answered says so (`cut_release_note`). While
+//! an accepted cut still holds such inputs ([`holds_pending`]), the timer
+//! supervisor admits no task ledger system continuation of its conversation
+//! (`ledger_system.rs`): it would overtake them and count as the resume.
 use super::*;
 use crate::change_feed::CutReleaseMark;
 use orkestr_v2_contracts::ConversationId;
@@ -59,7 +62,7 @@ use std::collections::HashSet;
 /// The Stop on the `production_cancellations` row aliased `{c}` was the
 /// release train's or an operator's forced release, through the guarded route
 /// (a key alone, without the guard, can be any runtime Stop).
-fn release_stop(c: &str) -> String {
+pub(super) fn release_stop(c: &str) -> String {
     format!("({c}.request_revision IS NOT NULL AND ({c}.request_key GLOB 'release-*' OR {c}.request_key GLOB 'forced-release*'))")
 }
 
@@ -147,6 +150,18 @@ impl Held {
                 _ => false,
             }
     }
+
+    /// A person's or timer input a later pass may still release or pass
+    /// over: not retired, and no later explicit Stop covers it.
+    fn pending(&self) -> bool {
+        self.ours && !self.retired && !self.covered
+    }
+}
+
+/// Whether the cut `boundary` still holds an input a later pass may release
+/// or pass over (what [`CutReleasePass::remaining`] counts). Read only.
+pub(super) async fn holds_pending(conn: &mut SqliteConnection, boundary: &str) -> Result<bool> {
+    Ok(read_held(conn, boundary).await?.iter().any(Held::pending))
 }
 
 fn candidates_sql() -> String {
@@ -415,10 +430,7 @@ impl Store {
 }
 
 fn with_remaining(mut pass: CutReleasePass, rows: &[Held], released: usize) -> CutReleasePass {
-    let held = rows
-        .iter()
-        .filter(|h| h.ours && !h.retired && !h.covered)
-        .count();
+    let held = rows.iter().filter(|h| h.pending()).count();
     pass.remaining = held.saturating_sub(released + pass.skipped.len());
     pass
 }

@@ -47,7 +47,7 @@ async fn a_system_turn_never_sets_a_recurring_timer() {
     assert_eq!(
         supervisor(&lab)
             .await
-            .advance_ledger_system(false)
+            .advance_ledger_system(false, &[])
             .await
             .unwrap()
             .admitted,
@@ -88,7 +88,7 @@ async fn a_revoked_agent_grant_holds_admission() {
     due_now(lab.store()).await;
     let tick = supervisor(&lab)
         .await
-        .advance_ledger_system(true)
+        .advance_ledger_system(true, &[])
         .await
         .unwrap();
     assert_eq!((tick.admitted, tick.deferred), (0, 1));
@@ -111,7 +111,13 @@ async fn at_the_limit(lab: &mut Lab) -> (Store, Vec<LedgerTaskId>, [LedgerContin
     }
     due_now(lab.store()).await;
     let sup = supervisor(lab).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 3);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        3
+    );
     // Follow-up turns that are not the owner's never reset the chain.
     lab.next_turn("system-a").await;
     lab.message("member-1", "a member's note", Some(InputAuthor::Member))
@@ -122,7 +128,7 @@ async fn at_the_limit(lab: &mut Lab) -> (Store, Vec<LedgerTaskId>, [LedgerContin
     due_now(lab.store()).await;
     // Neither continues by itself, a wait neither: both are closed as
     // replaced by one direction request for the conversation.
-    let tick = sup.advance_ledger_system(false).await.unwrap();
+    let tick = sup.advance_ledger_system(false, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.closed), (0, 2));
     for id in [fourth, fifth] {
         let k = row(lab.store(), id).await;
@@ -189,7 +195,7 @@ async fn answered(text_of_answer: &str) {
     }
     due_now(lab.store()).await;
     assert_eq!(
-        sup.advance_ledger_system(false).await.unwrap(),
+        sup.advance_ledger_system(false, &[]).await.unwrap(),
         crate::LedgerSystemTick::default()
     );
     for id in replaced {
@@ -232,7 +238,7 @@ async fn cancelling_the_direction_request_admits_nothing() {
         .await;
     due_now(lab.store()).await;
     assert_eq!(
-        sup.advance_ledger_system(false).await.unwrap(),
+        sup.advance_ledger_system(false, &[]).await.unwrap(),
         crate::LedgerSystemTick::default()
     );
     assert_eq!(system_inputs(&lab).await, 3);
@@ -263,7 +269,13 @@ async fn only_the_owner_overrides_the_limits_and_zero_disables() {
     assert!(view.overridden && view.limits.disabled());
     due_now(lab.store()).await;
     let sup = supervisor(&lab).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().deferred, 1);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .deferred,
+        1
+    );
     assert_eq!(
         row(lab.store(), id).await.deferral,
         Some(SystemDeferral::Disabled)
@@ -285,7 +297,13 @@ async fn only_the_owner_overrides_the_limits_and_zero_disables() {
     );
     assert!(met.system_continuation.is_none());
     due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 0);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
     // One per hour: the first is admitted, the next waits for the hour.
     let one = LedgerSystemLimits {
         per_hour: 1,
@@ -298,7 +316,7 @@ async fn only_the_owner_overrides_the_limits_and_zero_disables() {
     let other = lab.task("other").await;
     let second = scheduled_wait(&lab, "w2", other).await;
     due_now(lab.store()).await;
-    let tick = sup.advance_ledger_system(false).await.unwrap();
+    let tick = sup.advance_ledger_system(false, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.deferred), (1, 1));
     let (first, later) = (row(lab.store(), id).await, row(lab.store(), second).await);
     let held = if first.state == SystemContinuationState::Admitted {
@@ -383,11 +401,11 @@ async fn an_item_local_refusal_is_backed_off_not_retried_every_pass() {
         .await;
     due_now(lab.store()).await;
     let sup = supervisor(&lab).await;
-    let tick = sup.advance_ledger_system(false).await.unwrap();
+    let tick = sup.advance_ledger_system(false, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.skipped), (0, 1));
     assert!(row(lab.store(), id).await.retry_ms.unwrap() > lab_now() + 30_000);
     assert_eq!(
-        sup.advance_ledger_system(false).await.unwrap(),
+        sup.advance_ledger_system(false, &[]).await.unwrap(),
         crate::LedgerSystemTick::default()
     );
     lab.finish().await;

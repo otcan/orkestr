@@ -91,6 +91,8 @@ mod tests_system;
 #[cfg(test)]
 mod tests_system_cut;
 #[cfg(test)]
+mod tests_system_cut_order;
+#[cfg(test)]
 mod tests_system_rules;
 #[cfg(test)]
 mod tests_tasks;
