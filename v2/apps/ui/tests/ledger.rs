@@ -260,7 +260,10 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
         request_at(closed, closed, 0, "satisfied"),
     ]);
     let groups = list.threads();
-    assert_eq!(groups.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [C1, c2]);
+    assert_eq!(
+        groups.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [C1, c2]
+    );
     assert_eq!(
         list.items(C1)
             .iter()
