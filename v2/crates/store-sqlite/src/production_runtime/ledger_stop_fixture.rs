@@ -16,6 +16,11 @@ pub(crate) enum Cut {
     /// The owner's web Stop (its key is a canonical UUID). `hold`: it cuts a
     /// Stop boundary that holds the queued inputs (not during native attach).
     Owner { hold: bool },
+    /// The guarded Stop route in Hold mode with a non-owner key, as the
+    /// release train (`release-…`, `forced-release…`) and operators
+    /// (`lead-…`) call it: it cuts a Stop boundary that holds every queued
+    /// input.
+    Guarded,
 }
 
 impl LedgerCase {
@@ -53,6 +58,16 @@ impl LedgerCase {
                             c,
                             &request,
                             hold,
+                        )
+                        .await
+                }
+                Cut::Guarded => {
+                    handle
+                        .stop_execution_control_authenticated_holding(
+                            &self.browser,
+                            c,
+                            &request,
+                            true,
                         )
                         .await
                 }

@@ -14,9 +14,13 @@
 //! one withdrawn before this rule existed. The observer has held that
 //! continuation `source_superseded`. The input may still be queued,
 //! unclaimed and not held, its task neither paused nor closed, and its source
-//! run cut by a system Stop. Then the withdrawn intent row goes back in line
-//! once, under its own key (`continuation.rebound`; the cause is the recorded
-//! Stop key). If that intent is withdrawn again, or the fence can never hold
+//! run cut by a system Stop. A Stop boundary that holds the input (the
+//! guarded Stop route in Hold mode, as the release train uses it) is
+//! released when every boundary covering the input was a system Stop; an
+//! owner Stop's boundary, a retirement or a timer hold never is. Then the
+//! withdrawn intent row goes back in line once, under its own key
+//! (`continuation.rebound`; the cause is the recorded Stop key and the
+//! released boundary). If that intent is withdrawn again, or the fence can never hold
 //! again (a handoff), the input is retired visibly with a receipt
 //! (`continuation.input_retired`). The continuation stays held, and the
 //! owner's Resume admits a fresh input as before. So a system-stopped answer
@@ -45,8 +49,17 @@ pub(super) const UNRUNNABLE: &str =
 /// spent, permanently fenced or on a live binding outside a restricted chat
 /// are read, so an answer that must wait (a lost or blocked binding, a
 /// restricted chat) costs no write lock per pass.
+///
+/// A Stop boundary may hold the input (`production_held_inputs`): the
+/// guarded Stop route in Hold mode, which the release train and operators
+/// also use, holds every input queued at the cut. Such an answer is read only
+/// when every boundary covering its sequence was cut by a system Stop, an
+/// owner Stop recorded later included (`held_boundary` names its hold).
+/// A retirement or a dormant timer hold is never released.
 fn stranded() -> String {
+    let system = system_stop();
     format!("SELECT * FROM (SELECT k.id,k.owner_id,k.conversation_id,k.message_id,k.updated_ms,i.event_id,sc.request_key AS cause,
+  (SELECT h.boundary_event_id FROM production_held_inputs h WHERE h.event_id=i.event_id) AS held_boundary,
   EXISTS(SELECT 1 FROM ledger_events e WHERE e.entity_id=k.id AND e.entity='continuation' AND e.event='continuation.rebound'
    AND e.sequence>coalesce((SELECT max(l.sequence) FROM ledger_events l WHERE l.entity_id=k.id AND l.entity='continuation' AND l.event='continuation.queued'),0)) AS spent,
   (f.expected_provider_generation<>COALESCE(s.provider_generation,0) OR b.id IS NULL OR b.state='retired' OR b.provider_kind<>r.provider_kind
@@ -67,10 +80,14 @@ fn stranded() -> String {
    AND t.control='enabled' AND t.lifecycle IN ('planned','active')))
   AND i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
   AND w.state='withdrawn' AND substr(w.request_key,1,20)='source-continuation:'
-  AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
-  AND r.state='cancelled' AND {}) x
+  AND NOT EXISTS(SELECT 1 FROM owner_input_retirements ox WHERE ox.event_id=i.event_id)
+  AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs dx WHERE dx.event_id=i.event_id)
+  AND NOT EXISTS(SELECT 1 FROM production_stop_boundaries sb WHERE sb.owner_id=k.owner_id AND sb.conversation_id=i.conversation_id
+   AND sb.through_scope_sequence>=i.sequence
+   AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND {system}))
+  AND r.state='cancelled' AND {system}) x
  WHERE x.spent OR x.permanent OR x.live
- ORDER BY x.updated_ms,x.id LIMIT ?", system_stop())
+ ORDER BY x.updated_ms,x.id LIMIT ?")
 }
 
 #[derive(sqlx::FromRow)]
@@ -81,6 +98,7 @@ struct Stranded {
     message_id: String,
     event_id: String,
     cause: String,
+    held_boundary: Option<String>,
     spent: bool,
     permanent: bool,
 }
@@ -145,14 +163,26 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
         let queued = sqlx::query("UPDATE ledger_continuations SET state='queued',hold=NULL,updated_ms=? WHERE id=? AND message_id=? AND state='held' AND hold='source_superseded'")
             .bind(now).bind(&k.id).bind(&k.message_id)
             .execute(&mut *point).await.map_err(unavailable)?.rows_affected();
-        let restored = if queued == 1 {
+        // A system Stop's boundary held it: release exactly that hold, in
+        // this savepoint, so a refused restore keeps it.
+        let released = match &k.held_boundary {
+            Some(boundary) => sqlx::query("DELETE FROM production_held_inputs WHERE event_id=? AND boundary_event_id=? AND reason='stop_boundary'")
+                .bind(&k.event_id).bind(boundary)
+                .execute(&mut *point).await.map_err(unavailable)?.rows_affected() == 1,
+            None => true,
+        };
+        let restored = if queued == 1 && released {
             restore_withdrawn_continuation(&mut point, &owner, &conversation, &k.event_id).await
         } else {
             Ok(Restore::Refused)
         };
         match restored {
             Ok(Restore::Queued) => {
-                event(&mut point, k, "continuation.rebound", now).await?;
+                let cause = match &k.held_boundary {
+                    Some(boundary) => format!("{};released-hold={boundary}", k.cause),
+                    None => k.cause.clone(),
+                };
+                event(&mut point, k, "continuation.rebound", &cause, now).await?;
                 point.commit().await.map_err(unavailable)?;
                 return Ok(true);
             }
@@ -176,7 +206,7 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
     let key = format!("ledger-rebind:{}", k.message_id);
     match retire_if_unstarted(c, &owner, &conversation, &message, &key, UNRUNNABLE).await {
         Ok(InputRetirement::Retired) => {
-            event(c, k, "continuation.input_retired", now).await?;
+            event(c, k, "continuation.input_retired", &k.cause, now).await?;
             Ok(true)
         }
         Ok(InputRetirement::AlreadyRetired | InputRetirement::NotRetirable) => Ok(false),
@@ -185,10 +215,11 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
 }
 
 /// The system event of one step. `command_id` carries the cause: the Stop
-/// key recorded for the source run.
-async fn event(c: &mut Conn, k: &Stranded, event: &str, now: i64) -> Result<()> {
+/// key recorded for the source run, and for a released hold its boundary
+/// (`<key>;released-hold=<boundary event>`).
+async fn event(c: &mut Conn, k: &Stranded, event: &str, cause: &str, now: i64) -> Result<()> {
     sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,?,'system','system',?,?)")
-        .bind(&k.owner_id).bind(&k.conversation_id).bind(&k.id).bind(event).bind(&k.cause).bind(now)
+        .bind(&k.owner_id).bind(&k.conversation_id).bind(&k.id).bind(event).bind(cause).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
     Ok(())
 }

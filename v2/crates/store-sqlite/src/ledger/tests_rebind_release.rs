@@ -1,8 +1,9 @@
 //! A web answer next to the release train's resume of the same cut turn
 //! (ORK-792, ORK-886): both run, once each, in queue order. Also covered: an
 //! answer given or resumed after a system Stop is admitted, a `…:retry1`
-//! intent is restored under its own key, and a native reset, a restricted
-//! chat or an operator Stop's queue hold keep the answer from being rebound.
+//! intent is restored under its own key, a native reset or a restricted chat
+//! keeps the answer from being rebound, and an owner Resume can replace an
+//! answer an operator Stop held before the rebind pass runs.
 use super::tests_continue_control::{continuation, inbox};
 use super::tests_fixture::*;
 use super::tests_rebind::*;
@@ -254,7 +255,7 @@ async fn a_restricted_chat_keeps_the_answer_held_without_an_intent() {
 }
 
 #[tokio::test]
-async fn an_operator_stop_holding_the_queue_keeps_the_answer_until_the_owner_resumes() {
+async fn an_owner_resume_before_the_rebind_replaces_an_answer_an_operator_stop_held() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
@@ -263,17 +264,14 @@ async fn an_operator_stop_holding_the_queue_keeps_the_answer_until_the_owner_res
     // An operator Stop through the guarded route cuts a Stop boundary that
     // holds every queued input, this answer included.
     lab.case
-        .stop_turn(&lab.c, "lead-stop-synthetic", Cut::Owner { hold: true })
+        .stop_turn(&lab.c, "lead-stop-synthetic", Cut::Guarded)
         .await;
     assert_eq!(inspect(&lab, answer).await, Err(RuntimeStoreError::Fenced));
     withdraw(&lab, answer).await;
     assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
-    for _ in 0..2 {
-        assert_eq!(lab.store().ledger_rebind(50).await, Ok(0));
-    }
     held(&lab, task, answer).await;
-    assert_eq!(inbox(&lab, answer).await.0, "queued");
-    // The owner's Resume releases it as a fresh input after the boundary.
+    // The owner's Resume comes before the rebind pass: a fresh input after
+    // the boundary replaces it, and the rebind finds nothing left to do.
     let retried = lab
         .owner("r1", control(task, TaskControlOp::Resume, None))
         .await
@@ -282,6 +280,8 @@ async fn an_operator_stop_holding_the_queue_keeps_the_answer_until_the_owner_res
     assert_eq!(inbox(&lab, answer).await.0, "retired");
     assert_eq!(fenced_to(&lab, fresh).await, source.to_string());
     assert_eq!(inspect(&lab, fresh).await, Ok(()));
+    quiet(&lab).await;
+    assert_eq!(events(&lab, "continuation.rebound").await, 0);
     lab.case.start_turn(&lab.c, "turn-2").await;
     assert_eq!(lab.case.running_run(&lab.c).await.1, fresh);
     lab.finish().await;

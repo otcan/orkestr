@@ -68,6 +68,8 @@ mod tests_migration;
 #[cfg(test)]
 mod tests_rebind;
 #[cfg(test)]
+mod tests_rebind_hold;
+#[cfg(test)]
 mod tests_rebind_release;
 #[cfg(test)]
 mod tests_rebind_resume;
