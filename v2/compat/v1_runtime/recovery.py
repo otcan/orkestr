@@ -298,27 +298,33 @@ def held(worker, data):
     depend on how many other inputs are held (one chat had 221; the first
     page of 50 left every later message 'unknown'). A held message whose
     input was retired afterwards still reads 'held': it never runs."""
+    return hold_row(worker, data)[0]
+
+
+def hold_row(worker, data):
+    """`held`'s answer and, when 'held', Core's hold row of the message (its
+    `boundary_run_id` names the stopped run whose Stop boundary holds it)."""
     message = (data.get("intake") or {}).get("message_id")
     if not message:
-        return "not_held"
+        return "not_held", None
     if not isinstance(message, str):
-        return "unknown"
+        return "unknown", None
     from .intake import feature_supported
     try:
         if feature_supported(worker.client, HELD_LOOKUP_FEATURE):
             page = worker.call("GET", "/held-inputs?message_id=" + quote(message, safe=""))
             rows = page.get("held") if isinstance(page, dict) else None
             if not isinstance(rows, list) or page.get("next_after_sequence") is not None:
-                return "unknown"
+                return "unknown", None
             if any(not isinstance(row, dict) or row.get("message_id") != message for row in rows):
-                return "unknown"
-            return "held" if rows else "not_held"
+                return "unknown", None
+            return ("held", rows[0]) if rows else ("not_held", None)
         return held_by_pages(worker, message)
     except Exception as error:
         from .worker import transient
         if transient(error):
             raise
-        return "unknown"
+        return "unknown", None
 
 
 def held_by_pages(worker, message):
@@ -328,16 +334,17 @@ def held_by_pages(worker, message):
         page = worker.call("GET", "/held-inputs?after_sequence=%d&limit=100" % after)
         rows = page.get("held") if isinstance(page, dict) else None
         if not isinstance(rows, list):
-            return "unknown"
-        if any(isinstance(row, dict) and row.get("message_id") == message for row in rows):
-            return "held"
+            return "unknown", None
+        found = next((row for row in rows if isinstance(row, dict) and row.get("message_id") == message), None)
+        if found is not None:
+            return "held", found
         cursor = page.get("next_after_sequence")
         if cursor is None:
-            return "not_held"
+            return "not_held", None
         if type(cursor) is not int or cursor <= after:
-            return "unknown"
+            return "unknown", None
         after = cursor
-    return "unknown"
+    return "unknown", None
 
 
 # Events between an input's cursor and Core's head checked in one decision.
@@ -379,22 +386,33 @@ def journal_caught_up(worker, data):
 
 def retire_original(worker, data):
     """'retired' when Core retired the original input, else 'conflict'."""
-    from .rust_client import ClientError
-    from .worker import transient
     message = (data.get("intake") or {}).get("message_id")
     if not message:
         return "retired" if "intake" not in data and "window" not in data else "conflict"
-    body = {"request_key": ("adapter-readmit:" + message)[:128], "reason": "adapter_readmit"}
+    receipt = retire(worker, message, "adapter-readmit:", "adapter_readmit")
+    if receipt is None:
+        return "conflict"
+    data["retired_original"] = receipt
+    return "retired"
+
+
+def retire(worker, message, prefix, reason):
+    """Retire one Core input through the owner route under the key
+    `<prefix><message>` (a replay returns the same receipt). Its receipt
+    fields, or None when Core refused (still queued elsewhere, a run, an open
+    window, or not found). Transient failures raise."""
+    from .rust_client import ClientError
+    from .worker import transient
+    body = {"request_key": (prefix + message)[:128], "reason": reason}
     try:
         status, value = worker.client.request("POST", "/inputs/%s/retire" % message, body=body, allowed=(200, 201))
     except ClientError as error:
         if transient(error):
             raise
-        return "conflict"  # 409 (still queued elsewhere, held, run, open window) or 404.
+        return None  # 409 (still queued elsewhere, held, run, open window) or 404.
     if not isinstance(value, dict) or value.get("message_id") != message or value.get("state") != "retired":
-        return "conflict"
-    data["retired_original"] = {k: value.get(k) for k in ("retirement_id", "message_id", "event_id", "retired_at_ms")}
-    return "retired"
+        return None
+    return {k: value.get(k) for k in ("retirement_id", "message_id", "event_id", "retired_at_ms")}
 
 
 def own_window_state(worker, data):
