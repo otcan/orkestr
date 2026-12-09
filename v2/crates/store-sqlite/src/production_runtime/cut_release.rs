@@ -23,7 +23,9 @@
 //! - it will run. Either its window intent is still queued (the drain queues
 //!   every intent durably for the next process), or its withdrawn intent is
 //!   one Core queued itself (`RESTORABLE_KEYS`), and that intent goes back in
-//!   line once under its own key.
+//!   line once under its own key. A task ledger answer whose continuation the
+//!   observer already held is queued again for that, once
+//!   (`ledger::rebind::queue_for_cut_release`, `continuation.rebound`).
 //!
 //! An input without such an intent stays visibly held, as before. This
 //! covers an owner message that joined the cut turn's window and was released
@@ -173,8 +175,33 @@ async fn release_one(tx: &mut SqliteConnection, row: &SqliteRow) -> Result<Optio
     }
     let restored = row.get::<Option<String>, _>("intent").as_deref() == Some("withdrawn");
     if restored {
+        // A ledger answer's continuation must be queued for Core's fence.
+        let message: String = row.get("message_id");
+        let clock = now(&mut point).await?;
+        let ledger = crate::ledger::rebind::queue_for_cut_release(&mut point, &message, clock)
+            .await
+            .map_err(db)?;
         match restore_withdrawn_intent(&mut point, &owner, &conversation_id, &event).await? {
-            Restore::Queued => {}
+            Restore::Queued => {
+                if let Some(continuation) = &ledger {
+                    let key: String = sqlx::query_scalar(
+                        "SELECT request_key FROM production_cancellations WHERE event_id=?",
+                    )
+                    .bind(&boundary)
+                    .fetch_one(&mut *point)
+                    .await
+                    .map_err(db)?;
+                    let cause = format!("{key};released-hold={boundary}");
+                    crate::ledger::rebind::rebound_by_cut_release(
+                        &mut point,
+                        continuation,
+                        &cause,
+                        clock,
+                    )
+                    .await
+                    .map_err(db)?;
+                }
+            }
             Restore::Refused | Restore::Full => {
                 point.rollback().await.map_err(db)?;
                 return Ok(None);
