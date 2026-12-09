@@ -72,7 +72,8 @@ pub struct ConversationExport {
     max_bytes: usize,
 }
 
-fn unavailable(_: impl std::fmt::Display) -> Error {
+fn unavailable(error: impl std::any::Any) -> Error {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::unavailable"));
     Error::Unavailable
 }
 fn token_hash(token: &str) -> Result<String> {

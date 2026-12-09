@@ -73,6 +73,11 @@ impl From<HistoryError> for AgentTimerRefusal {
 }
 type Step<T> = std::result::Result<T, AgentTimerRefusal>;
 
+fn db(error: sqlx::Error) -> AgentTimerRefusal {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
+    AgentTimerRefusal::Unavailable
+}
+
 /// One timer of the conversation as the agent sees it.
 #[derive(Debug, Clone)]
 pub struct AgentTimerFacts {
@@ -157,7 +162,7 @@ pub(crate) async fn agent_timer_list(
         .bind(conversation.to_string())
         .fetch_one(&mut **tx)
         .await
-        .map_err(|_| AgentTimerRefusal::Unavailable)?;
+        .map_err(db)?;
         result.push(AgentTimerFacts {
             listing,
             created_by_agent: created == 1,
@@ -211,7 +216,7 @@ pub(crate) async fn agent_timer_create(
     .bind(new.request_key)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| AgentTimerRefusal::Unavailable)?;
+    .map_err(db)?;
     if let Some((namespace, digest)) = prior {
         return if namespace == new.namespace.to_string() && digest == new.request_digest {
             Ok(false)
@@ -259,7 +264,7 @@ pub(crate) async fn agent_timer_create(
     sqlx::query("INSERT INTO agent_timers(owner_id,namespace,conversation_id,request_key,request_digest,created_run_id,grant_generation,created_ms) VALUES(?,?,?,?,?,?,?,?)")
         .bind(owner.to_string()).bind(new.namespace.to_string()).bind(conversation.to_string())
         .bind(new.request_key).bind(new.request_digest).bind(new.run_id).bind(new.grant_generation).bind(now_ms)
-        .execute(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+        .execute(&mut **tx).await.map_err(db)?;
     Ok(true)
 }
 
@@ -282,7 +287,7 @@ pub(crate) async fn agent_timer_by_label(
     .bind(label.trim())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| AgentTimerRefusal::Unavailable)?;
+    .map_err(db)?;
     match row {
         None => Ok(None),
         Some((namespace, state, label)) => Ok(Some((
@@ -349,7 +354,7 @@ pub(crate) async fn agent_timer_reschedule(
     .bind(generation)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| AgentTimerRefusal::Unavailable)?;
+    .map_err(db)?;
     // No owner Stop since this generation's enable; a system Stop does not count.
     let stop_current =
         super::input::stop_current(tx, owner, namespace, generation, conversation).await?;
@@ -359,10 +364,10 @@ pub(crate) async fn agent_timer_reschedule(
     // It stays held; a new generation never releases or re-runs it.
     let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM dormant_timer_inputs i JOIN reasoning_inbox r ON r.event_id=i.event_id WHERE i.owner_id=? AND i.namespace=? AND r.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)")
         .bind(owner.to_string()).bind(namespace.to_string())
-        .fetch_one(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+        .fetch_one(&mut **tx).await.map_err(db)?;
     let running: i64 = sqlx::query_scalar("SELECT count(*) FROM dormant_timer_inputs i JOIN production_runs r ON r.message_id=i.message_id WHERE i.owner_id=? AND i.namespace=? AND r.state IN ('starting','running')")
         .bind(owner.to_string()).bind(namespace.to_string())
-        .fetch_one(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+        .fetch_one(&mut **tx).await.map_err(db)?;
     let unfinished = queued != 0 || running != 0;
     let has_authority = authority.is_some();
     let current_text = match authority {
@@ -396,7 +401,7 @@ pub(crate) async fn agent_timer_reschedule(
             // it now could skip a run that is already due.
             sqlx::query("UPDATE dormant_timers SET revision=? WHERE owner_id=? AND namespace=? AND generation=?")
                 .bind(revision).bind(owner.to_string()).bind(namespace.to_string()).bind(generation)
-                .execute(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+                .execute(&mut **tx).await.map_err(db)?;
             return Ok(true);
         }
         let fired = policy_pause::last_fired(tx, owner, namespace).await?;
@@ -414,7 +419,7 @@ pub(crate) async fn agent_timer_reschedule(
         sqlx::query("UPDATE dormant_timers SET state='enabled',schedule_json=?,source_digest=?,revision=?,next_due_ms=? WHERE owner_id=? AND namespace=? AND generation=?")
             .bind(&encoded).bind(&digest).bind(revision).bind(next)
             .bind(owner.to_string()).bind(namespace.to_string()).bind(generation)
-            .execute(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+            .execute(&mut **tx).await.map_err(db)?;
         return Ok(true);
     }
     // A new generation: never while one of this timer's runs is unfinished.
@@ -437,7 +442,7 @@ pub(crate) async fn agent_timer_reschedule(
     sqlx::query("UPDATE dormant_timers SET schedule_json=?,source_digest=?,revision=? WHERE owner_id=? AND namespace=? AND state='disabled'")
         .bind(&encoded).bind(&digest).bind(revision)
         .bind(owner.to_string()).bind(namespace.to_string())
-        .execute(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)?;
+        .execute(&mut **tx).await.map_err(db)?;
     enable_durable_in(
         tx,
         owner,
@@ -464,7 +469,7 @@ pub(crate) async fn agent_timers_live(
 ) -> Step<i64> {
     sqlx::query_scalar("SELECT count(*) FROM agent_timers a JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace WHERE a.owner_id=? AND a.conversation_id=? AND t.state IN ('enabled','paused')")
         .bind(owner.to_string()).bind(conversation.to_string())
-        .fetch_one(&mut **tx).await.map_err(|_| AgentTimerRefusal::Unavailable)
+        .fetch_one(&mut **tx).await.map_err(db)
 }
 
 /// Agent-created timers of the conversation since `since_ms`.
@@ -482,7 +487,7 @@ pub(crate) async fn agent_timers_created_since(
     .bind(since_ms)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|_| AgentTimerRefusal::Unavailable)
+    .map_err(db)
 }
 
 fn paused(policy: &TimerPolicy, now_ms: i64) -> bool {

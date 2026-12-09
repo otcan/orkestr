@@ -1,5 +1,5 @@
 use super::*;
-use crate::history_import::HistoryError;
+use crate::history_import::{unavailable, HistoryError};
 
 pub(super) fn timer_context_error(error: RuntimeStoreError) -> HistoryError {
     match error {
@@ -43,11 +43,7 @@ impl Store {
             return Err(HistoryError::Invalid);
         }
         let context = self.context().map_err(|_| HistoryError::Unauthorized)?;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|_| HistoryError::Unavailable)?;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
         context
             .validate(&mut tx)
             .await
@@ -58,12 +54,12 @@ impl Store {
         .bind(context.owner.to_string())
         .bind(after.map(|id| id.to_string()).unwrap_or_default())
         .bind(i64::from(limit))
-        .fetch_all(&mut *tx).await.map_err(|_| HistoryError::Unavailable)?;
+        .fetch_all(&mut *tx).await.map_err(unavailable)?;
         let result = namespaces
             .into_iter()
             .map(|id| Uuid::parse_str(&id).map_err(|_| HistoryError::Unavailable))
             .collect();
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
         result
     }
 
@@ -108,7 +104,7 @@ impl Store {
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(|_| HistoryError::Unavailable)?;
+            .map_err(unavailable)?;
         issuer
             .context
             .validate(&mut tx)

@@ -20,7 +20,8 @@ pub enum MemoryError {
     Unavailable,
 }
 pub type Result<T> = std::result::Result<T, MemoryError>;
-fn db(_: impl std::fmt::Display) -> MemoryError {
+fn db(error: impl std::any::Any) -> MemoryError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     MemoryError::Unavailable
 }
 impl Store {

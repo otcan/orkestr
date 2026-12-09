@@ -11,7 +11,8 @@ use orkestr_v2_contracts::*;
 use sqlx::{Row, Sqlite, Transaction};
 
 type Result<T> = std::result::Result<T, HistoryError>;
-fn unavailable(_: impl std::fmt::Display) -> HistoryError {
+fn unavailable(error: impl std::any::Any) -> HistoryError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::unavailable"));
     HistoryError::Unavailable
 }
 

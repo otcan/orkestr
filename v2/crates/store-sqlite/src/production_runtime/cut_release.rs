@@ -61,10 +61,14 @@ use crate::ledger::cut_pass::passed_over_at_cut;
 use orkestr_v2_contracts::ConversationId;
 use std::collections::HashSet;
 
+/// How long the server keeps working on a cut after its record expires or a
+/// forced release is accepted. Also bounds notice suppression by a held cut.
+pub const CUT_RELEASE_SLACK_MS: i64 = 6 * 60 * 60 * 1000;
+
 /// The Stop on the `production_cancellations` row aliased `{c}` was the
 /// release train's or an operator's forced release, through the guarded route
 /// (a key alone, without the guard, can be any runtime Stop).
-pub(super) fn release_stop(c: &str) -> String {
+pub(crate) fn release_stop(c: &str) -> String {
     format!("({c}.request_revision IS NOT NULL AND ({c}.request_key GLOB 'release-*' OR {c}.request_key GLOB 'forced-release*'))")
 }
 
@@ -75,7 +79,7 @@ fn explicit_stop(c: &str) -> String {
 }
 
 /// Unix ms of an `events` row's `occurred_at`, aliased `{e}`.
-fn occurred_ms(e: &str) -> String {
+pub(crate) fn occurred_ms(e: &str) -> String {
     format!("CAST(ROUND(unixepoch({e}.occurred_at,'subsec')*1000) AS INTEGER)")
 }
 
@@ -483,7 +487,7 @@ async fn release_one(tx: &mut SqliteConnection, held: &Held) -> Result<Option<Re
                         clock,
                     )
                     .await
-                    .map_err(db)?;
+                    .map_err(|_| RuntimeStoreError::Unavailable)?;
                 }
             }
             Restore::Refused | Restore::Full => {

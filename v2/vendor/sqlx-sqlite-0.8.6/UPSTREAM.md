@@ -7,9 +7,8 @@ Its published VCS record identifies SQLx commit
 `bab1b022bd56a64f9a08b46b36b97c5cff19d77e`, path `sqlx-sqlite`.
 Both upstream MIT and Apache-2.0 licenses are retained.
 
-All published files are unchanged except the normalized `Cargo.toml` dependency
-on `libsqlite3-sys`: `0.30.1` becomes exactly `=0.39.1`. This note is additional.
-Rust source and `Cargo.toml.orig` remain byte-for-byte intact. The workspace
+The normalized `Cargo.toml` dependency on `libsqlite3-sys` changes from
+`0.30.1` to exactly `=0.39.1`. The workspace
 `[patch.crates-io]` selects this driver. The lock selects `libsqlite3-sys` 0.39.1,
 which bundles SQLite 3.54.1.
 
@@ -26,3 +25,21 @@ adopting its entire unreleased workspace would broaden this repair. Remove this
 temporary patch when a maintained released SQLx driver supports fixed bundled
 SQLite, after the same Store/migration, WAL and server compatibility checks pass.
 Do not reintroduce an affected bundled version or rely on unverified system SQLite.
+
+## Local transaction recovery patch (ORK-903)
+
+- `src/transaction.rs` and `src/connection/worker.rs` validate custom BEGIN
+  inside the worker, before increasing transaction depth or publishing the
+  result. After the caller acknowledges the result, it can create the
+  transaction guard without another await. A dropped caller that has yet to
+  acknowledge a successful BEGIN still triggers the existing worker rollback.
+- `src/connection/worker.rs` stops the worker when a queued rollback from
+  dropping a transaction fails. Both worker rollback failure messages omit
+  the underlying error text. Worker shutdown after a failed command marks
+  the worker stopped and rejects all queued requests. The command sender
+  checks this state around enqueue so a racing request cannot wait for an
+  abandoned response from the Flume queue.
+- `src/connection/handle.rs`, `src/connection/mod.rs` and
+  `src/connection/worker.rs` expose a worker-serialized
+  `SqliteConnection::in_transaction()` probe so pool hooks can check
+  autocommit after earlier commands, including queued rollbacks.
