@@ -26,6 +26,7 @@ pub use change_feed::ChangeFeed;
 pub use runtime::InboxPoll;
 mod conversation_export;
 pub mod conversation_posts;
+mod coordinator_attachment;
 pub use conversation_posts::{PostListing, PostReceipt};
 mod conversations;
 mod restricted;
@@ -132,6 +133,7 @@ pub use production_runtime::{
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    coordinator_config: Option<std::path::PathBuf>,
     authority: Option<production_runtime::Context>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     workspace_handles: std::sync::Arc<production_runtime::WorkspaceRegistry>,
@@ -221,6 +223,7 @@ impl Store {
         }
         Ok(Self {
             pool,
+            coordinator_config: None,
             authority: None,
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
             workspace_handles: Default::default(),

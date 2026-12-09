@@ -1,0 +1,150 @@
+#!/usr/bin/python3 -ISB
+"""Open, revise, close or read coordinator cards for the configured conversation."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compat import service_client
+
+CONFIG = "/etc/orkestr-services/ledger-coordinator/client.json"
+CREDENTIAL = "/etc/orkestr-services/ledger-coordinator/credential.json"
+PAGE = 100
+RESPONSE_MAX = 2 * 1024 * 1024
+ERROR_CODE = re.compile(r"(?:unauthorized|ledger_[a-z_]{1,60})")
+
+
+class CoordinatorClient:
+    def __init__(self):
+        if os.geteuid() != 0:
+            raise service_client.ServiceError("root_service_required")
+        fields = (service_client.FIELDS - {"cache_path"}) | {"conversation_id"}
+        config = service_client.read_config(CONFIG, fields=fields)
+        service_client.require(config["credentials_path"] == CREDENTIAL, "credential_path_refused")
+        service_client.protected(CREDENTIAL, 0o600)
+        client, _ = service_client.runtime(config)
+        self.token = client.credentials(CREDENTIAL)["service_token"]
+        conversation = config["conversation_id"]
+        service_client.require(str(uuid.UUID(conversation)) == conversation and uuid.UUID(conversation).int,
+                               "conversation_scope_refused")
+        options = {k: v for k, v in config.items() if k not in {
+            "runtime_directory", "runtime_files", "conversation_id"
+        }}
+        self.session = client.RustSession(**options)
+        service_client.require(self.session.peer_descriptor_path is not None, "service_peer_descriptor_required")
+        self.connect = client.PeerConnection
+        self.decode = client.decode
+        self.base = f"/api/v2/conversations/{conversation}/ledger/"
+
+    def request(self, method, suffix, body=None):
+        session = self.session
+        data = None if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+        service_client.require(data is None or len(data) <= 64 * 1024, "request_too_large")
+        connection = self.connect(session.host, session.port, descriptor_path=session.peer_descriptor_path,
+                                  owner=session.owner, source=session.source, timeout=session.timeout_s)
+        try:
+            headers = {"Host": session.authority, "Authorization": "Bearer " + self.token,
+                       "Accept": "application/json", "Connection": "close"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            connection.request(method, self.base + suffix, body=data, headers=headers)
+            with connection.getresponse() as response:
+                raw = response.read(RESPONSE_MAX + 1)
+                service_client.require(len(raw) <= RESPONSE_MAX, "response_too_large")
+                if response.status not in (200, 201):
+                    code = "service_request_refused"
+                    if response.getheader("Content-Type", "").split(";")[0] == "application/json":
+                        value = self.decode(raw)
+                        error = value.get("code") if isinstance(value, dict) else None
+                        if isinstance(error, str) and ERROR_CODE.fullmatch(error):
+                            code = error
+                    raise service_client.ServiceError(code, status=response.status)
+                return self.decode(raw)
+        finally:
+            connection.close()
+
+
+def request_key(raw):
+    if not re.fullmatch(r"coord:[A-Za-z0-9._:-]{1,122}", raw):
+        raise argparse.ArgumentTypeError("use a coord: key followed by a stable identifier")
+    return raw
+
+
+def option(raw):
+    key, equals, label = raw.partition("=")
+    if not equals or not re.fullmatch(r"[A-Za-z0-9._:-]{1,32}", key) or not label.strip():
+        raise argparse.ArgumentTypeError("use OPTION=LABEL")
+    return {"key": key, "label": label}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("open", "update", "close"):
+        command = commands.add_parser(action)
+        command.add_argument("--key", required=True, type=request_key)
+        command.add_argument("--command-id", help="reuse the printed id when retrying the same command")
+        if action != "close":
+            command.add_argument("--kind", choices=("choice", "information"), required=True)
+            command.add_argument("--question", required=True)
+            command.add_argument("--option", action="append", type=option, default=[])
+            command.add_argument("--context")
+    answers = commands.add_parser("answers")
+    answers.add_argument("--since", type=int, default=0, help="last processed event sequence")
+    args = parser.parse_args()
+    if args.action == "answers" and not 0 <= args.since < (1 << 63):
+        parser.error("--since must be a nonnegative event sequence")
+    if args.action in ("open", "update"):
+        if args.kind == "choice" and len({item["key"] for item in args.option}) < 2:
+            parser.error("choice requests need at least two distinct options")
+        if args.kind == "information" and args.option:
+            parser.error("information requests take no options")
+    command_id = None
+    if args.action != "answers":
+        command_id = args.command_id or f"coordinator:{uuid.uuid4()}"
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", command_id):
+            parser.error("invalid --command-id")
+        print(f"command_id={command_id}", file=sys.stderr)
+    try:
+        client = CoordinatorClient()
+        if args.action == "answers":
+            return show_answers(client, args.since)
+        command = {"kind": "request.cancel", "request_key": args.key}
+        if args.action != "close":
+            command = {"kind": "request.open", "request_key": args.key,
+                       "request_kind": args.kind, "question": args.question,
+                       "options": args.option, "context": args.context,
+                       "after_answer": "The coordinator receives your answer."}
+        receipt = client.request("POST", "coordinator-commands", {"command_id": command_id, "command": command})
+        request = receipt["request"]
+        print(f'{request["short_ref"]} revision {request["revision"]}')
+        return 0
+    except service_client.ServiceError as failure:
+        print(f"orkestr-ledger-coordinator: {failure.code}", file=sys.stderr)
+    except Exception:
+        # Never echo credential or transport exception details.
+        print("orkestr-ledger-coordinator: service configuration or transport failed", file=sys.stderr)
+    return 1
+
+
+def show_answers(client, after):
+    while True:
+        page = client.request("GET", f"coordinator-answers?after={after}&limit={PAGE}")["events"]
+        for event in page:
+            sequence = event["sequence"]
+            if sequence <= after:
+                raise service_client.ServiceError("ledger_answer_cursor_invalid")
+            value = json.dumps(event["response"], ensure_ascii=False) if event["response"] is not None else "cancelled"
+            print(f'{event["request_key"]}\tR-{event["number"]}\t{value}\t{sequence}')
+            after = sequence
+        if len(page) < PAGE:
+            return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

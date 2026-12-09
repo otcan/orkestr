@@ -2,6 +2,15 @@
 //! caller's write transaction (`Store::admit_with_request_source` and the
 //! Task Ledger's web-answer continuation share it).
 use super::*;
+use crate::coordinator_attachment::Heartbeat;
+use orkestr_v2_contracts::{ledger::WhatsappLedgerReply, MessageRequest, OwnerInputSource};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntakeRoute {
+    Internal,
+    Messages,
+    WebComposer,
+}
 
 pub(super) fn admission_arguments_valid(
     reply_to: Option<&ReplyTo>,
@@ -35,7 +44,7 @@ pub(crate) async fn admit_with_request_source_in(
     credential: Option<&str>,
     released: Option<&crate::source_context::ReleasedContinuation>,
     ledger_answer: bool,
-    message_route: bool,
+    route: IntakeRoute,
     whatsapp: Option<WhatsappLedgerReply>,
 ) -> Result<Admission> {
     if !admission_arguments_valid(
@@ -58,11 +67,25 @@ pub(crate) async fn admit_with_request_source_in(
     } else {
         None
     };
-    let adapter_owner = message_route
+    let adapter_owner = route != IntakeRoute::Internal
         && author == Some(InputAuthor::Owner)
         && source
             .as_ref()
             .is_some_and(|(_, kind, service)| kind == "service_browser" && service.is_some());
+    // Composer intent also needs an interactive session, canonical key and
+    // owner author. A password-backed relay can otherwise share that shape.
+    let web_owner = route == IntakeRoute::WebComposer
+        && author == Some(InputAuthor::Owner)
+        && expected_provider_generation.is_none()
+        && message_origin(&input.client_message_id) == "web"
+        && source
+            .as_ref()
+            .is_some_and(|(_, kind, service)| kind == "browser" && service.is_none());
+    let owner_input_source = if adapter_owner {
+        Some("whatsapp_adapter")
+    } else {
+        web_owner.then_some("web_composer")
+    };
     // The adapter gets footer evidence through the service session's footer
     // endpoint. A generic browser or bearer cannot attach it to a message.
     let whatsapp = whatsapp.filter(|evidence| {
@@ -79,7 +102,7 @@ pub(crate) async fn admit_with_request_source_in(
         .as_ref()
         .is_some_and(|(_, kind, service)| kind == "service_browser" && service.is_some());
     let resolved = match reply_to {
-        Some(quote) if message_route && !adapter_session => {
+        Some(quote) if route != IntakeRoute::Internal && !adapter_session => {
             Some(super::web_quote::resolve(tx, owner, conversation, input, quote).await?)
         }
         _ => None,
@@ -91,7 +114,7 @@ pub(crate) async fn admit_with_request_source_in(
     if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
         sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id,owner_input_source) VALUES(?,?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
-                .bind(kind).bind(hash).bind(service).bind(adapter_owner.then_some("whatsapp_adapter"))
+                .bind(kind).bind(hash).bind(service).bind(owner_input_source)
                 .execute(&mut *tx).await.map_err(db)?;
     }
     if !admission.duplicate {
@@ -203,4 +226,117 @@ pub(crate) async fn admit_with_request_source_in(
         .await?;
     }
     Ok(admission)
+}
+
+impl Store {
+    /// Admit an HTTP message. A verified owner from the adapter service
+    /// session is eligible to carry ledger replies.
+    pub async fn admit_message_request(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        mut request: MessageRequest,
+        released: Option<&crate::source_context::ReleasedContinuation>,
+    ) -> Result<Admission> {
+        let author = request.author;
+        let expected = request.expected_provider_generation;
+        let run = request.continuation_source_run_id.clone();
+        let route = if request.owner_input_source == Some(OwnerInputSource::WebComposer) {
+            IntakeRoute::WebComposer
+        } else {
+            IntakeRoute::Messages
+        };
+        let heartbeat = if author == Some(InputAuthor::Owner)
+            && expected.is_none()
+            && run.is_none()
+            && request.retry_of.is_none()
+        {
+            self.coordinator_attachment(conversation)
+                .await
+                .map(|(beat, _)| beat)
+        } else {
+            None
+        };
+        let whatsapp = request.whatsapp_ledger_reply.take();
+        let (input, reply) = request.into_parts();
+        self.admit_with_request_source(
+            owner,
+            conversation,
+            &input,
+            reply.as_ref(),
+            expected,
+            run.as_ref(),
+            author,
+            Some(credential),
+            released,
+            route,
+            whatsapp,
+            heartbeat,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn admit_with_request_source(
+        &self,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        input: &MessageInput,
+        reply_to: Option<&ReplyTo>,
+        expected_provider_generation: Option<i64>,
+        continuation_source_run_id: Option<&orkestr_v2_contracts::RunId>,
+        author: Option<InputAuthor>,
+        credential: Option<&str>,
+        released: Option<&crate::source_context::ReleasedContinuation>,
+        route: IntakeRoute,
+        whatsapp: Option<WhatsappLedgerReply>,
+        heartbeat: Option<Heartbeat>,
+    ) -> Result<Admission> {
+        if !admission_arguments_valid(
+            reply_to,
+            expected_provider_generation,
+            continuation_source_run_id,
+        ) {
+            return Err(StoreError::Invalid);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut admission = admit_with_request_source_in(
+            &mut tx,
+            owner,
+            conversation,
+            input,
+            reply_to,
+            expected_provider_generation,
+            continuation_source_run_id,
+            author,
+            credential,
+            released,
+            false,
+            route,
+            whatsapp,
+        )
+        .await?;
+        if route != IntakeRoute::Internal {
+            // Retirement checks the submitted body for reserved note headers.
+            // The canonical quote and any adapter evidence are already stored.
+            admission.receipt.disposition = coordinator::disposition(
+                &mut tx,
+                owner,
+                conversation,
+                input,
+                &admission,
+                heartbeat,
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(db)?;
+        if !admission.duplicate {
+            if admission.receipt.disposition.is_some() {
+                crate::store_diagnostics::coordinator_input_retired(conversation);
+            }
+            self.changes.wake_inbox(conversation);
+        }
+        Ok(admission)
+    }
 }

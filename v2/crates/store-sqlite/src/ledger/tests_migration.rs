@@ -95,7 +95,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops three migrations, and a reopen reapplies them.
+    // Empty: the DDL drops four migrations, and a reopen reapplies them.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
@@ -108,6 +108,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .await
         .unwrap();
     for (check, ddl) in [
+        (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
         (ROLLBACK_0109_CHECK, ROLLBACK_0109_DDL),
@@ -123,7 +124,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 3, 1, 108));
+    assert_eq!(versions(case.store()).await, (known - 4, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
@@ -168,15 +169,14 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
-    let marked: i64 = sqlx::query_scalar(ROLLBACK_0111_CHECK)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(marked, 0);
-    sqlx::raw_sql(ROLLBACK_0111_DDL)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    for (check, ddl) in [
+        (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
+        (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
+    ] {
+        let marked: i64 = sqlx::query_scalar(check).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(marked, 0);
+        sqlx::raw_sql(ddl).execute(&mut *tx).await.unwrap();
+    }
     sqlx::raw_sql(ROLLBACK_0110_DDL)
         .execute(&mut *tx)
         .await
@@ -202,5 +202,32 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
             .unwrap();
     assert!(reapplied);
     reopened.close().await;
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn the_0112_down_step_preserves_scoped_credentials() {
+    let case = LedgerCase::new().await;
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    assert!(case
+        .store()
+        .create_scoped_service_credential(
+            case.browser(),
+            "synthetic-hash",
+            "synthetic coordinator",
+            &token,
+            Some(case.home()),
+        )
+        .await
+        .unwrap()
+        .is_some());
+    let marked: i64 = sqlx::query_scalar(ROLLBACK_0112_CHECK)
+        .fetch_one(&case.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        marked, 1,
+        "the scoped credential requires a migration-aware release"
+    );
     case.finish().await;
 }

@@ -35,15 +35,22 @@ pub(super) async fn open(
     ctx: &Ctx<'_>,
     command: &RequestOpen,
 ) -> Result<LedgerReceipt> {
-    let Caller::Agent {
-        conversation,
-        run_id,
-        ..
-    } = ctx.caller
-    else {
-        return Err(ResourceError::Invalid);
+    let (conversation, run, coordinator) = match ctx.caller {
+        Caller::Agent {
+            conversation,
+            run_id,
+            ..
+        } => (conversation, Some(run_id.to_string()), false),
+        Caller::Coordinator { conversation, .. } => (conversation, None, true),
+        Caller::Owner { .. } => return Err(ResourceError::Invalid),
     };
     let conversation = conversation.to_string();
+    let coordinator_key = super::coordinator::scoped_key(&command.request_key);
+    match (coordinator, coordinator_key) {
+        (true, false) => return Err(ResourceError::Conflict("ledger_coordinator_key_required")),
+        (false, true) => return Err(ResourceError::Conflict("ledger_coordinator_key_reserved")),
+        _ => {}
+    }
     ctx.enter(c, &conversation).await?;
     if let Some(task) = command.task_id {
         let task = load_task(c, &ctx.owner, task.0).await?;
@@ -74,12 +81,12 @@ pub(super) async fn open(
         None => {
             let id = Uuid::new_v4();
             let number = next_number(c, true, &ctx.owner).await?;
-            sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?)")
+            sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms,asked_by_coordinator) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)")
                 .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(command.task_id.map(|t| t.to_string()))
                 .bind(number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
                 .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
                 .bind(command.blocking).bind(action_digest).bind(action_summary).bind(delivery.as_str())
-                .bind(run_id.to_string()).bind(command.expires_ms).bind(ctx.now).bind(ctx.now)
+                .bind(&run).bind(command.expires_ms).bind(ctx.now).bind(ctx.now).bind(coordinator.then_some(true))
                 .execute(&mut *c).await.map_err(unavailable)?;
             ctx.log()
                 .append(
@@ -97,6 +104,9 @@ pub(super) async fn open(
         Some(existing) => {
             let id = Uuid::parse_str(&existing).map_err(unavailable)?;
             let request = load_request(c, &ctx.owner, id).await?;
+            if request.asked_by_coordinator != coordinator {
+                return Err(ResourceError::Conflict("ledger_request_origin_conflict"));
+            }
             if same_request(&request, command) {
                 receipt.note = Some("unchanged".into());
             } else if request.task_id != command.task_id {
@@ -106,7 +116,7 @@ pub(super) async fn open(
                 sqlx::query("UPDATE ledger_requests SET kind=?,question=?,context=?,options=?,recommended=?,after_answer=?,blocking=?,action_digest=?,action_summary=?,expires_ms=?,state='open',revision=revision+1,delivery=?,opened_run_id=?,answer_response_id=NULL,updated_ms=? WHERE id=?")
                     .bind(command.request_kind.as_str()).bind(&command.question).bind(&command.context).bind(options_json(command)?)
                     .bind(&command.recommended).bind(&command.after_answer).bind(command.blocking).bind(action_digest)
-                    .bind(action_summary).bind(command.expires_ms).bind(delivery.as_str()).bind(run_id.to_string())
+                    .bind(action_summary).bind(command.expires_ms).bind(delivery.as_str()).bind(&run)
                     .bind(ctx.now).bind(id.to_string())
                     .execute(&mut *c).await.map_err(unavailable)?;
                 ctx.log()
@@ -140,6 +150,15 @@ pub(super) async fn cancel(
     let request = load_request(c, &ctx.owner, command.request_id.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
+    match ctx.caller {
+        Caller::Coordinator { .. } if !request.asked_by_coordinator => {
+            return Err(ResourceError::NotFound)
+        }
+        Caller::Agent { .. } if request.asked_by_coordinator => {
+            return Err(ResourceError::NotFound)
+        }
+        _ => {}
+    }
     let mut receipt = ctx.receipt("request.cancel");
     if request.state.is_unresolved() {
         sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")

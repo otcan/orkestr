@@ -13,10 +13,12 @@
 //! established by authentication (owner session, agent grant, verified owner
 //! message), never by a field of the command.
 mod command;
+mod coordinator;
 mod state;
 mod view;
 mod wait;
 pub use command::*;
+pub use coordinator::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;

@@ -120,7 +120,7 @@ impl Store {
 /// Before dispatching a numbered WhatsApp input, finish the ordered prefix
 /// through that input inside the same writer. An earlier explicit reply or
 /// edit must get its chance first, even if the background pass has not run.
-pub(super) async fn bind_through(
+pub(crate) async fn bind_through(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &str,
     conversation: &str,

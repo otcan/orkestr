@@ -45,7 +45,7 @@ def protected(path, mode=None):
     return path
 
 
-def read_config(path):
+def read_config(path, *, fields=FIELDS):
     path = protected(path, 0o600)
     require(path.stat().st_size <= 16384, 'service_config_size_refused')
     def pairs(items):
@@ -54,7 +54,7 @@ def read_config(path):
             require(key not in value, 'service_config_shape_refused'); value[key] = item
         return value
     value = json.loads(path.read_text(), object_pairs_hook=pairs)
-    require(type(value) is dict and set(value) == FIELDS, 'service_config_shape_refused')
+    require(type(value) is dict and set(value) == fields, 'service_config_shape_refused')
     require(type(value['runtime_directory']) is str and type(value['runtime_files']) is dict
             and set(value['runtime_files']) == RUNTIME_FILES, 'service_runtime_shape_refused')
     return value

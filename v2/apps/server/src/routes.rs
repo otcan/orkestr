@@ -139,7 +139,17 @@ pub async fn message(
     body: Result<Json<MessageRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, Error> {
     let (owner, credential) = crate::archived_history_http::owner_credential(&s, &headers).await?;
-    let request = json(body)?;
+    let mut request = json(body)?;
+    // Retained UI bundles sent no composer marker. Same-origin browser fetch
+    // metadata distinguishes their composer path from password-backed relays.
+    if request.owner_input_source.is_none()
+        && headers.contains_key(header::COOKIE)
+        && headers
+            .get("sec-fetch-site")
+            .is_some_and(|site| site == "same-origin")
+    {
+        request.owner_input_source = Some(orkestr_v2_contracts::OwnerInputSource::WebComposer);
+    }
     let continuation_source_run_id = request.continuation_source_run_id.clone();
     // The caller states the author it verified: the web composer sends
     // `owner`, a delivery adapter the sender it checked. A session (cookie or

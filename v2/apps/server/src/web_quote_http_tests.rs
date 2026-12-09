@@ -35,7 +35,7 @@ async fn web_quote_uses_canonical_agent_text_and_ignores_foreign_ids() {
     assert_eq!(status, 202, "{original}");
     let original = original["message_id"].as_str().unwrap();
     let body = json!({
-        "client_message_id": "reply", "author": "owner",
+        "client_message_id": uuid::Uuid::new_v4(), "author": "owner", "owner_input_source": "web_composer",
         "text": "[Replying to Orkestr message: \"Client-supplied header\"]\n\nBrowser answer",
         "reply_to": {"message_id": original, "author": "orkestr", "text": "Client-supplied quote", "is_own_reply": true}
     });

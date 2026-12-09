@@ -8,6 +8,14 @@ pub struct Create {
     username: String,
     current_password: String,
     label: String,
+    purpose: Option<CredentialPurpose>,
+    conversation_scope: Option<Uuid>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CredentialPurpose {
+    Coordinator,
 }
 
 pub async fn create(
@@ -16,6 +24,19 @@ pub async fn create(
     headers: HeaderMap,
     Json(input): Json<Create>,
 ) -> Result<impl IntoResponse, Error> {
+    let scope = match (input.purpose, input.conversation_scope) {
+        (None, None) => None,
+        (Some(CredentialPurpose::Coordinator), Some(id)) if !id.is_nil() => {
+            Some(ConversationId(id))
+        }
+        _ => {
+            return Err(Error(
+                StatusCode::BAD_REQUEST,
+                "invalid_service_scope",
+                "A coordinator credential requires one conversation",
+            ))
+        }
+    };
     let owner = browser::owner(&state, &headers).await?;
     let (verified, hash) = auth::verify_credentials(
         &state,
@@ -32,7 +53,13 @@ pub async fn create(
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = state
         .store
-        .create_service_credential(&browser::credential(&headers)?, &hash, &input.label, &token)
+        .create_scoped_service_credential(
+            &browser::credential(&headers)?,
+            &hash,
+            &input.label,
+            &token,
+            scope.as_ref(),
+        )
         .await?
         .ok_or_else(unauthorized)?;
     Ok((

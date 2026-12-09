@@ -11,6 +11,7 @@ export async function webQuote({ page, state, conversation, label, screenshot, u
   // tests the reflow available at 200% browser zoom.
   const width = label === 'phone' ? 320 : viewport.width / 2;
   const height = label === 'phone' ? viewport.height : viewport.height / 2;
+  const coordinator = label === 'phone';
   await page.setViewport({ ...viewport, width, height });
   try {
     const reply = `${row} button[aria-label="Reply to this message"]`;
@@ -50,12 +51,18 @@ export async function webQuote({ page, state, conversation, label, screenshot, u
     await page.waitForSelector(preview);
     await page.focus('#composer');
     const before = state.intakePosts.length;
+    if (coordinator) state.coordinatorIntake = conversation;
     await page.keyboard.press('Enter');
     await page.waitForFunction(selector => !document.querySelector(selector), {}, preview);
     await until(() => state.intakePosts.length > before, 'reply admitted');
     const sent = state.intakePosts[before];
     assert.equal(sent.text, 'Synthetic reply');
+    assert.equal(sent.owner_input_source, 'web_composer');
     assert.deepEqual(sent.reply_to, { message_id: original });
+    if (coordinator) {
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-delivery="sent"] .delivery-notice')]
+        .some(notice => notice.textContent === 'Sent to the coordinator.'));
+    }
 
     const accepted = state.messages[conversation].at(-1);
     const bubble = `article[data-message-id="${accepted.message_id}"]`;
@@ -70,7 +77,13 @@ export async function webQuote({ page, state, conversation, label, screenshot, u
     await page.waitForFunction(selector => document.activeElement?.matches(selector), {}, row);
     assert.ok(await page.$eval(row, node => getComputedStyle(node).outlineStyle !== 'none'));
     await noHorizontalScroll();
+    if (coordinator) {
+      assert.equal(accepted.origin, 'coordinator_attached');
+      assert.ok(!state.windowPosts.some(post => post.input_request_key === sent.client_message_id),
+        'A reply accepted by the coordinator does not start execution');
+    }
   } finally {
+    delete state.coordinatorIntake;
     await page.setViewport(viewport);
     await page.$eval('.conversation-pane > .conversation-scroll', el => {
       el.scrollTop = el.scrollHeight;

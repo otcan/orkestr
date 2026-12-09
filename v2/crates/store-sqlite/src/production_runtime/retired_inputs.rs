@@ -1,7 +1,8 @@
 //! Owner-only terminal retirement. No run, reply, window or delivery is created.
 use super::*;
 use orkestr_v2_contracts::{
-    ConversationId, MessageId, OwnerInputRetirementReceipt, OwnerInputRetirementRequest,
+    ConversationId, InputDisposition, MessageId, OwnerInputRetirementReceipt,
+    OwnerInputRetirementRequest,
 };
 
 impl Store {
@@ -18,11 +19,13 @@ impl Store {
         if conversation.0.is_nil()
             || message.0.is_nil()
             || !request.is_valid()
+            || request.reason == InputDisposition::COORDINATOR_ATTACHED
+            || request.request_key.starts_with("coordinator_attached:")
             || request
                 .request_key
                 .starts_with(super::superseded_source::SUPERSEDED_SOURCE_KEY_PREFIX)
         {
-            // ORK-844: Core's own supersede receipts keep their key namespace.
+            // Core's own retirement receipts keep their namespaces.
             return Err(RuntimeStoreError::InvalidInput);
         }
         let mut tx = self.begin_writer().await?;

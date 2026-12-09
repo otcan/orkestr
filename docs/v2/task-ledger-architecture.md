@@ -735,3 +735,55 @@ The adapter journals the footer text and the offered request numbers and revisio
 The adapter freezes the scoped delivery evidence when it accepts a verified owner input. An unquoted number uses the latest delivered final in the same chat and account when that final includes a confirmed footer. A pending or uncertain final makes that shorthand inconclusive. A quote can use an older footer when its own provider ID matches the footer's delivery receipt. A quote without a number needs exactly one offered request; closing other requests later cannot disambiguate it. Unconfirmed quotes and unmatched numbers still reach the agent in the original message. Core checks that the listed revision remains open and accepts only exact `yes` or `no` for approvals, one option key or label for choices, or non-blank text for information. The existing owner binder applies the answer, and a replay or repeat cannot record it again after the request closes. Explicit R-n answers remain available through the existing forms.
 
 Before dispatching a turn with numbered WhatsApp input, Core finishes the ordered binding pass through those inputs in the dispatch transaction. An accepted answer adds a short R-n marker to the original input's turn text, including when it is a member of a grouped turn. The stored owner message stays intact. The M1 continuation is carried by that source message, and unbound inputs reach the agent with their ordinary text.
+
+### 15.8 Coordinator cards
+
+A coordinator service can open a thread-scoped choice or information card in
+its enrolled conversation. It uses a password-verified service credential
+issued with `purpose: "coordinator"` and one `conversation_scope` UUID through
+`POST /api/v2/browser/service-credentials`. Choose the conversation in private
+deployment configuration. This credential is a bearer for the two coordinator
+routes. The server checks its purpose, conversation, expiration, revocation
+and enrollment on each call. It cannot exchange into a service browser session.
+
+- `POST /api/v2/conversations/{id}/ledger/coordinator-commands` accepts
+  `command_id` and a typed `command`. Use `request.open` with a `coord:`
+  request key, `request_kind`, `question`, `after_answer` and any `context`
+  or choice options. A changed question or other card content creates a
+  revision of the same R-n. `request.cancel` takes the card's `request_key`
+  or `request_id`. Replays with the same command ID return the original
+  receipt. Core accepts up to 20 fresh open commands per conversation
+  in a rolling hour, including across credential rotations.
+- `GET /api/v2/conversations/{id}/ledger/coordinator-answers?after=0&limit=100`
+  returns `events` in sequence order. Each event contains `request_key`,
+  `number`, `revision`, `event`, `response` and `sequence`. The response
+  value is present for `request.responded` and null for `request.cancelled`.
+  Resume with the last sequence consumed. Earlier responses remain available
+  after the card is revised.
+- The cards are non-blocking and appear in Needs you with coordinator
+  attribution. A verified WhatsApp answer remains an ordinary owner message.
+  A direct web answer is available in the event feed. Neither path queues a
+  Ledger continuation. Adapter intake still derives provenance from its existing
+  `service_browser` session.
+- A coordinator post with `include_needs_you_footer: true` gets the standard
+  footer in the adapter's pending export. Operator posts reject that flag.
+  The original post text stays canonical for the timeline. The adapter stores
+  the rendered footer and offered revisions with the final export and uses the
+  existing delivery receipt and quote matching for numbered answers. Set the
+  flag from the coordinator's answer-post wrapper for the enrolled chat.
+
+The host CLI uses the root-owned, mode-0600
+`/etc/orkestr-services/ledger-coordinator/credential.json` with the single
+`service_token` field. The matching protected `client.json` specifies the
+conversation and the same pinned runtime files, peer descriptor, loopback and
+origin settings used by the post service. The coordinator bearer goes directly
+to the proven Core peer. Run the installed CLI with `open` or `update`
+using `--key coord:example --kind choice --question "Which draft?" --option a=Short
+--option b=Detailed`. Use `close --key coord:example` or `answers --since 0`.
+Retain the printed command ID to retry an ambiguous mutation with `--command-id`.
+
+Migration 0112 adds nullable credential scope, coordinator request and event
+markers, and the post flag. A reviewed reverse migration must check for zero
+rows with these fields set and drop the coordinator rate index and columns in
+the same immediate transaction. Use a migration-aware release to preserve any
+recorded coordinator cards, credentials or opted-in posts.

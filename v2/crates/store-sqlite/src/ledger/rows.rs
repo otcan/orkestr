@@ -161,6 +161,7 @@ pub(super) fn request(row: &SqliteRow) -> Result<LedgerRequest> {
         conversation_id: id(row, "conversation_id")?,
         task_id: optional_id(row, "task_id")?.map(LedgerTaskId),
         request_key: get(row, "request_key")?,
+        asked_by_coordinator: get::<Option<bool>>(row, "asked_by_coordinator")?.unwrap_or_default(),
         kind: parsed(row, "kind", RequestKind::parse)?,
         question: get(row, "question")?,
         context: get(row, "context")?,
@@ -219,6 +220,7 @@ pub(super) fn continuation(row: &SqliteRow) -> Result<LedgerContinuation> {
 }
 
 pub(super) fn event(row: &SqliteRow) -> Result<LedgerEvent> {
+    let coordinator = get::<Option<bool>>(row, "coordinator_actor")?.unwrap_or_default();
     Ok(LedgerEvent {
         sequence: get(row, "sequence")?,
         conversation_id: id(row, "conversation_id")?,
@@ -226,8 +228,16 @@ pub(super) fn event(row: &SqliteRow) -> Result<LedgerEvent> {
         entity_id: id(row, "entity_id")?,
         entity_revision: get(row, "entity_revision")?,
         event: get(row, "event")?,
-        actor: parsed(row, "actor", LedgerActor::parse)?,
-        channel: parsed(row, "channel", LedgerChannel::parse)?,
+        actor: if coordinator {
+            LedgerActor::Coordinator
+        } else {
+            parsed(row, "actor", LedgerActor::parse)?
+        },
+        channel: if coordinator {
+            LedgerChannel::Coordinator
+        } else {
+            parsed(row, "channel", LedgerChannel::parse)?
+        },
         command_id: get(row, "command_id")?,
         occurred_ms: get(row, "occurred_ms")?,
     })

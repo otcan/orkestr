@@ -14,9 +14,10 @@ use sqlx::{sqlite::SqliteRow, Row};
 pub(crate) fn snapshot_sql(newest_first: bool) -> String {
     // An attempt retired for re-admission is shown once, as its successor.
     format!(
-        "SELECT m.id,m.sequence,m.actor_kind,m.text,m.request_key,r.reply_to,{},{} FROM messages m LEFT JOIN message_reply_to r ON r.message_id=m.id {} WHERE m.conversation_id=? AND m.owner_id=? AND m.sequence>? AND m.sequence<=? AND {} ORDER BY m.sequence{} LIMIT ?",
+        "SELECT m.id,m.sequence,m.actor_kind,m.text,m.request_key,r.reply_to,c.reason AS coordinator_disposition,{},{} FROM messages m LEFT JOIN message_reply_to r ON r.message_id=m.id LEFT JOIN owner_input_retirements c ON c.message_id=m.id AND c.reason='{}' {} WHERE m.conversation_id=? AND m.owner_id=? AND m.sequence>? AND m.sequence<=? AND {} ORDER BY m.sequence{} LIMIT ?",
         crate::message_revisions::SNAPSHOT_COLUMNS,
         crate::message_retries::COLUMN,
+        InputDisposition::COORDINATOR_ATTACHED,
         crate::message_revisions::SNAPSHOT_JOINS,
         crate::message_retries::VISIBLE,
         if newest_first { " DESC" } else { "" },
@@ -36,7 +37,12 @@ pub(crate) fn snapshot_message(r: &SqliteRow) -> Result<Message> {
             .get::<Option<String>, _>("reply_to")
             .and_then(|json| serde_json::from_str::<crate::intake::ReplyContext>(&json).ok())
             .and_then(crate::intake::ReplyContext::quote),
-        origin: Some(message_origin(r.get("request_key")).into()),
+        // The adapter mirrors only web/API traffic. Preserve coordinator
+        // inputs in history but keep them out of that delivery path.
+        origin: Some(
+            r.get::<Option<String>, _>("coordinator_disposition")
+                .unwrap_or_else(|| message_origin(r.get("request_key")).into()),
+        ),
         revisions: crate::message_revisions::snapshot_state(r),
         retry_of: r
             .get::<Option<String>, _>("retry_of")

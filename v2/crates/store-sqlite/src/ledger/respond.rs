@@ -148,7 +148,11 @@ pub(super) async fn respond(
             .execute(&mut *c)
             .await
             .map_err(unavailable)?;
-            let event = format!("request.{}", state.as_str());
+            let event = if request.asked_by_coordinator {
+                "request.responded".to_owned()
+            } else {
+                format!("request.{}", state.as_str())
+            };
             log.append(
                 c,
                 &conversation,
@@ -282,6 +286,11 @@ async fn continue_after(
     response: Uuid,
     carrier: Option<Uuid>,
 ) -> Result<(Option<ContinuationRef>, Vec<String>)> {
+    if request.asked_by_coordinator {
+        // The owner message remains an ordinary input. Web card answers
+        // are available through the answer feed without scheduling a run.
+        return Ok((None, Vec::new()));
+    }
     let (purpose, dedupe_key, held) = match task {
         None => (
             ContinuationPurpose::ReplanThread,

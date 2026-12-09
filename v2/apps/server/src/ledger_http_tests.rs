@@ -1,5 +1,7 @@
 #[path = "ledger_http_binding_tests.rs"]
 mod binding;
+#[path = "ledger_coordinator_http_tests.rs"]
+mod coordinator;
 
 use crate::conversation_resources_http::tests::{send, Case};
 use crate::timer_capabilities_http::tests::fixture;
