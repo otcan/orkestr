@@ -111,8 +111,8 @@
  .conversation-nav .nav-tab, .more-tabs { flex: none; }
  .more-current { display: inline; }
 }
-/* Narrow phones: the brand stays for screen readers; its row holds the controls. */
-@media (max-width: 30rem) {
+/* On narrow or short screens, reserve the header space for its controls. */
+@media (max-width: 30rem), (max-width: 52rem) and (max-height: 34rem) {
  .app-brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
  .app-heading { padding-inline: .5rem; gap: .3rem; }
  .global-nav { gap: .15rem; }
@@ -136,6 +136,7 @@
  .app-heading { flex-wrap: nowrap; }
  .app-heading > .resource-bar { order: 0; flex: 1 1 0; min-width: 0; width: auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
  .resource-bar .host-metrics-panel, .resource-bar .provider-quota-panel, .resource-bar .provider-quota-item { flex: none; }
+ .resource-bar .host-metrics-panel { max-width: 100%; overflow: hidden; }
  .resource-bar .provider-quota-panel { flex-wrap: nowrap; border-top: 0; border-left: 1px solid var(--border); }
  .resource-bar .quota-detail { position: fixed; left: .5rem; right: .5rem; top: auto; width: auto; margin-top: .3rem; }
  .app-heading > .resource-bar + .build-badge { margin-left: 0; }
@@ -167,7 +168,7 @@
  .global-settings { justify-content: center; min-width: 44px; padding-inline: 0; }
  .global-settings .global-link-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-@media (max-width: 30rem) {
+@media (max-width: 30rem), (max-width: 52rem) and (max-height: 34rem) {
  .global-link-qualifier { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
  .global-link-noun { display: inline-block; }
  .global-link-noun::first-letter { text-transform: uppercase; }
