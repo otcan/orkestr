@@ -1,0 +1,17 @@
+.operator-alerts, .operator-alert-group { min-width: 0; overflow-wrap: anywhere; }
+.operator-alert {
+    padding: .65rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: .6rem;
+}
+.operator-alert h4, .operator-alert p { margin: 0 0 .4rem; }
+.operator-alert-title { font-weight: 600; }
+.operator-alert-meta { display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: baseline; margin-bottom: .4rem; }
+.operator-alert-badge { border: 1px solid currentColor; border-radius: .4rem; padding: 0 .32rem; font-size: .85em; }
+.operator-alert-badge[data-severity="crit"] { color: var(--danger-text); background: var(--danger-soft); font-weight: 700; }
+.operator-alert-badge[data-severity="warn"] { color: var(--warn-text); background: var(--warn-soft); }
+.operator-alert-badge[data-severity="info"] { color: var(--info-text); background: var(--info-soft); }
+.operator-alerts-resolved { margin-top: .75rem; }
+.operator-alerts-resolved > summary { cursor: pointer; width: fit-content; }
+.operator-alerts-resolved .operator-alert { background: var(--surface-2); color: var(--muted); }
+.operator-alerts :where(a, summary):focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

@@ -60,6 +60,7 @@ mod message_actions_view;
 mod message_time_view;
 mod model_settings_view;
 mod new_whatsapp_chat;
+mod operator_alerts_view;
 mod orkestr_settings_view;
 mod outbox_driver;
 mod outbox_view;
@@ -174,6 +175,8 @@ fn App() -> Element {
     let ledger_requests = use_context_provider(|| ledger_controller::LedgerRequests {
         snapshot: Signal::new(None),
         read_error: Signal::new(String::new()),
+        alerts: Signal::new(None),
+        alerts_error: Signal::new(String::new()),
     });
     let global_views = use_context_provider(|| GlobalViews {
         desks: Signal::new(0),
@@ -314,8 +317,9 @@ fn App() -> Element {
                             "Apps"
                         }
                         {
-                            let count = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
-                            let unavailable = !ledger_requests.read_error.read().is_empty();
+                            let requests = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
+                            let count = operator_alerts_view::header_count(requests, ledger_requests.alerts.read().as_ref());
+                            let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },

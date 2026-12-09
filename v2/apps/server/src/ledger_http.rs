@@ -41,6 +41,8 @@ use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 
 #[path = "ledger_coordinator_http.rs"]
 mod coordinator;
+#[path = "operator_alerts_http.rs"]
+mod operator_alerts;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -75,6 +77,7 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .merge(coordinator::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
+        .merge(operator_alerts::router())
 }
 
 fn invalid() -> Error {

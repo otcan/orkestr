@@ -84,7 +84,10 @@ pub(crate) fn floor(path: &str) -> Option<Duration> {
     if route.contains("//") || route.contains("/.") {
         return None;
     }
-    if path == "/api/v2/ledger/needs-you" {
+    if matches!(
+        path,
+        "/api/v2/ledger/needs-you" | orkestr_v2_contracts::operator_alerts::PATH
+    ) {
         return Some(Duration::from_secs(60));
     }
     if let Some((_, floor)) = GLOBAL_ROUTES.iter().find(|(r, _)| *r == route) {

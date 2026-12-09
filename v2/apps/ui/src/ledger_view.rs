@@ -44,7 +44,7 @@ pub fn Ledger() -> Element {
                     },
                     None => rsx! {},
                     Some(list) if list.total() == 0 => rsx! {
-                        p { class: "ledger-status", role: "status", "Nothing needs you right now." }
+                        p { class: "ledger-status", role: "status", "No open requests." }
                     },
                     Some(list) => rsx! {
                         if list.omitted() > 0 {
@@ -70,6 +70,7 @@ pub fn Ledger() -> Element {
                     },
                 }
             }
+            crate::operator_alerts_view::Alerts { now_ms }
             section { class: "ledger-section", "aria-label": "Tasks",
                 h2 { "Tasks" }
                 if !task_error().is_empty() {

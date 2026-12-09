@@ -1,0 +1,49 @@
+# Operator alerts on Needs you
+
+Needs you shows operator alerts below open Task Ledger requests. The page groups firing and resolved alerts separately by source. Each source and alert name has one card. Resolved alerts are collapsed by default. The header badge adds the exact count of firing warn or crit alerts marked as action items to the open ledger request count. Chat badges continue to show their own open ledger request counts.
+
+## API
+
+`POST /api/v2/operator-alerts` takes one JSON object or a JSON array containing up to 50 events. Use one `Authorization: Bearer …` header with an active service credential issued for `purpose: "alerts"`. Issue it through `POST /api/v2/browser/service-credentials` with the owner's current password, browser session, Origin and CSRF token. Omit `conversation_scope`. The alert writer refuses cookies, agent grant headers, Origin and other credential purposes. The credential cannot exchange for a service-browser cookie or use Task Ledger routes.
+
+```json
+{
+  "source": "example:dev",
+  "name": "capacity",
+  "event_id": "notice-123",
+  "severity": "warn",
+  "action_item": true,
+  "case_id": "#C-4",
+  "title": "Sample capacity warning",
+  "what": "The example queue reached its limit.",
+  "impact": "New sample jobs are waiting.",
+  "action": "Check the queue workers.",
+  "link": "https://example.invalid/alerts/capacity",
+  "occurred_at": 1767225600000
+}
+```
+
+The required fields are source, name, event ID, severity, action item and title. Severity is `info`, `warn`, `crit` or `ok`. Action item accepts a JSON boolean or the integer 0 or 1. The caller chooses this value. Optional `occurred_at` and `first_seen` are epoch milliseconds. `occurred_at` defaults to Core's receipt time. Historical imports can set `first_seen` at or before that event. Links must be absolute HTTPS URLs without embedded credentials. Case references take the form `#C-4`.
+
+| Field | UTF-8 bytes |
+| --- | ---: |
+| Source, event ID | 128 each |
+| Name | 192 |
+| Title | 256 |
+| Case ID | 32 |
+| What, impact, action | 512 each |
+| Link | 1024 |
+
+Text must fit on one line. The UI renders it as text. Each owner's last hour allows 1200 new events. An oversized batch or a batch that exceeds the rate limit commits nothing. Rate limiting returns HTTP 429. A successful response contains `accepted` and `duplicates`. Reuse the same event ID on retries for the same source and name.
+
+Repeats increment the group's count. Severity can rise while the alert is firing. An `ok` event resolves it. A later firing event reopens it without resetting the count or first sighting. Older events may update the first sighting and count. The current state and description follow the latest event. A write prunes resolved rows older than 14 days. Each owner retains at most 2000 groups, keeping firing and newer rows first. Deduplication receipts retain the key digest and receipt time independently of displayed rows, so retries cannot recreate pruned alerts.
+
+`GET /api/v2/operator-alerts` requires the owner's password-backed browser session. It returns up to 300 groups, firing before resolved and newest first in each state. The response includes `totals` (`firing_action`, `firing` and `resolved`) and `truncated`. The total counts cover all retained groups. The route is watchable on the browser's existing live channel, which invalidates the snapshot after a committed change.
+
+## Producer and rollout
+
+`v2/tools/orkestr-alerts-push` accepts JSON on stdin or a single alert via named arguments. Its pinned loopback client reads the protected `/etc/orkestr-services/operator-alerts/client.json` and the root-owned, mode-0600 `credential.json` in the same directory. The credential file contains only `service_token`. The client accepts only the configured Core peer and the alert POST. It sends once with a three-second network deadline.
+
+The notify integration places its own best-effort handoff on a root-owned spool after delivery and retry bookkeeping. The separately installed systemd path and service in `v2/tools/operator-alerts` drain the handoff. A failed push is logged once per handoff and removed from the alert handoff spool. Core has no authority over notify's delivery retry queue. The import CLI `v2/tools/orkestr-alerts-import-notify` reads currently firing warn and crit records from local notify state. It uses the event log to recover the first available sighting of each current incident and reuses stable event IDs between import and retry. Its `--dry-run` prints only the number of eligible alerts.
+
+The alert storage migration creates two new tables and indexes. A separate credential migration preserves the coordinator checks from migration 0112 and resolves the effective `purpose` from the existing coordinator discriminator or the new conversation-free alerts discriminator. The adapter exchange still requires `purpose IS NULL`. The guarded inverse SQL lives in `v2/crates/store-sqlite/src/operator_alerts/rollback.rs`. Credential rollback requires zero alert-purpose credentials, including revoked ones. Storage rollback requires both alert tables to be empty. Roll out the checksums, guarded inverses and matching Core and UI through the release train.

@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -ISB
+"""Consume the independent notify spool. A failed Core push is logged once per job."""
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compat.operator_alerts_client import BATCH_MAX, push
+from compat.operator_alerts_notify import JOB_MAX, SPOOL
+
+
+def drain(directory=SPOOL):
+    for path in sorted(directory.glob("*.json")):
+        failure = None
+        try:
+            with path.open("rb") as file:
+                raw = file.read(JOB_MAX + 1)
+            if len(raw) > JOB_MAX:
+                raise ValueError
+            events = json.loads(raw)
+            if not isinstance(events, list) or not events:
+                raise ValueError
+            for offset in range(0, len(events), BATCH_MAX):
+                problem = push(events[offset:offset + BATCH_MAX])
+                if problem:
+                    failure = problem
+                    break
+        except (OSError, ValueError, RecursionError):
+            failure = "invalid handoff"
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                failure = "could not remove handoff"
+        if failure:
+            print(f"orkestr-alerts-drain: {failure}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    drain()

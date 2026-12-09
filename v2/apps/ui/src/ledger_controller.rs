@@ -18,6 +18,8 @@ const FALLBACK_MS: u32 = 60_000;
 pub struct LedgerRequests {
     pub snapshot: Signal<Option<ledger::NeedsYou>>,
     pub read_error: Signal<String>,
+    pub alerts: Signal<Option<orkestr_v2_contracts::operator_alerts::AlertSnapshot>>,
+    pub alerts_error: Signal<String>,
 }
 
 impl LedgerRequests {
@@ -87,6 +89,7 @@ pub fn use_ledger(
     onexpired: EventHandler<()>,
 ) -> LedgerState {
     let mut requests = use_context::<LedgerRequests>();
+    crate::operator_alerts_view::use_alerts(requests, scope, onexpired);
     let mut tasks = use_signal(|| None::<TaskList>);
     let mut selected = use_signal(|| None::<String>);
     let mut detail = use_signal(|| None::<LedgerTaskDetail>);

@@ -447,6 +447,7 @@ test('the task ledger allows its fixed reads and one POST, with CSRF only on the
     for (const [method, path] of [
         ['GET', '/api/v2/ledger'],
         ['GET', '/api/v2/ledger/needs-you'],
+        ['GET', '/api/v2/operator-alerts'],
         ['GET', '/api/v2/ledger/tasks'],
         ['GET', '/api/v2/ledger/tasks?closed=false'],
         ['GET', '/api/v2/ledger/tasks?closed=true&limit=50'],
@@ -465,6 +466,8 @@ test('the task ledger allows its fixed reads and one POST, with CSRF only on the
     for (const [method, path] of [
         ['POST', '/api/v2/ledger'],
         ['POST', '/api/v2/ledger/needs-you'],
+        ['POST', '/api/v2/operator-alerts'],
+        ['GET', '/api/v2/operator-alerts?owner=synthetic'],
         ['PUT', '/api/v2/ledger/commands'],
         ['GET', '/api/v2/ledger/commands'],
         ['DELETE', `/api/v2/ledger/tasks/${id}`],
