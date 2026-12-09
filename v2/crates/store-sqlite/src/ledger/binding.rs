@@ -1,7 +1,7 @@
 //! Binding the owner's own replies to ledger requests (ORK-888,
-//! docs/v2/task-ledger-architecture.md 4.2 and 15.1). WhatsApp messages reach
-//! Core through the unchanged adapter path; this internal pass reads what was
-//! admitted and records which request, if any, each owner message answers.
+//! docs/v2/task-ledger-architecture.md 4.2 and 15). This pass reads messages
+//! admitted through the ordinary input path and records which request, if
+//! any, each owner message answers.
 //!
 //! Authority: only messages whose verified author is the owner
 //! (`message_authors.author = 'owner'`) are ever read. Members, V1 owner
@@ -12,15 +12,16 @@
 //! was accepted, at the revision current then. Several requests are ambiguous
 //! and nothing is guessed. Only exact forms bind (`binding_text.rs`): text
 //! for information, review, access and direction; one exact option for a
-//! choice; and for an approval only `R-<n> approve` / `R-<n> decline` with
-//! the reference in the owner's own words, applied to the request's current
-//! action digest and only while the revision the owner saw is still current.
-//! Anything else is linked `ambiguous` for the agent to clarify.
+//! choice; and an explicit `R-<n> approve` / `R-<n> decline` in the
+//! owner's own words for approvals. A WhatsApp footer's delivery evidence
+//! can also supply a compact reference, with exact yes/no for approvals.
+//! Both forms apply to the current digest only while the revision the
+//! owner saw remains current.
 //!
 //! Edits and removals: a message edited or deleted before the binder saw it
 //! answers nothing; an edit answers through its notice with the corrected
-//! words. A correction of a message already bound is a new response, kept as
-//! a duplicate or conflict and visible.
+//! words. Corrections to explicit R-n answers use the existing duplicate or
+//! conflict rules. Compact footer answers require a still-open request.
 //!
 //! An answer is applied as the owner's `request.respond` with the message as
 //! its source: the owner's own message carries the continuation (`carried`)
@@ -37,7 +38,7 @@ use super::binding_text::{
 };
 use super::rows::load_request;
 use super::*;
-use orkestr_v2_contracts::ReplyTo;
+use crate::intake::ReplyContext;
 use sqlx::Connection;
 
 /// One owner message to consider.
@@ -168,21 +169,27 @@ async fn decide(
     let notice: Option<(String, String, Option<String>, bool)> = sqlx::query_as("SELECT v.target_message_id,v.kind,v.text,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) FROM message_revisions v WHERE v.notice_message_id=?")
         .bind(&id)
         .fetch_optional(&mut **tx).await.map_err(unavailable)?;
+    let edited = notice.is_some();
     let (words, quoting) = match notice {
         None => (found.text.clone(), id.clone()),
         Some((target, kind, Some(text), false)) if kind == "edit" => (text, target),
         Some(_) => return Ok(Link::unbound(MessageBinding::None, None)),
     };
-    let reply: Option<String> =
-        sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
-            .bind(&quoting)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-    // Only the assistant's own reply can carry a request card; a quote of
-    // anyone else's message names nothing.
-    let quote = reply
-        .and_then(|reply| serde_json::from_str::<ReplyTo>(&reply).ok())
+    let context = reply_context(tx, &quoting).await?;
+    if let Some(ReplyContext::Whatsapp { whatsapp, .. }) = &context {
+        return numbered(
+            tx,
+            candidate,
+            found,
+            accepted,
+            whatsapp,
+            edited.then_some(words.as_str()),
+        )
+        .await;
+    }
+    // Only the assistant's own reply can carry a request card.
+    let quote = context
+        .and_then(ReplyContext::quote)
         .filter(|quote| quote.is_own_reply && !quote.unavailable);
     // A card answered through its quote is answered as it was when sent.
     let card_ms = match quote.as_ref().and_then(|quote| quote.sent_at.as_deref()) {
@@ -255,6 +262,65 @@ async fn decide(
             MessageBinding::Ambiguous,
             Some(named.request),
         ));
+    };
+    apply(tx, candidate, found, named, value).await
+}
+
+pub(super) async fn reply_context(c: &mut Conn, message: &str) -> Result<Option<ReplyContext>> {
+    let json: Option<String> =
+        sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
+            .bind(message)
+            .fetch_optional(c)
+            .await
+            .map_err(unavailable)?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+/// Resolve the adapter's frozen footer evidence through the same owner path.
+async fn numbered(
+    tx: &mut Transaction<'_, Sqlite>,
+    candidate: &Candidate,
+    found: &OwnerMessage,
+    accepted: i64,
+    evidence: &WhatsappLedgerReply,
+    edited_words: Option<&str>,
+) -> Result<Link> {
+    use super::whatsapp_binding::{form, value};
+    let words = edited_words.map_or(evidence.text.as_str(), body);
+    let Some((item, answer)) = form(evidence, words).filter(|_| found.machine) else {
+        return Ok(Link::unbound(MessageBinding::None, None));
+    };
+    let Some((id, revision)) = resolve(
+        tx,
+        &candidate.owner,
+        &candidate.conversation,
+        item.number,
+        accepted,
+        accepted,
+    )
+    .await?
+    else {
+        return Ok(Link::unbound(MessageBinding::None, None));
+    };
+    let request = load_request(tx, &candidate.owner, id).await?;
+    if request.state != RequestState::Open
+        || revision != item.revision
+        || request.revision != revision
+        || request
+            .expires_ms
+            .is_some_and(|expires| expires <= now_ms())
+        || !super::whatsapp::answerable(&request)
+    {
+        return Ok(Link::unbound(MessageBinding::None, None));
+    }
+    let Some(value) = value(&request, answer) else {
+        return Ok(Link::unbound(MessageBinding::Ambiguous, Some(id)));
+    };
+    let named = Named {
+        number: item.number,
+        request: id,
+        revision,
+        quoted: evidence.quoted,
     };
     apply(tx, candidate, found, named, value).await
 }

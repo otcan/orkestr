@@ -101,7 +101,12 @@ mod tests_system_rules;
 mod tests_tasks;
 #[cfg(test)]
 mod tests_wait;
+#[cfg(test)]
+mod tests_whatsapp;
 mod wait;
+mod whatsapp;
+mod whatsapp_binding;
+pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use command::ledger_apply;
 pub use rollback::*;

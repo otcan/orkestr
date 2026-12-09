@@ -95,6 +95,8 @@ def admit(worker, data, merge_burst=True):
         if previous and feature_supported(worker.client, RETRY_FEATURE):
             # The chat shows one message for the input, not one per attempt.
             request["retry_of"] = previous
+        from . import needs_you
+        needs_you.add_intake(worker.client, data, request)
         if data.get("continued"):
             try:
                 request["expected_provider_generation"] = continuation_guard.generation(data)

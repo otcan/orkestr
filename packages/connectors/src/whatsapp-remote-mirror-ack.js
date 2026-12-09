@@ -51,6 +51,7 @@ export function remoteMirrorAckReport(message = {}, intent = null, { updatesSupp
       deliveryState: state,
       outboxJobId,
       connectorMessageIds: stringList(message.whatsappMessageIds?.length ? message.whatsappMessageIds : message.whatsappMessageId),
+      ...(Array.isArray(message.footerMessageIds) ? { footerMessageIds: stringList(message.footerMessageIds) } : {}),
       ...(pickString(message.deliveredAt) ? { deliveredAt: pickString(message.deliveredAt) } : {}),
     };
   }

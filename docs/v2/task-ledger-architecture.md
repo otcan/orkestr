@@ -717,3 +717,13 @@ Repository sources are pinned to the inspected integration commit. External docu
 - **S19:** [Meta WhatsApp webhook retries and duplicate delivery](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview/). Meta documents that retries can produce duplicates; this is an additional reason for adapter-specific durable deduplication, not an assertion that the current relay uses Meta webhooks.
 
 
+
+### 15.7 Needs you in WhatsApp
+
+The compat adapter calls the read-only `POST /api/v2/conversations/{id}/ledger/whatsapp-footer` with its service session or a machine bearer, after the accepted turn reply passes the existing suppression rules. Core counts this enrolled conversation's open, unexpired requests. It looks for each request's R-n and the question's wording (ignoring case, punctuation and formatting) in the final text before listing up to three requests in number order. The count includes requests already mentioned in the final. When the final covers every open request, there is no footer. An opening turn still delivers the question and its R-n in the agent's own reply.
+
+Approval, choice and information requests can show answer forms. Choice lines pair the reply keys with short labels. Direction, review and access requests, `web_only` delivery and the non-blocking `answer-held:` and `answer-cut:` notices lead to the web link. Resume is a web action. The link also appears when more than three requests are open.
+
+The adapter journals the footer text and the offered request numbers and revisions with its existing final export. V1 keeps the footer on one text part of a multipart reply or on the chat preview of a document reply. The existing mirror acknowledgement records the provider IDs for that part. A resend uses the stored export and the relay's frozen payload. No ledger migration is required.
+
+The adapter freezes the scoped delivery evidence when it accepts a verified owner input. An unquoted number needs the most recent confirmed footer in the same chat and account. A pending or uncertain footer makes that shorthand inconclusive. A quote can use an older footer when its own provider ID matches the footer's delivery receipt. A quote without a number needs exactly one offered request; closing other requests later cannot disambiguate it. Unconfirmed quotes and unmatched numbers still reach the agent in the original message. Core checks that the listed revision remains open and accepts only exact `yes` or `no` for approvals, one option key or label for choices, or non-blank text for information. The existing owner binder applies the answer, and a replay or repeat cannot record it again after the request closes. Explicit R-n answers remain available through the existing forms.

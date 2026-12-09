@@ -109,8 +109,15 @@ def burst_compatible(head, row):
     return (row.get("phase") == "queued" and "intake" not in row and "burst" not in row and
             not row.get("origin") and not row.get("digest") and not row.get("blocked") and
             not row.get("requeued") and not row.get("continued") and
+            "whatsapp_ledger_reply" not in head and "whatsapp_ledger_reply" not in row and
             all(row.get(k) == head.get(k) for k in ("chat_id", "account_id", "public_thread_id")) and
             author(row) == author(head))
+
+
+def listed_export(raw, seq):
+    message = json.loads(raw)
+    message.pop("needsYou", None)
+    return dict(message, exportSequence=seq)
 
 
 def refusal_notice(reason, lang="en", technical=True):
@@ -351,6 +358,8 @@ class Ledger:
                 data["author"] = {k: author[k] for k in ("role", "id", "label", "labelled", "phone", "source",
                                                         "group_mirror", "connected_assistant_label")
                                   if author.get(k) is not None}
+            from . import needs_you
+            needs_you.capture(db, data)
             if command:
                 data.update(phase="completed", command=dict(command, state="queued"))
                 self.commands_due = True
@@ -586,13 +595,15 @@ class Ledger:
             watch.setdefault("progress", []).append(payload_id)
             db.execute("UPDATE web_watch SET data=? WHERE message_id=?", (json.dumps(watch), message_id))
 
-    def complete_web(self, watch, text, identity=None, attachments=None):
+    def complete_web(self, watch, text, identity=None, attachments=None, footer=None):
         """Export the accepted answer to a web message and stop awaiting it."""
         message_id = watch["message_id"]
         remote_id = str(uuid.uuid5(WEB_NAMESPACE, "answer:" + message_id))
         reply = {"id": str(uuid.uuid5(WEB_NAMESPACE, "answer-reply:" + message_id)), "role": "assistant",
                  "state": "completed", "phase": "final_answer", "source": "rust-v2-pilot",
                  "parentMessageId": remote_id, "text": text}
+        from . import needs_you
+        needs_you.append(reply, footer)
         reply.update({k: v for k, v in (identity or {}).items() if k in IDENTITY_FIELDS and v})
         if attachments:
             reply["attachments"] = attachments
@@ -843,7 +854,7 @@ class Ledger:
             message["text"] = (scrub_local_paths if self.scrub_paths else neutralise_local_links)(message["text"])
         return message
 
-    def _export(self, db, data, kind, source_key, message):
+    def _export(self, db, data, kind, source_key, message, group_footer=None):
         attach_scope(message, data)
         self.scrub(message)
         inserted = db.execute("INSERT OR IGNORE INTO exports(export_id,input_id,kind,source_key,message) VALUES (?,?,?,?,?)",
@@ -860,9 +871,9 @@ class Ledger:
             # Eligible V1-local finals also produce one group outcome.
             from . import local_reply_mirror
             if local_reply_mirror.wanted(data, kind, message):
-                local_reply_mirror.copy(self, db, data, message)
+                local_reply_mirror.copy(self, db, data, message, footer=group_footer)
 
-    def complete(self, data, reply):
+    def complete(self, data, reply, group_footer=None):
         """Atomically record the accepted final reply and make it visible to V1."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -879,7 +890,7 @@ class Ledger:
                 return False
             from .fast_watch_giveup import stamp_final
             stamp_final(data, reply)
-            self._export(db, data, "final", source_key, reply)
+            self._export(db, data, "final", source_key, reply, group_footer=group_footer)
             data.update(reply=reply, phase="completed")
             self.save(data, db)
             return True
@@ -965,7 +976,7 @@ class Ledger:
                         rows[-1]["postAuthor"] = data["post"]["author"]
                     for seq, message in db.execute("SELECT seq,message FROM exports WHERE input_id=? AND (outcome IS NULL OR outcome='uncertain') "
                                                    "ORDER BY seq", (data["remote_id"],)).fetchall():
-                        rows.append(dict(json.loads(message), exportSequence=seq))
+                        rows.append(listed_export(message, seq))
                     continue
                 author = data.get("author")
                 local = bool(author) and author.get("role") in LOCAL_ROLES
@@ -985,7 +996,7 @@ class Ledger:
                 rows.append(row)
                 for seq, message in db.execute("SELECT seq,message FROM exports WHERE input_id=? AND (outcome IS NULL OR outcome='uncertain') "
                                                "ORDER BY seq", (data["remote_id"],)).fetchall():
-                    rows.append(dict(json.loads(message), exportSequence=seq))
+                    rows.append(listed_export(message, seq))
             cursor = self._acked_through(db)
         return {"messages": rows[:limit], "truncated": len(rows) > limit,
                 "mirrorAck": {"version": 1, "ackedThrough": cursor, "outstandingInputs": len(inputs)}}
@@ -1037,10 +1048,11 @@ class Ledger:
             message = json.loads(message)
             message.pop("text", None)
             db.execute("UPDATE exports SET message=? WHERE seq=?", (json.dumps(dict(message, pruned=True)), seq))
-        for key in ("text", "intake_text", "fast_payload", "deep_payload", "reply_to"):
+        for key in ("text", "intake_text", "fast_payload", "deep_payload", "reply_to", "whatsapp_ledger_reply"):
             data.pop(key, None)
         if isinstance(data.get("reply"), dict):
             data["reply"].pop("text", None)
+            data["reply"].pop("needsYou", None)
         if isinstance(data.get("first_response"), dict):
             data["first_response"].pop("echo", None)
         if isinstance(data.get("digest"), dict):

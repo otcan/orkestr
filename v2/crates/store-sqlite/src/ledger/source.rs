@@ -29,7 +29,7 @@ pub(super) async fn owner_message(
     Ok(OwnerMessage {
         text,
         accepted_ms,
-        machine: kind.as_deref() == Some("machine"),
+        machine: matches!(kind.as_deref(), Some("machine" | "service_browser")),
         ledger_input,
     })
 }

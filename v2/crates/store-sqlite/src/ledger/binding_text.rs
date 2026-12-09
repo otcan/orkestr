@@ -42,8 +42,13 @@ pub(super) fn owner_words(text: &str, number: Option<i64>) -> Option<String> {
     let words = match number {
         Some(number) => after_leading_ref(words, number),
         None => words,
-    }
-    .trim();
+    };
+    answer_text(words)
+}
+
+/// Bound the answer without interpreting any of its words.
+pub(super) fn answer_text(words: &str) -> Option<String> {
+    let words = words.trim();
     let mut end = words.len().min(LEDGER_TEXT_MAX);
     while !words.is_char_boundary(end) {
         end -= 1;
@@ -146,6 +151,14 @@ pub(super) fn after_leading_ref(text: &str, number: i64) -> &str {
 /// `option <key>` (case-insensitive, ignoring spacing and a final `.`/`!`).
 /// Anything else, or several options, is no choice.
 pub(super) fn chosen(answer: &str, options: &[RequestOption]) -> Option<String> {
+    choice(answer, options, true)
+}
+
+pub(super) fn choice(
+    answer: &str,
+    options: &[RequestOption],
+    allow_option_prefix: bool,
+) -> Option<String> {
     fn norm(value: &str) -> String {
         let words: Vec<&str> = value
             .trim()
@@ -159,7 +172,9 @@ pub(super) fn chosen(answer: &str, options: &[RequestOption]) -> Option<String> 
         .iter()
         .filter(|option| {
             let key = norm(&option.key);
-            said == key || said == norm(&option.label) || said == format!("option {key}")
+            said == key
+                || said == norm(&option.label)
+                || (allow_option_prefix && said == format!("option {key}"))
         })
         .collect();
     match named[..] {

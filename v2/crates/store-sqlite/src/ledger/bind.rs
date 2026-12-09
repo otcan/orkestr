@@ -32,6 +32,18 @@ pub(super) async fn bind_checks(
     }
     let conversation = request.conversation_id.to_string();
     let found = relayed_message(c, ctx.caller, &conversation, message).await?;
+    // A compact WhatsApp candidate belongs to the owner binder. The agent
+    // cannot turn a refused or ambiguous candidate into an implicit answer.
+    if found.machine
+        && matches!(
+            super::binding::reply_context(c, &message.to_string()).await?,
+            Some(crate::intake::ReplyContext::Whatsapp { .. })
+        )
+    {
+        return Err(ResourceError::Conflict(
+            "ledger_numbered_reply_uses_owner_binding",
+        ));
+    }
     let revised: i64 = sqlx::query_scalar("SELECT coalesce(max(occurred_ms),?) FROM ledger_events WHERE owner_id=? AND entity='request' AND entity_id=? AND event IN ('request.opened','request.revised')")
         .bind(request.updated_ms).bind(&ctx.owner).bind(request.id.to_string())
         .fetch_one(&mut *c).await.map_err(unavailable)?;

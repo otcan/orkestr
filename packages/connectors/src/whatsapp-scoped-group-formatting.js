@@ -187,8 +187,20 @@ export function scopedReplyDocumentName(seed) {
 // followed by the full text as a Markdown document. Callers freeze the
 // returned entries before the first send attempt and send them in order;
 // retries reuse them, so older frozen chunks stay intact.
+const needsYouBlock = text => String(text || '').trim().match(
+  /\n\n(—\n\*Needs you here \([1-9]\d*\)\*\n[^\n]+(?:\n[^\n]+){0,3})$/,
+)?.[1];
+
+// Null means there was no footer. A missing part (-1) has no provider receipt.
+export function needsYouReplyPart(entries, text) {
+  const footer = needsYouBlock(text);
+  return footer ? entries.findLastIndex(entry => typeof entry === 'string' && entry.includes(`\n\n${footer}`)) : null;
+}
+
 export function scopedGroupReplyChunks({text, message, thread, messages, config, formatter, env = process.env, deliveryType = 'final'}) {
-  const clean = formatter ? formatter.stripWhatsAppDebugFooter(text) : text;
+  const needsYou = ['final', 'timer_reply'].includes(deliveryType) ? needsYouBlock(text) : null;
+  const draft = needsYou ? text.trim().slice(0, -needsYou.length).trimEnd() : text;
+  const clean = formatter ? formatter.stripWhatsAppDebugFooter(draft) : draft;
   const prefix = String(config.replyPrefix || '').trim();
   const content = prefix && !clean.toLowerCase().startsWith(prefix.toLowerCase()) ? `${prefix} ${clean}` : clean;
   if (!content.trim()) return [];
@@ -200,6 +212,7 @@ export function scopedGroupReplyChunks({text, message, thread, messages, config,
     if (footer.length > SCOPED_FOOTER_MAX_CHARS) throw new Error('group_footer_too_large');
     suffix = `\n\n${footer}`;
   }
+  if (needsYou) suffix = `\n\n${needsYou}${suffix}`;
   // Entries are exactly what is sent: the bridge trims outbound text, so an
   // untrimmed entry would no longer match its frozen timer proof.
   const body = content.trim();

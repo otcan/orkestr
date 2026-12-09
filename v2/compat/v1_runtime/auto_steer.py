@@ -73,7 +73,7 @@ TERMINAL_RUN_PHASES = ("awaiting_acceptance", "completed", "failed", "lost", "ca
 # Admission state counts by key presence: intake saves `burst: []` (and a
 # window request) before its POST, whose outcome may be unknown.
 ADMISSION_KEYS = ("intake", "burst", "window", "window_request", "attachment_request", "steer", "steer_fallback")
-NOT_PLAIN = ("origin", "digest", "blocked", "refused", "requeued", "continued", "absorbed_into")
+NOT_PLAIN = ("origin", "digest", "blocked", "refused", "requeued", "continued", "absorbed_into", "whatsapp_ledger_reply")
 
 
 def admission_started(row):

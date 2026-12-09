@@ -2,8 +2,11 @@ use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
 
 mod attributed;
+mod reply_context;
 use attributed::admission_arguments_valid;
 pub(crate) use attributed::admit_with_request_source_in;
+use orkestr_v2_contracts::ledger::WhatsappLedgerReply;
+pub(crate) use reply_context::ReplyContext;
 #[cfg(test)]
 mod source_tests;
 
@@ -104,6 +107,7 @@ impl Store {
             author,
             None,
             None,
+            None,
         )
         .await
     }
@@ -123,6 +127,36 @@ impl Store {
         author: Option<InputAuthor>,
         released: Option<&crate::source_context::ReleasedContinuation>,
     ) -> Result<Admission> {
+        self.admit_authenticated_with_reply_context(
+            credential,
+            owner,
+            conversation,
+            input,
+            reply_to,
+            expected_provider_generation,
+            continuation_source_run_id,
+            author,
+            released,
+            None,
+        )
+        .await
+    }
+
+    /// The adapter can also attach the delivered footer context to a fresh owner input.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn admit_authenticated_with_reply_context(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        input: &MessageInput,
+        reply_to: Option<&ReplyTo>,
+        expected_provider_generation: Option<i64>,
+        continuation_source_run_id: Option<&orkestr_v2_contracts::RunId>,
+        author: Option<InputAuthor>,
+        released: Option<&crate::source_context::ReleasedContinuation>,
+        whatsapp: Option<WhatsappLedgerReply>,
+    ) -> Result<Admission> {
         self.admit_with_request_source(
             owner,
             conversation,
@@ -133,6 +167,7 @@ impl Store {
             author,
             Some(credential),
             released,
+            whatsapp,
         )
         .await
     }
@@ -149,6 +184,7 @@ impl Store {
         author: Option<InputAuthor>,
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
+        whatsapp: Option<WhatsappLedgerReply>,
     ) -> Result<Admission> {
         if !admission_arguments_valid(
             reply_to,
@@ -170,6 +206,7 @@ impl Store {
             credential,
             released,
             false,
+            whatsapp,
         )
         .await?;
         tx.commit().await.map_err(db)?;

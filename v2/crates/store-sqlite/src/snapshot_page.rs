@@ -32,7 +32,8 @@ pub(crate) fn snapshot_message(r: &SqliteRow) -> Result<Message> {
         text: r.get("text"),
         reply_to: r
             .get::<Option<String>, _>("reply_to")
-            .and_then(|json| serde_json::from_str(&json).ok()),
+            .and_then(|json| serde_json::from_str::<crate::intake::ReplyContext>(&json).ok())
+            .and_then(crate::intake::ReplyContext::quote),
         origin: Some(message_origin(r.get("request_key")).into()),
         revisions: crate::message_revisions::snapshot_state(r),
         retry_of: r

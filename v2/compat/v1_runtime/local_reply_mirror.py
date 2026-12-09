@@ -87,7 +87,13 @@ def compose(lang, data, message, assistant_label):
     return header, text
 
 
-def copy(ledger, db, data, message):
+def copy_ids(remote_id, reply_id):
+    key = "%s:%s" % (remote_id, reply_id)
+    return (str(uuid.uuid5(NAMESPACE, "copy:" + key)),
+            str(uuid.uuid5(NAMESPACE, "copy-reply:" + key)))
+
+
+def copy(ledger, db, data, message, footer=None):
     """Export the group copy of `message`, in the caller's transaction.
 
     Returns the copy's reply, or None when it already exists."""
@@ -99,11 +105,12 @@ def copy(ledger, db, data, message):
     if assistant_label and ledger.scrub({"text": assistant_label})["text"] != assistant_label:
         assistant_label = None
     header, text = compose(notices.language_for(db, data), data, message, assistant_label)
-    key = "%s:%s" % (data["remote_id"], message["id"])
-    remote_id = str(uuid.uuid5(NAMESPACE, "copy:" + key))
-    reply = {"id": str(uuid.uuid5(NAMESPACE, "copy-reply:" + key)), "role": "assistant", "state": "completed",
+    remote_id, reply_id = copy_ids(data["remote_id"], message["id"])
+    reply = {"id": reply_id, "role": "assistant", "state": "completed",
              "phase": "final_answer", "source": message.get("source") or "rust-v2-pilot",
              "parentMessageId": remote_id, "text": text}
+    from . import needs_you
+    needs_you.append(reply, footer)
     reply.update({k: message[k] for k in IDENTITY_FIELDS if message.get(k)})
     if message.get("kind") == "notice":
         reply["kind"] = "notice"

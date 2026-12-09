@@ -337,3 +337,43 @@ async fn system_limits_are_the_defaults_until_the_owner_overrides_them() {
         (Some(6), Some(false))
     );
 }
+
+#[tokio::test]
+async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-footer");
+    let body = r#"{"text":"The draft is ready."}"#;
+    assert_eq!(owner_post(&case, &path, body).await.0, 403);
+    let read = || async { send(&case.state, "POST", &path, &[&case.auth()], body).await };
+    assert_eq!(read().await, (200, json!({"footer": null})));
+    enroll(&case).await;
+    let grant = grant_header(&case).await;
+    let (status, task) = send(
+        &case.state,
+        "POST",
+        &case.path("/ledger/commands"),
+        &[&grant],
+        &task_create("whatsapp-task"),
+    )
+    .await;
+    assert_eq!(status, 201, "{task}");
+    let (status, request) = send(
+        &case.state,
+        "POST",
+        &case.path("/ledger/commands"),
+        &[&grant],
+        &request_open("whatsapp-request", task["task"]["id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(status, 201, "{request}");
+    let (status, value) = read().await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        value["footer"]["items"],
+        json!([{"number": 1, "revision": 1}])
+    );
+    assert_eq!(
+        value["footer"]["text"],
+        "—\n*Needs you here (1)*\n1 · Which legal address goes on the cover page? Reply 1 + answer"
+    );
+}
