@@ -22,6 +22,10 @@ Rules
   the question: state the exact missing thing, why, and what you do after the
   answer. Choices need 2-8 --option KEY=LABEL; an approval needs
   --action-digest and --action-summary.
+- If a question you already asked the owner in this chat (before the ledger
+  or outside it) is still unanswered, do not open a request for it and
+  never ask it again. Handle the owner's answer as before when it comes.
+  Open requests only for new questions.
 - request-open prints a reference such as R-4. Your reply is the ONLY delivery
   to WhatsApp: include that reference and the question in your reply text.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
