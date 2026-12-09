@@ -112,7 +112,11 @@ pub(super) async fn form(
 
 /// The Deep turn text of a run whose head continues an accepted source turn
 /// (one result or several), or None for any other run.
-pub(super) async fn text(conn: &mut SqliteConnection, run: &SqliteRow) -> Result<Option<String>> {
+pub(super) async fn text(
+    conn: &mut SqliteConnection,
+    run: &SqliteRow,
+    answers: &[(String, i64)],
+) -> Result<Option<String>> {
     if run.get::<&str, _>("role") != "deep" {
         return Ok(None);
     }
@@ -130,7 +134,11 @@ pub(super) async fn text(conn: &mut SqliteConnection, run: &SqliteRow) -> Result
     }
     let items: Vec<(i64, String, String)> = rows
         .iter()
-        .map(|row| (row.get("sequence"), row.get("message_id"), row.get("text")))
+        .map(|row| {
+            let id: String = row.get("message_id");
+            let text = crate::ledger::whatsapp_turn::annotate(answers, &id, row.get("text"));
+            (row.get("sequence"), id, text)
+        })
         .collect();
     // Members join only within the text budget; a single head that alone
     // exceeds it keeps its plain text, as before, so no turn grows past the

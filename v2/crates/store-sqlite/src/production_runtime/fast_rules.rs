@@ -102,7 +102,7 @@ pub(super) fn inline(text: String) -> String {
 }
 
 /// The adapter's exact leading rules line, when `text` starts with one.
-pub(super) fn leading_line(text: &str) -> Option<&str> {
+pub(crate) fn leading_line(text: &str) -> Option<&str> {
     parse(text)?;
     Some(text.split_once('\n').map_or(text, |(line, _)| line))
 }

@@ -30,11 +30,12 @@ Rules
   to WhatsApp: include that reference and the question in your reply text.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
   in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
-  never bind one. Use `bind` only for the owner's own message that you are
-  serving in this turn and that clearly answers that request (it must name the
-  R-n unless it is the only open request). The server records the owner's
-  words, not yours; for a choice request add --choice KEY. An unanswered
-  request stays open.
+  never bind one. The ledger records numbered replies to a Needs you footer
+  automatically. For other forms, use `bind` only for the owner's own
+  message you are serving in this turn, when it clearly answers the
+  request. It must name the R-n unless it is the only open request. The
+  server records the owner's words. For a choice request add --choice KEY.
+  An unanswered request stays open.
 - Complete a task only with evidence (task-complete --evidence
   KIND:REFERENCE:VALIDATION[:SHA256]). A successful run is not a completed
   task: complete it only when its acceptance criteria are met and shown.

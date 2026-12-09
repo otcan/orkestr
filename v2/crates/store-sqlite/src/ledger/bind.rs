@@ -7,7 +7,7 @@
 //! `R-n`, or the request must have been the conversation's only unresolved
 //! one when the message arrived. A choice must be named in the message; a
 //! text answer is recorded as the owner's own words, never the agent's.
-use super::binding_text::owner_words;
+use super::binding_text::{body, owner_words};
 use super::command::Ctx;
 use super::*;
 
@@ -32,6 +32,17 @@ pub(super) async fn bind_checks(
     }
     let conversation = request.conversation_id.to_string();
     let found = relayed_message(c, ctx.caller, &conversation, message).await?;
+    // A compact WhatsApp candidate belongs to the owner binder. The agent
+    // cannot turn a refused or ambiguous candidate into an implicit answer.
+    if matches!(
+        found.context,
+        Some(crate::intake::ReplyContext::Whatsapp { .. })
+    ) {
+        return Err(ResourceError::Conflict(
+            "ledger_numbered_reply_uses_owner_binding",
+        ));
+    }
+    let words = body(&found.text);
     let revised: i64 = sqlx::query_scalar("SELECT coalesce(max(occurred_ms),?) FROM ledger_events WHERE owner_id=? AND entity='request' AND entity_id=? AND event IN ('request.opened','request.revised')")
         .bind(request.updated_ms).bind(&ctx.owner).bind(request.id.to_string())
         .fetch_one(&mut *c).await.map_err(unavailable)?;
@@ -39,7 +50,7 @@ pub(super) async fn bind_checks(
         Some(accepted) if accepted > revised => accepted,
         _ => return Err(ResourceError::Conflict("ledger_source_too_old")),
     };
-    if !names_request(&found.text, &request.short_ref) {
+    if !names_request(words, &request.short_ref) {
         // Unresolved when the message arrived: the request's latest state
         // event before that instant opened or revised it.
         let unresolved: Vec<String> = sqlx::query_scalar("SELECT r.id FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?2 AND (SELECT e.event FROM ledger_events e WHERE e.entity='request' AND e.entity_id=r.id AND e.occurred_ms<?3 AND e.event IN ('request.opened','request.revised','request.satisfied','request.declined','request.cancelled','request.expired','request.superseded') ORDER BY e.sequence DESC LIMIT 1) IN ('request.opened','request.revised') LIMIT 2")
@@ -57,7 +68,7 @@ pub(super) async fn bind_checks(
                 .iter()
                 .find(|o| &o.key == option)
                 .ok_or(ResourceError::Invalid)?;
-            if !mentions(&found.text, &chosen.key) && !mentions(&found.text, &chosen.label) {
+            if !mentions(words, &chosen.key) && !mentions(words, &chosen.label) {
                 return Err(unsupported);
             }
             None
@@ -70,11 +81,7 @@ pub(super) async fn bind_checks(
         _ => return Err(ResourceError::Invalid),
     };
     Ok(Recorder {
-        channel: if found.machine {
-            LedgerChannel::Whatsapp
-        } else {
-            LedgerChannel::Web
-        },
+        channel: LedgerChannel::Whatsapp,
         source_message: Some(message),
         binding: Some(MessageBinding::AgentProposed),
         value: recorded,

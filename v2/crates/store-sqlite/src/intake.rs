@@ -1,9 +1,13 @@
 use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
+use orkestr_v2_contracts::MessageRequest;
 
 mod attributed;
+mod reply_context;
 use attributed::admission_arguments_valid;
 pub(crate) use attributed::admit_with_request_source_in;
+use orkestr_v2_contracts::ledger::WhatsappLedgerReply;
+pub(crate) use reply_context::ReplyContext;
 #[cfg(test)]
 mod source_tests;
 
@@ -104,6 +108,8 @@ impl Store {
             author,
             None,
             None,
+            false,
+            None,
         )
         .await
     }
@@ -133,6 +139,39 @@ impl Store {
             author,
             Some(credential),
             released,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// Admit an HTTP message. A verified owner from the adapter service
+    /// session is eligible to carry ledger replies.
+    pub async fn admit_message_request(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        mut request: MessageRequest,
+        released: Option<&crate::source_context::ReleasedContinuation>,
+    ) -> Result<Admission> {
+        let author = request.author;
+        let expected = request.expected_provider_generation;
+        let run = request.continuation_source_run_id.clone();
+        let whatsapp = request.whatsapp_ledger_reply.take();
+        let (input, reply) = request.into_parts();
+        self.admit_with_request_source(
+            owner,
+            conversation,
+            &input,
+            reply.as_ref(),
+            expected,
+            run.as_ref(),
+            author,
+            Some(credential),
+            released,
+            true,
+            whatsapp,
         )
         .await
     }
@@ -149,6 +188,8 @@ impl Store {
         author: Option<InputAuthor>,
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
+        message_route: bool,
+        whatsapp: Option<WhatsappLedgerReply>,
     ) -> Result<Admission> {
         if !admission_arguments_valid(
             reply_to,
@@ -170,6 +211,8 @@ impl Store {
             credential,
             released,
             false,
+            message_route,
+            whatsapp,
         )
         .await?;
         tx.commit().await.map_err(db)?;

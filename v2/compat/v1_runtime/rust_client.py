@@ -510,7 +510,7 @@ class RustClient:
                     identity(path.path[10:-10]))
         require((method == "GET" and (path.path in read or payload or steering or agent_attachment)) or
                 digest_ack or post_ack or retire or revision or
-                (method == "POST" and path.path in ("/messages", "/window", "/accept", "/settings/render",
+                (method == "POST" and path.path in ("/messages", "/window", "/accept", "/settings/render", "/ledger/whatsapp-footer",
                                                     "/timer-outcomes", "/timer-triggers", "/steer")), "route_refused")
         try:
             query = parse_qsl(path.query, strict_parsing=True, max_num_fields=3)

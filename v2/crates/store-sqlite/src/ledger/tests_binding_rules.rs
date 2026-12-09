@@ -51,23 +51,14 @@ async fn only_the_owners_own_messages_are_ever_considered() {
         Some(("none".into(), None, None))
     );
     assert_eq!(open_state(&lab, r.id).await, 1);
-    // The owner's own web message (browser, no machine source) binds.
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let web = lab
-        .case
-        .message(
-            &lab.c,
-            "web-1",
-            "R-1: Main street 1",
-            Some(InputAuthor::Owner),
-            false,
-        )
+    let adapter = lab
+        .message("adapter", "R-1: Main street 1", Some(InputAuthor::Owner))
         .await;
     assert_eq!(pass(lab.store()).await, 1);
     let response = &lab.detail(task).await.responses[0];
     assert_eq!(
         (response.channel, response.source_message_id),
-        (LedgerChannel::Web, Some(web))
+        (LedgerChannel::Whatsapp, Some(adapter))
     );
     assert_eq!(response.validation, ResponseValidation::Accepted);
     lab.finish().await;

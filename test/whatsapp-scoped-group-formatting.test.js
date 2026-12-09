@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  decodeReplyEntry, encodeReplyEntry, replyEntrySendFields, scopedGroupReplyChunks, scopedGroupReplyLimit, scopedReplyDeliveryType, scopedReplyHeader, scopedReplyParts, scopedReplyPreview,
+  decodeReplyEntry, encodeReplyEntry, needsYouReplyPart, replyEntrySendFields, scopedGroupReplyChunks, scopedGroupReplyLimit, scopedReplyDeliveryType, scopedReplyHeader, scopedReplyParts, scopedReplyPreview,
   SCOPED_ATTACHED_MARKER, SCOPED_REPLY_MAX_PARTS, SCOPED_REPLY_PART_CHARS, SCOPED_SEND_MAX_TEXT_LENGTH,
 } from '../packages/connectors/src/whatsapp-scoped-group-formatting.js';
 import * as formatter from '../packages/connectors/src/whatsapp-formatting.js';
@@ -238,4 +238,18 @@ test('a footer embedded at the end of a long reply stays on the message', () => 
   assert.equal(entries[1].document.text, text);
   const short = chunk(`hello\n\n${footer}`);
   assert.deepEqual(short, [`hello\n\n${footer}`]);
+});
+
+test('Needs you stays on one text part of multipart and document replies', () => {
+  const footer = '—\n*Needs you here (1)*\n2 · Publish the draft? Reply 2 yes / 2 no';
+  const text = `${words(2000)}\n\n${footer}`;
+  const multipart = chunk(text, {}, {}, true);
+  assert.ok(multipart.length > 1);
+  assert.equal(needsYouReplyPart(multipart, text), multipart.length - 1);
+  assert.equal(multipart.filter(entry => entry.includes(footer)).length, 1);
+  const document = chunk(text, {maxReplyChars: 1000}, {}, true);
+  assert.equal(needsYouReplyPart(document, text), 0);
+  assert.ok(document[0].includes(footer));
+  assert.ok(document[1].document.text.endsWith('word1999'));
+  assert.equal(needsYouReplyPart(['A legacy clipped preview'], text), -1);
 });

@@ -11,7 +11,7 @@ use super::*;
 /// at or before the enrollment (read once, then kept in the cursor row).
 const START: &str = "SELECT coalesce(max(m.sequence),0) FROM messages m JOIN events e ON e.message_id=m.id AND e.kind='message_accepted' WHERE m.conversation_id=? AND m.owner_id=? AND CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER)<=?";
 /// Owner-authored messages after the read position, in sequence order.
-const PENDING: &str = "SELECT m.id,m.sequence FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' WHERE m.conversation_id=? AND m.owner_id=? AND m.actor_kind='owner' AND m.sequence>? ORDER BY m.sequence LIMIT ?";
+const PENDING: &str = "SELECT m.id,m.sequence FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' WHERE m.conversation_id=? AND m.owner_id=? AND m.actor_kind='owner' AND m.sequence>? AND m.sequence<=? ORDER BY m.sequence LIMIT ?";
 
 impl Store {
     /// Bind up to `limit` not yet considered owner messages of enrolled
@@ -68,6 +68,7 @@ impl Store {
             .bind(conversation)
             .bind(owner)
             .bind(position)
+            .bind(i64::MAX)
             .bind(i64::from(limit))
             .fetch_all(&mut *read)
             .await
@@ -114,6 +115,57 @@ impl Store {
         }
         Ok(considered)
     }
+}
+
+/// Before dispatching a numbered WhatsApp input, finish the ordered prefix
+/// through that input inside the same writer. An earlier explicit reply or
+/// edit must get its chance first, even if the background pass has not run.
+pub(super) async fn bind_through(
+    tx: &mut Transaction<'_, Sqlite>,
+    owner: &str,
+    conversation: &str,
+    through: i64,
+) -> Result<()> {
+    let enrollment: Option<(i64, Option<i64>)> = sqlx::query_as("SELECT n.enrolled_ms,c.sequence FROM ledger_enrollments n LEFT JOIN ledger_binding_cursors c ON c.owner_id=n.owner_id AND c.conversation_id=n.conversation_id WHERE n.owner_id=? AND n.conversation_id=?")
+        .bind(owner).bind(conversation).fetch_optional(&mut **tx).await.map_err(unavailable)?;
+    let Some((enrolled, cursor)) = enrollment else {
+        return Ok(());
+    };
+    let mut position = match cursor {
+        Some(position) => position,
+        None => sqlx::query_scalar(START)
+            .bind(conversation)
+            .bind(owner)
+            .bind(enrolled)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(unavailable)?,
+    };
+    while position < through {
+        let pending: Vec<(String, i64)> = sqlx::query_as(PENDING)
+            .bind(conversation)
+            .bind(owner)
+            .bind(position)
+            .bind(through)
+            .bind(i64::from(LEDGER_PAGE_MAX))
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(unavailable)?;
+        if pending.is_empty() {
+            break;
+        }
+        for (message, sequence) in pending {
+            let candidate = Candidate {
+                message: Uuid::parse_str(&message).map_err(unavailable)?,
+                owner: owner.to_owned(),
+                conversation: conversation.to_owned(),
+            };
+            consider(tx, &candidate).await?;
+            position = sequence;
+        }
+    }
+    advance(tx, owner, conversation, through).await?;
+    Ok(())
 }
 
 /// Move the conversation's read position forward to `sequence`; `false` when

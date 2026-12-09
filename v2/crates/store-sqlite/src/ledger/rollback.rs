@@ -1,4 +1,4 @@
-//! DDL-only down-steps of the task ledger migrations (0109, 0110). The
+//! DDL-only down-steps of the task ledger migrations. The
 //! operator's rollback tool owns them; this crate never runs them.
 
 /// Down-step of migration 0109 for the DDL-only rollback path (the operator's
@@ -28,3 +28,12 @@ pub const ROLLBACK_0110_DDL: &str = "DROP TABLE ledger_system_limits;
 DROP TABLE ledger_system_continuations;
 DROP TABLE ledger_dependencies;
 DELETE FROM _sqlx_migrations WHERE version=110;";
+
+/// Down-step of migration 0111, before the earlier ledger down-steps. Keep
+/// recorded owner intake provenance, so refuse unless the check is 0.
+pub const ROLLBACK_0111_CHECK: &str =
+    "SELECT count(*) FROM message_request_sources WHERE owner_input_source IS NOT NULL";
+/// Run with the check in one `BEGIN IMMEDIATE` transaction.
+pub const ROLLBACK_0111_DDL: &str =
+    "ALTER TABLE message_request_sources DROP COLUMN owner_input_source;
+DELETE FROM _sqlx_migrations WHERE version=111;";

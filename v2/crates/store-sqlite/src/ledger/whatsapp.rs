@@ -1,0 +1,149 @@
+//! WhatsApp footer rendering and the numbered references it advertises.
+use super::{bind::names_request, rows::request, *};
+use orkestr_v2_contracts::ledger::{WhatsappLedgerItem, WHATSAPP_LEDGER_ITEMS_MAX};
+use serde::Serialize;
+
+const WEB_LINK: &str = "All open: app.orkestr.de › Needs you";
+const QUESTION_MAX: usize = 100;
+const OPTION_LABEL_MAX: usize = 48;
+
+#[derive(Debug, Serialize)]
+pub struct WhatsappLedgerFooter {
+    pub text: String,
+    /// The exact revisions whose WhatsApp answer forms were shown.
+    pub items: Vec<WhatsappLedgerItem>,
+}
+
+impl Store {
+    /// Read one conversation's current footer for an authenticated adapter.
+    pub async fn ledger_whatsapp_footer(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        final_text: &str,
+    ) -> Result<Option<WhatsappLedgerFooter>> {
+        let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
+        let owner = owner.to_string();
+        let conversation = conversation.to_string();
+        let adapter: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash=? AND owner_id=? AND kind IN ('machine','service_browser'))",
+        )
+        .bind(crate::digest(credential))
+        .bind(&owner)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        if !adapter {
+            return Err(ResourceError::Unauthorized);
+        }
+        let footer = if enrolled(&mut tx, &owner, &conversation).await? {
+            let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND state='open' AND (expires_ms IS NULL OR expires_ms>?) ORDER BY number")
+                .bind(&owner).bind(&conversation).bind(now_ms())
+                .fetch_all(&mut *tx).await.map_err(unavailable)?;
+            let requests = rows.iter().map(request).collect::<Result<Vec<_>>>()?;
+            render(&requests, final_text)
+        } else {
+            None
+        };
+        tx.commit().await.map_err(unavailable)?;
+        Ok(footer)
+    }
+}
+
+/// Direction requests and recovery notices are visible via the web link.
+pub(super) fn answerable(request: &LedgerRequest) -> bool {
+    request.delivery != RequestDelivery::WebOnly
+        && !request.request_key.starts_with("answer-held:")
+        && !request.request_key.starts_with("answer-cut:")
+        && matches!(
+            request.kind,
+            RequestKind::Approval | RequestKind::Choice | RequestKind::Information
+        )
+}
+
+fn render(requests: &[LedgerRequest], final_text: &str) -> Option<WhatsappLedgerFooter> {
+    let normalized = question_words(final_text);
+    let mut items = Vec::new();
+    let mut lines = Vec::new();
+    let mut web_only = false;
+    for request in requests {
+        let number = parse_request_ref(&request.short_ref)?;
+        let question = question_words(&request.question);
+        if names_request(final_text, &request.short_ref)
+            || (question != "  " && normalized.contains(&question))
+        {
+            continue;
+        }
+        if !answerable(request) {
+            web_only = true;
+            continue;
+        }
+        if items.len() == WHATSAPP_LEDGER_ITEMS_MAX {
+            continue;
+        }
+        let hint = match request.kind {
+            RequestKind::Approval => format!("Reply {number} yes / {number} no"),
+            RequestKind::Information => format!("Reply {number} + answer"),
+            RequestKind::Choice => {
+                let options = request
+                    .options
+                    .iter()
+                    .map(|option| {
+                        if option.key.eq_ignore_ascii_case(&option.label) {
+                            format!("{number} {}", option.key)
+                        } else {
+                            format!(
+                                "{number} {} ({})",
+                                option.key,
+                                short_line(&option.label, OPTION_LABEL_MAX)
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!("Reply {options}")
+            }
+            _ => continue,
+        };
+        lines.push(format!(
+            "{number} · {} {hint}",
+            short_line(&request.question, QUESTION_MAX)
+        ));
+        items.push(WhatsappLedgerItem {
+            number,
+            revision: request.revision,
+        });
+    }
+    if lines.is_empty() && !web_only {
+        return None;
+    }
+    if requests.len() > WHATSAPP_LEDGER_ITEMS_MAX || web_only {
+        lines.push(WEB_LINK.into());
+    }
+    Some(WhatsappLedgerFooter {
+        text: format!(
+            "—\n*Needs you here ({})*\n{}",
+            requests.len(),
+            lines.join("\n")
+        ),
+        items,
+    })
+}
+
+fn question_words(text: &str) -> String {
+    let words = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(" {} ", words.to_lowercase())
+}
+
+fn short_line(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}

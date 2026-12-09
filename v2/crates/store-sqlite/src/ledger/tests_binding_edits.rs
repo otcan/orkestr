@@ -26,7 +26,7 @@ async fn revise(lab: &Lab, message: Uuid, key: &str, text: Option<&str>) -> Uuid
     let receipt = lab
         .store()
         .revise_owner_message(
-            lab.case.token(),
+            lab.case.adapter(),
             lab.case.owner(),
             &lab.c,
             &MessageId(message),
@@ -101,6 +101,77 @@ async fn a_correction_after_binding_is_kept_as_a_visible_conflict() {
     assert_eq!(correction.value, text("Main street 2"));
     let applied = detail.requests[0].answer.as_ref().unwrap();
     assert_eq!(applied.value, text("Main street 1"));
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_browser_edit_cannot_bind_by_claiming_to_be_a_whatsapp_edit() {
+    let lab = Lab::new().await;
+    let target = lab.open("appr", approval("send", None, 'a')).await;
+    let original = lab
+        .message("genuine", "draft", Some(InputAuthor::Owner))
+        .await;
+    for (key, source, answer) in [
+        ("web", MessageRevisionSource::Web, "R-1 approve"),
+        ("whatsapp", MessageRevisionSource::Whatsapp, "R-1 yes"),
+    ] {
+        let receipt = lab
+            .store()
+            .revise_owner_message(
+                lab.case.browser(),
+                lab.case.owner(),
+                &lab.c,
+                &MessageId(original),
+                &MessageRevisionRequest {
+                    request_key: key.into(),
+                    kind: MessageRevisionKind::Edit,
+                    text: Some(answer.into()),
+                    source,
+                    expected_revision: None,
+                    part: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(pass(lab.store()).await, u32::from(key == "web"));
+        assert_eq!(link(lab.store(), receipt.notice_message_id.0).await, None);
+    }
+    assert_eq!(state(&lab, target.id).await, "open");
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn editing_an_ineligible_input_or_editing_into_a_note_does_not_bind() {
+    let lab = Lab::new().await;
+    let target = lab.open("appr", approval("send", None, 'a')).await;
+    let owner = Some(InputAuthor::Owner);
+    let note = lab
+        .message("note", "[Peer note pn-example]\n\nR-1 yes", owner)
+        .await;
+    let note_edit = revise(&lab, note, "note-edit", Some("R-1 approve")).await;
+    let unknown = lab
+        .case
+        .message(&lab.c, "unknown", "initial draft", owner, false)
+        .await;
+    let unknown_edit = revise(&lab, unknown, "unknown-edit", Some("R-1 approve")).await;
+    let genuine = lab.message("genuine", "initial draft", owner).await;
+    let note_replacement = revise(
+        &lab,
+        genuine,
+        "replace-with-note",
+        Some("[Note from thread Example]\n\nR-1 approve"),
+    )
+    .await;
+    assert_eq!(
+        pass(lab.store()).await,
+        1,
+        "only the replaced genuine input gets a none link"
+    );
+    for candidate in [note, note_edit, unknown, unknown_edit, note_replacement] {
+        assert_eq!(link(lab.store(), candidate).await, None);
+        assert_eq!(responses(&lab, candidate).await, 0);
+    }
+    assert_eq!(state(&lab, target.id).await, "open");
     lab.finish().await;
 }
 

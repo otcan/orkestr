@@ -199,11 +199,25 @@ pub struct MessageRequest {
     /// accept it advertise `message_author` in `/api/v2/health` `features`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<InputAuthor>,
+    /// Legacy client hint accepted for compatibility. Core derives its
+    /// intake provenance from the route and authenticated service session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_source: Option<OwnerInputSource>,
     /// The earlier attempt of this same input that Core retired for
     /// re-admission (ORK-780). Message lists then show this message only.
     /// Servers that accept it advertise `message_retries_v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<MessageId>,
+    /// Adapter-only evidence for the WhatsApp numbered answer forms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whatsapp_ledger_reply: Option<ledger::WhatsappLedgerReply>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerInputSource {
+    WebComposer,
+    WhatsappAdapter,
 }
 /// Verified author of an admitted input. Only `Owner` may command a thread ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

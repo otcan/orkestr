@@ -65,6 +65,8 @@ mod tests_binding_approval;
 #[cfg(test)]
 mod tests_binding_edits;
 #[cfg(test)]
+mod tests_binding_provenance;
+#[cfg(test)]
 mod tests_binding_rules;
 #[cfg(test)]
 mod tests_continue;
@@ -106,11 +108,17 @@ mod tests_system_rules;
 mod tests_tasks;
 #[cfg(test)]
 mod tests_wait;
+#[cfg(test)]
+mod tests_whatsapp;
 mod wait;
+mod whatsapp;
+mod whatsapp_binding;
+pub(crate) mod whatsapp_turn;
+pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use command::ledger_apply;
 pub use rollback::*;
-use source::{owner_message, relayed_message, OwnerMessage};
+use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
