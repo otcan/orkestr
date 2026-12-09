@@ -1,0 +1,99 @@
+use super::tests_fixture::{ask, Lab};
+use orkestr_v2_contracts::SidebarKey;
+
+async fn check(lab: &Lab, shown: bool) {
+    let owner = lab.case.owner();
+    let credential = lab.case.browser();
+    let snapshot = lab
+        .store()
+        .ledger_needs_you(credential, owner)
+        .await
+        .unwrap();
+    let count = u32::from(shown);
+    assert_eq!(snapshot.total, u64::from(count));
+    assert_eq!(snapshot.items.len(), count as usize);
+    assert_eq!(
+        snapshot.by_conversation.get(&lab.c.to_string()).copied(),
+        shown.then_some(1)
+    );
+    assert!(!snapshot.truncated);
+    let overview = lab
+        .store()
+        .ledger_overview(credential, owner)
+        .await
+        .unwrap();
+    assert_eq!(overview.open_requests, count);
+    assert_eq!(overview.needs_you.len(), count as usize);
+    if let Some(item) = snapshot.items.first() {
+        assert_eq!(item.request.conversation_id, lab.c.0);
+        assert_eq!(item.request.id, overview.needs_you[0].request.id);
+    }
+}
+
+#[tokio::test]
+async fn needs_you_visibility_tracks_hide_unhide_and_archive() {
+    let lab = Lab::new().await;
+    lab.open("open", ask("test-question", None)).await;
+    check(&lab, true).await;
+
+    let owner = lab.case.owner();
+    let credential = lab.case.browser();
+    let native = SidebarKey::V2(lab.c.clone());
+    for (hidden, shown) in [(true, false), (false, true)] {
+        assert!(lab
+            .store()
+            .set_sidebar_hidden(credential, owner, &native, hidden, None)
+            .await
+            .unwrap());
+        check(&lab, shown).await;
+    }
+
+    // The existing conversation stands for a provisioned V1 chat.
+    let request = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO whatsapp_chat_provisions
+        (owner_id,request_key,conversation_id,name,v1_thread_id,remote_thread_id,stage,created_at_ms,updated_at_ms)
+        VALUES(?,?,?,'Synthetic chat','synthetic-thread',?,6,1,1)")
+        .bind(owner.to_string()).bind(&request).bind(lab.c.to_string()).bind(lab.c.to_string())
+        .execute(&lab.store().pool).await.unwrap();
+    let linked = SidebarKey::V1("synthetic-thread".into());
+    for (hidden, shown) in [(true, false), (false, true)] {
+        assert!(lab
+            .store()
+            .set_sidebar_hidden(credential, owner, &linked, hidden, None)
+            .await
+            .unwrap());
+        check(&lab, shown).await;
+    }
+
+    let parent = lab.case.conversation("Synthetic parent").await;
+    sqlx::query("INSERT INTO conversation_lineage
+        (owner_id,conversation_id,source_instance,source_thread_id,source_parent_thread_id,recorded_at_ms)
+        VALUES(?1,?2,'synthetic-instance','synthetic-thread','synthetic-parent',1),
+              (?1,?3,'synthetic-instance','synthetic-parent',NULL,1)")
+        .bind(owner.to_string()).bind(lab.c.to_string()).bind(parent.to_string())
+        .execute(&lab.store().pool).await.unwrap();
+    let parent = SidebarKey::V2(parent);
+    for (hidden, shown) in [(true, false), (false, true)] {
+        assert!(lab
+            .store()
+            .set_sidebar_hidden(credential, owner, &parent, hidden, None)
+            .await
+            .unwrap());
+        check(&lab, shown).await;
+    }
+
+    let archived = lab
+        .store()
+        .archive_whatsapp_chat(credential, owner, &request)
+        .await
+        .unwrap();
+    assert!(archived.archived);
+    check(&lab, false).await;
+    let sidebar = lab
+        .store()
+        .sidebar_conversations(credential, owner)
+        .await
+        .unwrap();
+    assert!(sidebar.hidden.contains(&native.to_string()));
+    lab.finish().await;
+}

@@ -34,6 +34,7 @@ pub use restricted::{
     SESSION_GRANT_TTL_MS,
 };
 mod sidebar;
+mod sidebar_visibility;
 pub use sidebar::{EventTime, SidebarConversation, SidebarConversations};
 mod whatsapp_chats;
 pub use whatsapp_chats::WhatsAppChatIdentity;
