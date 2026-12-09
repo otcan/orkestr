@@ -133,6 +133,9 @@ pub struct ConversationSettings {
     /// This is response metadata, separate from the owner's model setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Display name of the live coordinator, when requested by the chat header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_attached: Option<String>,
     pub reasoning_effort: Option<String>,
     pub honor_no_reply: bool,
     pub reply_prefix: Option<String>,
@@ -177,6 +180,7 @@ impl ConversationSettings {
             provider: ConversationProvider::Codex,
             model: None,
             default_model: None,
+            coordinator_attached: None,
             reasoning_effort: None,
             honor_no_reply: true,
             reply_prefix: None,

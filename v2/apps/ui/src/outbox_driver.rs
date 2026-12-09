@@ -188,14 +188,25 @@ async fn attempt(
 async fn native_step(item: &Item, id: &str, csrf: &str) -> Result<Outcome, Expired> {
     let Some(receipt) = item.receipt.clone() else {
         // The owner typed this in the composer: the only owner-authored web input.
-        let mut body = json!({"client_message_id": item.key, "text": item.text, "author": "owner"});
+        let mut body = json!({
+            "client_message_id": item.key, "text": item.text, "author": "owner",
+            "owner_input_source": "web_composer"
+        });
         if let Some(reply_to) = &item.reply_to {
             body["reply_to"] = json!(reply_to);
         }
         let path = format!("/api/v2/conversations/{id}/messages");
         return match transport::request::<Receipt>("POST", &path, body, csrf, "").await {
             Ok(receipt) if !receipt.message_id.0.is_nil() && receipt.sequence > 0 => {
-                Ok(Outcome::Saved(receipt))
+                Ok(match receipt.disposition {
+                    Some(orkestr_v2_contracts::InputDisposition::CoordinatorAttached) => {
+                        Outcome::Sent {
+                            message_id: Some(receipt.message_id.to_string()),
+                            notice: "Sent to the coordinator.".into(),
+                        }
+                    }
+                    None => Outcome::Saved(receipt),
+                })
             }
             Ok(_) => Ok(Outcome::Transient(
                 "Receipt could not be verified; retrying.".into(),

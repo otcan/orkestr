@@ -10,7 +10,7 @@ pub(super) const REFS_MAX: usize = 16;
 /// A reserved note header at the start of the input, possibly inside the
 /// adapter's envelope or pasted as a block quote. The envelope's real chat
 /// rules line is allowed before a WhatsApp message with its transport header.
-pub(super) fn note_header(text: &str, whatsapp: bool) -> bool {
+pub(crate) fn note_header(text: &str, whatsapp: bool) -> bool {
     fn unquote(text: &str) -> &str {
         text.trim_start_matches(|ch: char| {
             ch.is_whitespace() || matches!(ch, '>' | '"' | '\'' | '“' | '‘')

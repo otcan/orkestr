@@ -77,6 +77,8 @@ mod tests_continue_recovery;
 #[cfg(test)]
 mod tests_control;
 #[cfg(test)]
+mod tests_coordinator;
+#[cfg(test)]
 mod tests_cut_pass;
 #[cfg(test)]
 mod tests_enrolled_turns;
@@ -120,6 +122,7 @@ pub(crate) use command::ledger_apply;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
+pub(crate) use {binding_pass::bind_through, binding_text::note_header};
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
 use crate::Store;

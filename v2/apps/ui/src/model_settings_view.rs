@@ -1,8 +1,8 @@
-use crate::transport::request;
+use crate::transport::{request, sleep};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ConversationSettings;
 use orkestr_v2_ui::{
-    model_settings::{heading_title, observed_model, RoleModel},
+    model_settings::{heading_label, observed_model, RoleModel},
     session_scope::SessionScope,
 };
 use serde_json::Value;
@@ -26,30 +26,33 @@ pub fn HeadingModels(
 ) -> Element {
     let owner = session_scope.read().generation();
     let mut label = use_signal(|| None::<(String, String)>);
-    use_resource(move || {
+    use_future(move || {
         let base = format!("/api/v2/conversations/{conversation}");
         async move {
-            let Ok(deep) = request::<ConversationSettings>(
-                "GET",
-                &format!("{base}/settings?include_default_model=true"),
-                Value::Null,
-                "",
-                "",
-            )
-            .await
-            else {
-                return;
-            };
-            let last = if deep.model.is_none() && deep.default_model.is_none() {
-                last_model(format!("{base}/execution")).await
-            } else {
-                None
-            };
-            if !session_scope.read().is_current(owner) {
-                return;
+            let path =
+                format!("{base}/settings?include_default_model=true&include_coordinator=true");
+            let mut fallback = None;
+            loop {
+                let settings =
+                    request::<ConversationSettings>("GET", &path, Value::Null, "", "").await;
+                let current_label = if let Ok(deep) = settings {
+                    let last = if deep.model.is_none() && deep.default_model.is_none() {
+                        last_model(format!("{base}/execution")).await
+                    } else {
+                        None
+                    };
+                    let role = RoleModel::from_settings(&deep, last);
+                    fallback = Some(heading_label(&role, None));
+                    Some(heading_label(&role, deep.coordinator_attached.as_deref()))
+                } else {
+                    fallback.clone()
+                };
+                if !session_scope.read().is_current(owner) {
+                    return;
+                }
+                label.set(current_label);
+                sleep(20_000).await;
             }
-            let role = RoleModel::from_settings(&deep, last);
-            label.set(Some((role.short(), heading_title(&role))));
         }
     });
     let Some((text, title)) = label() else {
