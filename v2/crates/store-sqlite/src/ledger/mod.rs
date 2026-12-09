@@ -106,6 +106,7 @@ mod tests_whatsapp;
 mod wait;
 mod whatsapp;
 mod whatsapp_binding;
+pub(crate) mod whatsapp_turn;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use command::ledger_apply;

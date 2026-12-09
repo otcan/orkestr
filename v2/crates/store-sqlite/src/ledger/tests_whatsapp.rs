@@ -280,3 +280,103 @@ async fn unlisted_wrong_ambiguous_stale_and_unverified_forms_cannot_bind() {
     );
     of_other.finish().await;
 }
+
+#[tokio::test]
+async fn dispatch_presents_the_original_input_once_as_a_carried_answer() {
+    let lab = Lab::new().await;
+    let task = lab.task("publish").await;
+    lab.open("approve", approval("publish", Some(task), 'a'))
+        .await;
+    lab.case.finish_turn(&lab.c, "opening").await;
+    let before_messages = lab.count("SELECT count(*) FROM messages").await;
+    let before_inbox = lab.count("SELECT count(*) FROM reasoning_inbox").await;
+    let before_queue = lab
+        .count("SELECT count(*) FROM execution_window_queue")
+        .await;
+    let message = owner_reply(&lab, "approve-yes", "1 yes", &[(1, 1)], false).await;
+    assert_eq!(
+        responses(&lab, message).await,
+        0,
+        "dispatch wins the binder race"
+    );
+
+    let text = lab.case.start_turn_text(&lab.c, "answer").await;
+    let (run, input) = lab.case.running_run(&lab.c).await;
+    assert_eq!(input, message);
+    assert_eq!(
+        text,
+        "[WhatsApp: Example]\n\nOwner: 1 yes\n\n[Task ledger: This owner message answered R-1. Use the recorded answer.]"
+    );
+    let sources: Vec<String> =
+        sqlx::query_scalar("SELECT message_id FROM reasoning_inbox WHERE admitted_run_id=?")
+            .bind(run.to_string())
+            .fetch_all(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(sources, [message.to_string()]);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages").await,
+        before_messages + 1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM reasoning_inbox").await,
+        before_inbox + 1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM execution_window_queue")
+            .await,
+        before_queue
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM messages WHERE request_key LIKE 'ledger:%'")
+            .await,
+        0
+    );
+    let detail = lab.detail(task).await;
+    assert_eq!(detail.continuations.len(), 1);
+    assert_eq!(detail.continuations[0].state, ContinuationState::Carried);
+    assert_eq!(detail.continuations[0].message_id, Some(message));
+    assert_eq!(pass(lab.store()).await, 0);
+    assert_eq!(responses(&lab, message).await, 1);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn dispatch_keeps_unbound_numeric_prose_plain() {
+    let lab = Lab::new().await;
+    for (command, key) in [("one", "date"), ("two", "place"), ("three", "attendance")] {
+        lab.open(command, ask(key, None)).await;
+    }
+    lab.case.finish_turn(&lab.c, "opening").await;
+    let message = owner_reply(&lab, "ordinary", "3 people are coming", &[(1, 1)], false).await;
+    let text = lab.case.start_turn_text(&lab.c, "ordinary").await;
+    assert_eq!(text, "[WhatsApp: Example]\n\nOwner: 3 people are coming");
+    assert_eq!(lab.case.running_run(&lab.c).await.1, message);
+    assert_eq!(responses(&lab, message).await, 0);
+    assert_eq!(link(lab.store(), message).await.unwrap().0, "none");
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn dispatch_binds_earlier_replies_first_and_annotates_a_grouped_quote() {
+    let lab = Lab::new().await;
+    lab.open("approve", approval("publish", None, 'a')).await;
+    lab.open("address", ask("address", None)).await;
+    let earlier = lab
+        .message("decline", "R-1 decline", Some(InputAuthor::Owner))
+        .await;
+    let later = owner_reply(&lab, "late-yes", "1 yes", &[(1, 1)], false).await;
+    let quote = owner_reply(&lab, "quoted-address", "Example Lane 42", &[(2, 1)], true).await;
+    lab.case.finish_turn(&lab.c, "opening").await;
+    let text = lab.case.start_turn_text(&lab.c, "grouped").await;
+    assert!(text.contains("R-1 decline"));
+    assert!(text.contains("Owner: 1 yes"));
+    assert_eq!(text.matches("This owner message answered").count(), 1);
+    assert!(
+        text.contains("Owner: Example Lane 42\n\n[Task ledger: This owner message answered R-2.")
+    );
+    assert_eq!(responses(&lab, earlier).await, 1);
+    assert_eq!(responses(&lab, later).await, 0);
+    assert_eq!(responses(&lab, quote).await, 1);
+    lab.finish().await;
+}

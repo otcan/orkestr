@@ -259,7 +259,11 @@ async fn members(
 }
 
 /// The Deep turn text of a grouped run, or None for a single-input run.
-pub(super) async fn text(conn: &mut SqliteConnection, run: &SqliteRow) -> Result<Option<String>> {
+pub(super) async fn text(
+    conn: &mut SqliteConnection,
+    run: &SqliteRow,
+    answers: &[(String, i64)],
+) -> Result<Option<String>> {
     if run.get::<&str, _>("role") != "deep" {
         return Ok(None);
     }
@@ -275,7 +279,11 @@ pub(super) async fn text(conn: &mut SqliteConnection, run: &SqliteRow) -> Result
     }
     let items: Vec<(i64, String, String)> = rows
         .iter()
-        .map(|row| (row.get("sequence"), row.get("message_id"), row.get("text")))
+        .map(|row| {
+            let id: String = row.get("message_id");
+            let text = crate::ledger::whatsapp_turn::annotate(answers, &id, row.get("text"));
+            (row.get("sequence"), id, text)
+        })
         .collect();
     // One split message: every part followed the previous one within the
     // default quiet window. Decided from the stored arrivals only (never

@@ -316,6 +316,9 @@ async fn numbered(
     let Some(value) = value(&request, answer) else {
         return Ok(Link::unbound(MessageBinding::Ambiguous, Some(id)));
     };
+    if !super::whatsapp_turn::fits(&found.text, item.number) {
+        return Ok(Link::unbound(MessageBinding::None, None));
+    }
     let named = Named {
         number: item.number,
         request: id,
