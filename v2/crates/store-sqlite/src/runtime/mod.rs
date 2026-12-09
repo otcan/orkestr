@@ -46,7 +46,8 @@ pub(crate) async fn has_active_inbox(
         .map_err(db)
 }
 
-fn db(_: impl std::fmt::Display) -> RuntimeStoreError {
+fn db(error: impl std::any::Any) -> RuntimeStoreError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     RuntimeStoreError::Unavailable
 }
 fn id(value: String) -> Result<Uuid> {

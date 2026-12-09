@@ -18,7 +18,7 @@ impl From<String> for Failure {
 #[derive(Clone, Deserialize)]
 pub struct BrowserSession {
     pub csrf_token: String,
-    pub global_conversation_id: String,
+    pub global_conversation_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -184,11 +184,14 @@ pub fn retry_stream() {
 
 /// A per-viewer preference; `None` when storage is unavailable or blocked.
 pub async fn stored_flag(key: &str) -> Option<bool> {
-    let script = format!(
-        "try {{ const v = localStorage.getItem({key:?}); return v === null ? null : v === '1'; }} catch {{ return null; }}"
-    );
+    stored_value(key).await.map(|value| value == "1")
+}
+
+pub async fn stored_value(key: &str) -> Option<String> {
+    let key = serde_json::json!(key);
+    let script = format!("try {{ return localStorage.getItem({key}); }} catch {{ return null; }}");
     document::eval(&script)
-        .join::<Option<bool>>()
+        .join::<Option<String>>()
         .await
         .ok()
         .flatten()
@@ -196,8 +199,13 @@ pub async fn stored_flag(key: &str) -> Option<bool> {
 
 /// Remembers a per-viewer preference; storage failures are ignored.
 pub fn store_flag(key: &str, value: bool) {
-    let v = if value { "1" } else { "0" };
+    store_value(key, if value { "1" } else { "0" });
+}
+
+pub fn store_value(key: &str, value: &str) {
+    let key = serde_json::json!(key);
+    let value = serde_json::json!(value);
     let _ = document::eval(&format!(
-        "try {{ localStorage.setItem({key:?}, {v:?}); }} catch {{}} return null;"
+        "try {{ localStorage.setItem({key}, {value}); }} catch {{}} return null;"
     ));
 }

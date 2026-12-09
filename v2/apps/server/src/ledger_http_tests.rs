@@ -29,9 +29,9 @@ fn task_create(command_id: &str) -> String {
     .to_string()
 }
 
-fn request_open(command_id: &str, task: &str) -> String {
+fn request_open(command_id: &str, task: &str, key: &str) -> String {
     json!({"command_id": command_id, "command": {
-        "kind": "request.open", "request_key": "legal-address", "task_id": task,
+        "kind": "request.open", "request_key": key, "task_id": task,
         "request_kind": "information",
         "question": "Which legal address goes on the cover page?",
         "after_answer": "Finish the cover page."}})
@@ -86,6 +86,70 @@ async fn enroll(case: &Case) {
 }
 
 #[tokio::test]
+async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
+    use orkestr_v2_contracts::ledger::LEDGER_PAGE_MAX;
+
+    let case = fixture::running(false).await;
+    let grant = grant_header(&case).await;
+    let path = "/api/v2/ledger/needs-you";
+    for headers in [vec![], vec![grant.as_str()]] {
+        assert_eq!(send(&case.state, "GET", path, &headers, "").await.0, 401);
+    }
+
+    enroll(&case).await;
+    let agent = case.path("/ledger/commands");
+    let (status, created) =
+        send(&case.state, "POST", &agent, &[&grant], &task_create("task")).await;
+    assert_eq!(status, 201, "{created}");
+    let task = created["task"]["id"].as_str().unwrap();
+    let mut ids = Vec::new();
+    for n in 0..=LEDGER_PAGE_MAX {
+        let body = request_open(&format!("open-{n}"), task, &format!("question-{n}"));
+        let (status, opened) = send(&case.state, "POST", &agent, &[&grant], &body).await;
+        assert_eq!(status, 201, "{opened}");
+        ids.push(opened["request"]["id"].as_str().unwrap().to_owned());
+    }
+    let [cookie, ..] = browser(&case);
+    let conversation = case.conversation.to_string();
+    let shown_ids = |snapshot: &Value| {
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["request"]["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (status, snapshot) = send(&case.state, "GET", path, &[&cookie], "").await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["total"], LEDGER_PAGE_MAX + 1);
+    assert_eq!(snapshot["truncated"], true);
+    assert_eq!(
+        snapshot["by_conversation"][&conversation],
+        LEDGER_PAGE_MAX + 1
+    );
+    assert_eq!(shown_ids(&snapshot), ids[..LEDGER_PAGE_MAX as usize]);
+    assert_eq!(
+        send(&case.state, "GET", path, &[&cookie], "").await.1,
+        snapshot
+    );
+
+    let answer = respond("answer", &ids[0], 1, "Use the address on file.");
+    assert_eq!(
+        owner_post(&case, "/api/v2/ledger/commands", &answer)
+            .await
+            .0,
+        201
+    );
+    let (status, snapshot) = send(&case.state, "GET", path, &[&cookie], "").await;
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["total"], LEDGER_PAGE_MAX);
+    assert_eq!(snapshot["truncated"], false);
+    assert_eq!(snapshot["by_conversation"][&conversation], LEDGER_PAGE_MAX);
+    assert_eq!(shown_ids(&snapshot), ids[1..]);
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt() {
     let case = fixture::running(false).await;
     let grant = grant_header(&case).await;
@@ -107,7 +171,7 @@ async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt(
         "POST",
         &agent,
         &[&grant],
-        &request_open("a-2", &task),
+        &request_open("a-2", &task, "legal-address"),
     )
     .await;
     assert_eq!(status, 201, "{opened}");
@@ -362,7 +426,11 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
         "POST",
         &case.path("/ledger/commands"),
         &[&grant],
-        &request_open("whatsapp-request", task["task"]["id"].as_str().unwrap()),
+        &request_open(
+            "whatsapp-request",
+            task["task"]["id"].as_str().unwrap(),
+            "legal-address",
+        ),
     )
     .await;
     assert_eq!(status, 201, "{request}");

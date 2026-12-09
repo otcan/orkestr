@@ -8,7 +8,17 @@ impl Store {
     pub(in crate::production_runtime) async fn begin_writer(
         &self,
     ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
-        let tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|error| {
+                crate::store_diagnostics::unavailable(
+                    &error,
+                    concat!(module_path!(), "::begin_writer"),
+                );
+                RuntimeStoreError::Unavailable
+            })?;
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         if let Some(proof) = &self.workspace_check {
             proof.rearm_under_writer();

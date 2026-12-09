@@ -4,7 +4,7 @@ use super::timer_issuer::timer_context_error;
 use super::*;
 use crate::history_import::{
     timers::{authority, input::TimerInputReceipt},
-    HistoryError,
+    unavailable, HistoryError,
 };
 
 impl Store {
@@ -20,11 +20,7 @@ impl Store {
             return Err(HistoryError::Invalid);
         }
         let context = self.context().map_err(|_| HistoryError::Unauthorized)?;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|_| HistoryError::Unavailable)?;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
         context
             .validate(&mut tx)
             .await
@@ -41,12 +37,12 @@ impl Store {
         .bind(i64::from(limit))
         .fetch_all(&mut *tx)
         .await
-        .map_err(|_| HistoryError::Unavailable)?;
+        .map_err(unavailable)?;
         let result = namespaces
             .into_iter()
             .map(|id| Uuid::parse_str(&id).map_err(|_| HistoryError::Unavailable))
             .collect();
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
         result
     }
 
@@ -80,7 +76,7 @@ impl Store {
         }
         self.commit_inbox(tx, &result.claim.conversation_id)
             .await
-            .map_err(|_| HistoryError::Unavailable)?;
+            .map_err(unavailable)?;
         crate::history_import::timers::input::report_system_stop_crossing(&result);
         Ok(result)
     }

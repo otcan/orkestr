@@ -45,6 +45,7 @@ export async function appsPage({ page, state, label, clickText, waitText, screen
   assert.equal(await page.$eval('.global-apps', n => n.getAttribute('aria-current')), 'page', 'the header marks Apps');
   assert.equal(await page.$eval('.global-settings', n => n.getAttribute('aria-current')), 'false');
   assert.equal(await page.$('.heading-site-link'), null, 'a global page has no chat Site link');
+  assert.equal(await page.$('.apps-page [aria-label="Needs you"]'), null, 'Needs you lives in the header');
   const shown = await cards(page);
   assert.deepEqual(shown.map(c => c.app ?? `site:${c.site}`), ['vault', 'ops', 'crm', 'site:notes', 'site:crm', 'site:errands'],
     "the host's links in its order, then live sites newest first; a disabled site is left out");

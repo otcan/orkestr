@@ -84,6 +84,9 @@ pub(crate) fn floor(path: &str) -> Option<Duration> {
     if route.contains("//") || route.contains("/.") {
         return None;
     }
+    if path == "/api/v2/ledger/needs-you" {
+        return Some(Duration::from_secs(60));
+    }
     if let Some((_, floor)) = GLOBAL_ROUTES.iter().find(|(r, _)| *r == route) {
         return Some(*floor);
     }
@@ -195,6 +198,16 @@ pub(crate) async fn read(router: &Router, headers: &HeaderMap, path: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn needs_you_watches_the_exact_snapshot_route_with_a_slow_read_floor() {
+        assert_eq!(
+            floor("/api/v2/ledger/needs-you"),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(floor("/api/v2/ledger/needs-you?owner=synthetic"), None);
+        assert_eq!(floor("/api/v2/ledger/commands"), None);
+    }
 
     #[test]
     fn only_read_routes_are_watchable() {

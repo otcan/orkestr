@@ -44,8 +44,10 @@ mod host_overview;
 mod install_hint_view;
 mod intelligence_view;
 mod ledger_card;
+mod ledger_controller;
 mod ledger_detail;
 mod ledger_post;
+mod ledger_strip;
 mod ledger_view;
 mod live;
 mod live_map_view;
@@ -133,6 +135,7 @@ pub struct GlobalViews {
     pub sites: Signal<u64>,
     /// Bumped by the header's Apps button: the owner's tools, apps and sites.
     pub apps: Signal<u64>,
+    pub ledger: Signal<u64>,
     pub shown: Signal<Option<orkestr_v2_ui::route::Tab>>,
 }
 
@@ -168,12 +171,17 @@ fn App() -> Element {
     let mut execution = use_signal(orkestr_v2_ui::execution::Execution::default);
     let mut host_resources = use_signal(orkestr_v2_ui::host_resources::HostResources::default);
     let open_metrics = use_context_provider(|| host_metrics_panel::OpenHostMetrics(Signal::new(0)));
+    let ledger_requests = use_context_provider(|| ledger_controller::LedgerRequests {
+        snapshot: Signal::new(None),
+        read_error: Signal::new(String::new()),
+    });
     let global_views = use_context_provider(|| GlobalViews {
         desks: Signal::new(0),
         settings: Signal::new(0),
         credentials: Signal::new(0),
         sites: Signal::new(0),
         apps: Signal::new(0),
+        ledger: Signal::new(0),
         shown: Signal::new(None),
     });
     // The view named by the URL at load; the workspace opens it once mounted.
@@ -241,13 +249,14 @@ fn App() -> Element {
                 host_resources.write().clear_owner();
                 held_inputs.write().clear_owner();
                 task_drafts.write().clear_owner();
+                let namespace = session.global_conversation_id.unwrap_or_default();
                 session_scope
                     .write()
-                    .activate(&session.global_conversation_id, &mut drafts.write());
+                    .activate(&namespace, &mut drafts.write());
                 task_drafts
                     .write()
                     .activate(session_scope.read().generation());
-                recover(session.global_conversation_id.clone());
+                recover(namespace);
                 global.set(String::new());
                 current.set(String::new());
                 csrf.set(session.csrf_token);
@@ -284,6 +293,7 @@ fn App() -> Element {
         style { "{include_str!(\"host_metrics.css\")}" }
         style { "{include_str!(\"shell_layout.css\")}" }
         style { "{include_str!(\"message_marks.css\")}" }
+        style { "{include_str!(\"ledger.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }
@@ -302,6 +312,23 @@ fn App() -> Element {
                             "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Apps) { "page" } else { "false" },
                             onclick: move |_| { let mut apps = global_views.apps; apps += 1; },
                             "Apps"
+                        }
+                        {
+                            let count = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
+                            let unavailable = !ledger_requests.read_error.read().is_empty();
+                            rsx! {
+                                button { r#type: "button", class: "global-link global-needs-you",
+                                    "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
+                                    "aria-label": if unavailable { "Needs you, {count} open, updates unavailable" } else { "Needs you, {count} open" },
+                                    title: if unavailable { "Needs you updates are unavailable" } else { "Open Needs you" },
+                                    onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
+                                    span { class: "global-needs-you-label", "Needs you" }
+                                    span { class: "ledger-count", "aria-hidden": "true", "{count}" }
+                                    if unavailable {
+                                        span { class: "ledger-update-error", "aria-hidden": "true", "!" }
+                                    }
+                                }
+                            }
                         }
                         // Account and server-wide settings; a chat's own settings stay under its More menu.
                         button { r#type: "button", class: "global-link global-settings", title: "Orkestr settings: account, credentials, provider sign-in and this installation",
@@ -374,9 +401,10 @@ fn App() -> Element {
                     host_resources.write().clear_owner();
                     held_inputs.write().clear_owner();
                     task_drafts.write().clear_owner();
-                    session_scope.write().activate(&session.global_conversation_id, &mut drafts.write());
+                    let namespace = session.global_conversation_id.unwrap_or_default();
+                    session_scope.write().activate(&namespace, &mut drafts.write());
                     task_drafts.write().activate(session_scope.read().generation());
-                    recover(session.global_conversation_id.clone());
+                    recover(namespace);
                     refresh += 1;
                     global.set(String::new());
                     current.set(String::new());

@@ -11,20 +11,21 @@ const frame = (res, value) => res.write(`event: ${value.t}\ndata: ${JSON.stringi
 /** Serves `GET /api/v2/live/events` when `state.liveChannel` is set; true when handled. */
 export function liveChannelMock(state) {
   return (req, res, url) => {
-    if (!state.liveChannel || url.pathname !== '/api/v2/live/events' || req.method !== 'GET') return false;
+    const channel = state.liveChannel;
+    if (!channel || url.pathname !== '/api/v2/live/events' || req.method !== 'GET') return false;
     const paths = url.searchParams.getAll('w');
-    state.liveChannel.opens.push({ at: Date.now(), paths, resume: url.searchParams.get('resume'),
+    channel.opens.push({ at: Date.now(), paths, resume: url.searchParams.get('resume'),
       fallback_polls: Number(url.searchParams.get('fallback_polls') ?? 0) });
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform' });
     res.write(`: ${' '.repeat(2048)}\n\n`);
     const stream = { res, paths, send: value => frame(res, value) };
-    state.liveChannel.streams.add(stream);
-    if (!state.liveChannel.stalled) {
+    channel.streams.add(stream);
+    if (!channel.stalled) {
       stream.send({ t: 'hello', v: 1, channel: 'synthetic', transport: 'sse', heartbeat_ms: 400, max_paths: 32 });
       stream.send({ t: 'watching', paths: paths.map(path => ({ path, fp: '~synthetic' })), recent: false });
     }
-    const beat = setInterval(() => { if (!state.liveChannel.stalled) stream.send({ t: 'hb', at_ms: Date.now() }); }, 400);
-    req.on('close', () => { clearInterval(beat); state.liveChannel.streams.delete(stream); });
+    const beat = setInterval(() => { if (!channel.stalled) stream.send({ t: 'hb', at_ms: Date.now() }); }, 400);
+    req.on('close', () => { clearInterval(beat); channel.streams.delete(stream); });
     return true;
   };
 }

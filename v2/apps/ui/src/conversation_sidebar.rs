@@ -324,6 +324,11 @@ fn SidebarRow(
     } else {
         entry.unread + row.hidden_unread
     });
+    let ledger = use_context::<crate::ledger_controller::LedgerState>();
+    let needs_you = entry
+        .conversation_id
+        .as_ref()
+        .map_or(0, |id| ledger.requests.count(&id.to_string()));
     let preview = entry.preview.as_ref().map(|p| {
         let who = match p.author {
             orkestr_v2_contracts::SidebarAuthor::Owner => "You: ",
@@ -361,6 +366,9 @@ fn SidebarRow(
                             span { class: "choice-preview choice-empty", if v1 { "Linked V1 chat" } else { "No messages yet" } }
                         }
                         if let Some(count) = unread.clone() { span { class: "unread-badge", "aria-label": "{count} unread", "{count}" } }
+                        if needs_you > 0 {
+                            span { class: "ledger-count chat-needs-you", "aria-label": "{needs_you} needs you", "{needs_you}" }
+                        }
                     }
                 }
             }

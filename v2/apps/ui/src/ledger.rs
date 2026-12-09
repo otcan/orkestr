@@ -4,11 +4,79 @@
 //! "resumed": start is observed later, as a continuation in state `started`.
 use orkestr_v2_contracts::ledger::{
     ApprovalDecision, ContinuationHold, ContinuationState, DisplayState, LedgerCommand,
-    LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, RequestKind,
-    RequestRespond, ResponseValidation, ResponseValue, TaskControlCommand, TaskControlOp,
-    LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
+    LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
+    NeedsYouSnapshot, RequestKind, RequestRespond, ResponseValidation, ResponseValue,
+    TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// One snapshot for the global badge, chat badges and both request lists.
+#[derive(Default)]
+pub struct NeedsYou {
+    threads: BTreeMap<String, Vec<NeedsYouRequest>>,
+    counts: BTreeMap<String, u32>,
+    total: u64,
+    omitted: u64,
+}
+
+impl NeedsYou {
+    pub fn from_snapshot(snapshot: NeedsYouSnapshot) -> Self {
+        let mut threads: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut shown = 0;
+        for item in snapshot
+            .items
+            .into_iter()
+            .filter(|i| i.request.state.is_unresolved())
+        {
+            shown += 1;
+            threads
+                .entry(item.request.conversation_id.to_string())
+                .or_default()
+                .push(item);
+        }
+        for items in threads.values_mut() {
+            items.sort_by_key(|i| i.request.created_ms);
+        }
+        Self {
+            threads,
+            counts: snapshot.by_conversation,
+            total: snapshot.total,
+            omitted: snapshot.total.saturating_sub(shown),
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    pub fn count(&self, thread: &str) -> u32 {
+        self.counts.get(thread).copied().unwrap_or_default()
+    }
+
+    pub fn omitted(&self) -> u64 {
+        self.omitted
+    }
+
+    pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {
+        self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn threads(&self) -> Vec<(&str, &[NeedsYouRequest])> {
+        let mut groups: Vec<_> = self
+            .threads
+            .iter()
+            .map(|(id, items)| (id.as_str(), items.as_slice()))
+            .collect();
+        groups.sort_by_key(|(id, items)| (items[0].request.created_ms, *id));
+        groups
+    }
+}
+
+pub fn needs_you_hide_key(viewer: Option<&str>, thread: &str) -> String {
+    let viewer = viewer.unwrap_or("viewer");
+    format!("orkestr.v2.needsYouHidden.{viewer}.{thread}")
+}
 
 /// How long ago, in the owner's words: "just now", "5 min", "3 h", "2 d".
 pub fn age_label(ms: i64) -> String {
@@ -155,7 +223,7 @@ pub fn group_by_conversation(tasks: &[LedgerTask]) -> Vec<(String, Vec<&LedgerTa
 }
 
 /// A conversation's title from the Needs-you items, else a short id.
-pub fn conversation_label(items: &[NeedsYouItem], id: &str) -> String {
+pub fn conversation_label(items: &[NeedsYouRequest], id: &str) -> String {
     items
         .iter()
         .find(|i| i.request.conversation_id.to_string() == id)

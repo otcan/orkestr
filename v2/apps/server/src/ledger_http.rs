@@ -4,6 +4,7 @@
 //!
 //! Owner (browser cookie with CSRF, or an owner bearer):
 //! - `GET /api/v2/ledger`: Needs you, task counts and the snapshot sequence.
+//! - `GET /api/v2/ledger/needs-you`: oldest unresolved requests and exact counts.
 //! - `GET /api/v2/ledger/tasks?conversation=&closed=&limit=`: tasks.
 //! - `GET /api/v2/ledger/tasks/{id}`: one task with requests, responses,
 //!   continuations, runs and recent events.
@@ -44,6 +45,7 @@ const BODY_MAX: usize = 64 * 1024;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/ledger", get(overview))
+        .route("/api/v2/ledger/needs-you", get(needs_you))
         .route("/api/v2/ledger/tasks", get(tasks))
         .route("/api/v2/ledger/tasks/{task}", get(task_detail))
         .route("/api/v2/ledger/events", get(events))
@@ -135,6 +137,16 @@ async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Result<R
         .await
         .map_err(failure)?;
     Ok(Json(value).into_response())
+}
+
+async fn needs_you(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let snapshot = state
+        .store
+        .ledger_needs_you(&credential, &owner)
+        .await
+        .map_err(failure)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response())
 }
 
 #[derive(Default, serde::Deserialize)]

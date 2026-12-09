@@ -70,7 +70,7 @@ pub use fast_slots::MAX_AUXILIARY_FAST_SLOTS;
 pub use parallel_deep::MAX_PARALLEL_DEEP_SLOTS;
 mod parallel_deep_turns;
 pub use parallel_deep_turns::{PARALLEL_DEEP_DEFAULT_EFFORT, PARALLEL_DEFER};
-mod cut_release;
+pub(crate) mod cut_release;
 mod cut_release_note;
 mod fence;
 mod held_inputs;
@@ -78,7 +78,9 @@ mod native_attach_note;
 pub(crate) mod retired_inputs;
 mod stale_inputs;
 pub(crate) mod stop_origin;
-pub use cut_release::{CutCandidate, CutPassRule, CutReleasePass, ReleasedHold};
+pub use cut_release::{
+    CutCandidate, CutPassRule, CutReleasePass, ReleasedHold, CUT_RELEASE_SLACK_MS,
+};
 #[cfg(test)]
 mod cut_release_tests;
 mod superseded_source;
@@ -195,7 +197,8 @@ pub(crate) struct Context {
     token_hash: String,
     window_bootstrap_only: bool,
 }
-pub(super) fn db(_: impl std::fmt::Display) -> RuntimeStoreError {
+pub(super) fn db(error: impl std::any::Any) -> RuntimeStoreError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     RuntimeStoreError::Unavailable
 }
 pub(super) fn valid(s: &str) -> bool {
