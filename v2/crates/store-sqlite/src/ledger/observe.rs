@@ -16,6 +16,12 @@
 //! `held(source_superseded)`, which an owner resume retries (`rebind.rs`
 //! re-queues it once itself when a system Stop cut its source turn). A
 //! finished run never completes a task: only `task.complete` does.
+//!
+//! A ledger input a release cut passed over (retired with `cut-pass:`,
+//! ORK-902; the cut pass asks the owner, `cut_pass.rs`): a system
+//! continuation (ORK-896) is cancelled like any retired input, and an
+//! owner's web answer is held `source_superseded` like a stranded one, so
+//! the owner's Resume admits it once more.
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The
@@ -24,9 +30,11 @@ use super::*;
 const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
  SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,k.updated_ms,i.state AS inbox_state,
   coalesce(substr(m.request_key,1,7)='ledger:' OR substr(m.request_key,1,14)='ledger-system:',0) AS ledger_input,
+  coalesce(substr(m.request_key,1,7)='ledger:',0) AS answer_input,
   EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:')
    AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:' AND q.state<>'withdrawn') AS withdrawn,
   EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,18)='source-superseded:') AS superseded,
+  EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,9)='cut-pass:') AS passed_over,
   coalesce(i.admitted_run_id,(SELECT s.run_id FROM production_steering s WHERE s.message_id=k.message_id AND s.owner_id=k.owner_id AND s.state IN ('delivery_unknown','acknowledged'))) AS admitted_run_id
  FROM ledger_continuations k
  LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
@@ -55,8 +63,11 @@ struct Candidate {
     admitted_run_id: Option<String>,
     run_state: Option<String>,
     ledger_input: bool,
+    /// An owner's web answer (M1), not a system continuation.
+    answer_input: bool,
     withdrawn: bool,
     superseded: bool,
+    passed_over: bool,
 }
 
 enum Step {
@@ -85,6 +96,7 @@ fn step(k: &Candidate) -> Option<Step> {
     if k.message_id.is_some() {
         return match k.inbox_state.as_deref() {
             Some("retired") if k.ledger_input && k.superseded => Some(Step::Superseded),
+            Some("retired") if k.answer_input && k.passed_over => Some(Step::Superseded),
             Some("retired") => Some(Step::Cancel),
             Some("queued") if started => Some(Step::Requeue),
             Some("queued") if k.state == "queued" && k.ledger_input && k.withdrawn => {

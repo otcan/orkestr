@@ -162,3 +162,77 @@ fn a_refused_restore_backs_off_up_to_ten_minutes() {
     assert_eq!(retry_after_ms(8), 600_000);
     assert_eq!(retry_after_ms(40), 600_000);
 }
+
+#[tokio::test]
+async fn the_ledger_pass_sees_the_accepted_cuts_until_they_are_dropped() {
+    let releases = CutReleases::default();
+    assert!(releases.accepted_cuts().is_empty());
+    let live = Accepted {
+        resume_until_ms: NOW + 60_000,
+        block_until_ms: NOW + RESUME_WAIT_MS,
+        until_ms: NOW + HOUR,
+    };
+    releases.accept_for_tests("live", live);
+    releases.accept_for_tests(
+        "late",
+        Accepted {
+            until_ms: NOW - 1,
+            ..live
+        },
+    );
+    let mut cuts = releases.accepted_cuts();
+    cuts.sort();
+    assert_eq!(cuts, ["late", "live"]);
+    let root = std::env::temp_dir().join(format!("cut-release-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let store = Store::open(&root.join("core.sqlite3")).await.unwrap();
+    // A cut past its deadline is dropped, and so is one that holds nothing
+    // any more: neither defers a system continuation after this pass.
+    assert_eq!(releases.pass(&store, NOW).await, 0);
+    assert!(releases.accepted_cuts().is_empty());
+    store.close().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn the_timer_controller_hands_the_accepted_cuts_to_the_ledger_pass() {
+    const MACHINE: &str = "abababababababababababababababababababababababababababababababab";
+    let root = std::env::temp_dir().join(format!("cut-release-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let store = Store::open(&root.join("core.sqlite3")).await.unwrap();
+    store
+        .setup("synthetic-owner", "synthetic-hash")
+        .await
+        .unwrap();
+    let owner = store
+        .credentials("synthetic-owner")
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    store.save_session(MACHINE, &owner).await.unwrap();
+    let state = crate::AppState::new(
+        store.clone(),
+        "b".repeat(64),
+        "http://127.0.0.1:19881".into(),
+    )
+    .unwrap();
+    state.cut_releases.accept_for_tests(
+        "accepted",
+        Accepted {
+            resume_until_ms: NOW,
+            block_until_ms: NOW,
+            until_ms: NOW + HOUR,
+        },
+    );
+    // The controller start_timers builds for a supervisor lifecycle: each
+    // tick's ledger pass gets the cuts this process accepted.
+    let supervisor = store.authorize_timer_supervisor(MACHINE).await.unwrap();
+    let mut controller = state.durable_controller()(supervisor);
+    let seen = Arc::default();
+    controller.test_ledger_cuts = Some(Arc::clone(&seen));
+    controller.tick().await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![vec!["accepted".to_owned()]]);
+    store.close().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

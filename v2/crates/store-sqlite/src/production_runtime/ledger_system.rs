@@ -12,6 +12,12 @@
 //! unattributed input `ledger-system:<id>` and, with a window dispatcher,
 //! queues `ledger-window:<event>`. Nothing seeds a credential: dispatch
 //! waits for the dispatcher's remembered credential, as timer intents do.
+//!
+//! While a release cut the server accepted (ORK-902) still holds inputs of
+//! the conversation, its due continuations are deferred: admitted after the
+//! drain, such a turn would overtake the held inputs and count as the cut
+//! turn's resume (`cut_release.rs` `RESUMED`), releasing them before the
+//! real one.
 use super::*;
 use crate::ledger::system_admit::{self, Facts, Gate, SYSTEM_WINDOW_KEY};
 use crate::ResourceError;
@@ -50,8 +56,15 @@ enum Step {
 impl Store {
     /// One bounded pass. Only the timer supervisor may run it; anything
     /// else (a browser, adapter, worker or provider supervisor Store) is
-    /// refused before any read.
-    pub async fn advance_ledger_system(&self, queue_window: bool) -> Result<LedgerSystemTick> {
+    /// refused before any read. `release_cuts`: the Stop boundaries of the
+    /// release cuts this process accepted and still works on (apps/server
+    /// `CutReleases::accepted_cuts`); a conversation one of them still holds
+    /// inputs of admits nothing meanwhile.
+    pub async fn advance_ledger_system(
+        &self,
+        queue_window: bool,
+        release_cuts: &[String],
+    ) -> Result<LedgerSystemTick> {
         let context = self.context()?;
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
@@ -65,7 +78,7 @@ impl Store {
         let mut tick = LedgerSystemTick::default();
         for id in due {
             match self
-                .admit_ledger_system(&owner, &id, queue_window, now)
+                .admit_ledger_system(&owner, &id, queue_window, release_cuts, now)
                 .await
             {
                 Ok(Step::Admitted) => tick.admitted += 1,
@@ -113,6 +126,7 @@ impl Store {
         owner: &OwnerId,
         id: &str,
         queue_window: bool,
+        release_cuts: &[String],
         now: i64,
     ) -> Result<Step> {
         let context = self.context()?;
@@ -139,6 +153,7 @@ impl Store {
         let facts = Facts {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
+            held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)
@@ -185,4 +200,33 @@ impl Store {
         self.commit_inbox(tx, &conversation).await.map_err(db)?;
         Ok(Step::Admitted)
     }
+}
+
+/// One of `cuts` (accepted release cuts, by their Stop boundary) is a
+/// guarded `release-…`/`forced-release…` Stop of this conversation that
+/// still holds an input a later pass may release or pass over (the same
+/// classification and rows as `Store::release_cut_holds`).
+async fn held_by_cut(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    cuts: &[String],
+) -> Result<bool> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM production_stop_boundaries b JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id WHERE b.event_id=? AND b.owner_id=? AND b.conversation_id=? AND {})",
+        super::cut_release::release_stop("sc")
+    );
+    for cut in cuts {
+        let ours: bool = sqlx::query_scalar(&sql)
+            .bind(cut)
+            .bind(owner.to_string())
+            .bind(conversation.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+        if ours && super::cut_release::holds_pending(tx, cut).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

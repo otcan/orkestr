@@ -133,6 +133,27 @@ impl CutReleases {
             .is_ok_and(|state| state.parked.contains_key(event))
     }
 
+    /// The Stop boundaries of the cuts this process accepted and still works
+    /// on. The timer supervisor's ledger pass admits no system continuation
+    /// of a conversation one of them still holds inputs of (ORK-896): its
+    /// turn would run ahead of them and count as the cut turn's resume.
+    pub fn accepted_cuts(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .map(|state| state.accepted.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Test-only: accept `cut` with these deadlines, as `accept_from` does.
+    #[cfg(test)]
+    pub(crate) fn accept_for_tests(&self, cut: &str, accepted: Accepted) {
+        self.state
+            .lock()
+            .unwrap()
+            .accepted
+            .insert(cut.into(), accepted);
+    }
+
     /// Test-only: park `event` for `cut`, as a pass awaiting the resume does.
     #[cfg(test)]
     pub(crate) fn park_for_tests(&self, event: &str, cut: &str) {

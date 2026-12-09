@@ -421,29 +421,39 @@ impl AppState {
         supervisor: Option<Store>,
         bootstrap: timer_bootstrap::TimerSupervisorBootstrap,
     ) -> timer_lifecycle::TimerTask {
-        let drain = self.deploy_drain.clone();
-        let tracker_mail = self.tracker_mail.clone();
-        let window = self.window_controller.as_ref().map(Arc::downgrade);
         timer_lifecycle::TimerTask::start(
             supervisor,
             bootstrap,
-            move |supervisor| {
-                let drain = drain.clone();
-                // A deploy drain defers fires: due occurrences stay due in Core.
-                let mut controller = timer_http::durable::DurableTimerController::new(supervisor)
-                    .with_pause(Arc::new(move || drain.is_draining()))
-                    .with_tracker_mail(tracker_mail.clone());
-                if let Some(window) = window.clone() {
-                    controller = controller.with_window_dispatch(Arc::new(move || {
-                        if let Some(window) = window.upgrade() {
-                            window.wake_dispatcher();
-                        }
-                    }));
-                }
-                controller
-            },
+            self.durable_controller(),
             self.timers.ready.clone(),
         )
+    }
+    /// The controller of each timer supervisor lifecycle: the deploy drain's
+    /// pause, tracker mail, the release cuts this process accepted (ORK-902,
+    /// for the ledger pass) and window dispatch.
+    pub(crate) fn durable_controller(
+        &self,
+    ) -> impl Fn(Store) -> timer_http::durable::DurableTimerController + Send + 'static {
+        let drain = self.deploy_drain.clone();
+        let tracker_mail = self.tracker_mail.clone();
+        let cut_releases = self.cut_releases.clone();
+        let window = self.window_controller.as_ref().map(Arc::downgrade);
+        move |supervisor| {
+            let drain = drain.clone();
+            // A deploy drain defers fires: due occurrences stay due in Core.
+            let mut controller = timer_http::durable::DurableTimerController::new(supervisor)
+                .with_pause(Arc::new(move || drain.is_draining()))
+                .with_tracker_mail(tracker_mail.clone())
+                .with_cut_releases(cut_releases.clone());
+            if let Some(window) = window.clone() {
+                controller = controller.with_window_dispatch(Arc::new(move || {
+                    if let Some(window) = window.upgrade() {
+                        window.wake_dispatcher();
+                    }
+                }));
+            }
+            controller
+        }
     }
     pub fn new(
         store: Store,

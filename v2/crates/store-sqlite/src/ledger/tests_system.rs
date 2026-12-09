@@ -56,9 +56,15 @@ async fn a_due_wait_is_admitted_once_as_a_labelled_system_input() {
     let id = wait.system_continuation.unwrap().id;
     let sup = supervisor(lab.store(), lab.case.token()).await;
     // Not due yet: nothing happens.
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().admitted, 0);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().admitted,
+        0
+    );
     due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().admitted, 1);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().admitted,
+        1
+    );
     let row = system_row(lab.store(), id).await;
     assert_eq!(row.state, SystemContinuationState::Admitted);
     let message = row.message_id.unwrap();
@@ -117,12 +123,22 @@ async fn a_due_wait_is_admitted_once_as_a_labelled_system_input() {
             && e.actor == LedgerActor::System
             && e.command_id.is_none()));
     // Admitted once: a later pass, and a pass after a restart, add nothing.
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().admitted, 0);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().admitted,
+        0
+    );
     sup.retire_timer_supervisor().await.unwrap();
     lab.store().close().await;
     let reopened = Store::open(&lab.case.database()).await.unwrap();
     let again = supervisor(&reopened, lab.case.token()).await;
-    assert_eq!(again.advance_ledger_system(true).await.unwrap().admitted, 0);
+    assert_eq!(
+        again
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
     let inputs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM messages WHERE substr(request_key,1,14)='ledger-system:'",
     )
@@ -143,8 +159,20 @@ async fn a_scheduled_continuation_survives_a_restart_and_is_admitted_once() {
     let reopened = Store::open(&lab.case.database()).await.unwrap();
     due_now(&reopened).await;
     let sup = supervisor(&reopened, lab.case.token()).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 0);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
     // Without a window dispatcher the input is admitted without an intent,
     // like a timer occurrence.
     let intents: i64 = sqlx::query_scalar(
@@ -161,22 +189,22 @@ async fn a_scheduled_continuation_survives_a_restart_and_is_admitted_once() {
 #[tokio::test]
 async fn only_the_timer_supervisor_runs_the_pass() {
     let lab = Lab::new().await;
-    assert!(lab.store().advance_ledger_system(true).await.is_err());
+    assert!(lab.store().advance_ledger_system(true, &[]).await.is_err());
     assert_eq!(
         lab.case
             .provider_supervisor()
-            .advance_ledger_system(true)
+            .advance_ledger_system(true, &[])
             .await,
         Err(orkestr_v2_application::runtime::RuntimeStoreError::Unauthorized)
     );
     let sup = supervisor(lab.store(), lab.case.token()).await;
     assert_eq!(
-        sup.advance_ledger_system(true).await.unwrap(),
+        sup.advance_ledger_system(true, &[]).await.unwrap(),
         crate::LedgerSystemTick::default()
     );
     // A revoked machine session ends the supervisor's authority.
     lab.store().revoke_session(lab.case.token()).await.unwrap();
-    assert!(sup.advance_ledger_system(true).await.is_err());
+    assert!(sup.advance_ledger_system(true, &[]).await.is_err());
     lab.finish().await;
 }
 
@@ -197,7 +225,7 @@ async fn caps_defer_with_a_retry_time_instead_of_admitting() {
     .await;
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
-    let tick = sup.advance_ledger_system(true).await.unwrap();
+    let tick = sup.advance_ledger_system(true, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.deferred), (0, 1));
     let row = system_row(lab.store(), id).await;
     assert_eq!(
@@ -209,7 +237,10 @@ async fn caps_defer_with_a_retry_time_instead_of_admitting() {
     );
     assert_eq!(row.retry_ms, Some(now - 10 * 60_000 + HOUR + 1));
     // Not retried before its time.
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().deferred, 0);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().deferred,
+        0
+    );
     // The day: 24 admissions in the last 24 hours, none in the last hour.
     sqlx::query("UPDATE ledger_system_continuations SET admitted_ms=admitted_ms-2*3600000 WHERE state='admitted'")
         .execute(&lab.store().pool)
@@ -223,7 +254,10 @@ async fn caps_defer_with_a_retry_time_instead_of_admitting() {
     )
     .await;
     due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().deferred, 1);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().deferred,
+        1
+    );
     assert_eq!(
         system_row(lab.store(), id).await.deferral,
         Some(SystemDeferral::DailyLimit)
@@ -247,7 +281,10 @@ async fn pause_unenrollment_and_cancel_are_rechecked_at_admission() {
         .await
         .unwrap();
     due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().deferred, 1);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().deferred,
+        1
+    );
     assert_eq!(
         system_row(lab.store(), id).await.deferral,
         Some(SystemDeferral::Paused)
@@ -260,7 +297,10 @@ async fn pause_unenrollment_and_cancel_are_rechecked_at_admission() {
         .await
         .unwrap();
     due_now(lab.store()).await;
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().deferred, 1);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().deferred,
+        1
+    );
     assert_eq!(
         system_row(lab.store(), id).await.deferral,
         Some(SystemDeferral::NotEnrolled)
@@ -274,7 +314,7 @@ async fn pause_unenrollment_and_cancel_are_rechecked_at_admission() {
         .unwrap();
     due_now(lab.store()).await;
     assert_eq!(
-        sup.advance_ledger_system(true).await.unwrap(),
+        sup.advance_ledger_system(true, &[]).await.unwrap(),
         crate::LedgerSystemTick::default()
     );
     let row = system_row(lab.store(), id).await;
@@ -301,7 +341,7 @@ async fn an_owner_stop_after_scheduling_cancels_it() {
     lab.case.owner_stop(&lab.c).await;
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
-    let tick = sup.advance_ledger_system(true).await.unwrap();
+    let tick = sup.advance_ledger_system(true, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.closed), (0, 1));
     let row = system_row(lab.store(), id).await;
     assert_eq!(
@@ -328,7 +368,13 @@ async fn a_system_turn_has_no_owner_authority() {
     lab.agent("w1", wait(task, lab_now() + HOUR)).await.unwrap();
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
     lab.next_turn("system-turn").await;
     let system: String = sqlx::query_scalar("SELECT request_key FROM messages WHERE id=?")
         .bind(lab.input.to_string())
@@ -381,7 +427,13 @@ async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
         .unwrap();
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
-    assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
     lab.next_turn("hop-1").await;
     // Each system-continued turn unblocks the next task: hops 1 and 2 (the
     // count of automatic continuations since the owner's last input).
@@ -395,7 +447,13 @@ async fn continuations_that_unblock_each_other_stop_at_the_hop_limit() {
         assert_eq!(scheduled.hop, hop);
         let row = system_row(lab.store(), scheduled.id).await;
         assert!(row.parent_id.is_some());
-        assert_eq!(sup.advance_ledger_system(false).await.unwrap().admitted, 1);
+        assert_eq!(
+            sup.advance_ledger_system(false, &[])
+                .await
+                .unwrap()
+                .admitted,
+            1
+        );
         lab.next_turn(&format!("hop-{}", hop + 1)).await;
     }
     // After three automatic continuations the owner is asked for direction.
@@ -431,7 +489,10 @@ async fn the_adapter_listing_shows_admitted_inputs_like_timer_occurrences() {
     lab.agent("w1", wait(task, lab_now() + HOUR)).await.unwrap();
     due_now(lab.store()).await;
     let sup = supervisor(lab.store(), lab.case.token()).await;
-    assert_eq!(sup.advance_ledger_system(true).await.unwrap().admitted, 1);
+    assert_eq!(
+        sup.advance_ledger_system(true, &[]).await.unwrap().admitted,
+        1
+    );
     // The adapter's machine session reads it, after a sequence like timers.
     let listed = |after| {
         lab.store()
