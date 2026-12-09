@@ -121,6 +121,9 @@ async fn list(
         )
         .await
         .map_err(failure)?;
+    if listing == PostListing::Pending && posts.iter().any(|post| post.include_needs_you_footer) {
+        return pending_with_footers(&state.store, &credential, &owner, conversation, posts).await;
+    }
     let page = ConversationPosts {
         conversation_id: conversation,
         posts,
@@ -129,6 +132,56 @@ async fn list(
         return Err(failure(ResourceError::Unavailable));
     }
     Ok(Json(page).into_response())
+}
+
+/// Add the current footer only to the adapter's pending export. The post
+/// body and timeline remain canonical. Adoption persists the exact footer.
+async fn pending_with_footers(
+    store: &Store,
+    credential: &str,
+    owner: &OwnerId,
+    conversation: ConversationId,
+    posts: Vec<ConversationPost>,
+) -> Result<Response, Error> {
+    use orkestr_v2_store_sqlite::ledger::WhatsappLedgerFooter;
+
+    #[derive(serde::Serialize)]
+    struct PendingPost {
+        #[serde(flatten)]
+        post: ConversationPost,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        needs_you_footer: Option<WhatsappLedgerFooter>,
+    }
+
+    let mut pending = Vec::with_capacity(posts.len());
+    for post in posts {
+        let needs_you_footer = if post.include_needs_you_footer {
+            match store
+                .ledger_whatsapp_footer(credential, owner, &conversation, &post.text)
+                .await
+            {
+                Ok(footer) => footer,
+                Err(ResourceError::Unauthorized) => {
+                    eprintln!(
+                        "WARN orkestr-v2-server coordinator_post_footer_unauthorized conversation={conversation} post={}",
+                        post.id
+                    );
+                    None
+                }
+                Err(error) => return Err(failure(error)),
+            }
+        } else {
+            None
+        };
+        pending.push(PendingPost {
+            post,
+            needs_you_footer,
+        });
+    }
+    Ok(
+        Json(serde_json::json!({ "conversation_id": conversation, "posts": pending }))
+            .into_response(),
+    )
 }
 
 async fn delivered(

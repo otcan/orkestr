@@ -1,6 +1,7 @@
 """Conversation posts are adopted, exported verbatim under a V1-accepted timer parent, and acknowledged."""
 from pathlib import Path
 import unittest
+import uuid
 
 from v2.compat.v1_runtime.ledger import Conflict, Ledger
 from v2.compat.v1_runtime.worker import Refused, Worker
@@ -90,6 +91,41 @@ class PostTests(Base):
         self.ledger.enqueue_post(post())
         replies = [m for m in self.ledger.messages() if m["role"] == "assistant"]
         self.assertEqual([r["text"] for r in replies], ["Deploy finished.\n\nAll checks green."])
+
+    def test_coordinator_footer_persists_delivery_evidence(self):
+        footer = {"text": "—\n*Needs you here (1)*\n7 · asked by coordinator · Which address? Reply 7 + answer",
+                  "items": [{"number": 7, "revision": 2}]}
+        self.peer.posts = [post(include_needs_you_footer=True, needs_you_footer=footer)]
+        self.worker.run_once(_Stop())
+        user, reply = self.ledger.messages()
+        self.assertEqual(reply["text"], post()["text"] + "\n\n" + footer["text"])
+        self.assertEqual(self.peer.posts_acked, [POST_ID])
+        replay, existed = self.ledger.enqueue_post(post(include_needs_you_footer=True))
+        self.assertTrue(existed)
+        self.assertEqual(replay["needsYou"], footer)
+        done = self.ledger.acknowledge(reply["id"], {
+            "outcome": "delivered", "outboxJobId": "job",
+            "parentPublicMessageId": user["publicMessageId"],
+            "connectorMessageIds": ["synthetic-header", "synthetic-footer"],
+            "footerMessageIds": ["synthetic-footer"],
+        })
+        self.assertTrue(done["settled"])
+        from v2.compat.v1_runtime.needs_you import capture
+        data = {"public_thread_id": "v1-thread", "chat_id": "chat@g.us", "account_id": "account",
+                "author": {"role": "owner"}, "text": "7 Main Street",
+                "reply_to": {"message_id": "synthetic-footer", "is_own_reply": True, "unavailable": False}}
+        with self.ledger.connect() as db:
+            capture(db, data)
+        self.assertEqual(data["whatsapp_ledger_reply"], {"text": "7 Main Street", "items": footer["items"], "quoted": True})
+
+    def test_footer_requires_an_explicit_coordinator_flag(self):
+        footer = {"text": "footer", "items": []}
+        for author, flag in [("coordinator", False), ("operator", True)]:
+            reply, _ = self.ledger.enqueue_post(
+                post(id=str(uuid.uuid4()), author=author,
+                     include_needs_you_footer=flag, needs_you_footer=footer))
+            self.assertEqual(reply["text"], post()["text"])
+            self.assertNotIn("needsYou", reply)
 
     def test_bad_shapes_are_refused_and_nothing_is_acknowledged(self):
         for bad in (post(author="owner"), post(text="  "), post(model="bad model"), post(conversation_id="other")):

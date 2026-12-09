@@ -17,7 +17,7 @@ use super::command::Fresh;
 use super::retire::{retire_input, REPLACED};
 use super::rows::{continuation, load_request, load_task, ref_of_continuation};
 use super::*;
-use crate::intake::admit_with_request_source_in;
+use crate::intake::{admit_with_request_source_in, IntakeRoute};
 use orkestr_v2_application::StoreError;
 use orkestr_v2_contracts::{
     InputAuthor, MessageId, MessageInput, RunId, MAX_QUEUED_WINDOW_REQUESTS,
@@ -206,7 +206,7 @@ async fn continue_one(
         Some(credential),
         None,
         true,
-        false,
+        IntakeRoute::Internal,
         None,
     )
     .await;

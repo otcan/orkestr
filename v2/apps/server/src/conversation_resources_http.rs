@@ -57,17 +57,22 @@ async fn settings(
     RawQuery(query): RawQuery,
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
+    let conversation = conversation(&id)?;
     let mut value = state
         .store
-        .conversation_settings(&credential, &owner, &conversation(&id)?)
+        .conversation_settings(&credential, &owner, &conversation)
         .await
         .map_err(failure)?;
     // Retained UI bundles decode the original settings response strictly.
-    if query.as_deref() == Some("include_default_model=true")
+    let heading = query.as_deref() == Some("include_default_model=true&include_coordinator=true");
+    if (heading || query.as_deref() == Some("include_default_model=true"))
         && value.provider == ConversationProvider::Codex
         && value.model.is_none()
     {
         value.default_model = Some(orkestr_v2_store_sqlite::codex_default_model());
+    }
+    if heading {
+        value.coordinator_attached = state.store.coordinator_label(&conversation).await;
     }
     Ok(Json(value).into_response())
 }

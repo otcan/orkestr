@@ -9,6 +9,7 @@ fn request(key: &str, text: &str) -> ConversationPostRequest {
         text: text.into(),
         provider: Some("claude".into()),
         model: Some("synthetic-model".into()),
+        include_needs_you_footer: false,
         reasoning_effort: None,
     }
 }

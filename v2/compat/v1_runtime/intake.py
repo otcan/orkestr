@@ -115,6 +115,9 @@ def admit(worker, data, merge_burst=True):
         own = data.setdefault("own_messages", [])
         if intake["message_id"] not in own:
             own.append(intake["message_id"])
+        if intake.get("disposition") == "coordinator_attached":
+            worker.ledger.finish_silently(data, "coordinator_attached")
+            return False
         worker.ledger.save(data)
     worker.fire_trigger(data)
     return True

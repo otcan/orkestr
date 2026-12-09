@@ -24,6 +24,7 @@ pub(crate) async fn current(
             .ok_or(ResourceError::Unavailable)?,
         model: row.get("model"),
         default_model: None,
+        coordinator_attached: None,
         reasoning_effort: row.get("reasoning_effort"),
         honor_no_reply: row.get::<i64, _>("honor_no_reply") == 1,
         reply_prefix: row.get("reply_prefix"),

@@ -139,6 +139,7 @@ async fn resume(c: &mut Conn, ctx: &Ctx<'_>, task: &LedgerTask, owner_authority:
     // The running turn carries what the pause held; an owner's own message
     // carries it likewise; a web resume leaves it pending for the scheduler.
     let (shift, event) = match ctx.caller {
+        Caller::Coordinator { .. } => return Err(ResourceError::Unauthorized),
         Caller::Agent { run_id, .. } => (
             Shift {
                 state: ContinuationState::Carried,
