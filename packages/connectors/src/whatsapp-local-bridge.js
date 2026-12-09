@@ -7474,7 +7474,7 @@ export async function createLocalWhatsAppChat({ name = "", senderAccountId = "",
   };
 }
 
-export async function markLocalWhatsAppScopedGroupSeen({ accountId, chatId, url, request, consumed, env = process.env }) {
+export async function markLocalWhatsAppScopedGroupSeen({ accountId, chatId, url, request, consumed, operator, env = process.env }) {
   const scoped = scopedNativeWorker(env);
   if (!scoped || accountId !== scoped.accountId) {
     throw Object.assign(new Error("scoped_worker_operation_denied"), { statusCode: 403 });
@@ -7485,7 +7485,7 @@ export async function markLocalWhatsAppScopedGroupSeen({ accountId, chatId, url,
     scoped.seenGroupUnavailable(chatId);
     throw Object.assign(new Error("whatsapp_local_bridge_not_ready"), { statusCode: 503 });
   }
-  return scoped.seenGroup(accountId, runtime.client, url, request, consumed);
+  return scoped.seenGroup(accountId, runtime.client, url, request, consumed, operator);
 }
 
 export async function generateLocalWhatsAppChatPicture({ accountId = "", chatId = "", title = "", env = process.env } = {}) {

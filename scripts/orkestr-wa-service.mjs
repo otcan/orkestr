@@ -376,10 +376,11 @@ async function handleRequest(req, res, env, bridge, scoped = scopedNativeWorker(
     requireAuth(req, env);
     const body = await readJsonBody(req, 1024);
     const consumed = req.headers["x-orkestr-consumed-wa"];
-    const {chatId} = scoped.checkRequest(method, url, body, consumed);
+    const operator = req.headers["x-orkestr-operator"];
+    const {chatId} = scoped.checkRequest(method, url, body, consumed, operator);
     requireServicePolicy(req, url, env, body, { accounts: [scoped.accountId], recipients: [chatId], recipientScope: "history" });
     return json(res, 200, await bridge.markLocalWhatsAppScopedGroupSeen({
-      accountId: scoped.accountId, chatId, url, request: body, consumed, env,
+      accountId: scoped.accountId, chatId, url, request: body, consumed, operator, env,
     }));
   }
   if (scoped && !(method === "POST" && (["/send-text", "/send-document", "/send-file", "/chats"].includes(url.pathname)

@@ -108,22 +108,24 @@ function browser(t) {
     before: fn => { beforeEvaluation = fn; }, rows: fn => { rowsFor = fn; }};
 }
 
-const mark = (p, client, chat, ids) => p.seenGroup('sender', client, url(seenPath(chat)), {}, ids?.join(','));
+const mark = (p, client, chat, ids) =>
+  p.seenGroup('sender', client, url(seenPath(chat)), {}, ids?.join(','), ids ? undefined : 'root-cli');
 const statuses = db => db.prepare('SELECT status FROM group_seen ORDER BY id').all().map(row => row.status);
 
 test('sender scope includes static, actively registered and settled groups only', t => {
   const {policy, registry, db} = fixture(t);
+  const manual = (path, body) => policy.checkRequest('POST', url(path), body, undefined, 'root-cli');
   for (const chat of [STATIC, CREATED, DYNAMIC]) {
-    assert.equal(policy.checkRequest('POST', url(seenPath(chat)), {}).chatId, chat);
+    assert.equal(manual(seenPath(chat), {}).chatId, chat);
   }
   registry.remove(DYNAMIC, 'removed');
   for (const invalid of [seenPath(DYNAMIC), seenPath(UNSETTLED), seenPath('15550000000@c.us'),
     seenPath(STATIC, 'responder'), `${seenPath(STATIC)}?`, `${seenPath(STATIC)}?mark_seen=true`,
     '/accounts/sender/chats/%ZZ/seen']) {
-    assert.throws(() => policy.checkRequest('POST', url(invalid), {}), /denied/);
+    assert.throws(() => manual(invalid, {}), /denied/);
   }
   for (const body of [null, [], false, {markSeen: true}, {chatId: STATIC}]) {
-    assert.throws(() => policy.checkRequest('POST', url(seenPath(STATIC)), body), /denied/);
+    assert.throws(() => manual(seenPath(STATIC), body), /denied/);
   }
   for (const header of ['', 'a,b', event(DYNAMIC, 'other'), `${event(STATIC, 'a')},${event(STATIC, 'a')}`]) {
     assert.throws(() => policy.checkRequest('POST', url(seenPath(STATIC)), {}, header), /denied/);
@@ -132,6 +134,89 @@ test('sender scope includes static, actively registered and settled groups only'
   assert.throws(() => policy.checkRequest('GET', url(`/accounts/sender/chats/${encodeURIComponent(STATIC)}/history?mark_seen=true`)), /denied/);
   policy.checkRequest('GET', url(`/accounts/sender/chats/${encodeURIComponent(STATIC)}/history?mark_seen=false`));
   assert.ok(statuses(db).every(status => status === 'denied'));
+});
+
+test('a stalled probe or operator call releases the route slot at the deadline', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-09')});
+  const {policy, db} = fixture(t);
+  const fake = browser(t);
+  fake.add(STATIC, event(STATIC, 'one'));
+  fake.add(CREATED);
+  fake.before(chat => chat === STATIC && new Promise(() => {}));
+  const probing = mark(policy, fake.client, STATIC);
+  assert.equal((await mark(policy, fake.client, CREATED)).status, 'rate_limited');
+  t.mock.timers.tick(4000);
+  assert.equal((await probing).status, 'unavailable');
+  assert.equal((await mark(policy, fake.client, CREATED)).status, 'unread:0');
+
+  fake.before(() => {});
+  let dispatch;
+  const started = new Promise(resolve => { dispatch = resolve; });
+  fake.client.sendSeen = () => { dispatch(); return new Promise(() => {}); };
+  const writing = mark(policy, fake.client, STATIC);
+  await started;
+  t.mock.timers.tick(4000);
+  assert.equal((await writing).status, 'uncertain');
+  assert.equal((await mark(policy, fake.client, CREATED)).status, 'unread:0');
+  assert.deepEqual(statuses(db), ['rate_limited', 'unavailable', 'unread:0', 'dispatching', 'uncertain', 'unread:0']);
+});
+
+test('a late guarded dispatch keeps its boundary while another chat proceeds', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-09')});
+  const {policy, advance} = fixture(t);
+  const fake = browser(t);
+  const first = event(STATIC, 'one'), other = event(CREATED, 'two');
+  fake.add(STATIC, first);
+  fake.add(CREATED, other);
+  let release, enter, settle;
+  const stalled = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { enter = resolve; });
+  const settled = new Promise(resolve => { settle = resolve; });
+  fake.rows(async chat => {
+    if (chat !== STATIC) return [{id: other}];
+    enter();
+    await stalled;
+    return [{id: first}];
+  });
+  const originalEvaluate = fake.client.pupPage.evaluate;
+  fake.client.pupPage.evaluate = async (fn, ...args) => {
+    const result = await originalEvaluate(fn, ...args);
+    if (args[0] === STATIC && args[2]) settle(result);
+    return result;
+  };
+  const writing = mark(policy, fake.client, STATIC, [first]);
+  await entered;
+  t.mock.timers.tick(4000);
+  assert.equal((await writing).status, 'uncertain');
+  advance(4000);
+  assert.equal((await mark(policy, fake.client, CREATED, [other])).status, 'seen');
+  assert.notEqual(fake.pending.queryPendingReadReceiptMsgRows, fake.originalQuery);
+  release();
+  assert.equal(await settled, 'unconsumed');
+  assert.equal(fake.pending.queryPendingReadReceiptMsgRows, fake.originalQuery);
+  assert.deepEqual(fake.calls, [['guarded', CREATED]]);
+});
+
+test('opening a seen journal prunes by age and count', async t => {
+  const {policy, open, advance, db} = fixture(t);
+  const fake = browser(t);
+  fake.add(STATIC);
+  await mark(policy, fake.client, STATIC);
+  advance(31 * 86400_000);
+  db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<5002)
+    INSERT INTO group_seen (chat_id,account_id,status,at_ms)
+    SELECT NULL,'sender','fixture',${Date.parse('2027-01-09')} FROM seq`);
+  const reopened = open();
+  t.after(() => reopened.close());
+  await mark(reopened, fake.client, STATIC);
+  const retained = db.prepare('SELECT count(*) AS count,min(id) AS oldest FROM group_seen').get();
+  assert.equal(retained.count, 5001); // The first new request adds its own row after pruning.
+  assert.equal(retained.oldest, 4);
+  advance(31 * 86400_000);
+  const later = open();
+  t.after(() => later.close());
+  await mark(later, fake.client, STATIC);
+  assert.deepEqual(statuses(db), ['unread:0']);
 });
 
 test('verified sender and exact cached group required; zero unread never dispatches', async t => {
@@ -225,14 +310,16 @@ test('HTTP handler requires private Unix transport, bearer, scoped route and an 
   const id = event(STATIC, 'one');
   fake.add(STATIC, id);
   const bridge = {
-    markLocalWhatsAppScopedGroupSeen: ({accountId, url, request, consumed}) =>
-      policy.seenGroup(accountId, fake.client, url, request, consumed),
+    markLocalWhatsAppScopedGroupSeen: ({accountId, url, request, consumed, operator}) =>
+      policy.seenGroup(accountId, fake.client, url, request, consumed, operator),
   };
   const server = createOrkestrWaService({env, bridge, scoped: policy});
   for (const [options, expected] of [
     [{tcp: true}, 403], [{headers: {authorization: ''}}, 401], [{method: 'GET'}, 403],
     [{target: seenPath(CREATED, 'responder')}, 403], [{body: '{"force":true}'}, 403],
-    [{body: '{'}, 400], [{body: ' '.repeat(1025)}, 413],
+    [{body: '{'}, 400], [{body: ' '.repeat(1025)}, 413], [{}, 403],
+    [{headers: {'x-orkestr-operator': 'root-cli, root-cli'}}, 403],
+    [{headers: {'x-orkestr-operator': 'root-cli', 'x-orkestr-consumed-wa': id}}, 403],
   ]) {
     assert.equal((await httpRequest(server, options))[0], expected);
   }
@@ -243,5 +330,8 @@ test('HTTP handler requires private Unix transport, bearer, scoped route and an 
   const [status, payload] = await httpRequest(server, {body: '', headers: {'x-orkestr-consumed-wa': id}});
   assert.equal(status, 200);
   assert.deepEqual(payload, {ok: true, accountId: 'sender', chatId: STATIC, status: 'seen'});
+  const [manualStatus, manual] = await httpRequest(server, {headers: {'x-orkestr-operator': 'root-cli'}});
+  assert.equal(manualStatus, 200);
+  assert.equal(manual.status, 'unread:0');
   assert.deepEqual(fake.calls, [['guarded', STATIC]]);
 });

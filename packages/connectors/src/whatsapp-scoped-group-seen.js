@@ -4,7 +4,10 @@ const GROUP_ID = /^\d+(?:-\d+)?@g\.us$/;
 const SEEN_PATH = /^\/accounts\/([^/]+)\/chats\/([^/]+)\/seen$/;
 const CHAT_SPACING_MS = 5_000;
 const GLOBAL_SPACING_MS = 300;
+const SEEN_TIMEOUT_MS = 4_000;
 const MAX_INPUTS = 64;
+const MAX_PROOF_LENGTH = 12_288;
+const JOURNAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const deny = () => { throw Object.assign(new Error('scoped_worker_operation_denied'), {statusCode: 403}); };
 
 export function isScopedGroupSeenPost(method, pathname) {
@@ -12,17 +15,32 @@ export function isScopedGroupSeenPost(method, pathname) {
 }
 
 function consumedIds(header, chatId) {
-  if (header === undefined) return null; // An explicit root operator acknowledgement of the whole chat.
-  if (typeof header !== 'string' || header.length > 12_288) deny();
+  if (header === undefined) return null;
+  if (typeof header !== 'string' || header.length > MAX_PROOF_LENGTH) deny();
   const ids = header.split(',');
   if (ids.length > MAX_INPUTS || new Set(ids).size !== ids.length || ids.some(id =>
     !id.startsWith(`false_${chatId}_`) || !/^[a-zA-Z0-9@._-]{1,192}$/.test(id))) deny();
   return ids;
 }
 
+async function beforeDeadline(operation, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('group_seen_timeout');
+  let timer;
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('group_seen_timeout')), remaining);
+      }),
+      operation(),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 // Stay in the browser's cached collection. WWebJS.getChat may call
 // findOrCreateLatestChat, which would turn an unread:0 probe into network I/O.
-export async function groupUnreadInPage(chatId, consumed, dispatch) {
+export async function groupUnreadInPage(chatId, consumed, dispatch, deadline) {
+  if (Date.now() >= deadline) return 'unavailable';
   const wid = window.require('WAWebWidFactory').createWid(chatId);
   const chat = window.require('WAWebCollections').Chat.get(wid);
   if (!chat || chat.id?._serialized !== chatId || chat.id?.isGroup?.() !== true) return 'unavailable';
@@ -57,20 +75,31 @@ export async function groupUnreadInPage(chatId, consumed, dispatch) {
   // The queued native job falls back to all pending rows if its last key is
   // gone. Keep its actual DB snapshot bounded even if another device clears
   // the anchor or a new message reaches IndexedDB after the model check.
+  // An HTTP timeout cannot cancel an in-page action. Keep its guard installed
+  // until the action settles and let other chats own independent boundaries.
+  const guardKey = Symbol.for('orkestr.groupSeenPendingRows');
+  const {checks, original} = query[guardKey] ?? {checks: new Map(), original: query};
+  if (checks.has(chatId)) return 'unavailable';
+  const guard = query[guardKey] ? query : async function (target, threadId, ...args) {
+    const check = threadId == null ? checks.get(target) : null;
+    const rows = await original.call(this, target, threadId, ...args);
+    check?.(rows);
+    return rows;
+  };
   let checked = false, declined = false;
-  const guard = async function (target, threadId, ...args) {
-    const rows = await query.call(this, target, threadId, ...args);
-    if (target !== chatId || threadId != null) return rows;
+  checks.set(chatId, rows => {
     const ids = new Set(Array.isArray(rows) ? rows.map(row => row?.id) : []);
-    if (!unread.every(id => ids.has(id)) || [...ids].some(id => !seen.has(id))) {
+    if (Date.now() >= deadline || !unread.every(id => ids.has(id)) || [...ids].some(id => !seen.has(id))) {
       declined = true;
       // The action unwinds its pending counter only for typed provider errors.
       throw new ServerStatusCodeError(409, 'group_seen_boundary_changed');
     }
     checked = true;
-    return rows;
-  };
-  pending.queryPendingReadReceiptMsgRows = guard;
+  });
+  if (guard !== query) {
+    guard[guardKey] = {checks, original};
+    pending.queryPendingReadReceiptMsgRows = guard;
+  }
   try {
     await action.sendSeen({chat, afterAvailable: false});
     if (declined) return 'unconsumed';
@@ -79,7 +108,10 @@ export async function groupUnreadInPage(chatId, consumed, dispatch) {
     if (declined && error instanceof ServerStatusCodeError) return 'unconsumed';
     throw error;
   } finally {
-    if (pending.queryPendingReadReceiptMsgRows === guard) pending.queryPendingReadReceiptMsgRows = query;
+    checks.delete(chatId);
+    if (pending.queryPendingReadReceiptMsgRows === guard && !checks.size) {
+      pending.queryPendingReadReceiptMsgRows = original;
+    }
   }
 }
 
@@ -97,6 +129,9 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
           );
           CREATE INDEX IF NOT EXISTS group_seen_dispatch ON group_seen (account_id,at_ms,chat_id)
             WHERE status='dispatching';`);
+        opened.prepare(`DELETE FROM group_seen WHERE at_ms < ? OR id IN (
+          SELECT id FROM group_seen ORDER BY at_ms DESC, id DESC LIMIT -1 OFFSET 5000
+        )`).run(now() - JOURNAL_RETENTION_MS);
         db = opened;
       } catch {
         opened.close();
@@ -119,13 +154,14 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
         !groupAllowed(chatId)) deny();
   }
 
-  function request(url, body, header) {
+  function request(url, body, header, operator) {
     const [, encodedAccount, encodedChat] = SEEN_PATH.exec(url.pathname) || [];
     let chatId;
     try {
       chatId = decodeURIComponent(encodedChat || '');
       if (url.search || url.href.endsWith('?')) deny();
       allow(encodedAccount, chatId, body);
+      if (header === undefined ? operator !== 'root-cli' : operator !== undefined) deny();
       return {chatId, consumed: consumedIds(header, chatId)};
     } catch {
       record(chatId, 'denied');
@@ -133,8 +169,8 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
     }
   }
 
-  async function mark(account, client, url, body, header) {
-    const {chatId, consumed} = request(url, body, header);
+  async function mark(account, client, url, body, header, operator) {
+    const {chatId, consumed} = request(url, body, header, operator);
     const reply = (status) => {
       record(chatId, status);
       return {ok: true, accountId, chatId, status};
@@ -146,9 +182,14 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
     if (!client.pupPage || typeof client.sendSeen !== 'function') return reply('unavailable');
     if (active) return reply('rate_limited');
     active = true;
+    const deadline = Date.now() + SEEN_TIMEOUT_MS;
     try {
       let status;
-      try { status = await client.pupPage.evaluate(groupUnreadInPage, chatId, consumed, false); }
+      try {
+        status = await beforeDeadline(
+          () => client.pupPage.evaluate(groupUnreadInPage, chatId, consumed, false, deadline), deadline,
+        );
+      }
       catch { return reply('unavailable'); }
       if (status !== 'ready') return reply(['unread:0', 'unconsumed'].includes(status) ? status : 'unavailable');
       const at = now();
@@ -157,16 +198,19 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
         .all(accountId, at - CHAT_SPACING_MS);
       if (last.some(row => row.chat_id === chatId || at - row.at_ms < GLOBAL_SPACING_MS)) return reply('rate_limited');
       // Dynamic registrations may have changed during the browser probe.
-      request(url, body, header);
+      request(url, body, header, operator);
       if (client.info?.wid?._serialized !== ownChatId) {
         record(chatId, 'denied');
         deny();
       }
       record(chatId, 'dispatching');
       try {
-        status = consumed
-          ? await client.pupPage.evaluate(groupUnreadInPage, chatId, consumed, true)
-          : await client.sendSeen(chatId) === true ? 'seen' : 'uncertain';
+        status = await beforeDeadline(
+          async () => consumed
+            ? client.pupPage.evaluate(groupUnreadInPage, chatId, consumed, true, deadline)
+            : await client.sendSeen(chatId) === true ? 'seen' : 'uncertain',
+          deadline,
+        );
       } catch { status = 'uncertain'; }
       return reply(['seen', 'unread:0', 'unconsumed', 'unavailable'].includes(status) ? status : 'uncertain');
     } finally { active = false; }
