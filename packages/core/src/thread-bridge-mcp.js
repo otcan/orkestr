@@ -10,6 +10,8 @@ import { getThread } from "./threads.js";
 import { bridgeThreadStatus, sendBridgeMessage, waitForBridgeReply } from "./thread-bridge-messaging.js";
 import { bridgeProviderQuotas } from "./thread-bridge-quota.js";
 import { bridgeWhatsAppIncoming, WHATSAPP_MAX_LIMIT } from "./thread-bridge-whatsapp.js";
+import { BRIDGE_UPLOAD_CHUNK_BYTES, BRIDGE_UPLOAD_MAX_BYTES, beginBridgeUpload, finishBridgeUpload, putBridgeUploadChunk } from "./thread-bridge-uploads.js";
+import { BRIDGE_FILE_MAX_BASE64, BRIDGE_FILE_MAX_BYTES, BRIDGE_FILE_RANGE_MAX_LENGTH, BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES, listBridgeFiles, readBridgeFile, sendBridgeFile } from "./thread-bridge-files.js";
 
 function result(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
@@ -124,6 +126,100 @@ const tools = {
     longRunning: true,
     run: (input, principal, env, context = {}) => waitForBridgeReply(input.thread_id, input.message_id, principal, { timeoutSeconds: input.timeout_seconds || 30, signal: context.signal || null }, env),
   },
+  send_file: {
+    title: "Send a file to an Orkestr thread",
+    description: `Send one small file with a message to a thread's agent (like send_message: it starts work, labelled as coming from you, and needs the message grant). file_name is a plain name (letters, digits, space, _ . -; no path), media_type a MIME type (default application/octet-stream), content_base64 the file in standard padded base64, at most ${BRIDGE_FILE_MAX_BYTES} bytes decoded. Optional sha256 (hex) is checked against the decoded bytes. Returns messageId and file {file_id, name, media_type, size, sha256}. Pass a request_id to make retries safe.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      text: z.string().min(1).max(16000),
+      file_name: z.string().min(1).max(128),
+      media_type: z.string().max(128).optional(),
+      content_base64: z.string().min(1).max(BRIDGE_FILE_MAX_BASE64 + 4),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      request_id: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/).optional(),
+      deliver_to_whatsapp: z.boolean().optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => sendBridgeFile(input.thread_id, {
+      text: input.text,
+      name: input.file_name,
+      mediaType: input.media_type,
+      contentBase64: input.content_base64,
+      sha256: input.sha256,
+      requestId: input.request_id || randomUUID().replace(/-/g, ""),
+      deliverToWhatsApp: input.deliver_to_whatsapp,
+    }, principal, env),
+  },
+  begin_file_upload: {
+    title: "Start a file upload to an Orkestr thread",
+    description: `Start sending one file of up to ${BRIDGE_UPLOAD_MAX_BYTES} bytes to a thread's agent in chunks (send_file takes at most ${BRIDGE_FILE_MAX_BYTES} bytes in one call). Needs the message grant and file access for the thread. file_name is a plain name, media_type a MIME type, size the exact byte count and sha256 the whole file's checksum (hex). Returns upload_id, chunk_size, chunks and expires_at. Then send every chunk with put_file_chunk (index 0..chunks-1; any order; repeating a chunk is safe) and call finish_file_upload. Threads run by Orkestr V2 need a backend that takes attachment uploads (as for send_file); the file is then forwarded to it after finish. Errors: bridge_files_not_granted, attachment_encryption_required, bridge_file_delegated_text_only, bridge_upload_target_changed, bridge_upload_quota_exceeded, bridge_file_too_large.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file_name: z.string().min(1).max(128),
+      media_type: z.string().max(128).optional(),
+      size: z.number().int().min(1).max(BRIDGE_UPLOAD_MAX_BYTES),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => beginBridgeUpload(input.thread_id, { name: input.file_name, mediaType: input.media_type, size: input.size, sha256: input.sha256 }, principal, env),
+  },
+  put_file_chunk: {
+    title: "Send one chunk of a file upload",
+    description: `One chunk of an upload started with begin_file_upload: index (0-based) and content_base64 (standard padded base64 of exactly chunk_size bytes, ${BRIDGE_UPLOAD_CHUNK_BYTES}, the last chunk the remainder). Optional sha256 of the chunk. Sending the same chunk again is safe (duplicate: true); different bytes for a chunk already received give bridge_upload_chunk_conflict. Returns received, chunks and complete.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      upload_id: z.string().regex(/^upl_[0-9a-f]{32}$/),
+      index: z.number().int().min(0).max(Math.ceil(BRIDGE_UPLOAD_MAX_BYTES / BRIDGE_UPLOAD_CHUNK_BYTES) - 1),
+      content_base64: z.string().min(1).max(BRIDGE_FILE_MAX_BASE64 + 4),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => putBridgeUploadChunk(input.thread_id, { uploadId: input.upload_id, index: input.index, contentBase64: input.content_base64, sha256: input.sha256 }, principal, env),
+  },
+  finish_file_upload: {
+    title: "Finish a file upload and send it",
+    description: "Check the uploaded file against the size and sha256 given at begin_file_upload and send it with text to the thread's agent, like send_file (labelled as coming from you; starts work). Calling it again with the same text returns the same message (duplicate: true) and sends nothing more. Returns messageId and file {file_id, name, media_type, size, sha256}. Errors: bridge_upload_incomplete, bridge_file_checksum_mismatch (the upload is discarded), bridge_upload_not_found (unknown or expired), attachment_encryption_required, bridge_request_conflict.",
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      upload_id: z.string().regex(/^upl_[0-9a-f]{32}$/),
+      text: z.string().min(1).max(16000),
+      deliver_to_whatsapp: z.boolean().optional(),
+    },
+    readOnly: false,
+    scope: "threads:message",
+    run: (input, principal, env) => finishBridgeUpload(input.thread_id, { uploadId: input.upload_id, text: input.text, deliverToWhatsApp: input.deliver_to_whatsapp }, principal, env),
+  },
+  list_thread_files: {
+    title: "List an Orkestr thread's files",
+    description: `Files attached to one thread's visible messages, newest first: files you or the owner sent and files the thread's agent returned. Each has file_id, message_id, role, name, media_type, size, sha256 and readable (false when the owner's attachment encryption keeps the content from you, or it is larger than ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes). Files over ${BRIDGE_FILE_MAX_BYTES} bytes have ranged: true and sha256 null (read_thread_file with offset/length returns it). A file a delegated thread's agent returned that could not be kept is listed with readable false, reason not_kept and not_kept_reason; it will not become readable. Use read_thread_file for the content.`,
+    inputSchema: { thread_id: z.string().min(1).max(128) },
+    readOnly: true,
+    run: (input, principal, env) => listBridgeFiles(input.thread_id, principal, env),
+  },
+  read_thread_file: {
+    title: "Read a file of an Orkestr thread",
+    description: `The exact bytes of one file of this thread (content_base64) with its name, media_type, size, sha256, offset, length and eof. Without offset/length: the whole file, at most ${BRIDGE_FILE_MAX_BYTES} bytes, also as an embedded resource. With offset and/or length: one range of at most ${BRIDGE_FILE_RANGE_MAX_LENGTH} bytes (default) of a file of at most ${BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES} bytes; sha256 is always the whole file's. To download a larger file, read from offset 0 and continue at offset + length until eof, passing the first answer's sha256 as expected_sha256 so a file that changed between ranges is refused instead of mixed; check the assembled bytes against that sha256. A file id of another thread is not found here. Errors: bridge_file_not_found, bridge_file_too_large, bridge_file_range_invalid, bridge_file_changed, attachment_encryption_required.`,
+    inputSchema: {
+      thread_id: z.string().min(1).max(128),
+      file_id: z.string().min(1).max(160),
+      offset: z.number().int().min(0).max(BRIDGE_FILE_RANGE_MAX_SOURCE_BYTES - 1).optional(),
+      length: z.number().int().min(1).max(BRIDGE_FILE_RANGE_MAX_LENGTH).optional(),
+      expected_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    },
+    readOnly: true,
+    run: (input, principal, env) => readBridgeFile(input.thread_id, input.file_id, principal, env,
+      { offset: input.offset, length: input.length, expectedSha256: input.expected_sha256 }),
+    // The bytes also as an MCP embedded resource (blob) when the answer is the
+    // whole file (never a partial range); the uri only names the file inside
+    // this connection and is not a link anyone can open.
+    resource: (value) => (value.offset !== 0 || value.eof !== true ? null : {
+      type: "resource",
+      resource: { uri: `orkestr-thread-file:${encodeURIComponent(value.threadId)}/${encodeURIComponent(value.file_id)}`, mimeType: value.media_type, blob: value.content_base64 },
+    }),
+  },
   get_provider_quotas: {
     title: "Get Codex and Claude quota readings",
     description: "Remaining subscription quota of the owner's OpenAI/Codex and Claude accounts, from the same passive readings as the WhatsApp footer and web quota display. Per usage window (five_hour, weekly): state current, stale, expired, not_reported or unavailable; used and remaining percent of the window's allowance only when current (older values are under lastObserved); reset time (UTC and owner timezone); observation time, age and source; plus warnings and blockers. Model-specific windows and API-credit balances are not collected and say so. Never contacts a provider; nothing is inferred from active runs. Optional provider filter.",
@@ -174,7 +270,11 @@ export async function callThreadBridgeTool(name, args, principal, env = process.
   if (!parsed.success) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "invalid_arguments", issues: parsed.error.issues.map((issue) => issue.message) }) }] };
   try {
     requireScope(principal, tool.scope || "threads:read");
-    return result(await tool.run(parsed.data, principal, env, context));
+    const value = await tool.run(parsed.data, principal, env, context);
+    const answer = result(value);
+    const resource = tool.resource ? tool.resource(value) : null;
+    if (resource) answer.content.push(resource);
+    return answer;
   } catch (error) {
     return failure(error);
   }

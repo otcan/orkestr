@@ -283,6 +283,8 @@ export class ThreadMessagesController {
     const stat = await fs.stat(filePath).catch(() => null);
     if (!stat?.isFile()) throw httpError("attachment_file_missing", 404);
     response.setHeader("content-type", String(attachment.mimetype || "application/octet-stream"));
+    // The media type can come from a connected assistant or a remote runtime.
+    response.setHeader("x-content-type-options", "nosniff");
     response.setHeader("content-length", String(stat.size));
     response.setHeader("content-disposition", `attachment; filename="${contentDispositionFilename(String(attachment.filename || attachment.name || "attachment"))}"`);
     return createReadStream(filePath).pipe(response);

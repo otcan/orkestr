@@ -83,6 +83,17 @@ pub(crate) async fn validate(
                 &run,
                 Some(message),
             )
+            .await?
+            // The owner's own task-ledger answer, queued behind a turn that a
+            // system Stop (release, platform, operator) cut, still on that
+            // turn's live native session: the next turn takes it.
+            || crate::ledger::fence::answer_survives_system_stop(
+                tx,
+                owner,
+                conversation,
+                &run,
+                message,
+            )
             .await?)
     {
         return Err(StoreError::ProviderGenerationMismatch);

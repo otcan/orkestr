@@ -19,9 +19,18 @@
 //! The optional sealed `deploy_maintenance_marker` is independent: Root alone
 //! publishes and clears it outside the Core home. Its hold survives restart and
 //! composes with ordinary drain until consumer publication and health complete.
+//!
+//! ORK-902: the release train cuts busy turns under the drain. When the request
+//! is removed while this process lives (an aborted train), admission stays
+//! paused until the settle hook released the holds of the cuts made during
+//! that drain ([`DrainEpisode`]). A drain the previous process was stopped in
+//! is read from its last status before startup removes it
+//! ([`DeployDrain::take_previous_episode`]).
 use serde::Serialize;
 use std::{
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex,
@@ -36,6 +45,20 @@ mod diagnostics;
 pub use diagnostics::{DrainDiagnostics, DrainWindowDiagnostic, DrainWindowOutcome};
 
 const POLL: Duration = Duration::from_secs(1);
+/// Longest wait for the settle hook before admission resumes anyway.
+const SETTLE_LIMIT: Duration = Duration::from_secs(30);
+
+/// One deploy drain, from its start to its end (unix ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrainEpisode {
+    pub since_ms: i64,
+    pub until_ms: i64,
+}
+
+/// Runs once for a drain that ended while this process lives, before
+/// admission resumes (bounded by `SETTLE_LIMIT`).
+pub type SettleHook =
+    Arc<dyn Fn(DrainEpisode) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 /// Unknown counts (no owner credential seen yet) are reported as -1.
 const UNKNOWN: i64 = -1;
 
@@ -49,6 +72,12 @@ pub struct DeployDrain {
     queued: AtomicI64,
     files: Mutex<Option<(PathBuf, PathBuf)>>,
     diagnostics: Mutex<DrainDiagnostics>,
+    /// The drain the previous process was stopped in (from its last status).
+    previous: Mutex<Option<DrainEpisode>>,
+    /// A drain that ended in this process and still awaits its settle hook.
+    ended: Mutex<Option<DrainEpisode>>,
+    settling: AtomicBool,
+    settle: Mutex<Option<SettleHook>>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -87,7 +116,39 @@ impl DeployDrain {
             self.since_ms.store(now_ms(), Ordering::Release);
             self.observe(None, None);
         }
-        held || self.draining.load(Ordering::Acquire)
+        held || self.draining.load(Ordering::Acquire) || self.settling.load(Ordering::Acquire)
+    }
+
+    /// Run `hook` for each drain that ends while this process lives, before
+    /// admission resumes (ORK-902).
+    pub fn set_settle_hook(&self, hook: SettleHook) {
+        if let Ok(mut slot) = self.settle.lock() {
+            *slot = Some(hook);
+        }
+    }
+
+    /// The drain the previous process was stopped in, once.
+    pub fn take_previous_episode(&self) -> Option<DrainEpisode> {
+        self.previous.lock().ok()?.take()
+    }
+
+    /// Settle a drain that ended: run the hook, then let admission resume.
+    async fn settle_ended(&self) {
+        let ended = self.ended.lock().ok().and_then(|mut e| e.take());
+        if let Some(episode) = ended {
+            let hook = self.settle.lock().ok().and_then(|h| h.clone());
+            if let Some(hook) = hook {
+                if tokio::time::timeout(SETTLE_LIMIT, hook(episode))
+                    .await
+                    .is_err()
+                {
+                    eprintln!("deploy drain: settle hook timed out; admission resumes");
+                }
+            }
+        }
+        if self.settling.swap(false, Ordering::AcqRel) {
+            self.write_status();
+        }
     }
 
     /// Trusted sealed startup configuration only. Core never clears this hold.
@@ -117,6 +178,10 @@ impl DeployDrain {
     pub fn bind(&self, home: &Path) {
         let request = home.join(REQUEST_FILE);
         let status = home.join(STATUS_FILE);
+        let previous = previous_episode(&status);
+        if let Ok(mut slot) = self.previous.lock() {
+            *slot = previous;
+        }
         if std::fs::remove_file(&request).is_ok() {
             eprintln!("deploy drain: removed a stale request from a previous process");
         }
@@ -173,6 +238,20 @@ impl DeployDrain {
             eprintln!("deploy drain: requested; admission paused, timer fires deferred");
         } else {
             eprintln!("deploy drain: per-process request removed; Root maintenance still applies");
+            if self.draining.load(Ordering::Acquire) {
+                let episode = DrainEpisode {
+                    since_ms: self.since_ms.load(Ordering::Acquire),
+                    until_ms: now_ms(),
+                };
+                let hooked = self.settle.lock().is_ok_and(|h| h.is_some());
+                if hooked {
+                    // Admission stays paused until the hook ran.
+                    self.settling.store(true, Ordering::Release);
+                    if let Ok(mut slot) = self.ended.lock() {
+                        *slot = Some(episode);
+                    }
+                }
+            }
         }
         self.draining.store(draining, Ordering::Release);
     }
@@ -244,9 +323,24 @@ impl DeployDrain {
                 if drain.poll() || drain.is_draining() {
                     drain.write_status();
                 }
+                drain.settle_ended().await;
             }
         });
     }
+}
+
+/// The drain a previous process left in its last status: it was stopped
+/// while draining (the release train stops it there).
+fn previous_episode(status: &Path) -> Option<DrainEpisode> {
+    let raw = std::fs::read(status).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let since_ms = value.get("since_ms")?.as_i64()?;
+    let pid = value.get("pid")?.as_u64()?;
+    (value.get("draining")?.as_bool()? && since_ms > 0 && pid != u64::from(std::process::id()))
+        .then(|| DrainEpisode {
+            since_ms,
+            until_ms: now_ms(),
+        })
 }
 
 #[cfg(test)]

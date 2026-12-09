@@ -391,6 +391,12 @@ impl Controller {
         let mut seen = HashSet::new();
         let mut progressed = false;
         for row in &rows {
+            // ORK-902: a release cut's hold kept for the cut turn's resume.
+            // Its intent waits, neither admitted nor withdrawn, and the
+            // conversation's next row (that resume, or a newer input) may run.
+            if self.cut_releases.is_parked(&row.input_event_id.to_string()) {
+                continue;
+            }
             if !seen.insert(row.conversation_id.clone()) {
                 continue;
             }

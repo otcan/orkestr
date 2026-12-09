@@ -98,8 +98,10 @@ pub(crate) struct AgentTimers {
     /// agent grant (`conversation_grants`).
     #[serde(default)]
     pub local_files_tool: Option<String>,
-    /// The installed `ledger.py` (ORK-887). Opt-in: without it no turn or new
-    /// chat learns the ledger tool. It uses the agent grant.
+    /// The installed `ledger.py` (ORK-887). Opt-in, and on its own it reaches
+    /// no conversation: only Deep turns of conversations enrolled in the
+    /// ledger get its note (`house_rules::deep_text`); a new chat's rules
+    /// never carry it. It uses the agent grant.
     #[serde(default)]
     pub ledger_tool: Option<String>,
 }
@@ -1034,6 +1036,14 @@ mod onboarding_tests {
             rules.len() < 8 * 1024,
             "well inside the adapter's 32 KiB rules cap"
         );
+        // A configured ledger tool never reaches a new chat's rules: only an
+        // enrolled conversation's Deep turn learns it (ORK-887).
+        let ledger = AgentTimers {
+            ledger_tool: Some("/opt/ledger.py".into()),
+            ..timers
+        };
+        let rules = rules_text("n", "conv-1", "t", "g@g.us", Some(&ledger));
+        assert!(!rules.contains("ledger.py") && !rules.contains("Task ledger"));
     }
 
     #[test]

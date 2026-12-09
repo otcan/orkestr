@@ -72,6 +72,7 @@ ${whatsapp}<li>add comments to your threads, labelled as coming from this assist
 <li><strong>send messages to your threads' agents</strong>, which then start work as if asked, labelled as coming from this assistant.</li></ul>
 <p>Comments are context only and are not sent to WhatsApp. Messages start work in the thread; the agent's answer is also sent through the thread's existing eligible WhatsApp binding by default, unless the assistant opts out. No other recipient can be selected, and no WhatsApp message is sent when the thread has no eligible binding. Nothing is ever sent as you. Access lasts 90 days; you can revoke it at any time.</p>
 <form method="post" action="/mcp-oauth/authorize"><input type="hidden" name="consent_id" value="${escapeHtml(consentId)}">
+<p><label><input type="checkbox" name="files" value="1"> Also let it <strong>send and read files</strong> of your threads (one small file at a time; never files your attachment encryption protects). Off unless you tick it.</label></p>
 <button type="submit" name="decision" value="approve">Allow</button><button type="submit" name="decision" value="deny">Deny</button></form></body></html>`;
 }
 
@@ -127,7 +128,7 @@ export class ThreadBridgeMcpController {
     if (!user) return response.status(401).type("text/plain").send("Sign in to Orkestr first.");
     if (!sameOrigin(request)) return response.status(403).type("text/plain").send("This approval must be submitted from the Orkestr page.");
     try {
-      const location = await decideConsent({ consentId: body.consent_id, userId: user.userId, sessionId: user.sessionId, approve: body.decision === "approve" });
+      const location = await decideConsent({ consentId: body.consent_id, userId: user.userId, sessionId: user.sessionId, approve: body.decision === "approve", files: body.files === "1" });
       return response.status(302).header("location", location).send("Redirecting.");
     } catch (error: any) {
       return response.status(400).type("text/plain").send(error?.description || "Approval failed.");

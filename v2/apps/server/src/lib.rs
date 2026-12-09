@@ -42,6 +42,7 @@ mod conversation_resources_http;
 mod conversation_status_http;
 mod conversations_http;
 mod credentials_http;
+pub mod cut_release;
 pub mod deploy_drain;
 mod deploy_maintenance;
 mod deployment_identity;
@@ -179,6 +180,8 @@ pub struct AppState {
     deploy_drain: Arc<deploy_drain::DeployDrain>,
     /// Root-recorded release interruptions (ORK-792); unconfigured by default.
     release_interruptions: Option<Arc<release_interruption::ReleaseInterruptions>>,
+    /// Release cuts whose holds this process releases (ORK-902).
+    cut_releases: Arc<cut_release::CutReleases>,
     /// Root-recorded native-attach holds (`orkestr attach`); unconfigured by default.
     native_attach: Option<Arc<native_attach::NativeAttachHolds>>,
     password_rotation_ready: bool,
@@ -332,7 +335,8 @@ impl AppState {
                 handles.clone(),
                 manager,
             )?
-            .with_deploy_drain(self.deploy_drain.clone()),
+            .with_deploy_drain(self.deploy_drain.clone())
+            .with_cut_releases(self.cut_releases.clone()),
         );
         controller.start_dispatcher();
         self.window_controller = Some(controller);
@@ -501,6 +505,7 @@ impl AppState {
             restricted: None,
             deploy_drain: Arc::default(),
             release_interruptions: None,
+            cut_releases: Arc::default(),
             native_attach: None,
             live: Arc::default(),
             push: None,

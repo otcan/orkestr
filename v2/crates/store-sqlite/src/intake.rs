@@ -169,6 +169,7 @@ impl Store {
             author,
             credential,
             released,
+            false,
         )
         .await?;
         tx.commit().await.map_err(db)?;

@@ -13,8 +13,9 @@
 //! owner's own message). A ledger input the dispatcher dropped because its
 //! source fence failed (every `source-continuation:` intent withdrawn while
 //! the input still waits, or its source-superseded retirement) ->
-//! `held(source_superseded)`, which an owner resume retries. A finished run
-//! never completes a task: only `task.complete` does.
+//! `held(source_superseded)`, which an owner resume retries (`rebind.rs`
+//! re-queues it once itself when a system Stop cut its source turn). A
+//! finished run never completes a task: only `task.complete` does.
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The

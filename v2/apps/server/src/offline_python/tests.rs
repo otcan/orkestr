@@ -186,12 +186,13 @@ async fn ordinary_store_to_actual_sandbox_returns_bound_output_without_accepting
     let grant = f.grant("tool", source).await;
     let id = grant.id();
     let (_control, signals) = offline_python_controls();
-    let OfflinePythonResult::Finished {
-        receipt,
-        output: Some(output),
-    } = dispatcher.run(grant, signals).await
-    else {
-        panic!("completed sandbox call");
+    let (receipt, output) = match dispatcher.run(grant, signals).await {
+        OfflinePythonResult::Finished {
+            receipt,
+            output: Some(output),
+        } => (receipt, output),
+        // Name the actual outcome (ORK-899), never a bare "completed sandbox call".
+        other => panic!("completed sandbox call: run ended with {}", outcome(&other)),
     };
     assert_eq!(receipt.delegation_id, id);
     assert_eq!(receipt.parent_run_id, f.parent.provider().run.run_id);

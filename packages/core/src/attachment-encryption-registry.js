@@ -107,6 +107,44 @@ export async function attachmentEncryptionPolicy(ownerUserId, env = process.env)
   };
 }
 
+// A strict, fail-closed reading of one owner's policy, for places that must
+// never hand out plaintext on doubt (the thread bridge's file tools and the
+// bridge's reply-file retention). Unlike attachmentEncryptionPolicy (which
+// reads a missing, unreadable or malformed registry as empty), only a missing
+// registry (ENOENT) means "no policy"; a registry that cannot be read, is not
+// JSON, or does not have the shape this module writes (an object with a
+// `policies` array, `keys` an array when present, each policy an object with a
+// non-empty string ownerUserId and boolean enabled/required when present)
+// gives { ok: false, enabled: true }. Several entries for the owner: enabled if
+// any is. The environment's global requirement is read first.
+export async function attachmentEncryptionPolicyStrict(ownerUserId, env = process.env) {
+  const denied = (reason) => ({ ok: false, enabled: true, reason });
+  const globallyRequired = attachmentEncryptionGloballyRequired(env);
+  let owner;
+  try { owner = ownerId(ownerUserId, env); } catch { return denied("owner_invalid"); }
+  let text;
+  try {
+    text = await fs.readFile(dataPaths(env).attachmentEncryption, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { ok: true, enabled: globallyRequired, reason: globallyRequired ? "globally_required" : "" };
+    return denied("registry_unreadable");
+  }
+  let stored;
+  try { stored = JSON.parse(text); } catch { return denied("registry_invalid"); }
+  const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!isObject(stored) || !Array.isArray(stored.policies)) return denied("registry_invalid");
+  if (stored.keys !== undefined && !Array.isArray(stored.keys)) return denied("registry_invalid");
+  let enabled = globallyRequired;
+  for (const policy of stored.policies) {
+    if (!isObject(policy) || typeof policy.ownerUserId !== "string" || !policy.ownerUserId.trim()) return denied("registry_invalid");
+    for (const field of ["enabled", "required"]) {
+      if (policy[field] !== undefined && typeof policy[field] !== "boolean") return denied("registry_invalid");
+    }
+    if (ownerId(policy.ownerUserId, env) === owner && (policy.enabled === true || policy.required === true)) enabled = true;
+  }
+  return { ok: true, enabled, reason: enabled ? "policy_enabled" : "" };
+}
+
 export async function activeAttachmentEncryptionRecipients(ownerUserId, env = process.env) {
   const owner = ownerId(ownerUserId, env);
   const registry = await readRegistry(env);

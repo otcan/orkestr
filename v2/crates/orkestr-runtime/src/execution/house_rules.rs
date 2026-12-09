@@ -22,6 +22,12 @@
 //! turn of a WhatsApp-bound conversation that was typed in the web app gets
 //! the chat rules line from Core (`store-sqlite` `fast_rules::earlier_line`),
 //! so it reads the chat's rules like a WhatsApp-typed turn.
+//!
+//! ORK-887: the task ledger note is separate. A configured ledger tool alone
+//! reaches no conversation. Only a Deep turn of a conversation that Core finds
+//! enrolled in the ledger, in the dispatch transaction, gets the note, with or
+//! without chat rules. A new chat's generated rules never carry it, so
+//! unenrolling removes it from the next turn.
 use std::sync::OnceLock;
 
 /// Largest turn input both provider brokers accept (bytes).
@@ -47,8 +53,10 @@ pub struct DeepHouseRules {
     /// grant. `None` leaves the local folder bullets out.
     pub local_files_tool: Option<String>,
     /// The installed task ledger tool (`v2/tools/ledger.py`, ORK-887). It
-    /// uses the agent grant. `None` (the default) leaves the ledger bullet
-    /// out; the server only writes ledger state for enrolled conversations.
+    /// uses the agent grant. It reaches only Deep turns of conversations
+    /// enrolled in the ledger at dispatch ([`deep_text`]), with or without
+    /// chat rules, and never the file rules of a new chat. `None` (the
+    /// default) leaves the ledger note out everywhere.
     pub ledger_tool: Option<String>,
 }
 
@@ -73,34 +81,34 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
         v2_url,
         grant_dir,
         local_files_tool,
-        ledger_tool,
+        // Never here: only an enrolled conversation's Deep turn learns it.
+        ledger_tool: _,
     } = rules;
     let local_files = local_files_tool
         .as_deref()
         .map(|tool| local_files_rules(tool, v2_url, grant_dir, conversation))
-        .unwrap_or_default();
-    let ledger = ledger_tool
-        .as_deref()
-        .map(|tool| ledger_rules(tool, v2_url, grant_dir, conversation))
         .unwrap_or_default();
     format!(
         "- Never answer with a Markdown link, a sandbox: link or a path to a file on this host: the owner can open none of them, in the web app or on WhatsApp.
 - To give the owner a file, put it inside your working directory and attach it yourself during this turn (never through a Root request, sudo or another user: the grant works only for you):
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {reply_attach_tool} --v2-url {v2_url} --conversation {conversation} --workspace \"$PWD\" attach \"<file>\"
   End your reply with the [orkestr-attachment ...] lines it prints, unchanged, each on its own line, and name the files in your text without their paths.
-- If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}{ledger}"
+- If it refuses, tell the owner its code in one line. Do not retry in a loop and do not file a repair or Root request.{local_files}"
     )
 }
 
-/// The task ledger bullet (ORK-887), appended to the file rules.
-fn ledger_rules(tool: &str, v2_url: &str, grant_dir: &str, conversation: &str) -> String {
-    format!(
-        "
-- Task ledger (only when its snapshot says this conversation is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
+/// The task ledger note (ORK-887) of a Deep turn of an enrolled
+/// conversation; None without a configured tool.
+fn ledger_note(rules: &DeepHouseRules, conversation: &str) -> Option<String> {
+    let tool = rules.ledger_tool.as_deref()?;
+    Some(format!(
+        "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
   A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
-  A turn that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action."
-    )
+  An input that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action.]",
+        grant_dir = rules.grant_dir,
+        v2_url = rules.v2_url,
+    ))
 }
 
 /// The local folder bullets (ORK-804, ORK-810), appended to the file rules.
@@ -135,20 +143,35 @@ fn carries_chat_rules(text: &str) -> bool {
     text.starts_with(CHAT_RULES) || text.contains(&format!("\n{CHAT_RULES}"))
 }
 
-/// The Deep turn text: with the house note when it carries no chat rules and
-/// still fits the provider bound, else unchanged.
-pub(crate) fn deep_text(rules: Option<&DeepHouseRules>, conversation: &str, text: &str) -> String {
+/// The Deep turn text. A conversation enrolled in the task ledger at dispatch
+/// (`ledger_enrolled`, read by Core in the dispatch transaction; false on any
+/// doubt) gets the ledger note, with or without chat rules, when a ledger tool
+/// is configured. A turn without chat rules then gets the house note before
+/// it. Each note is added only while the whole turn still fits the provider
+/// bound (the ledger note first). A read-only parallel slot is unchanged.
+pub(crate) fn deep_text(
+    rules: Option<&DeepHouseRules>,
+    conversation: &str,
+    text: &str,
+    ledger_enrolled: bool,
+) -> String {
     let Some(rules) = rules else {
         return text.to_owned();
     };
-    if carries_chat_rules(text) || text.starts_with(READ_ONLY_SLOT) {
+    if text.starts_with(READ_ONLY_SLOT) {
         return text.to_owned();
     }
-    let note = note(rules, conversation);
-    if note.len() + 2 + text.len() > PROVIDER_INPUT_MAX {
-        return text.to_owned();
+    let ledger = ledger_enrolled
+        .then(|| ledger_note(rules, conversation))
+        .flatten();
+    let house = (!carries_chat_rules(text)).then(|| note(rules, conversation));
+    let mut out = text.to_owned();
+    for prefix in [ledger, house].into_iter().flatten() {
+        if prefix.len() + 2 + out.len() <= PROVIDER_INPUT_MAX {
+            out = format!("{prefix}\n\n{out}");
+        }
     }
-    format!("{note}\n\n{text}")
+    out
 }
 
 #[cfg(test)]
@@ -168,34 +191,114 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_ledger_bullet_appears_only_when_configured() {
-        assert!(!files_rules(&rules(), CONVERSATION).contains("Task ledger"));
-        let with = DeepHouseRules {
+    fn with_ledger() -> DeepHouseRules {
+        DeepHouseRules {
             ledger_tool: Some("/opt/synthetic/ledger.py".into()),
             ..rules()
-        };
-        let section = files_rules(&with, CONVERSATION);
-        assert!(section.contains(&format!(
+        }
+    }
+
+    const CHAT_RULES_LINE: &str =
+        "[Chat rules v0123456789ab: before answering, read /srv/rules/chat-x.md \
+(cat it) unless you already read this version in this session, and follow it.]";
+
+    fn assert_ledger_note(note: &str) {
+        assert!(note.starts_with(&format!(
+            "[Task ledger for this turn (conversation {CONVERSATION} is enrolled)"
+        )));
+        assert!(note.ends_with(']'));
+        assert!(note.contains(&format!(
             "ORKESTR_V2_AGENT_TIMER_GRANT_DIR=/srv/synthetic/agent-grants PYTHONDONTWRITEBYTECODE=1 \
 python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
 --conversation {CONVERSATION} instructions"
         )));
-        assert!(section.contains("put its R-n reference and the question in your reply"));
-        assert!(section.contains("Never record an answer or approval the owner did not give"));
+        assert!(note.contains("put its R-n reference and the question in your reply"));
+        assert!(note.contains("Never record an answer or approval the owner did not give"));
         // ORK-896: a system-continued turn learns it has no owner authority.
-        assert!(section.contains(
+        assert!(note.contains(
             "[Automatic continuation by the system, not an owner message] is not the owner's"
         ));
-        assert!(section.contains("still need an owner approval request for the exact action"));
-        let text = deep_text(Some(&with), CONVERSATION, "hello");
-        assert!(text.contains("/opt/synthetic/ledger.py"));
+        assert!(note.contains("still need an owner approval request for the exact action"));
+    }
+
+    #[test]
+    fn a_system_continued_turn_gets_the_guardrail_only_in_the_ledger_note() {
+        // ORK-896: the guardrail rides on the enrolled per-turn note, never on
+        // the house note or a new chat's generated files section.
+        let input = "[Automatic continuation by the system, not an owner message] T-1";
+        let text = deep_text(Some(&with_ledger()), CONVERSATION, input, true);
+        let parts: Vec<&str> = text.splitn(3, "\n\n").collect();
+        assert!(
+            !parts[0].contains("Automatic continuation"),
+            "not in the house note"
+        );
+        assert_ledger_note(parts[1]);
+        assert_eq!(parts[2], input);
+        let section = files_rules(&with_ledger(), CONVERSATION);
+        assert!(!section.contains("Automatic continuation"));
+        let unenrolled = deep_text(Some(&with_ledger()), CONVERSATION, input, false);
+        assert!(!unenrolled.contains("not the owner's"));
+    }
+
+    #[test]
+    fn an_enrolled_turn_gets_the_ledger_note_with_or_without_chat_rules() {
+        // Without chat rules: house note, then the ledger note, then the input.
+        let text = deep_text(Some(&with_ledger()), CONVERSATION, "hello", true);
+        let parts: Vec<&str> = text.splitn(3, "\n\n").collect();
+        assert!(parts[0].starts_with("[House rules for this turn"));
+        assert!(!parts[0].contains("ledger.py"), "not in the house note");
+        assert_ledger_note(parts[1]);
+        assert_eq!(parts[2], "hello");
+        // With chat rules: only the ledger note before the unchanged turn.
+        let input = format!("{CHAT_RULES_LINE}\n\n[WhatsApp: synthetic]\n\nhello");
+        let text = deep_text(Some(&with_ledger()), CONVERSATION, &input, true);
+        let (note, rest) = text.split_once("\n\n").unwrap();
+        assert_ledger_note(note);
+        assert_eq!(rest, input);
+    }
+
+    #[test]
+    fn the_ledger_note_needs_enrollment_and_a_configured_tool() {
+        let input = format!("{CHAT_RULES_LINE}\n\nhello");
+        for (rules, enrolled) in [(with_ledger(), false), (rules(), true), (rules(), false)] {
+            for text in ["hello", input.as_str()] {
+                let turn = deep_text(Some(&rules), CONVERSATION, text, enrolled);
+                assert!(!turn.contains("Task ledger"), "{enrolled} {text}");
+                assert!(!turn.contains("ledger.py"), "{enrolled} {text}");
+            }
+        }
+        // A read-only parallel slot defers actions to the main turn.
+        let slot = "[Parallel read-only turn. Another Deep turn is running.]\n\nhello";
+        assert_eq!(
+            deep_text(Some(&with_ledger()), CONVERSATION, slot, true),
+            slot
+        );
+        // A new chat's generated files section never carries it.
+        let section = files_rules(&with_ledger(), CONVERSATION);
+        assert!(!section.contains("Task ledger") && !section.contains("ledger.py"));
+    }
+
+    #[test]
+    fn the_ledger_note_never_pushes_a_turn_over_the_provider_bound() {
+        let input = format!("{CHAT_RULES_LINE}\n\n");
+        let note = deep_text(Some(&with_ledger()), CONVERSATION, &input, true).len() - input.len();
+        let fits = format!(
+            "{input}{}",
+            "x".repeat(PROVIDER_INPUT_MAX - note - input.len())
+        );
+        let noted = deep_text(Some(&with_ledger()), CONVERSATION, &fits, true);
+        assert_eq!(noted.len(), PROVIDER_INPUT_MAX);
+        let full = format!("{fits}x");
+        assert_eq!(
+            deep_text(Some(&with_ledger()), CONVERSATION, &full, true),
+            full
+        );
     }
 
     #[test]
     fn a_fresh_web_turn_can_find_the_scoped_timer_tool() {
         let input = "Check the weather every minute and post here when it changes.";
-        let text = deep_text(Some(&rules()), CONVERSATION, input);
+        let text = deep_text(Some(&rules()), CONVERSATION, input, false);
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, input);
         assert!(note.contains(&format!(
@@ -210,7 +313,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B /opt/synthetic/agent_timer.py \
 
     #[test]
     fn a_turn_without_chat_rules_learns_the_attach_command_and_no_host_links() {
-        let text = deep_text(Some(&rules()), CONVERSATION, "zip the report for me");
+        let text = deep_text(Some(&rules()), CONVERSATION, "zip the report for me", false);
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, "zip the report for me", "the input follows unchanged");
         assert!(note.starts_with("[House rules for this turn (conversation "));
@@ -230,7 +333,7 @@ python3 -I -S -B /opt/synthetic/reply_attach.py --v2-url http://127.0.0.1:19822 
     fn a_turn_without_chat_rules_learns_the_local_folder_command() {
         // ORK-804: the agent found the tool by listing /usr/local/libexec and
         // ran it through Root host.exec. ORK-810: writes apply on their own.
-        let text = deep_text(Some(&rules()), CONVERSATION, "update docs/plan.md");
+        let text = deep_text(Some(&rules()), CONVERSATION, "update docs/plan.md", false);
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, "update docs/plan.md");
         assert!(note.contains(&format!(
@@ -262,7 +365,7 @@ python3 -I -S -B /opt/synthetic/local_files.py --v2-url http://127.0.0.1:19822 \
             local_files_tool: None,
             ..rules()
         };
-        let text = deep_text(Some(&plain), CONVERSATION, "hello");
+        let text = deep_text(Some(&plain), CONVERSATION, "hello", false);
         assert!(text.contains("reply_attach.py"));
         assert!(!text.contains("local_files") && !text.contains("Connect folder"));
         // A new chat's generated files section carries the same bullets.
@@ -282,20 +385,20 @@ python3 -I -S -B /opt/synthetic/local_files.py --v2-url http://127.0.0.1:19822 \
             // A read-only parallel slot defers actions to the main turn.
             "[Parallel read-only turn. Another Deep turn is running.]\n\nhello".to_owned(),
         ] {
-            assert_eq!(deep_text(Some(&rules()), CONVERSATION, &text), text);
+            assert_eq!(deep_text(Some(&rules()), CONVERSATION, &text, false), text);
         }
-        assert_eq!(deep_text(None, CONVERSATION, "hello"), "hello");
+        assert_eq!(deep_text(None, CONVERSATION, "hello", false), "hello");
     }
 
     #[test]
     fn the_note_never_pushes_a_turn_over_the_provider_bound() {
-        let note = deep_text(Some(&rules()), CONVERSATION, "").len();
+        let note = deep_text(Some(&rules()), CONVERSATION, "", false).len();
         let fits = "x".repeat(PROVIDER_INPUT_MAX - note);
-        let noted = deep_text(Some(&rules()), CONVERSATION, &fits);
+        let noted = deep_text(Some(&rules()), CONVERSATION, &fits, false);
         assert_eq!(noted.len(), PROVIDER_INPUT_MAX);
         assert!(noted.ends_with(&fits));
         let full = "x".repeat(PROVIDER_INPUT_MAX - note + 1);
-        assert_eq!(deep_text(Some(&rules()), CONVERSATION, &full), full);
+        assert_eq!(deep_text(Some(&rules()), CONVERSATION, &full, false), full);
         assert!(note < 3072, "a small fraction of the bound: {note}");
     }
 }

@@ -51,6 +51,7 @@ import {
   sweepInboundAttachmentQuarantine,
 } from "../../../packages/core/src/inbound-attachment-quarantine.js";
 import { inboundAttachmentCleanupIntervalMs, inboundAttachmentUploadPolicy } from "../../../packages/core/src/inbound-attachment-config.js";
+import { sweepBridgeUploads } from "../../../packages/core/src/thread-bridge-uploads.js";
 import { snapshotEnvironment } from "../../../packages/storage/src/test-storage-isolation.js";
 import { authorizeHttpRequest } from "../../../packages/core/src/security.js";
 import { getThreadForPrincipal, listThreads } from "../../../packages/core/src/threads.js";
@@ -624,6 +625,10 @@ export async function startServer({ port = 19812, host = "127.0.0.1", openBrowse
   const serverEnv = snapshotEnvironment(env);
   await ensureDataDirs(serverEnv);
   await recoverInboundAttachmentStartupOrphans(serverEnv);
+  // Abandoned thread-bridge upload staging (expired, revoked grant, encryption now on).
+  await sweepBridgeUploads(serverEnv).catch((error) => {
+    reportServerError(serverEnv, { source: "server.bridgeUploadSweep", code: "bridge_upload_sweep_failed", message: error?.message || String(error), error });
+  });
   activateThreadInputDeliveryScheduler(serverEnv);
   await migrateThreadMessageStore(serverEnv);
   if (serverEnv.ORKESTR_RECOVER_RUNNING_ON_START !== "0") {
@@ -701,6 +706,9 @@ export async function startServer({ port = 19812, host = "127.0.0.1", openBrowse
         message: error?.message || String(error),
         error,
       });
+    });
+    background.track(sweepBridgeUploads(serverEnv)).catch((error) => {
+      reportServerError(serverEnv, { source: "server.bridgeUploadSweep", code: "bridge_upload_sweep_failed", message: error?.message || String(error), error });
     });
     background.track(sweepExpiredSecretLinks(serverEnv)).catch((error) => {
       reportServerError(serverEnv, { source: "server.secretLinkSweep", code: "secret_link_sweep_failed", message: error?.message || String(error), error });

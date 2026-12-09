@@ -296,6 +296,13 @@ impl Store {
                 None => text,
             },
         };
+        // ORK-902: input this process released from a release cut's hold,
+        // answered after a newer message, is read as such.
+        let text = match super::cut_release_note::update_note(&mut tx, &row, &store.changes).await?
+        {
+            Some(note) => super::cut_release_note::with_update_note(&text, note),
+            None => text,
+        };
         // A Deep turn without the adapter's chat rules line (typed in the web
         // app, a timer, accepted results) reads the chat's rules like a
         // WhatsApp-typed one: the line of the latest earlier adapter intake
@@ -470,10 +477,21 @@ impl Store {
         } else {
             None
         };
+        // ORK-887: only a Deep turn of an enrolled conversation learns the
+        // task ledger tool. A failed lookup (for example a database from
+        // before the ledger) counts as not enrolled.
+        let ledger_enrolled = claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?)")
+                .bind(row.get::<String, _>("owner_id"))
+                .bind(row.get::<String, _>("conversation_id"))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or(false);
         let capability = ConsumedProviderDispatch {
             launch,
             work_deadline_ms,
             extension_ceiling_ms: None,
+            ledger_enrolled,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),

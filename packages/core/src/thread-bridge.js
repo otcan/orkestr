@@ -47,6 +47,20 @@ export async function target(threadId, grant, scope, env) {
   return thread;
 }
 
+// Whether an active grant gives file access (thread-bridge-files.js) to this
+// thread now: the bridge is on, and some enabled, unexpired grant names the
+// thread in both `observe` and `files`. Used before keeping a remote reply's
+// file for the bridge; any doubt (missing or unreadable grants) means no.
+export async function threadFileAccessGranted(thread, env = process.env) {
+  if (env.ORKESTR_THREAD_BRIDGE_ENABLED !== "1" || !thread?.id) return false;
+  const file = path.join(dataPaths(env).home, "thread-bridge-grants.json");
+  const config = await fs.readFile(file, "utf8").then(JSON.parse).catch(() => null);
+  if (!Array.isArray(config)) return false;
+  return config.some(grant => grant && typeof grant === "object" && grant.enabled === true &&
+    typeof grant.expiresAt === "string" && Date.parse(grant.expiresAt) > Date.now() &&
+    inScope(grant.files, thread.id) && allowed(thread, grant, "observe", env));
+}
+
 // The threads a checked grant may observe now (ownership and scope re-evaluated).
 export async function observableBridgeThreads(grant, env = process.env) {
   return (await listThreads(env)).filter(thread => allowed(thread, grant, "observe", env));

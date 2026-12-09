@@ -375,6 +375,91 @@ and (signed in) the connected assistants with a revoke button. The OAuth server
 also accepts Client ID Metadata Documents (HTTPS `client_id`) and returns `iss`
 in authorization responses.
 
+### Files (send_file, list_thread_files, read_thread_file)
+
+File access is a separate grant permission (`files`), offered unticked on the
+consent page; grants without it get `bridge_files_not_granted`. `send_file`
+takes one file of at most 48 KiB; like uploads it is refused
+(`attachment_encryption_required`) while the owner's attachment encryption
+applies. Optionally, files an assistant sends are scanned with the host's
+clamd before they are stored (`ORKESTR_BRIDGE_FILE_SCAN=clamd`,
+`ORKESTR_CLAMD_SOCKET`): a match gives `bridge_file_rejected_by_scan`, an
+unreachable scanner `bridge_file_scan_unavailable` (nothing goes through on
+doubt). Attachment downloads carry `X-Content-Type-Options: nosniff`. `read_thread_file` without `offset`/`length`
+returns a whole file of at most 48 KiB, as before. With them it returns one range of at most 48 KiB
+of a stored file of at most 10 MiB, with `size`, `offset`, `length`, `eof` and
+the whole file's `sha256`; pass that checksum as `expected_sha256` on later
+ranges and a file that changed is refused (`bridge_file_changed`). When the
+owner's attachment encryption applies, or its registry cannot be read
+strictly, no plaintext and no checksum is returned.
+
+`examples/mcp-file-download/download-thread-file.mjs` is a client for larger
+files: it downloads in ranges into `<out>.part`, pins size and checksum in
+`<out>.part.json`, resumes after an interruption, and moves the file into place
+only after it hashed the result from disk. A changed source, a refusal or a
+bad answer removes the partial file. It talks only to an https endpoint (plain
+http just for a loopback address with `--allow-loopback-http yes`, for local
+development), never follows a redirect, and reads at most 512 KiB per answer.
+From the command line:
+
+```sh
+ORKESTR_MCP_TOKEN=<access token> node examples/mcp-file-download/download-thread-file.mjs \
+  --url https://<your-host>/mcp --thread <thread_id> --file <file_id> --out report.pdf
+```
+
+`examples/mcp-file-download/README.md` explains the errors and options;
+`examples/mcp-file-download/e2e-synthetic.mjs` runs the whole path locally
+with synthetic data (server, OAuth consent with file access, `/mcp`, a 10 MiB
+download, resume, revocation) and prints one JSON receipt.
+
+Larger files go to a thread's agent in chunks: `begin_file_upload` (name,
+type, size, sha256; returns a server-generated `upload_id` bound to the
+connection and the thread), `put_file_chunk` (48 KiB each, any order; a
+repeated identical chunk is a no-op, a different one for the same index is
+refused) and `finish_file_upload` (text). Finish hashes the staged file from
+disk, and then sends it through the `send_file` message path: idempotency, the
+rate limit, and one more grant and encryption check right before the message
+is stored. A repeated finish returns the same message. Up to 10 MiB per file.
+Staging is private (0700/0600) under the server's home, expires after an hour,
+and is limited per connection and in total; abandoned staging (expired, a
+grant that lost access, encryption now on) is swept at server start and
+periodically. `begin_file_upload` and `put_file_chunk` are rate limited per
+connection (30 begins per hour, 600 chunks per minute by default). File access, the message grant and
+the owner's encryption policy (strict) are checked on every call (at begin
+once more inside the upload queue, right before staging); losing them
+removes the staged data. Expired uploads are removed by the next upload call,
+not when they expire. Threads run by Orkestr V2 need a backend with attachment
+uploads (else `bridge_file_delegated_text_only`, as for `send_file`); the
+upload is bound to that backend and remote thread (a change gives
+`bridge_upload_target_changed`), and after finish the existing delegated input
+path forwards the file (one bounded JSON upload per file, receipt checked:
+upload id, sha256, size) and one input keyed by the message id. Before any
+file of such a bridge input is sent, and again before its input is posted,
+the forwarder re-checks what it was stored with (`bridgeDispatch`: grant,
+agent, thread, target, each file's size and sha256): the grant with message
+scope and file access, the owner's encryption policy (strict), the same remote
+target with attachment uploads (no host-path fallback), and the file's bytes.
+A failed check refuses the input (`bridge_file_dispatch_refused:<reason>`)
+and never deletes the stored file; files the adapter accepted before a refusal
+stay staged there (reported as `attachmentsTransmitted`), and an input the
+adapter may have accepted from an earlier attempt whose answer was lost cannot
+be withdrawn. Mutations are serialized within one server process. `examples/mcp-file-upload/` has the client and a synthetic
+end-to-end exercise.
+
+Files the agent of a thread delegated to Orkestr V2 returns are kept when
+the reply is imported, before its delivery is acknowledged (the adapter serves
+them only until then), up to 10 MiB each: streamed from the configured
+backend's own download endpoint (no URL from the reply, no redirects) into a
+private temporary file, checked against the declared size and sha256 (required
+over 48 KiB), and installed content-addressed in the thread's artifacts
+(an existing file is reused or left alone, never replaced). File access, the
+owner's encryption policy (strict) and the thread's target are checked before
+the download, before installing and before linking. Per import at most 8 files,
+24 MiB declared and 120 s. A file that is not kept is listed with
+`readable: false, reason: "not_kept"` and its `not_kept_reason`; it does not
+become available later. Read kept files like any other (ranged over 48 KiB).
+Imports are serialized per thread within one process.
+
 ### Live events (MCP Events)
 
 - `events/list` offers `thread.message.created` (arguments: optional

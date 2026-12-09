@@ -186,7 +186,12 @@ export async function readSandboxArtifactSource(filePath, maxBytes) {
   }
 }
 
-export async function materializeSandboxArtifact({ thread = {}, filename = "artifact", buffer, sha256 = "", env = process.env } = {}) {
+// Options for callers that must not read or replace more than they wrote
+// (the thread bridge): `existingMaxBytes` bounds the read of a file already
+// at the destination (readSandboxArtifactSource: no symlink, bounded), and
+// `refuseMismatch` throws sandbox_artifact_materialization_conflict instead
+// of replacing a different file there. Without them nothing changes.
+export async function materializeSandboxArtifact({ thread = {}, filename = "artifact", buffer, sha256 = "", env = process.env, existingMaxBytes = 0, refuseMismatch = false } = {}) {
   const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || "");
   const digest = pickString(sha256) || crypto.createHash("sha256").update(bytes).digest("hex");
   const paths = dataPaths(env);
@@ -197,12 +202,16 @@ export async function materializeSandboxArtifact({ thread = {}, filename = "arti
   if (await fs.realpath(artifactDir) !== path.resolve(artifactDir)) throw new Error("sandbox_artifact_directory_changed");
   await fs.chmod(artifactDir, 0o700);
   const existingStats = await fs.lstat(destination).catch(() => null);
-  const existing = existingStats?.isFile() && !existingStats.isSymbolicLink()
-    ? await fs.readFile(destination).catch(() => null)
-    : null;
+  const readExisting = async () => {
+    if (!(existingMaxBytes > 0)) return fs.readFile(destination).catch(() => null);
+    const source = await readSandboxArtifactSource(destination, existingMaxBytes);
+    return source.ok ? source.buffer : null;
+  };
+  const existing = existingStats?.isFile() && !existingStats.isSymbolicLink() ? await readExisting() : null;
   if (existing && crypto.createHash("sha256").update(existing).digest("hex") === digest) {
     return { path: destination, sha256: digest, reused: true };
   }
+  if (refuseMismatch && existingStats) throw new Error("sandbox_artifact_materialization_conflict");
   const temporary = path.join(artifactDir, `.${storedName}.${crypto.randomUUID()}.tmp`);
   await fs.writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
   try {
@@ -214,11 +223,84 @@ export async function materializeSandboxArtifact({ thread = {}, filename = "arti
     if (error?.code !== "EEXIST") throw error;
     const concurrentStats = await fs.lstat(destination).catch(() => null);
     const concurrent = concurrentStats?.isFile() && !concurrentStats.isSymbolicLink()
-      ? await fs.readFile(destination).catch(() => null)
+      ? await readExisting()
       : null;
     if (!concurrent || crypto.createHash("sha256").update(concurrent).digest("hex") !== digest) {
       throw new Error("sandbox_artifact_materialization_conflict");
     }
+  }
+  await fs.chmod(destination, 0o600).catch(() => {});
+  if (process.platform !== "win32") {
+    const directory = await fs.open(artifactDir, "r");
+    try { await directory.sync(); } finally { await directory.close(); }
+  }
+  return { path: destination, sha256: digest, reused: false };
+}
+
+// Put an already verified file (a finished chunked upload of the thread
+// bridge) into the thread's artifacts under the same content-addressed name
+// materializeSandboxArtifact uses, without reading it into memory: a copy of
+// `sourcePath` (copyFile into a private temporary name, synced, then linked to
+// the final name), 0600. A copy and not a link, so the attached file shares no
+// inode with the caller's source: removing the source later does not touch
+// it (a reader that checks the file did not change while it read is not
+// disturbed). The copy is hashed (streaming) and must match `sha256`. An
+// identical file already there (same size, sha256 by a streaming read of at
+// most `size` bytes, no symlink) is reused; a different one is never replaced
+// (sandbox_artifact_materialization_conflict). The caller removes its source.
+export async function installSandboxArtifactFile({ thread = {}, filename = "artifact", sourcePath, sha256, size, env = process.env } = {}) {
+  const digest = pickString(sha256);
+  if (!/^[0-9a-f]{64}$/.test(digest) || !Number.isSafeInteger(size) || size < 1) throw new Error("sandbox_artifact_source_invalid");
+  const paths = dataPaths(env);
+  const artifactDir = path.join(paths.home, "uploads", safeThreadId(pickString(thread.id, thread.threadId)), "artifacts");
+  const storedName = `${digest}-${safeSandboxArtifactFilename(filename)}`;
+  const destination = path.join(artifactDir, storedName);
+  await fs.mkdir(artifactDir, { recursive: true, mode: 0o700 });
+  if (await fs.realpath(artifactDir) !== path.resolve(artifactDir)) throw new Error("sandbox_artifact_directory_changed");
+  await fs.chmod(artifactDir, 0o700);
+  const sameFile = async (candidate = destination) => {
+    let handle = null;
+    try {
+      handle = await fs.open(candidate, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+      const stats = await handle.stat();
+      if (!stats.isFile() || stats.size !== size) return false;
+      const hash = crypto.createHash("sha256");
+      const chunk = Buffer.alloc(64 * 1024);
+      let read = 0;
+      while (read < size) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - read), read);
+        if (!bytesRead) return false;
+        hash.update(chunk.subarray(0, bytesRead));
+        read += bytesRead;
+      }
+      return hash.digest("hex") === digest;
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+  };
+  if (await fs.lstat(destination).catch(() => null)) {
+    if (await sameFile()) return { path: destination, sha256: digest, reused: true };
+    throw new Error("sandbox_artifact_materialization_conflict");
+  }
+  const temporary = path.join(artifactDir, `.${storedName}.${crypto.randomUUID()}.tmp`);
+  try {
+    await fs.copyFile(sourcePath, temporary, fsConstants.COPYFILE_EXCL);
+    await fs.chmod(temporary, 0o600);
+    const handle = await fs.open(temporary, "r+");
+    try { await handle.sync(); } finally { await handle.close(); }
+    // The copy itself is what gets attached: check it, not only the source.
+    if (!await sameFile(temporary)) throw new Error("sandbox_artifact_source_invalid");
+    try {
+      await fs.link(temporary, destination);
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (await sameFile()) return { path: destination, sha256: digest, reused: true };
+      throw new Error("sandbox_artifact_materialization_conflict");
+    }
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
   }
   await fs.chmod(destination, 0o600).catch(() => {});
   if (process.platform !== "win32") {

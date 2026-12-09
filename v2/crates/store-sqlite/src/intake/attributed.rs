@@ -18,6 +18,10 @@ pub(super) fn admission_arguments_valid(
 /// (for a fenced continuation with a credential) the Core-owned
 /// `source-continuation:<event>` window intent. On `Err` the caller must roll
 /// back (or drop) the transaction; the caller commits and wakes the inbox.
+/// `ledger_answer`: the Task Ledger admits the owner's own web answer, which
+/// may also be fenced to a run a system Stop cut while its session stays live
+/// (`ledger::fence::run_survives_system_stop`); every other caller passes
+/// false.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn admit_with_request_source_in(
     tx: &mut sqlx::SqliteConnection,
@@ -30,6 +34,7 @@ pub(crate) async fn admit_with_request_source_in(
     author: Option<InputAuthor>,
     credential: Option<&str>,
     released: Option<&crate::source_context::ReleasedContinuation>,
+    ledger_answer: bool,
 ) -> Result<Admission> {
     if !admission_arguments_valid(
         reply_to,
@@ -102,7 +107,19 @@ pub(crate) async fn admit_with_request_source_in(
                 }
                 _ => false,
             };
-            if !current && !released {
+            // ORK-886: the owner's ledger answer after a system Stop of the
+            // run (before any later turn ran, or on an owner Resume).
+            let answer = !current
+                && !released
+                && ledger_answer
+                && crate::ledger::fence::run_survives_system_stop(
+                    &mut *tx,
+                    owner,
+                    conversation,
+                    run,
+                )
+                .await?;
+            if !current && !released && !answer {
                 // ORK-843: its own code, not provider_generation_changed:
                 // the provider generation matched; the source run did not.
                 return Err(StoreError::SourceSuperseded);
