@@ -13,12 +13,21 @@ use super::tests_rebind::*;
 use super::tests_rebind_release::resume;
 use super::*;
 use crate::production_runtime::ledger_fixture::Cut;
-use crate::ReleasedHold;
+use crate::{CutPassRule, ReleasedHold};
 use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_contracts::{InputAuthor, MessageId, OwnerInputRetirementRequest};
 use std::collections::HashSet;
 
 const RELEASE: &str = "release-0123456789ab-{run}";
+/// A pass that awaits no resume, and one that awaits the cut turn's resume.
+const RULE: CutPassRule = CutPassRule {
+    wait_for_resume: false,
+    pass_blockers: false,
+};
+const WAIT: CutPassRule = CutPassRule {
+    wait_for_resume: true,
+    pass_blockers: false,
+};
 
 fn now() -> i64 {
     now_ms()
@@ -51,7 +60,7 @@ async fn release_all(lab: &Lab) -> Vec<ReleasedHold> {
         .unwrap()
     {
         let pass = store
-            .release_cut_holds(&cut.boundary_event_id, false, &HashSet::new(), 50)
+            .release_cut_holds(&cut.boundary_event_id, RULE, &HashSet::new(), 50)
             .await
             .unwrap();
         released.extend(pass.released);
@@ -232,7 +241,7 @@ async fn the_release_resume_runs_first_then_the_held_answer_once() {
     // While the cut turn's resume is awaited, the answer stays held.
     let parked = lab
         .store()
-        .release_cut_holds(&cut, true, &HashSet::new(), 50)
+        .release_cut_holds(&cut, WAIT, &HashSet::new(), 50)
         .await
         .unwrap();
     assert!(parked.released.is_empty());
@@ -246,7 +255,7 @@ async fn the_release_resume_runs_first_then_the_held_answer_once() {
     // Then the answer is released and runs next, once.
     let released = lab
         .store()
-        .release_cut_holds(&cut, true, &HashSet::new(), 50)
+        .release_cut_holds(&cut, WAIT, &HashSet::new(), 50)
         .await
         .unwrap();
     assert_eq!(released.released.len(), 1);

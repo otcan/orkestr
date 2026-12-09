@@ -112,10 +112,13 @@ pub struct CutReleasePass {
     pub refused: Vec<String>,
     /// The first input kept held that ends the in-order release.
     pub blocked: Option<ReleasedHold>,
+    /// Inputs passed over once the wait for a blocker is over: they stay held
+    /// and never run.
+    pub skipped: Vec<ReleasedHold>,
     /// A Deep turn of the conversation was admitted after the cut.
     pub resumed: bool,
-    /// The cut's person and timer inputs still held after this pass, retired
-    /// ones aside.
+    /// The cut's person and timer inputs still held after this pass that a
+    /// later pass may release (retired, covered and passed-over ones aside).
     pub remaining: usize,
 }
 
@@ -168,7 +171,7 @@ fn held_sql() -> String {
   (q.state='withdrawn' AND (substr(q.request_key,1,length(?2))=?2 OR substr(q.request_key,1,length(?3))=?3)) AS restorable,
   EXISTS(SELECT 1 FROM production_stop_boundaries ob JOIN production_cancellations oc ON oc.event_id=ob.event_id
    WHERE ob.owner_id=b.owner_id AND ob.conversation_id=b.conversation_id AND ob.event_id<>b.event_id
-    AND ob.through_scope_sequence>=i.sequence AND {}) AS covered
+    AND ob.through_scope_sequence>b.through_scope_sequence AND ob.through_scope_sequence>=i.sequence AND {}) AS covered
  FROM production_stop_boundaries b
  JOIN production_held_inputs h ON h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id
  JOIN reasoning_inbox i ON i.event_id=h.event_id AND i.conversation_id=h.conversation_id
@@ -219,10 +222,23 @@ async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Result<Vec<He
         .collect())
 }
 
-/// Which of `rows` this pass releases, in order (see the module notes).
+/// What one pass over a cut may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutPassRule {
+    /// The cut turn's resume may still come: nothing is released before a
+    /// later Deep turn of the conversation was admitted.
+    pub wait_for_resume: bool,
+    /// The wait for a blocker is over: an input that cannot be released is
+    /// passed over (it stays held and never runs), and the later ones follow.
+    pub pass_blockers: bool,
+}
+
+/// Which of `rows` this pass releases, in order (see the module notes). An
+/// input that must wait, and every later one, is parked: the dispatcher
+/// leaves its queued intent alone instead of withdrawing it.
 fn plan(
     rows: &[Held],
-    wait: bool,
+    rule: CutPassRule,
     resumed: bool,
     skip: &HashSet<String>,
     limit: usize,
@@ -237,19 +253,23 @@ fn plan(
             continue;
         }
         if held.covered {
-            pass.blocked = Some(held.hold.clone());
+            // A later explicit Stop holds it, and every later input too.
+            pass.blocked.get_or_insert_with(|| held.hold.clone());
             break;
         }
-        if wait && !resumed {
-            pass.parked.push(held.hold.event_id.clone());
+        let event = &held.hold.event_id;
+        if (rule.wait_for_resume && !resumed) || pass.blocked.is_some() || release.len() >= limit {
+            pass.parked.push(event.clone());
             continue;
         }
-        if release.len() >= limit {
-            break;
-        }
-        if skip.contains(&held.hold.event_id) || !held.releasable() {
-            pass.blocked = Some(held.hold.clone());
-            break;
+        if skip.contains(event) || !held.releasable() {
+            if rule.pass_blockers {
+                pass.skipped.push(held.hold.clone());
+            } else {
+                pass.blocked = Some(held.hold.clone());
+                pass.parked.push(event.clone());
+            }
+            continue;
         }
         release.push(index);
     }
@@ -289,15 +309,14 @@ impl Store {
     }
 
     /// One bounded pass over the holds of the accepted cut `boundary` (its
-    /// Stop boundary event). `wait_for_resume`: the cut turn's resume may
-    /// still come, so nothing is released before a later Deep turn was
-    /// admitted. `skip`: inputs whose restore is backing off; each ends the
-    /// pass like any input that cannot be released. Restart-safe and
-    /// idempotent; it takes the write lock only when a read found work.
+    /// Stop boundary event), under `rule`. `skip`: inputs whose restore is
+    /// backing off; each is a blocker like any input that cannot be released.
+    /// Restart-safe and idempotent; it takes the write lock only when a read
+    /// found work.
     pub async fn release_cut_holds(
         &self,
         boundary: &str,
-        wait_for_resume: bool,
+        rule: CutPassRule,
         skip: &HashSet<String>,
         limit: u32,
     ) -> Result<CutReleasePass> {
@@ -309,25 +328,32 @@ impl Store {
         let resumed = self.cut_resumed(&mut conn, boundary).await?;
         let rows = read_held(&mut conn, boundary).await?;
         drop(conn);
-        let (release, pass) = plan(&rows, wait_for_resume, resumed, skip, limit);
+        let (release, pass) = plan(&rows, rule, resumed, skip, limit);
         if release.is_empty() {
             return Ok(with_remaining(pass, &rows, 0));
         }
         let mut tx = self.begin_writer().await?;
         let resumed = self.cut_resumed(&mut tx, boundary).await?;
         let rows = read_held(&mut tx, boundary).await?;
-        let (release, mut pass) = plan(&rows, wait_for_resume, resumed, skip, limit);
+        let (release, mut pass) = plan(&rows, rule, resumed, skip, limit);
         let mut released = Vec::new();
-        for index in release {
-            let held = &rows[index];
-            match release_one(&mut tx, held).await? {
-                Some(hold) => released.push((hold, held)),
-                None => {
-                    pass.refused.push(held.hold.event_id.clone());
-                    pass.blocked = Some(held.hold.clone());
-                    break;
-                }
+        for (at, index) in release.iter().enumerate() {
+            let held = &rows[*index];
+            if let Some(hold) = release_one(&mut tx, held).await? {
+                released.push((hold, held));
+                continue;
             }
+            // A refused restore keeps its hold. It and the later inputs stay
+            // parked (or, once blockers are passed over, it alone stays).
+            pass.refused.push(held.hold.event_id.clone());
+            if rule.pass_blockers {
+                pass.skipped.push(held.hold.clone());
+                continue;
+            }
+            pass.blocked = Some(held.hold.clone());
+            let later = release[at..].iter().map(|i| rows[*i].hold.event_id.clone());
+            pass.parked.splice(0..0, later);
+            break;
         }
         tx.commit().await.map_err(db)?;
         for (hold, held) in &released {
@@ -359,8 +385,11 @@ impl Store {
 }
 
 fn with_remaining(mut pass: CutReleasePass, rows: &[Held], released: usize) -> CutReleasePass {
-    let held = rows.iter().filter(|h| h.ours && !h.retired).count();
-    pass.remaining = held.saturating_sub(released);
+    let held = rows
+        .iter()
+        .filter(|h| h.ours && !h.retired && !h.covered)
+        .count();
+    pass.remaining = held.saturating_sub(released + pass.skipped.len());
     pass
 }
 

@@ -4,7 +4,7 @@
 use super::cut_release_note::{UPDATE_NOTE, UPDATE_NOTE_TIMER};
 use super::ledger_fixture::{Cut, LedgerCase};
 use crate::source_context::ReleasedContinuation;
-use crate::CutReleasePass;
+use crate::{CutPassRule, CutReleasePass};
 use orkestr_v2_contracts::{
     ConversationId, EventId, ExecutionWindowRequest, InputAuthor, MessageId, MessageInput,
     OwnerInputRetirementRequest, QueuedWindowState, QueuedWindowWithdrawal, RunId,
@@ -105,9 +105,16 @@ async fn run_of(case: &LedgerCase, message: Uuid) -> Option<String> {
 
 async fn pass(case: &LedgerCase, cut: &str, wait: bool) -> CutReleasePass {
     case.store()
-        .release_cut_holds(cut, wait, &HashSet::new(), 50)
+        .release_cut_holds(cut, rule(wait, false), &HashSet::new(), 50)
         .await
         .unwrap()
+}
+
+fn rule(wait_for_resume: bool, pass_blockers: bool) -> CutPassRule {
+    CutPassRule {
+        wait_for_resume,
+        pass_blockers,
+    }
 }
 
 fn messages(pass: &CutReleasePass) -> Vec<String> {
