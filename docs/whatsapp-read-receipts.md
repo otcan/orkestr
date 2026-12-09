@@ -20,11 +20,11 @@ this group feature.
 After consuming the contents, a trusted local reader calls the installed
 `orkestr-wa-seen record CONVERSATION_UUID SEQUENCE [SEQUENCE ...]` client with
 1–64 exact Core sequences. Persist the reader cursor after the call succeeds, or
-retain failed batches for retry. The client stores an idempotent local record.
-The adapter independently verifies the same conversation and input through its
-ledger and the relay journal and applies the binding's switch. Reporting web,
-timer, or peer-note sequences cannot acknowledge a WhatsApp message. A reader
-can use the same call for any bound conversation and can batch multiple reads.
+retain failed batches for retry. Before writing an idempotent local record, the
+client verifies each sequence against the conversation's Core input, adapter
+ledger, and WhatsApp relay route. An unknown or unrelated sequence rejects the
+entire batch. Submit only sequences from routed WhatsApp group inputs. The
+observer independently checks the route and applies the binding's switch.
 
 ## Transport behavior
 
@@ -37,12 +37,18 @@ worker coalesces already-read chats and limits writes per chat and globally.
 Each request has a four-second browser budget. A timed-out dispatch is
 uncertain, and the in-page proof guard stays in place until the action settles.
 
-A deployment enables the built-in observer by pointing
-`ORKESTR_V2_WA_READ_RECEIPTS_CONFIG` to its private settings JSON. It declares
-absolute paths for `core_db`, `transport_db`, `relay_db`, `watch_db`,
-`worker_socket`, `worker_env`, and `adapter_config`. Set `v1_threads_db` when the
-primary relay also handles V1 threads locally. The `watch_db` parent must be an
-existing private directory owned by the adapter user. The CLI uses the same
-settings file. Its explicit, root-only `manual` operation acknowledges the
-entire scoped group and adds the worker's `X-Orkestr-Operator: root-cli` signal.
-Automatic requests carry exact IDs in a proof header of up to 12,288 bytes.
+The adapter starts the observer with its normal process. It checks
+`/etc/orkestr-wa-seen/read-receipts.json` at startup and every 30 seconds. Set
+`ORKESTR_V2_WA_READ_RECEIPTS_CONFIG` to override the path. Install the settings
+as a root-owned regular file with mode `0600`. The observer is idle while the
+file is missing or invalid and logs one fixed warning per invalid period.
+Installing, removing, or correcting the file takes effect at the next check.
+
+The settings declare absolute paths for `core_db`, `transport_db`, `relay_db`,
+`watch_db`, `worker_socket`, `worker_env`, and `adapter_config`. Set
+`v1_threads_db` when the primary relay also handles V1 threads locally. The
+`watch_db` parent must be an existing private directory owned by the adapter
+user. The CLI accepts the same settings file via `--config`. Its explicit,
+root-only `manual` operation acknowledges the entire scoped group and adds the
+worker's `X-Orkestr-Operator: root-cli` signal. Automatic requests carry exact IDs
+in a proof header of up to 12,288 bytes.

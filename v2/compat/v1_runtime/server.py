@@ -398,8 +398,7 @@ def main():
         wake.set()
         server.server_close()
         registry.shutdown()
-        if observer is not None:
-            observer.join(timeout=3)
+        observer.join(timeout=3)
 
 
 if __name__ == "__main__":

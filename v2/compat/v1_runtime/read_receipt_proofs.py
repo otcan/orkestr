@@ -12,7 +12,13 @@ from .read_receipt_transport import GROUP_ID, MAX_INPUTS, inbound_id
 RECENT_INPUTS = 4096
 LOOKBACK = timedelta(days=7)
 
-CORE_INPUT = """
+ACCEPTED_INPUT = """
+FROM messages m
+JOIN events e ON e.message_id=m.id AND e.conversation_id=m.conversation_id
+  AND e.owner_id=m.owner_id AND e.kind='message_accepted'
+"""
+
+CORE_INPUT = f"""
 SELECT m.sequence, i.state,
        EXISTS (
          SELECT 1 FROM production_runs r
@@ -39,9 +45,7 @@ SELECT m.sequence, i.state,
            AND a.owner_id=m.owner_id AND a.conversation_id=m.conversation_id
            AND r.state='succeeded'
        ) AS retired_answered
-FROM messages m
-JOIN events e ON e.message_id=m.id AND e.conversation_id=m.conversation_id
-  AND e.owner_id=m.owner_id AND e.kind='message_accepted'
+{ACCEPTED_INPUT}
 LEFT JOIN reasoning_inbox i ON i.message_id=m.id AND i.event_id=e.id
   AND i.conversation_id=m.conversation_id
 WHERE m.conversation_id=? AND m.id=? AND e.id=? AND m.actor_kind='owner'
@@ -59,7 +63,7 @@ def readonly(path):
     return sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1)
 
 
-def exact_input(core, conversation, data, read_sequences):
+def input_attempts(data):
     """The intake tuple links the public message to the exact Core input."""
     attempts = [data.get('intake')]
     for key in ('steer', 'steered'):
@@ -68,9 +72,13 @@ def exact_input(core, conversation, data, read_sequences):
     history = [*(data.get('readmissions') or ()), data.get('readmitted')]
     attempts.extend(old.get('previous') for old in history if isinstance(old, dict))
     for attempt in attempts:
-        if not attempt or not uuid_id(attempt.get('message_id')) or not uuid_id(attempt.get('event_id')):
-            continue
-        row = core.execute(CORE_INPUT, (conversation, attempt['message_id'], attempt['event_id'])).fetchone()
+        if attempt and uuid_id(attempt.get('message_id')) and uuid_id(attempt.get('event_id')):
+            yield attempt['message_id'], attempt['event_id']
+
+
+def exact_input(core, conversation, data, read_sequences):
+    for message, event in input_attempts(data):
+        row = core.execute(CORE_INPUT, (conversation, message, event)).fetchone()
         if row is None:
             continue
         seq, state, dispatched, steered, retired_answered = row
@@ -79,12 +87,18 @@ def exact_input(core, conversation, data, read_sequences):
     return False
 
 
-def ledger_input(core, ledger, binding, public_id, read_sequences):
+def whatsapp_ledger_data(ledger, binding, public_id):
     row = ledger.execute('SELECT data FROM inputs WHERE public_id=?', (public_id,)).fetchone()
-    if row is None:
-        return False
-    data = json.loads(row[0])
-    if not whatsapp_input(data, binding):
+    if row is not None:
+        data = json.loads(row[0])
+        if whatsapp_input(data, binding):
+            return data
+    return None
+
+
+def ledger_input(core, ledger, binding, public_id, read_sequences):
+    data = whatsapp_ledger_data(ledger, binding, public_id)
+    if data is None:
         return False
     # A committed adapter answer is evidence even when no Core run was needed.
     if (data.get('command') or {}).get('state') == 'answered':
@@ -130,6 +144,38 @@ def whatsapp_input(data, binding):
             and data.get('public_thread_id') == binding['public_thread_id']
             and data.get('account_id') == binding['account_id']
             and (data.get('author') or {}).get('role') in (None, 'owner', 'member'))
+
+
+def verify_routed_sequences(settings, binding, ledger_path, sequences):
+    """Require every sequence to identify an accepted input on this relay route."""
+    placeholders = ','.join('?' for _ in sequences)
+    with closing(readonly(settings['core_db'])) as core:
+        pending = set(core.execute(f"""
+            SELECT m.id, e.id {ACCEPTED_INPUT}
+            WHERE m.conversation_id=? AND m.owner_id=? AND m.actor_kind='owner'
+              AND m.sequence IN ({placeholders})
+        """, (binding['conversation_id'], binding['scope']['expected_owner'], *sequences)))
+    if len(pending) != len(set(sequences)):
+        raise ValueError('unknown_routed_read_sequence')
+
+    chat = binding['chat_id']
+    with closing(readonly(settings['relay_db'])) as relay, closing(readonly(ledger_path)) as ledger:
+        relay.execute('ATTACH DATABASE ? AS transport', (settings['transport_db'].as_uri() + '?mode=ro',))
+        identity = ledger.execute('SELECT identity FROM ledger_scope WHERE singleton=1').fetchone()
+        if identity is None or json.loads(identity[0]) != {'schema': 1, 'scope': binding['scope']}:
+            raise ValueError('read_receipt_ledger_scope')
+        rows = relay.execute('''
+            SELECT r.id, r.message_id FROM routed r JOIN transport.group_input g ON g.id=r.id
+            WHERE r.thread_id=? AND g.chat_id=? ORDER BY r.rowid DESC
+        ''', (binding['public_thread_id'], chat))
+        for wa_id, public_id in rows:
+            if inbound_id(chat, wa_id):
+                data = whatsapp_ledger_data(ledger, binding, public_id)
+                if data is not None:
+                    pending.difference_update(input_attempts(data))
+                    if not pending:
+                        return
+    raise ValueError('unknown_routed_read_sequence')
 
 
 def routes(relay, cutoff):

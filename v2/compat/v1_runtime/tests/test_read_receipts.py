@@ -1,10 +1,14 @@
 """Offline receipt tests through the registry and on-disk fixture journals."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -31,6 +35,10 @@ class ProofTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = {key + '_db': self.root / (key + '.sqlite')
                          for key in ('core', 'relay', 'transport', 'watch', 'v1_threads')}
+        self.settings.update(adapter_config=self.root / 'adapter.json', worker_socket=self.root / 'worker.sock',
+                             worker_env=self.root / 'worker.env')
+        private_write(self.settings['adapter_config'], {'expected_owner': OWNER, 'bindings_dir': str(self.root),
+                                                        'ledger_dir': str(self.root)})
         self.doc = binding_doc(1, chat_id=CHAT)
         self.conversation = self.doc['conversation_id']
         self.binding_path = self.root / (self.doc['remote_thread_id'] + '.json')
@@ -173,39 +181,155 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(result, 200)
         self.assertTrue(self.registry.get(doc['remote_thread_id']).config['read_receipts'])
 
-    def test_adapter_observer_never_calls_worker_when_binding_is_opted_out(self):
+    def write_settings(self, path):
+        private_write(path, {key: str(value) for key, value in self.settings.items()})
+
+    def run_observer(self, steps, *, override=False, owner=0):
+        default = self.root / 'read-receipts.json'
+        alternate = self.root / 'override.json'
+        elapsed = 0
+        stop = threading.Event()
+        original_lstat = Path.lstat
+        stderr = io.StringIO()
+        waits = []
+        updates = iter(steps)
+
+        def lstat(path, *args, **kwargs):
+            info = original_lstat(path, *args, **kwargs)
+            if path in (default, alternate):
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=owner)
+            return info
+
+        def wait(delay):
+            nonlocal elapsed
+            elapsed += delay
+            waits.append(delay)
+            update = next(updates, stop.set)
+            update()
+
+        self.assertEqual(read_receipts.DEFAULT_CONFIG, '/etc/orkestr-wa-seen/read-receipts.json')
+        with (patch.dict(os.environ), patch.object(read_receipts, 'DEFAULT_CONFIG', str(default)),
+              patch.object(Path, 'lstat', lstat), patch.object(stop, 'wait', side_effect=wait),
+              patch.object(read_receipts, 'time', SimpleNamespace(monotonic=lambda: elapsed, time=time.time)),
+              patch.object(read_receipts, 'Transport') as transport,
+              patch.object(read_receipts, 'collect', wraps=proof.collect) as collect,
+              patch.object(threading, 'excepthook') as crashed, redirect_stderr(stderr)):
+            os.environ.pop(read_receipts.ENV, None)
+            if override:
+                os.environ[read_receipts.ENV] = str(alternate)
+            observer = read_receipts.start(stop, self.registry)
+            observer.join(2)
+            stop.set()
+            self.assertFalse(observer.is_alive())
+            crashed.assert_not_called()
+        return waits, stderr.getvalue(), transport, collect
+
+    def test_missing_default_is_inert_and_silent(self):
+        waits, stderr, transport, collect = self.run_observer([lambda: None])
+        self.assertEqual(waits, [30, 30])
+        self.assertEqual(stderr, '')
+        transport.assert_not_called()
+        collect.assert_not_called()
+
+    def test_default_appears_then_disappears_or_becomes_invalid(self):
         self.route()
         self.intake(intake={'message_id': MID, 'event_id': EID})
-        read_receipts.record_read(self.settings['watch_db'], self.conversation, [SEQUENCE])
-        with patch.object(read_receipts, 'Transport') as transport:
-            for enabled in (False, True):
-                self.load_binding(read_receipts=enabled)
-                stop = threading.Event()
-                with patch.object(stop, 'wait', side_effect=lambda _: stop.set()):
-                    read_receipts.run(stop, self.registry, self.settings)
-                self.assertEqual(transport.return_value.seen.call_count, int(enabled))
+        read_receipts.record_read(self.settings, self.conversation, [SEQUENCE])
+        path = self.root / 'read-receipts.json'
+        for invalidate in (path.unlink, lambda: path.chmod(0o622)):
+            with self.subTest(invalidate=invalidate):
+                waits, stderr, transport, collect = self.run_observer(
+                    [lambda: self.write_settings(path), invalidate, *([lambda: None] * 5)],
+                )
+                self.assertEqual(waits, [30, *([5] * 6), 30])
+                transport.assert_called_once_with(self.settings)
+                transport.return_value.seen.assert_called_once_with(CHAT, consumed=(WA,))
+                self.assertEqual(collect.call_count, 6)
+                self.assertEqual(bool(stderr), path.exists())
+                path.unlink(missing_ok=True)
+
+    def test_invalid_settings_are_inert_and_log_one_fixed_warning(self):
+        path = self.root / 'read-receipts.json'
+        for owner in (0, 123):
+            with self.subTest(owner=owner):
+                if owner == 0:
+                    path.write_text('invalid settings contents')
+                    path.chmod(0o600)
+                else:
+                    self.write_settings(path)
+                waits, stderr, transport, collect = self.run_observer([lambda: None], owner=owner)
+                self.assertEqual(waits, [30, 30])
+                self.assertEqual(stderr, 'orkestr-v2-wa-adapter read_receipts_config_invalid\n')
+                transport.assert_not_called()
+                collect.assert_not_called()
+
+    def test_override_uses_only_selected_path_and_respects_binding_opt_out(self):
+        self.route()
+        self.intake(intake={'message_id': MID, 'event_id': EID})
+        read_receipts.record_read(self.settings, self.conversation, [SEQUENCE])
+        self.write_settings(self.root / 'read-receipts.json')
+        waits, stderr, transport, collect = self.run_observer([], override=True)
+        self.assertEqual(waits, [30])
+        self.assertEqual(stderr, '')
+        transport.assert_not_called()
+        collect.assert_not_called()
+        self.write_settings(self.root / 'override.json')
+        self.load_binding(read_receipts=False)
+        waits, stderr, transport, collect = self.run_observer([self.load_binding], override=True)
+        self.assertEqual(waits, [5, 5])
+        self.assertEqual(stderr, '')
+        self.assertEqual(collect.call_count, 2)
         transport.return_value.seen.assert_called_once_with(CHAT, consumed=(WA,))
 
-    def test_generic_watcher_durable_out_of_order_reads_require_route_and_binding_opt_in(self):
+    def test_record_command_rejects_unknown_sequences_before_journaling(self):
         self.intake(intake={'message_id': MID, 'event_id': EID})
-        path = self.settings['watch_db']
-        read_receipts.record_read(path, self.conversation, [SEQUENCE + 1])
-        read_receipts.record_read(path, str(uuid.UUID(int=123)), [SEQUENCE])
-        self.route()
-        self.assertEqual(self.collect(), {})
-        read_receipts.record_read(path, self.conversation, [SEQUENCE, SEQUENCE])
-        self.assertEqual(read_receipts.recorded_reads(path)[self.conversation], {SEQUENCE, SEQUENCE + 1})
+        watch_db = self.settings['watch_db']
+        args = ['--config', 'fixture.json', 'record', self.conversation]
+        with (patch.object(read_receipts, 'os', Mock(geteuid=lambda: 0)),
+              patch.object(read_receipts, 'load', return_value=self.settings), redirect_stderr(io.StringIO())):
+            with self.assertRaises(SystemExit) as unrouted:
+                read_receipts.main([*args, str(SEQUENCE)])
+            self.assertEqual(unrouted.exception.code, 1)
+            self.assertFalse(watch_db.exists())
+            self.route()
+            with self.assertRaises(SystemExit) as mixed:
+                read_receipts.main([*args, str(SEQUENCE), str(SEQUENCE + 1)])
+            self.assertEqual(mixed.exception.code, 1)
+            self.assertFalse(watch_db.exists())
+            self.assertEqual(read_receipts.main([*args, str(SEQUENCE), str(SEQUENCE)]), 0)
+        self.assertEqual(read_receipts.recorded_reads(watch_db), {self.conversation: {SEQUENCE}})
         self.assertEqual(self.collect(), {CHAT: (WA,)})
         self.load_binding(read_receipts=False)
-        self.assertFalse(self.binding.config['read_receipts'])
         self.assertEqual(self.collect(), {})
         self.load_binding()
-        self.assertTrue(self.binding.config['read_receipts'])
         self.assertEqual(self.collect(), {CHAT: (WA,)})
-        with self.assertRaises(ValueError):
-            config.binding(dict(self.doc, read_receipts='false'), OWNER)
-        with self.assertRaises(ValueError):
-            read_receipts.record_read(path, self.conversation, [0])
+
+    def test_record_accepts_out_of_order_reads_from_current_and_prior_intake(self):
+        prior_message, prior_event = (str(uuid.UUID(int=i)) for i in (4, 5))
+        prior = {'message_id': prior_message, 'event_id': prior_event}
+        self.sql('core', 'INSERT INTO messages VALUES (?,?,?,?,?)',
+                 (prior_message, OWNER, self.conversation, SEQUENCE - 1, 'owner'))
+        self.sql('core', 'INSERT INTO events VALUES (?,?,?,?,?)',
+                 (prior_event, prior_message, OWNER, self.conversation, 'message_accepted'))
+        self.route()
+        self.intake(intake={'message_id': MID, 'event_id': EID}, readmissions=[{'previous': prior}])
+        for seq in (SEQUENCE, SEQUENCE - 1):
+            read_receipts.record_read(self.settings, self.conversation, [seq])
+        self.assertEqual(read_receipts.recorded_reads(self.settings['watch_db']),
+                         {self.conversation: {SEQUENCE - 1, SEQUENCE}})
+
+    def test_record_rejects_non_whatsapp_inputs_and_other_conversation_sequences(self):
+        self.route()
+        self.intake(intake={'message_id': MID, 'event_id': EID}, origin='timer')
+        with self.assertRaisesRegex(ValueError, 'unknown_routed_read_sequence'):
+            read_receipts.record_read(self.settings, self.conversation, [SEQUENCE])
+        self.intake(intake={'message_id': MID, 'event_id': EID}, origin=None)
+        other = binding_doc(2, chat_id=OTHER)['conversation_id']
+        self.sql('core', 'UPDATE messages SET conversation_id=?', (other,))
+        self.sql('core', 'UPDATE events SET conversation_id=?', (other,))
+        with self.assertRaisesRegex(ValueError, 'unknown_routed_read_sequence'):
+            read_receipts.record_read(self.settings, self.conversation, [SEQUENCE])
+        self.assertFalse(self.settings['watch_db'].exists())
 
     def test_local_v1_route_requires_exact_relay_proof_and_live_binding_policy(self):
         self.route(V1_WA, 'v1-message', OTHER, 'local-v1')

@@ -35,10 +35,11 @@ LEDGER_SCOPE_KEYS = ("expected_owner", "conversation_id", "public_thread_id", "c
                      "allowed_principals", "excluded_public_ids", "automatic_accept_roles", "outbound_role")
 
 
-def private_json(path):
+def private_json(path, *, owner_uid=None):
     path = Path(path)
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    owner = os.geteuid() if owner_uid is None else owner_uid
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o077:
         raise ValueError("private_file_permissions")
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
@@ -178,6 +179,16 @@ def binding(value, owner):
     return value
 
 
+def pilot_binding(value):
+    pinned = {k: value[k] for k in SCOPE_FIELDS}
+    # Pilot defaults: no progress or attachments; the pilot's 32-input bound.
+    pinned.update(enabled=value["enabled"], revoked=False, progress_updates=False, attachments=False,
+                  max_outstanding_inputs=32)
+    static = binding(pinned, value["expected_owner"])
+    static["ledger_path"] = value["ledger_path"]
+    return static
+
+
 def load(path):
     """Returns (service, static_bindings). A pilot file yields one static binding."""
     value = private_json(path)
@@ -186,14 +197,8 @@ def load(path):
                                    'conversation_watch') if key in value}
     if set(value) - optional_peer == PILOT_FIELDS:
         service = _service({k: value[k] for k in (PILOT_FIELDS - SCOPE_FIELDS - {"ledger_path", "enabled"}) | optional_peer})
-        pinned = {k: value[k] for k in SCOPE_FIELDS}
-        # Pilot defaults: no progress or attachments; the pilot's 32-input bound.
-        pinned.update(enabled=value["enabled"], revoked=False, progress_updates=False, attachments=False,
-                      max_outstanding_inputs=32)
-        static = binding(pinned, value["expected_owner"])
-        static["ledger_path"] = value["ledger_path"]
         service.update(bindings_dir=None, ledger_dir=None)
-        return service, [static]
+        return service, [pilot_binding(value)]
     if set(value) - optional_peer != SERVICE_FIELDS:
         raise ValueError("config_fields")
     service = _service(value)
