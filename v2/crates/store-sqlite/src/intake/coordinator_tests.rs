@@ -2,7 +2,10 @@ use super::*;
 use crate::production_runtime::ledger_fixture::LedgerCase;
 use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 fn seconds() -> u64 {
     SystemTime::now()
@@ -48,8 +51,10 @@ async fn disposition(store: &Store, receipt: &Receipt) -> (String, Option<String
     .unwrap()
 }
 
-fn pin(case: &LedgerCase, session: Uuid) -> (Store, std::path::PathBuf) {
-    let path = case.database().with_file_name("coordinator-pin.json");
+fn pin(case: &LedgerCase, session: Uuid) -> (Store, PathBuf) {
+    let pin_dir = case.database().with_file_name("pin");
+    std::fs::create_dir(&pin_dir).unwrap();
+    let path = pin_dir.join("coordinator-pin.json");
     std::fs::write(
         &path,
         json!({
@@ -66,9 +71,13 @@ fn pin(case: &LedgerCase, session: Uuid) -> (Store, std::path::PathBuf) {
     )
 }
 
-fn beat(config: &Path, session: Uuid, now: u64, expiry: u64) {
+fn heartbeat_path(case: &LedgerCase) -> PathBuf {
+    case.database().with_file_name("coordinator-attached.json")
+}
+
+fn beat(case: &LedgerCase, session: Uuid, now: u64, expiry: u64) {
     std::fs::write(
-        config.with_file_name("coordinator-attached.json"),
+        heartbeat_path(case),
         json!({
             "session": session, "refreshed_at": now, "live_until": expiry
         })
@@ -81,9 +90,9 @@ fn beat(config: &Path, session: Uuid, now: u64, expiry: u64) {
 async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
-    let (store, config) = pin(&case, session);
+    let (store, _) = pin(&case, session);
     let now = seconds();
-    beat(&config, session, now, now + 120);
+    beat(&case, session, now, now + 120);
     let web = web_request(&Uuid::new_v4().to_string(), "typed on the web");
     let wa = request("adapter-owner", "typed on WhatsApp");
     let expected = Some(InputDisposition::CoordinatorAttached);
@@ -164,7 +173,7 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
         .unwrap();
     assert_eq!(runs, 0);
 
-    std::fs::remove_file(config.with_file_name("coordinator-attached.json")).unwrap();
+    std::fs::remove_file(heartbeat_path(&case)).unwrap();
     for ((credential, input), original) in [(case.browser(), web), (case.adapter(), wa)]
         .into_iter()
         .zip(receipts)
@@ -180,13 +189,13 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 async fn coordinator_fails_open_for_overlong_heartbeats() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
-    let (store, config) = pin(&case, session);
+    let (store, _) = pin(&case, session);
     let now = seconds();
     for (key, refreshed_at, live_until) in [
         ("far-future", now, u64::MAX),
         ("overlong-lease", now - 600, now + 120),
     ] {
-        beat(&config, session, refreshed_at, live_until);
+        beat(&case, session, refreshed_at, live_until);
         assert_eq!(store.coordinator_label(case.home()).await, None, "{key}");
         let admission = post(
             &case,
@@ -205,7 +214,7 @@ async fn coordinator_fails_open_for_overlong_heartbeats() {
     }
 
     let now = seconds();
-    beat(&config, session, now, now + 600);
+    beat(&case, session, now, now + 600);
     assert_eq!(
         store.coordinator_label(case.home()).await.as_deref(),
         Some("Coordinator · Example")
@@ -217,9 +226,9 @@ async fn coordinator_fails_open_for_overlong_heartbeats() {
 async fn coordinator_excludes_notes_timers_results_continuations_and_agents() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
-    let (store, config) = pin(&case, session);
+    let (store, _) = pin(&case, session);
     let now = seconds();
-    beat(&config, session, now, now + 120);
+    beat(&case, session, now, now + 120);
     let web_key = Uuid::new_v4().to_string();
     let mut agent = request("agent", "a relayed agent's text");
     agent.author = Some(InputAuthor::V1Agent);
@@ -301,7 +310,7 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
     let (store, config) = pin(&case, session);
-    let heartbeat = config.with_file_name("coordinator-attached.json");
+    let heartbeat = heartbeat_path(&case);
     let now = seconds();
     let check = |input| post(&case, &store, case.adapter(), case.home(), input);
     let missing = request("missing", "normally queued");
@@ -327,7 +336,7 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
             .disposition,
         None
     );
-    beat(&config, session, now, now);
+    beat(&case, session, now, now);
     assert_eq!(
         check(request("expired", "normally queued"))
             .await
@@ -335,7 +344,7 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
             .disposition,
         None
     );
-    beat(&config, Uuid::new_v4(), now, now + 120);
+    beat(&case, Uuid::new_v4(), now, now + 120);
     assert_eq!(
         check(request("wrong-session", "normally queued"))
             .await
@@ -343,7 +352,7 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
             .disposition,
         None
     );
-    beat(&config, session, now, now + 120);
+    beat(&case, session, now, now + 120);
     let replay = check(missing).await;
     assert!(replay.duplicate);
     assert_eq!(replay.receipt, initial.receipt);
@@ -374,13 +383,29 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
         .disposition,
         None
     );
-    std::fs::remove_file(&config).unwrap();
-    assert_eq!(
-        check(request("no-pin", "normally queued"))
-            .await
-            .receipt
-            .disposition,
-        None
-    );
+    let check_pin = async |key| {
+        let admission = check(request(key, "normally queued")).await;
+        assert_eq!(admission.receipt.disposition, None, "{key}");
+        assert_eq!(
+            disposition(&store, &admission.receipt).await,
+            ("queued".into(), None),
+            "{key}"
+        );
+    };
+    let saved_pin = config.with_file_name("saved-pin.json");
+    std::fs::rename(&config, &saved_pin).unwrap();
+    check_pin("no-pin").await;
+    std::fs::create_dir(&config).unwrap();
+    check_pin("pin-is-directory").await;
+    std::fs::remove_dir(&config).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&saved_pin, &config).unwrap();
+        check_pin("pin-is-symlink-to-valid-pin").await;
+        std::fs::remove_file(&config).unwrap();
+    }
+    std::fs::remove_file(saved_pin).unwrap();
+    std::fs::remove_dir(config.parent().unwrap()).unwrap();
+    check_pin("no-pin-directory").await;
     case.finish().await;
 }

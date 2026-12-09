@@ -130,9 +130,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .as_deref(),
     ))
-    .with_coordinator_config(
-        std::env::var_os("ORKESTR_V2_COORDINATOR_CONFIG_FILE").map(PathBuf::from),
-    );
+    .with_coordinator_config(Some(
+        std::env::var_os("ORKESTR_V2_COORDINATOR_CONFIG_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from("/var/lib/orkestr-coordinator/pin/coordinator-pin.json")
+            }),
+    ));
     // Import operator-supplied V1 browser recipients and seal plaintext residue.
     orkestr_v2_server::attachment_keys_http::startup(&store, &home).await;
     let origin = config.origin;

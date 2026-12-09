@@ -68,7 +68,7 @@ impl Store {
 }
 
 fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Heartbeat, String)> {
-    let pin: Pin = read_json(config)?;
+    let pin: Pin = read_json(open_pin(config)?)?;
     if &pin.conversation_id != conversation
         || pin.session.is_nil()
         || pin.display.trim().is_empty()
@@ -76,24 +76,44 @@ fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Hear
     {
         return None;
     }
-    let heartbeat: Heartbeat = read_json(&config.with_file_name("coordinator-attached.json"))?;
+    let pin_dir = config.parent()?;
+    let heartbeat_dir = if pin_dir.file_name().is_some_and(|name| name == "pin") {
+        pin_dir.parent()?
+    } else {
+        pin_dir
+    };
+    let heartbeat_path = heartbeat_dir.join("coordinator-attached.json");
+    if !fs::metadata(&heartbeat_path).ok()?.is_file() {
+        return None;
+    }
+    let heartbeat: Heartbeat = read_json(fs::File::open(heartbeat_path).ok()?)?;
     if heartbeat.session != pin.session || !heartbeat.is_live() {
         return None;
     }
     Some((heartbeat, pin.display))
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+fn open_pin(path: &Path) -> Option<fs::File> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o400000 | 0o4000); // O_NOFOLLOW | O_NONBLOCK
+    }
+    options.open(path).ok()
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(file: fs::File) -> Option<T> {
     const MAX_BYTES: u64 = 4096;
-    if !fs::metadata(path).ok()?.is_file() {
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }

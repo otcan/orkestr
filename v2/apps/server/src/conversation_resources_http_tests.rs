@@ -67,7 +67,9 @@ async fn coordinator_heading_settings_are_opt_in_and_expire() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut case = case().await;
-    let config = case.root.join("coordinator-pin.json");
+    let pin_dir = case.root.join("pin");
+    std::fs::create_dir(&pin_dir).unwrap();
+    let config = pin_dir.join("coordinator-pin.json");
     let heartbeat = case.root.join("coordinator-attached.json");
     let session = Uuid::new_v4();
     let now = SystemTime::now()
