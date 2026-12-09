@@ -1,4 +1,5 @@
 use super::tests_fixture::{ask, Lab};
+use crate::WhatsAppChatIdentity;
 use orkestr_v2_contracts::SidebarKey;
 
 async fn check(lab: &Lab, shown: bool) {
@@ -50,11 +51,21 @@ async fn needs_you_visibility_tracks_hide_unhide_and_archive() {
 
     // The existing conversation stands for a provisioned V1 chat.
     let request = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO whatsapp_chat_provisions
-        (owner_id,request_key,conversation_id,name,v1_thread_id,remote_thread_id,stage,created_at_ms,updated_at_ms)
-        VALUES(?,?,?,'Synthetic chat','synthetic-thread',?,6,1,1)")
-        .bind(owner.to_string()).bind(&request).bind(lab.c.to_string()).bind(lab.c.to_string())
-        .execute(&lab.store().pool).await.unwrap();
+    lab.store()
+        .begin_whatsapp_chat(
+            credential,
+            owner,
+            &WhatsAppChatIdentity {
+                request_key: request.clone(),
+                conversation_id: lab.c.clone(),
+                name: "Synthetic chat".into(),
+                v1_thread_id: "synthetic-thread".into(),
+                remote_thread_id: lab.c.to_string(),
+                workspace: None,
+            },
+        )
+        .await
+        .unwrap();
     let linked = SidebarKey::V1("synthetic-thread".into());
     for (hidden, shown) in [(true, false), (false, true)] {
         assert!(lab
@@ -65,7 +76,7 @@ async fn needs_you_visibility_tracks_hide_unhide_and_archive() {
         check(&lab, shown).await;
     }
 
-    let parent = lab.case.conversation("Synthetic parent").await;
+    let parent = lab.case.conversation("Synthetic-parent").await;
     sqlx::query("INSERT INTO conversation_lineage
         (owner_id,conversation_id,source_instance,source_thread_id,source_parent_thread_id,recorded_at_ms)
         VALUES(?1,?2,'synthetic-instance','synthetic-thread','synthetic-parent',1),
