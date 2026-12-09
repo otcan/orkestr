@@ -32,7 +32,7 @@ pub struct PostReceipt {
     pub created: bool,
 }
 
-const COLUMNS: &str = "id,conversation_id,request_key,author,label,provider,model,reasoning_effort,text,after_sequence,created_ms,delivered_ms";
+const COLUMNS: &str = "id,conversation_id,request_key,author,label,provider,model,reasoning_effort,text,after_sequence,created_ms,include_needs_you_footer,delivered_ms";
 
 fn post(row: &SqliteRow) -> Result<ConversationPost> {
     let uuid = |name: &str| {
@@ -51,6 +51,10 @@ fn post(row: &SqliteRow) -> Result<ConversationPost> {
         provider: row.try_get("provider").map_err(unavailable)?,
         model: row.try_get("model").map_err(unavailable)?,
         reasoning_effort: row.try_get("reasoning_effort").map_err(unavailable)?,
+        include_needs_you_footer: row
+            .try_get::<Option<bool>, _>("include_needs_you_footer")
+            .map_err(unavailable)?
+            .unwrap_or_default(),
         text: row.try_get("text").map_err(unavailable)?,
         after_sequence: row.try_get("after_sequence").map_err(unavailable)?,
         created_ms: row.try_get("created_ms").map_err(unavailable)?,
@@ -68,7 +72,9 @@ pub fn normalized(request: &ConversationPostRequest) -> Result<ConversationPostR
         .label
         .clone()
         .unwrap_or_else(|| request.author.default_label().to_owned());
-    let valid = valid_post_key(&request.request_key)
+    let valid = (!request.include_needs_you_footer
+        || request.author == ConversationPostAuthor::Coordinator)
+        && valid_post_key(&request.request_key)
         && valid_post_label(&label)
         && valid_post_text(&request.text)
         && request.provider.as_deref().is_none_or(valid_post_token)
@@ -94,6 +100,7 @@ fn same(existing: &ConversationPost, request: &ConversationPostRequest) -> bool 
         && existing.provider == request.provider
         && existing.model == request.model
         && existing.reasoning_effort == request.reasoning_effort
+        && existing.include_needs_you_footer == request.include_needs_you_footer
 }
 
 impl Store {
@@ -160,13 +167,14 @@ impl Store {
             provider: request.provider.clone(),
             model: request.model.clone(),
             reasoning_effort: request.reasoning_effort.clone(),
+            include_needs_you_footer: request.include_needs_you_footer,
             text: request.text.clone(),
             after_sequence,
             created_ms: now_ms().max(1),
             delivered_ms: None,
         };
         sqlx::query(&format!(
-            "INSERT INTO conversation_posts(owner_id,{COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)"
+            "INSERT INTO conversation_posts(owner_id,{COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)"
         ))
         .bind(owner.to_string())
         .bind(value.id.to_string())
@@ -180,6 +188,7 @@ impl Store {
         .bind(&value.text)
         .bind(value.after_sequence)
         .bind(value.created_ms)
+        .bind(value.include_needs_you_footer.then_some(true))
         .execute(&mut *tx)
         .await
         .map_err(unavailable)?;

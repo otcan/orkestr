@@ -37,3 +37,18 @@ pub const ROLLBACK_0111_CHECK: &str =
 pub const ROLLBACK_0111_DDL: &str =
     "ALTER TABLE message_request_sources DROP COLUMN owner_input_source;
 DELETE FROM _sqlx_migrations WHERE version=111;";
+
+/// Test inside the same BEGIN IMMEDIATE transaction as the down-step.
+pub const ROLLBACK_0112_CHECK: &str = "SELECT
+ (SELECT count(*) FROM service_credentials WHERE purpose IS NOT NULL OR conversation_scope IS NOT NULL)
+ +(SELECT count(*) FROM ledger_requests WHERE asked_by_coordinator IS NOT NULL)
+ +(SELECT count(*) FROM ledger_events WHERE coordinator_actor IS NOT NULL)
+ +(SELECT count(*) FROM conversation_posts WHERE include_needs_you_footer IS NOT NULL)";
+/// Refuse the down-step unless the check returned zero.
+pub const ROLLBACK_0112_DDL: &str = "DROP INDEX ledger_coordinator_open_rate;
+ALTER TABLE conversation_posts DROP COLUMN include_needs_you_footer;
+ALTER TABLE ledger_events DROP COLUMN coordinator_actor;
+ALTER TABLE ledger_requests DROP COLUMN asked_by_coordinator;
+ALTER TABLE service_credentials DROP COLUMN conversation_scope;
+ALTER TABLE service_credentials DROP COLUMN purpose;
+DELETE FROM _sqlx_migrations WHERE version=112;";

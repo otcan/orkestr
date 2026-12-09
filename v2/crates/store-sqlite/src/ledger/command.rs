@@ -47,6 +47,9 @@ impl Ctx<'_> {
         match self.caller {
             Caller::Agent {
                 conversation: own, ..
+            }
+            | Caller::Coordinator {
+                conversation: own, ..
             } => {
                 if own.to_string() != conversation {
                     return Err(ResourceError::NotFound);
@@ -81,6 +84,8 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
+        (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner { .. },
@@ -166,6 +171,12 @@ pub(super) async fn apply_unstored(
         now: now_ms(),
     };
     use LedgerCommand as C;
+    if matches!(
+        (caller, &envelope.command),
+        (Caller::Coordinator { .. }, C::RequestOpen(_))
+    ) {
+        super::coordinator::check_open_rate(c, &ctx, &scope).await?;
+    }
     let receipt = match &envelope.command {
         C::TaskCreate(command) => task_create(c, &ctx, command).await,
         C::TaskCheckpoint(command) => task_checkpoint(c, &ctx, command).await,

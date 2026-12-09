@@ -17,6 +17,18 @@ impl Store {
         label: &str,
         token: &str,
     ) -> Result<Option<String>> {
+        self.create_scoped_service_credential(browser, verified_hash, label, token, None)
+            .await
+    }
+
+    pub async fn create_scoped_service_credential(
+        &self,
+        browser: &str,
+        verified_hash: &str,
+        label: &str,
+        token: &str,
+        coordinator_conversation: Option<&ConversationId>,
+    ) -> Result<Option<String>> {
         if label.trim().is_empty() || label.len() > 128 || !browser.starts_with("browser:") {
             return Err(StoreError::Invalid);
         }
@@ -26,14 +38,29 @@ impl Store {
         let Some(owner) = owner else {
             return Ok(None);
         };
+        if let Some(conversation) = coordinator_conversation {
+            let owned: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE owner_id=? AND id=?)",
+            )
+            .bind(&owner)
+            .bind(conversation.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !owned {
+                return Err(StoreError::Invalid);
+            }
+        }
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM service_credentials WHERE owner_id=? AND revoked=0 AND expires_at>unixepoch()")
             .bind(&owner).fetch_one(&mut *tx).await.map_err(db)?;
         if count >= 16 {
             return Err(StoreError::Conflict);
         }
         let id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO service_credentials(id,owner_id,label,token_hash,expires_at) VALUES(?,?,?,?,unixepoch()+2592000)")
-            .bind(&id).bind(owner).bind(label).bind(digest(token)).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO service_credentials(id,owner_id,label,token_hash,expires_at,purpose,conversation_scope) VALUES(?,?,?,?,unixepoch()+2592000,?,?)")
+            .bind(&id).bind(owner).bind(label).bind(digest(token))
+            .bind(coordinator_conversation.map(|_| "coordinator"))
+            .bind(coordinator_conversation.map(ToString::to_string)).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(Some(id))
     }
@@ -47,7 +74,7 @@ impl Store {
             return Err(StoreError::Invalid);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let key = sqlx::query("SELECT id,owner_id FROM service_credentials WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch()")
+        let key = sqlx::query("SELECT id,owner_id FROM service_credentials WHERE token_hash=? AND purpose IS NULL AND revoked=0 AND expires_at>unixepoch()")
             .bind(digest(secret)).fetch_optional(&mut *tx).await.map_err(db)?;
         let Some(key) = key else {
             return Ok(None);

@@ -34,7 +34,11 @@ def post_identity(db, record, identity=None):
         result['observedReasoningEffort'] = effort
     result['identitySource'] = 'post'
     if record.get('author') == 'coordinator':
+        from .needs_you import post_fields
         result['layer'] = 'coordinator'
+        # The pending export carries footer text and evidence into the same
+        # durable final reply as its coordinator identity.
+        result.update(post_fields(record))
     match = re.fullmatch(r'coordinator-input:([0-9a-f-]{36}):answer', record.get('request_key') or '')
     if match and canonical_uuid(match[1]):
         row = db.execute('SELECT remote_id FROM inputs WHERE public_id=?', (match[1],)).fetchone()
