@@ -323,6 +323,7 @@ class LedgerCli(unittest.TestCase):
         self.assertLess(len((ROOT / 'ledger.py').read_text().splitlines()), 500)
 
     def test_instructions_and_help_text(self):
+        self.assertIn('never ask it again', LEDGER.AGENT_INSTRUCTIONS)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
