@@ -146,6 +146,10 @@ async fn continue_one(
         .map_err(unavailable)?;
         let stale = MessageId(stale);
         if !ours || !retire_input(c, owner, &conversation, &stale, REPLACED).await? {
+            if k.state == ContinuationState::Pending {
+                super::answer_notice::close_answer_notice(c, log, &conversation.to_string(), id)
+                    .await?;
+            }
             return Ok((ref_of_continuation(&k), conversation));
         }
         sqlx::query("UPDATE ledger_continuations SET message_id=NULL WHERE id=?")
@@ -223,7 +227,7 @@ async fn continue_one(
             let entity = conversation.to_string();
             log.append(c, &entity, "continuation", id, 0, "continuation.queued")
                 .await?;
-            super::cut_pass::close_answer_notice(c, log, &entity, id).await?;
+            super::answer_notice::close_answer_notice(c, log, &entity, id).await?;
             let k = load(c, log.owner, id).await?;
             return Ok((ref_of_continuation(&k), conversation));
         }

@@ -28,6 +28,7 @@
 //! M2 (ORK-896, migration 0110): `wait.rs` records typed waits and
 //! dependencies, and `satisfy.rs` schedules a bounded system continuation
 //! when one is met; the timer supervisor admits it (`system_admit.rs`).
+mod answer_notice;
 mod bind;
 mod binding;
 mod binding_pass;
@@ -89,6 +90,8 @@ mod tests_rebind_release;
 mod tests_rebind_resume;
 #[cfg(test)]
 mod tests_respond;
+#[cfg(test)]
+mod tests_stranded_answer;
 #[cfg(test)]
 mod tests_system;
 #[cfg(test)]

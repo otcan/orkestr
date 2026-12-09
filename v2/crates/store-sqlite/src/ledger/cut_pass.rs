@@ -15,11 +15,12 @@
 //!   says so (without a task, only that he can answer again). It is closed
 //!   once the answer moves on: the Resume or a newer answer admitted it
 //!   again, or his own message carries a newer answer
-//!   ([`close_answer_notice`]), so it never invites a second run.
+//!   (`answer_notice.rs`), so it never invites a second run.
 //!
 //! Both are idempotent per continuation (their request key). A failed ask is
 //! logged as an ALERT and not retried: the input stays retired.
-use super::rows::{load_request, load_task};
+use super::answer_notice::{notice_cut, Answer};
+use super::rows::load_task;
 use super::system_admit::SYSTEM_INPUT_KEY;
 use super::system_limits::{insert_direction, next_step, Direction};
 use super::*;
@@ -47,33 +48,25 @@ pub(crate) async fn passed_over_at_cut(c: &mut SqliteConnection, owner: &str, me
 
 #[derive(sqlx::FromRow)]
 struct Passed {
-    id: String,
-    conversation_id: String,
-    task_id: Option<String>,
-    request_id: Option<String>,
+    #[sqlx(flatten)]
+    answer: Answer,
     request_key: String,
 }
 
 async fn ask(c: &mut Conn, owner: &str, message: &str, now: i64) -> Result<()> {
-    let found: Vec<Passed> = sqlx::query_as("SELECT k.id,k.conversation_id,k.task_id,k.request_id,m.request_key FROM ledger_continuations k JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.message_id=? AND k.owner_id=? AND k.state IN ('queued','held')")
+    let found: Vec<Passed> = sqlx::query_as("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.request_id,m.request_key FROM ledger_continuations k JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id WHERE k.message_id=? AND k.owner_id=? AND k.state IN ('queued','held')")
         .bind(message).bind(owner)
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     for k in found {
-        let task = match &k.task_id {
-            Some(task) => {
-                Some(load_task(c, owner, Uuid::parse_str(task).map_err(unavailable)?).await?)
-            }
-            None => None,
-        };
-        if task.as_ref().is_some_and(|t| t.lifecycle.is_closed()) {
-            continue;
-        }
         if k.request_key.starts_with(SYSTEM_INPUT_KEY) {
-            if let Some(task) = &task {
-                system_direction(c, owner, &k.id, task, now).await?;
+            if let Some(task) = &k.answer.task_id {
+                let task = load_task(c, owner, Uuid::parse_str(task).map_err(unavailable)?).await?;
+                if !task.lifecycle.is_closed() {
+                    system_direction(c, owner, &k.answer.id, &task, now).await?;
+                }
             }
         } else if k.request_key.starts_with("ledger:") {
-            answer_notice(c, owner, &k, task.as_ref(), now).await?;
+            notice_cut(c, &k.answer, now).await?;
         }
     }
     Ok(())
@@ -123,92 +116,4 @@ async fn system_direction(
     let task_id = Some(task.id);
     insert_direction(c, owner, &conversation, task_id, &asked, None, None, now).await?;
     Ok(())
-}
-
-/// The one non-blocking notice for an owner's web answer.
-async fn answer_notice(
-    c: &mut Conn,
-    owner: &str,
-    k: &Passed,
-    task: Option<&LedgerTask>,
-    now: i64,
-) -> Result<()> {
-    let request_key = format!("answer-cut:{}", k.id);
-    let existing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=?)",
-    )
-    .bind(owner)
-    .bind(&k.conversation_id)
-    .bind(&request_key)
-    .fetch_one(&mut *c)
-    .await
-    .map_err(unavailable)?;
-    if existing {
-        return Ok(());
-    }
-    let answered = match &k.request_id {
-        Some(request) => {
-            let request = Uuid::parse_str(request).map_err(unavailable)?;
-            format!(" to {}", load_request(c, owner, request).await?.short_ref)
-        }
-        None => String::new(),
-    };
-    // Resume works per task: without one, the owner can only answer again.
-    let (next, context) = match task {
-        Some(_) => ("Resume it or answer again", "It waited behind the update and could not be put back in line in time, so it did not run. Resuming the task runs it once; nothing retries it by itself."),
-        None => ("answer again", "It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself."),
-    };
-    let question = format!("Your answer{answered} could not run during an Orkestr update; {next}.");
-    let asked = Direction {
-        request_key: &request_key,
-        question: &question,
-        context,
-        after_answer: "Continue the task as you direct.",
-        blocking: false,
-    };
-    let task_id = task.map(|t| t.id);
-    insert_direction(
-        c,
-        owner,
-        &k.conversation_id,
-        task_id,
-        &asked,
-        None,
-        None,
-        now,
-    )
-    .await?;
-    Ok(())
-}
-
-/// The owner's answer of `continuation` moved on: the notice of an answer
-/// passed over at a cut is closed (`cancelled`), so it never invites a
-/// second run. Nothing without an open notice.
-pub(super) async fn close_answer_notice(
-    c: &mut Conn,
-    log: &Log<'_>,
-    conversation: &str,
-    continuation: &str,
-) -> Result<()> {
-    let notice: Option<(String, i64)> = sqlx::query_as("SELECT id,revision FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=? AND state IN ('open','response_received')")
-        .bind(log.owner).bind(conversation).bind(format!("answer-cut:{continuation}"))
-        .fetch_optional(&mut *c).await.map_err(unavailable)?;
-    let Some((id, revision)) = notice else {
-        return Ok(());
-    };
-    sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")
-        .bind(log.now)
-        .bind(&id)
-        .execute(&mut *c)
-        .await
-        .map_err(unavailable)?;
-    log.append(
-        c,
-        conversation,
-        "request",
-        &id,
-        revision,
-        "request.cancelled",
-    )
-    .await
 }

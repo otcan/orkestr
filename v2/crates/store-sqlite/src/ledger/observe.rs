@@ -22,6 +22,8 @@
 //! continuation (ORK-896) is cancelled like any retired input, and an
 //! owner's web answer is held `source_superseded` like a stranded one, so
 //! the owner's Resume admits it once more.
+//! A web answer still held after the grace period gets a Needs you notice
+//! if the cut pass never opened one (`answer_notice.rs`).
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The
@@ -127,7 +129,7 @@ impl Store {
             .fetch_all(&self.pool)
             .await
             .map_err(unavailable)?;
-        if found.is_empty() {
+        if found.is_empty() && !super::answer_notice::due(&self.pool, now_ms()).await {
             return Ok(0);
         }
         let mut tx = self
@@ -147,7 +149,11 @@ impl Store {
                 moved += u32::from(apply(&mut tx, k, step, now).await?);
             }
         }
+        let opened = super::answer_notice::notice_held(&mut tx, now, limit).await;
         tx.commit().await.map_err(unavailable)?;
+        for notice in opened {
+            notice.log_opened();
+        }
         Ok(moved)
     }
 }

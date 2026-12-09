@@ -324,11 +324,11 @@ async fn continue_after(
                     open.message_id = Some(message);
                 }
                 // A newer answer in the owner's own message carries what a
-                // held one could not: its cut notice no longer applies.
+                // held one could not: its notice no longer applies.
                 if open.state == ContinuationState::Held && carrier.is_some() {
                     let (conversation, id) =
                         (request.conversation_id.to_string(), open.id.to_string());
-                    super::cut_pass::close_answer_notice(c, log, &conversation, &id).await?;
+                    super::answer_notice::close_answer_notice(c, log, &conversation, &id).await?;
                 }
                 return Ok((Some(ref_of_continuation(&open)), Vec::new()));
             }

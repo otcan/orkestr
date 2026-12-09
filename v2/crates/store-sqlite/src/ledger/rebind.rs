@@ -152,7 +152,23 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
         };
         match restored {
             Ok(Restore::Queued) => {
-                event(&mut point, k, "continuation.rebound", now).await?;
+                let log = system_log(&k.owner_id, &k.cause, now);
+                log.append(
+                    &mut point,
+                    &k.conversation_id,
+                    "continuation",
+                    &k.id,
+                    0,
+                    "continuation.rebound",
+                )
+                .await?;
+                super::answer_notice::close_answer_notice(
+                    &mut point,
+                    &log,
+                    &k.conversation_id,
+                    &k.id,
+                )
+                .await?;
                 point.commit().await.map_err(unavailable)?;
                 return Ok(true);
             }
@@ -176,7 +192,16 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
     let key = format!("ledger-rebind:{}", k.message_id);
     match retire_if_unstarted(c, &owner, &conversation, &message, &key, UNRUNNABLE).await {
         Ok(InputRetirement::Retired) => {
-            event(c, k, "continuation.input_retired", now).await?;
+            system_log(&k.owner_id, &k.cause, now)
+                .append(
+                    c,
+                    &k.conversation_id,
+                    "continuation",
+                    &k.id,
+                    0,
+                    "continuation.input_retired",
+                )
+                .await?;
             Ok(true)
         }
         Ok(InputRetirement::AlreadyRetired | InputRetirement::NotRetirable) => Ok(false),
@@ -184,13 +209,15 @@ async fn settle(c: &mut Conn, k: &Stranded, now: i64) -> Result<bool> {
     }
 }
 
-/// The system event of one step. `command_id` carries the cause: the Stop
-/// key recorded for the source run.
-async fn event(c: &mut Conn, k: &Stranded, event: &str, now: i64) -> Result<()> {
-    sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,?,'system','system',?,?)")
-        .bind(&k.owner_id).bind(&k.conversation_id).bind(&k.id).bind(event).bind(&k.cause).bind(now)
-        .execute(&mut *c).await.map_err(unavailable)?;
-    Ok(())
+/// System events record the Stop key as their cause.
+fn system_log<'a>(owner: &'a str, cause: &'a str, now: i64) -> Log<'a> {
+    Log {
+        owner,
+        actor: LedgerActor::System,
+        channel: LedgerChannel::System,
+        command_id: cause,
+        now,
+    }
 }
 
 /// ORK-902: the current cut's hold release (`production_runtime::cut_release`)
@@ -224,9 +251,16 @@ pub(crate) async fn rebound_by_cut_release(
     (id, owner, conversation): &(String, String, String),
     cause: &str,
     now: i64,
-) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,'continuation.rebound','system','system',?,?)")
-        .bind(owner).bind(conversation).bind(id).bind(cause).bind(now)
-        .execute(&mut *c).await?;
-    Ok(())
+) -> Result<()> {
+    let log = system_log(owner, cause, now);
+    log.append(
+        c,
+        conversation,
+        "continuation",
+        id,
+        0,
+        "continuation.rebound",
+    )
+    .await?;
+    super::answer_notice::close_answer_notice(c, &log, conversation, id).await
 }

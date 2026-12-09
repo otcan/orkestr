@@ -483,7 +483,7 @@ async fn release_one(tx: &mut SqliteConnection, held: &Held) -> Result<Option<Re
                         clock,
                     )
                     .await
-                    .map_err(db)?;
+                    .map_err(|_| RuntimeStoreError::Unavailable)?;
                 }
             }
             Restore::Refused | Restore::Full => {

@@ -248,6 +248,9 @@ pub(super) async fn shift_continuations(
             .execute(&mut *c).await.map_err(unavailable)?;
         log.append(c, &conversation, "continuation", &id, 0, event)
             .await?;
+        if shift.state == ContinuationState::Carried {
+            super::answer_notice::close_answer_notice(c, log, &conversation, &id).await?;
+        }
     }
     Ok(())
 }

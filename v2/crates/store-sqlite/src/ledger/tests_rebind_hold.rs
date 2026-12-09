@@ -68,7 +68,7 @@ async fn release_all(lab: &Lab) -> Vec<ReleasedHold> {
     released
 }
 
-async fn release(lab: &Lab) -> usize {
+pub(super) async fn release(lab: &Lab) -> usize {
     release_all(lab).await.len()
 }
 
@@ -76,7 +76,7 @@ async fn release(lab: &Lab) -> usize {
 /// the guarded route in Hold mode. With `withdrawn`, the dispatcher refused
 /// the held input and withdrew its intent, and the observer held the
 /// continuation (the live shape).
-async fn held_by(key: &str, withdrawn: bool) -> (Lab, LedgerTaskId, Uuid, Uuid) {
+pub(super) async fn held_by(key: &str, withdrawn: bool) -> (Lab, LedgerTaskId, Uuid, Uuid) {
     let lab = Lab::new().await;
     let task = lab.task("report").await;
     let r = lab.open("ask-1", ask("address", Some(task))).await;
