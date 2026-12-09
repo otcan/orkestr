@@ -32,7 +32,8 @@ pub enum HistoryError {
     Unavailable,
 }
 pub type Result<T> = std::result::Result<T, HistoryError>;
-fn unavailable(_: impl std::fmt::Display) -> HistoryError {
+pub(crate) fn unavailable(error: impl std::any::Any) -> HistoryError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::unavailable"));
     HistoryError::Unavailable
 }
 

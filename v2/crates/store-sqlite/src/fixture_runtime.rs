@@ -46,7 +46,8 @@ pub struct FixtureSupervisorStore {
     checkpoint: Option<test_controls::ArmedCheckpoint>,
 }
 
-fn db(_: impl std::fmt::Display) -> RuntimeStoreError {
+fn db(error: impl std::any::Any) -> RuntimeStoreError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     RuntimeStoreError::Unavailable
 }
 fn valid(s: &str) -> bool {

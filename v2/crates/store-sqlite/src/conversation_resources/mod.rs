@@ -39,7 +39,8 @@ pub enum ResourceError {
     Unavailable,
 }
 pub(crate) type Result<T> = std::result::Result<T, ResourceError>;
-pub(crate) fn unavailable(_: impl std::fmt::Display) -> ResourceError {
+pub(crate) fn unavailable(error: impl std::any::Any) -> ResourceError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::unavailable"));
     ResourceError::Unavailable
 }
 pub(crate) fn now_ms() -> i64 {
@@ -64,11 +65,15 @@ impl Store {
         if conversation.0.is_nil() {
             return Err(ResourceError::Invalid);
         }
+        let scope_db_error = |error| {
+            crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::owner_scope"));
+            ResourceError::Unavailable
+        };
         let mut tx = self
             .pool
             .begin_with(if write { "BEGIN IMMEDIATE" } else { "BEGIN" })
             .await
-            .map_err(unavailable)?;
+            .map_err(scope_db_error)?;
         let sessions: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()",
         )
@@ -76,7 +81,7 @@ impl Store {
         .bind(owner.to_string())
         .fetch_one(&mut *tx)
         .await
-        .map_err(unavailable)?;
+        .map_err(scope_db_error)?;
         if sessions != 1 {
             return Err(ResourceError::Unauthorized);
         }

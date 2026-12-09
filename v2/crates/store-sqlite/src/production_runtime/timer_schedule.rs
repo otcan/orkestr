@@ -5,7 +5,7 @@ use super::timer_issuer::timer_context_error;
 use super::*;
 use crate::history_import::{
     timers::{authority, digest, input::TimerInputReceipt, trigger},
-    HistoryError,
+    unavailable, HistoryError,
 };
 
 impl Store {
@@ -16,14 +16,14 @@ impl Store {
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(|_| HistoryError::Unavailable)?;
+            .map_err(unavailable)?;
         context
             .validate(&mut tx)
             .await
             .map_err(timer_context_error)?;
         let now = authority::store_clock(&mut tx).await?;
         let created = digest::generate_in_transaction(&mut tx, &context.owner, now).await?;
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
         Ok(created)
     }
 
@@ -36,17 +36,13 @@ impl Store {
             return Err(HistoryError::Invalid);
         }
         let context = self.context().map_err(|_| HistoryError::Unauthorized)?;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|_| HistoryError::Unavailable)?;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
         context
             .validate(&mut tx)
             .await
             .map_err(timer_context_error)?;
         let result = trigger::pending_in(&mut tx, &context.owner, limit).await?;
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
         Ok(result)
     }
 
@@ -77,7 +73,7 @@ impl Store {
                 _ => HistoryError::Conflict,
             })?;
         }
-        tx.commit().await.map_err(|_| HistoryError::Unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
         if let Some(admitted) = &result {
             crate::history_import::timers::input::report_system_stop_crossing(admitted);
         }

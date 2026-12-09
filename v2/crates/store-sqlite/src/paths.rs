@@ -7,7 +7,7 @@ pub(super) fn validate(path: &Path) -> Result<()> {
     let parent = path.parent().ok_or(StoreError::Invalid)?;
     if !path.is_absolute()
         || path.file_name().is_none()
-        || parent.canonicalize().map_err(|_| StoreError::Unavailable)? != parent
+        || parent.canonicalize().map_err(crate::db)? != parent
     {
         return Err(StoreError::Invalid);
     }
@@ -19,7 +19,7 @@ pub(super) fn validate(path: &Path) -> Result<()> {
         let metadata = match fs::symlink_metadata(Path::new(&name)) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(_) => return Err(StoreError::Unavailable),
+            Err(error) => return Err(crate::db(error)),
         };
         // symlink_metadata does not follow even a dangling symlink.
         if !metadata.file_type().is_file() {

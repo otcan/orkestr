@@ -35,7 +35,8 @@ pub enum AttachmentError {
     EncryptionKeyRequired,
 }
 pub type Result<T> = std::result::Result<T, AttachmentError>;
-fn db<T>(_: T) -> AttachmentError {
+fn db(error: impl std::any::Any) -> AttachmentError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     AttachmentError::Unavailable
 }
 impl Store {

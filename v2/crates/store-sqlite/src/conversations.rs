@@ -8,7 +8,8 @@ use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Error>;
-fn db(_: impl std::fmt::Display) -> Error {
+fn db(error: impl std::any::Any) -> Error {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     Error::Unavailable
 }
 
