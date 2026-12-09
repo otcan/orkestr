@@ -192,3 +192,41 @@ async fn event(c: &mut Conn, k: &Stranded, event: &str, now: i64) -> Result<()> 
         .execute(&mut *c).await.map_err(unavailable)?;
     Ok(())
 }
+
+/// ORK-902: the current cut's hold release (`production_runtime::cut_release`)
+/// restores a ledger answer's withdrawn intent. Core's fence accepts only the
+/// answer of a queued continuation. An answer the observer already held as
+/// `source_superseded` is queued again here, in the release's savepoint:
+/// only once per input (not after a `continuation.rebound` for it), and only
+/// while its task is neither paused nor closed. A refused restore rolls it
+/// back. Returns the continuation for [`rebound_by_cut_release`].
+pub(crate) async fn queue_for_cut_release(
+    c: &mut SqliteConnection,
+    message: &str,
+    now: i64,
+) -> sqlx::Result<Option<(String, String, String)>> {
+    sqlx::query_as("UPDATE ledger_continuations SET state='queued',hold=NULL,updated_ms=?1 WHERE message_id=?2 AND state='held' AND hold='source_superseded'
+  AND (task_id IS NULL OR EXISTS(SELECT 1 FROM ledger_tasks t WHERE t.id=ledger_continuations.task_id AND t.owner_id=ledger_continuations.owner_id
+   AND t.control='enabled' AND t.lifecycle IN ('planned','active')))
+  AND NOT EXISTS(SELECT 1 FROM ledger_events e WHERE e.entity_id=ledger_continuations.id AND e.entity='continuation' AND e.event='continuation.rebound'
+   AND e.sequence>coalesce((SELECT max(l.sequence) FROM ledger_events l WHERE l.entity_id=ledger_continuations.id AND l.entity='continuation' AND l.event='continuation.queued'),0))
+  RETURNING id,owner_id,conversation_id")
+        .bind(now)
+        .bind(message)
+        .fetch_optional(&mut *c)
+        .await
+}
+
+/// The `continuation.rebound` event of an answer the cut release requeued.
+/// The cause is the cut's Stop key and the released boundary.
+pub(crate) async fn rebound_by_cut_release(
+    c: &mut SqliteConnection,
+    (id, owner, conversation): &(String, String, String),
+    cause: &str,
+    now: i64,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,'continuation.rebound','system','system',?,?)")
+        .bind(owner).bind(conversation).bind(id).bind(cause).bind(now)
+        .execute(&mut *c).await?;
+    Ok(())
+}
