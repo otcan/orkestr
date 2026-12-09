@@ -115,3 +115,59 @@ fn unobserved_core_predicate_stays_unknown_and_resets_between_requests() {
     drain.set(true);
     assert_eq!(drain.status().diagnostics, DrainDiagnostics::default());
 }
+
+#[test]
+fn startup_reads_the_drain_the_previous_process_was_stopped_in() {
+    let dir = home();
+    let status = serde_json::json!({"pid": u64::from(std::process::id()) + 1, "draining": true, "since_ms": 1_700_000_000_000_i64});
+    std::fs::write(dir.join(STATUS_FILE), serde_json::to_vec(&status).unwrap()).unwrap();
+    let drain = DeployDrain::default();
+    drain.bind(&dir);
+    let episode = drain.take_previous_episode().unwrap();
+    assert_eq!(episode.since_ms, 1_700_000_000_000);
+    assert!(episode.until_ms >= episode.since_ms);
+    assert!(drain.take_previous_episode().is_none(), "taken once");
+    // A previous process that was not draining left no drain.
+    let idle = serde_json::json!({"pid": 1, "draining": false, "since_ms": 0});
+    std::fs::write(dir.join(STATUS_FILE), serde_json::to_vec(&idle).unwrap()).unwrap();
+    let drain = DeployDrain::default();
+    drain.bind(&dir);
+    assert!(drain.take_previous_episode().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_drain_removed_in_process_settles_before_admission_resumes() {
+    let dir = home();
+    let drain = Arc::new(DeployDrain::default());
+    drain.bind(&dir);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (hook_seen, hook_drain) = (seen.clone(), Arc::downgrade(&drain));
+    drain.set_settle_hook(Arc::new(
+        move |episode: DrainEpisode| -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            let (seen, drain) = (hook_seen.clone(), hook_drain.clone());
+            Box::pin(async move {
+                // Admission is still paused while the hook runs.
+                let paused = drain.upgrade().is_some_and(|d| d.is_draining());
+                seen.lock().unwrap().push((episode, paused));
+            })
+        },
+    ));
+    std::fs::write(dir.join(REQUEST_FILE), b"").unwrap();
+    assert!(drain.poll());
+    let since = drain.status().since_ms;
+    std::fs::remove_file(dir.join(REQUEST_FILE)).unwrap();
+    assert!(drain.poll());
+    assert!(drain.is_draining(), "paused until settled");
+    drain.settle_ended().await;
+    assert!(!drain.is_draining());
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0.since_ms, since);
+    assert!(seen[0].0.until_ms >= since);
+    assert!(seen[0].1);
+    let status: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(STATUS_FILE)).unwrap()).unwrap();
+    assert_eq!(status["draining"], false);
+    std::fs::remove_dir_all(dir).unwrap();
+}

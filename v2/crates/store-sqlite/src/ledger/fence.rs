@@ -104,10 +104,11 @@ pub(crate) async fn answer_survives_system_stop(
 /// dispatched. The run is cancelled and its binding is live on its native
 /// session. Either no later run exists (ready one generation ahead), or every
 /// later run took as its input a ledger answer fenced to this run, or an
-/// ordinary input (no fence) queued before the cut, such as one whose Stop
-/// boundary hold was released after the restart (ORK-902). The latest of
-/// them is running (busy) or was accepted (ready one generation ahead). No other input admitted after the cut is fenced to it, ledger
-/// answers aside, and the holder itself came after the cut.
+/// ordinary input (no fence) the run's own Stop boundary covers, such as one
+/// whose hold a release cut released (ORK-902). The latest of them is
+/// running (busy) or was accepted (ready one generation ahead). No other
+/// input admitted after the cut is fenced to it, ledger answers aside, and
+/// the holder itself came after the cut.
 pub(crate) async fn released_once_past_answers(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -127,7 +128,8 @@ pub(crate) async fn released_once_past_answers(
             AND EXISTS(SELECT 1 FROM production_acceptances a WHERE a.run_id=l.id AND a.owner_id=l.owner_id AND a.conversation_id=l.conversation_id)))
        AND NOT EXISTS(SELECT 1 FROM production_runs o WHERE o.session_id=r.session_id AND o.id!=r.id AND o.binding_generation>=r.binding_generation
             AND NOT EXISTS(SELECT 1 FROM source_admission_fences ofe WHERE ofe.message_id=o.message_id AND ofe.source_run_id=r.id AND {})
-            AND NOT EXISTS(SELECT 1 FROM messages om WHERE om.id=o.message_id AND om.sequence<={cut}
+            AND NOT EXISTS(SELECT 1 FROM messages om JOIN production_stop_boundaries ob ON ob.run_id=r.id
+                 WHERE om.id=o.message_id AND om.sequence<=ob.through_scope_sequence
                  AND NOT EXISTS(SELECT 1 FROM source_admission_fences omf WHERE omf.message_id=om.id))))
  )
  AND NOT EXISTS(SELECT 1 FROM source_admission_fences f JOIN messages m ON m.id=f.message_id WHERE f.source_run_id=r.id AND f.message_id<>?4 AND m.sequence>{cut} AND NOT {})
