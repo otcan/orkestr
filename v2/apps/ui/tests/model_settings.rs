@@ -1,6 +1,6 @@
 use orkestr_v2_contracts::{ConversationProvider, ConversationSettings};
 use orkestr_v2_ui::model_settings::{
-    heading_title, model_suggestions, observed_model, same_model, RoleModel,
+    heading_label, heading_title, model_suggestions, observed_model, same_model, RoleModel,
 };
 use serde_json::json;
 
@@ -11,6 +11,22 @@ fn deep(model: Option<&str>, effort: Option<&str>) -> ConversationSettings {
         "reply_prefix": null, "reply_footer": null, "provider_generation": 0, "updated_at_ms": 1
     }))
     .unwrap()
+}
+
+#[test]
+fn coordinator_heading_uses_the_server_label_and_restores_the_model() {
+    let mut response = serde_json::to_value(deep(None, Some("high"))).unwrap();
+    response["default_model"] = json!("gpt-6.2-sol");
+    response["coordinator_attached"] = json!("Coordinator · Example");
+    let settings: ConversationSettings = serde_json::from_value(response).unwrap();
+    let role = RoleModel::from_settings(&settings, None);
+    let (label, tooltip) = heading_label(&role, settings.coordinator_attached.as_deref());
+    assert_eq!(label, "Coordinator · Example");
+    assert_eq!(tooltip, label);
+    assert_eq!(
+        heading_label(&role, None),
+        ("gpt-6.2-sol (default) · high".into(), heading_title(&role))
+    );
 }
 
 #[test]

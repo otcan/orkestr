@@ -1,0 +1,349 @@
+use super::*;
+use crate::production_runtime::ledger_fixture::LedgerCase;
+use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
+use serde_json::json;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn request(key: &str, text: &str) -> MessageRequest {
+    serde_json::from_value(json!({
+        "client_message_id": key, "text": text, "author": "owner"
+    }))
+    .unwrap()
+}
+
+fn web_request(key: &str, text: &str) -> MessageRequest {
+    let mut input = request(key, text);
+    input.owner_input_source = Some(OwnerInputSource::WebComposer);
+    input
+}
+
+async fn post(
+    case: &LedgerCase,
+    store: &Store,
+    credential: &str,
+    conversation: &ConversationId,
+    request: MessageRequest,
+) -> Admission {
+    store
+        .admit_message_request(credential, case.owner(), conversation, request, None)
+        .await
+        .unwrap()
+}
+
+async fn disposition(store: &Store, receipt: &Receipt) -> (String, Option<String>) {
+    sqlx::query_as(
+        "SELECT i.state,r.reason FROM reasoning_inbox i
+         LEFT JOIN owner_input_retirements r ON r.event_id=i.event_id WHERE i.event_id=?",
+    )
+    .bind(receipt.event_id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap()
+}
+
+fn pin(case: &LedgerCase, session: Uuid) -> (Store, std::path::PathBuf) {
+    let path = case.database().with_file_name("coordinator-pin.json");
+    std::fs::write(
+        &path,
+        json!({
+            "conversation_id": case.home(), "session": session, "display": "Coordinator · Example"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    (
+        case.store()
+            .clone()
+            .with_coordinator_config(Some(path.clone())),
+        path,
+    )
+}
+
+fn beat(config: &Path, session: Uuid, now: u64, expiry: u64) {
+    std::fs::write(
+        config.with_file_name("coordinator-attached.json"),
+        json!({
+            "session": session, "refreshed_at": now, "live_until": expiry
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, config) = pin(&case, session);
+    let now = seconds();
+    beat(&config, session, now, now + 120);
+    let web = web_request(&Uuid::new_v4().to_string(), "typed on the web");
+    let wa = request("adapter-owner", "typed on WhatsApp");
+    let expected = Some(InputDisposition::CoordinatorAttached);
+    let mut receipts = Vec::new();
+    for (credential, input, source) in [
+        (case.browser(), web.clone(), "web_composer"),
+        (case.adapter(), wa.clone(), "whatsapp_adapter"),
+    ] {
+        let admission = post(&case, &store, credential, case.home(), input).await;
+        assert_eq!(admission.receipt.disposition, expected);
+        assert_eq!(
+            disposition(&store, &admission.receipt).await,
+            ("retired".into(), Some("coordinator_attached".into()))
+        );
+        let recorded: String = sqlx::query_scalar(
+            "SELECT owner_input_source FROM message_request_sources WHERE message_id=?",
+        )
+        .bind(admission.receipt.message_id.to_string())
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, source);
+        receipts.push(admission.receipt);
+    }
+
+    // Same predicates as the coordinator watcher, with no inbox-state filter.
+    let accepted: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT m.sequence,e.occurred_at,m.text FROM messages m JOIN events e ON e.message_id=m.id
+         AND e.kind='message_accepted' WHERE m.conversation_id=? AND m.actor_kind='owner'
+         AND m.sequence>? ORDER BY m.sequence",
+    )
+    .bind(case.home().to_string())
+    .bind(0)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        accepted
+            .iter()
+            .map(|(seq, _, text)| (*seq, text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (receipts[0].sequence, web.text.as_str()),
+            (receipts[1].sequence, wa.text.as_str())
+        ]
+    );
+    let page = store
+        .snapshot(case.owner(), case.home(), 0, 100)
+        .await
+        .unwrap();
+    assert!(page
+        .messages
+        .iter()
+        .all(|message| message.origin.as_deref() == Some("coordinator_attached")));
+    assert_eq!(page.messages.len(), 2);
+
+    for response in &receipts {
+        let request = json!({
+            "request_key": "old-client-window", "input_message_id": response.message_id,
+            "input_event_id": response.event_id,
+            "input_request_key": if response == &receipts[0] { &web.client_message_id } else { &wa.client_message_id },
+            "expected_generation": 0, "window_id": null, "predecessor_window_id": null
+        });
+        assert!(matches!(
+            store
+                .admit_execution_window_authenticated(
+                    case.browser(),
+                    case.home(),
+                    &serde_json::from_value(request).unwrap()
+                )
+                .await,
+            Err(orkestr_v2_application::runtime::RuntimeStoreError::Fenced)
+        ));
+    }
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM production_runs")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+
+    std::fs::remove_file(config.with_file_name("coordinator-attached.json")).unwrap();
+    for ((credential, input), original) in [(case.browser(), web), (case.adapter(), wa)]
+        .into_iter()
+        .zip(receipts)
+    {
+        let replay = post(&case, &store, credential, case.home(), input).await;
+        assert!(replay.duplicate);
+        assert_eq!(replay.receipt, original);
+    }
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn coordinator_excludes_notes_timers_results_continuations_and_agents() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, config) = pin(&case, session);
+    let now = seconds();
+    beat(&config, session, now, now + 120);
+    let web_key = Uuid::new_v4().to_string();
+    let mut agent = request("agent", "a relayed agent's text");
+    agent.author = Some(InputAuthor::V1Agent);
+    let mut untyped_timer = request("adapter-timer", "[Orkestr timer] synthetic");
+    untyped_timer.author = None;
+    let mut automatic = request("automatic", "automatic result");
+    automatic.expected_provider_generation = Some(0);
+    let mut bearer_hint = request(&Uuid::new_v4().to_string(), "an API client");
+    bearer_hint.owner_input_source = Some(OwnerInputSource::WebComposer);
+    let mut browser_hint = request(&Uuid::new_v4().to_string(), "a browser helper");
+    browser_hint.owner_input_source = Some(OwnerInputSource::WhatsappAdapter);
+    let legacy_adapter = request(&Uuid::new_v4().to_string(), "a password-backed relay");
+    for (credential, input) in [
+        (
+            case.adapter(),
+            request(
+                "operator-note",
+                "[Operator note (not typed by Example)]\n\nStatus update",
+            ),
+        ),
+        (
+            case.adapter(),
+            request(
+                "peer-note",
+                "[WhatsApp: Example]\n\nName: [Peer note pn-example]\n\nStatus update",
+            ),
+        ),
+        (
+            case.browser(),
+            web_request(
+                &web_key,
+                "[Note from thread Example (abcd), not typed by Example]\n\nUpdate",
+            ),
+        ),
+        (
+            case.adapter(),
+            request(
+                "host-result",
+                "Host tool result for operation example\n\nDone",
+            ),
+        ),
+        (
+            case.adapter(),
+            request(
+                "mixed-burst",
+                "[2 messages arrived together and are delivered as one turn.]\n\nOwner: hello\n\n[Peer note pn-example]\n\nUpdate",
+            ),
+        ),
+        (case.adapter(), request("timer:claim", "Timer occurrence")),
+        (case.adapter(), untyped_timer),
+        (
+            case.adapter(),
+            request("ledger:continuation", "ledger answer continuation"),
+        ),
+        (
+            case.adapter(),
+            request("ledger-system:continuation", "ledger system continuation"),
+        ),
+        (case.adapter(), automatic),
+        (case.adapter(), agent),
+        (case.token(), bearer_hint),
+        (case.browser(), browser_hint),
+        (case.browser(), legacy_adapter),
+    ] {
+        let key = input.client_message_id.clone();
+        let admission = post(&case, &store, credential, case.home(), input).await;
+        assert_eq!(admission.receipt.disposition, None, "{key}");
+        assert_eq!(
+            disposition(&store, &admission.receipt).await,
+            ("queued".into(), None),
+            "{key}"
+        );
+    }
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, config) = pin(&case, session);
+    let heartbeat = config.with_file_name("coordinator-attached.json");
+    let now = seconds();
+    let check = |input| post(&case, &store, case.adapter(), case.home(), input);
+    let missing = request("missing", "normally queued");
+    let initial = check(missing.clone()).await;
+    assert_eq!(
+        disposition(&store, &initial.receipt).await,
+        ("queued".into(), None)
+    );
+    std::fs::create_dir(&heartbeat).unwrap();
+    assert_eq!(
+        check(request("non-file", "normally queued"))
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    std::fs::remove_dir(&heartbeat).unwrap();
+    std::fs::write(&heartbeat, "{malformed").unwrap();
+    assert_eq!(
+        check(request("malformed", "normally queued"))
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    beat(&config, session, now, now);
+    assert_eq!(
+        check(request("expired", "normally queued"))
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    beat(&config, Uuid::new_v4(), now, now + 120);
+    assert_eq!(
+        check(request("wrong-session", "normally queued"))
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    beat(&config, session, now, now + 120);
+    let replay = check(missing).await;
+    assert!(replay.duplicate);
+    assert_eq!(replay.receipt, initial.receipt);
+    let other = case.conversation("Unpinned").await;
+    assert_eq!(
+        post(
+            &case,
+            &store,
+            case.adapter(),
+            &other,
+            request("other", "normally queued")
+        )
+        .await
+        .receipt
+        .disposition,
+        None
+    );
+    assert_eq!(
+        post(
+            &case,
+            case.store(),
+            case.adapter(),
+            case.home(),
+            request("unconfigured", "normally queued")
+        )
+        .await
+        .receipt
+        .disposition,
+        None
+    );
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(
+        check(request("no-pin", "normally queued"))
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    case.finish().await;
+}

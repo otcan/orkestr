@@ -62,6 +62,93 @@ impl Case {
     }
 }
 
+#[tokio::test]
+async fn coordinator_heading_settings_are_opt_in_and_expire() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut case = case().await;
+    let config = case.root.join("coordinator-pin.json");
+    let heartbeat = case.root.join("coordinator-attached.json");
+    let session = Uuid::new_v4();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let label = "Coordinator · Example";
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "conversation_id": case.conversation, "session": session, "display": label
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let beat = |expiry| {
+        std::fs::write(
+            &heartbeat,
+            serde_json::json!({
+                "session": session, "refreshed_at": now, "live_until": expiry
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    beat(now + 120);
+    case.state.store = case
+        .state
+        .store
+        .clone()
+        .with_coordinator_config(Some(config));
+    let auth = case.auth();
+    for suffix in ["/settings", "/settings?include_default_model=true"] {
+        let (status, value) = send(&case.state, "GET", &case.path(suffix), &[&auth], "").await;
+        assert_eq!(status, 200);
+        assert!(value.get("coordinator_attached").is_none());
+    }
+    let path = case.path("/settings?include_default_model=true&include_coordinator=true");
+    let (status, value) = send(&case.state, "GET", &path, &[&auth], "").await;
+    assert_eq!(status, 200);
+    assert_eq!(value["coordinator_attached"], label);
+    assert_eq!(
+        value["default_model"],
+        orkestr_v2_store_sqlite::codex_default_model()
+    );
+    use sha2::{Digest, Sha256};
+    let cookie = format!("Cookie: orkestr_v2_session={}", case.cookie);
+    let origin = format!("Origin: {ORIGIN}");
+    let csrf = format!(
+        "X-Orkestr-CSRF: {:x}",
+        Sha256::digest(format!("orkestr-v2-browser-csrf-v1:{}", case.cookie))
+    );
+    let messages = case.path("/messages");
+    for (metadata, expected) in [
+        (None, None),
+        (
+            Some("Sec-Fetch-Site: same-origin"),
+            Some("coordinator_attached"),
+        ),
+    ] {
+        let mut headers = vec![cookie.as_str(), origin.as_str(), csrf.as_str()];
+        headers.extend(metadata);
+        let input = serde_json::json!({
+            "client_message_id": Uuid::new_v4(), "text": "synthetic input", "author": "owner"
+        })
+        .to_string();
+        let (status, value) = send(&case.state, "POST", &messages, &headers, &input).await;
+        assert_eq!(status, 202);
+        assert_eq!(value["disposition"].as_str(), expected);
+    }
+    beat(now);
+    let (status, value) = send(&case.state, "GET", &path, &[&auth], "").await;
+    assert_eq!(status, 200);
+    assert!(value.get("coordinator_attached").is_none());
+    assert_eq!(
+        value["default_model"],
+        orkestr_v2_store_sqlite::codex_default_model()
+    );
+    case.finish().await;
+}
+
 pub(crate) async fn send(
     state: &AppState,
     method: &str,

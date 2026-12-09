@@ -127,3 +127,11 @@ pub fn heading_title(role: &RoleModel) -> String {
         role.effort_text()
     )
 }
+
+pub fn heading_label(role: &RoleModel, coordinator_attached: Option<&str>) -> (String, String) {
+    if let Some(label) = coordinator_attached {
+        (label.into(), label.into())
+    } else {
+        (role.short(), heading_title(role))
+    }
+}

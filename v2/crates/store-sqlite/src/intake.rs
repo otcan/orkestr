@@ -1,12 +1,12 @@
 use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
-use orkestr_v2_contracts::MessageRequest;
 
 mod attributed;
+mod coordinator;
+#[cfg(test)]
+mod coordinator_tests;
 mod reply_context;
-use attributed::admission_arguments_valid;
-pub(crate) use attributed::admit_with_request_source_in;
-use orkestr_v2_contracts::ledger::WhatsappLedgerReply;
+pub(crate) use attributed::{admit_with_request_source_in, IntakeRoute};
 pub(crate) use reply_context::ReplyContext;
 #[cfg(test)]
 mod source_tests;
@@ -48,6 +48,7 @@ impl Store {
         ))
     }
 }
+
 impl Store {
     /// Admit an input and, in the same transaction, keep the message it quoted.
     pub async fn admit_with_reply_to(
@@ -108,7 +109,8 @@ impl Store {
             author,
             None,
             None,
-            false,
+            IntakeRoute::Internal,
+            None,
             None,
         )
         .await
@@ -139,87 +141,11 @@ impl Store {
             author,
             Some(credential),
             released,
-            false,
+            IntakeRoute::Internal,
+            None,
             None,
         )
         .await
-    }
-
-    /// Admit an HTTP message. A verified owner from the adapter service
-    /// session is eligible to carry ledger replies.
-    pub async fn admit_message_request(
-        &self,
-        credential: &str,
-        owner: &OwnerId,
-        conversation: &ConversationId,
-        mut request: MessageRequest,
-        released: Option<&crate::source_context::ReleasedContinuation>,
-    ) -> Result<Admission> {
-        let author = request.author;
-        let expected = request.expected_provider_generation;
-        let run = request.continuation_source_run_id.clone();
-        let whatsapp = request.whatsapp_ledger_reply.take();
-        let (input, reply) = request.into_parts();
-        self.admit_with_request_source(
-            owner,
-            conversation,
-            &input,
-            reply.as_ref(),
-            expected,
-            run.as_ref(),
-            author,
-            Some(credential),
-            released,
-            true,
-            whatsapp,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn admit_with_request_source(
-        &self,
-        owner: &OwnerId,
-        conversation: &ConversationId,
-        input: &MessageInput,
-        reply_to: Option<&ReplyTo>,
-        expected_provider_generation: Option<i64>,
-        continuation_source_run_id: Option<&orkestr_v2_contracts::RunId>,
-        author: Option<InputAuthor>,
-        credential: Option<&str>,
-        released: Option<&crate::source_context::ReleasedContinuation>,
-        message_route: bool,
-        whatsapp: Option<WhatsappLedgerReply>,
-    ) -> Result<Admission> {
-        if !admission_arguments_valid(
-            reply_to,
-            expected_provider_generation,
-            continuation_source_run_id,
-        ) {
-            return Err(StoreError::Invalid);
-        }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let admission = admit_with_request_source_in(
-            &mut tx,
-            owner,
-            conversation,
-            input,
-            reply_to,
-            expected_provider_generation,
-            continuation_source_run_id,
-            author,
-            credential,
-            released,
-            false,
-            message_route,
-            whatsapp,
-        )
-        .await?;
-        tx.commit().await.map_err(db)?;
-        if !admission.duplicate {
-            self.changes.wake_inbox(conversation);
-        }
-        Ok(admission)
     }
 }
 
@@ -377,7 +303,7 @@ pub(crate) async fn admit_in_transaction(
     if let Some(r) = sqlx::query("SELECT m.id,m.payload_digest,m.sequence,e.id AS event_id FROM messages m JOIN events e ON e.message_id=m.id WHERE m.owner_id=? AND m.conversation_id=? AND m.request_key=?")
             .bind(owner.to_string()).bind(conversation.to_string()).bind(&input.client_message_id).fetch_optional(&mut *tx).await.map_err(db)? {
             if r.get::<String,_>("payload_digest") != hash { return Err(StoreError::Conflict); }
-            return Ok(Admission { duplicate: true, receipt: Receipt { message_id: MessageId(parse(r.get("id"))?), event_id: EventId(parse(r.get("event_id"))?), sequence: r.get("sequence"), status: AcceptanceStatus::Accepted } });
+            return Ok(Admission { duplicate: true, receipt: Receipt { message_id: MessageId(parse(r.get("id"))?), event_id: EventId(parse(r.get("event_id"))?), sequence: r.get("sequence"), status: AcceptanceStatus::Accepted, disposition: None } });
         }
     let sequence: i64 = sqlx::query_scalar(
         "UPDATE conversations SET sequence=sequence+1 WHERE id=? AND owner_id=? RETURNING sequence",
@@ -416,6 +342,7 @@ pub(crate) async fn admit_in_transaction(
             event_id,
             sequence,
             status: AcceptanceStatus::Accepted,
+            disposition: None,
         },
     })
 }

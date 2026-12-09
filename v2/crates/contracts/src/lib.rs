@@ -199,8 +199,10 @@ pub struct MessageRequest {
     /// accept it advertise `message_author` in `/api/v2/health` `features`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<InputAuthor>,
-    /// Legacy client hint accepted for compatibility. Core derives its
-    /// intake provenance from the route and authenticated service session.
+    /// Composer intent. Core verifies the interactive session, owner author
+    /// and composer key before recording web provenance. The adapter marker
+    /// is derived from the authenticated service session, independent of this
+    /// field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_input_source: Option<OwnerInputSource>,
     /// The earlier attempt of this same input that Core retired for
@@ -256,12 +258,23 @@ impl MessageRequest {
 pub enum AcceptanceStatus {
     Accepted,
 }
+/// Terminal disposition of an accepted input which starts no work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputDisposition {
+    CoordinatorAttached,
+}
+impl InputDisposition {
+    pub const COORDINATOR_ATTACHED: &'static str = "coordinator_attached";
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub message_id: MessageId,
     pub event_id: EventId,
     pub sequence: i64,
     pub status: AcceptanceStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<InputDisposition>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,9 +307,10 @@ pub struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<ReplyTo>,
-    /// Where an owner message came from, derived from its idempotency key:
+    /// Where an owner message is routed, normally derived from its idempotency key:
     /// `web` (the web composer's bare UUID), `api` (any other owner-API key),
-    /// or the system path (`timer`, `steering`, `thread_ask`). Absent in
+    /// or the system path (`timer`, `steering`, `thread_ask`). A coordinator
+    /// retirement is `coordinator_attached` and stays in this chat. Absent in
     /// exports and history imports, so their canonical bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,

@@ -42,6 +42,12 @@ pub(crate) fn connection_evicted(reason: EvictionReason) {
     }
 }
 
+pub(crate) fn coordinator_input_retired(conversation: &crate::ConversationId) {
+    if should_log("coordinator_attached") {
+        eprintln!("orkestr-v2-server owner_input_retired reason=coordinator_attached conversation={conversation}");
+    }
+}
+
 pub(crate) fn unavailable(error: &dyn Any, site: &'static str) {
     let (class, sqlite_code) = classify(error);
     if should_log(class) {
