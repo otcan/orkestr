@@ -70,40 +70,46 @@ def recorded(path, conversation, run_id):
     False when the feature is off (no path), when no record exists, or when the
     record is not exactly valid: a corrupt or foreign record never continues.
     """
+    return record(path, conversation, run_id) is not None
+
+
+def record(path, conversation, run_id):
+    """The valid record of this exact run, or None (see `recorded`)."""
     if path is None or not isinstance(run_id, str) or not RUN_NAME.fullmatch(run_id):
-        return False
+        return None
     name = run_id
     try:
         parent = _directory(path)
     except (OSError, ValueError):
-        return False
+        return None
     try:
         try:
             fd = os.open(name + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
         except OSError:
-            return False
+            return None
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER_UID or info.st_nlink != 1 or
                     stat.S_IMODE(info.st_mode) not in RECORD_MODES or not 1 <= info.st_size <= MAX_RECORD):
-                return False
+                return None
             raw = os.read(fd, MAX_RECORD + 1)
             if len(raw) != info.st_size:
-                return False
+                return None
             value = json.loads(raw)
         finally:
             os.close(fd)
     except (OSError, ValueError):
-        return False
+        return None
     finally:
         os.close(parent)
     if not isinstance(value, dict) or set(value) != FIELDS or value["format"] != FORMAT:
-        return False
+        return None
     if value["run_id"] != run_id or value["conversation_id"] != str(conversation):
-        return False
+        return None
     source, at, until = value["release_source"], value["interrupted_at_ms"], value["expires_at_ms"]
     generation = value["provider_generation"]
     # An expired record keeps today's meaning here too: Core would refuse it.
-    return (isinstance(source, str) and len(source) == 40 and all(c in "0123456789abcdef" for c in source) and
-            type(at) is int and at > 0 and type(until) is int and at < until <= at + MAX_WINDOW_MS and
-            type(generation) is int and generation >= 0 and time.time() * 1000 <= until)
+    valid = (isinstance(source, str) and len(source) == 40 and all(c in "0123456789abcdef" for c in source) and
+             type(at) is int and at > 0 and type(until) is int and at < until <= at + MAX_WINDOW_MS and
+             type(generation) is int and generation >= 0 and time.time() * 1000 <= until)
+    return value if valid else None
