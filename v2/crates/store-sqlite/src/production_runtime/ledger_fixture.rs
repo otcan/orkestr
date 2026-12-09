@@ -3,16 +3,19 @@
 //! built with the same fixtures the agent-timer and thread-ask tests use.
 use super::observation_tests::input;
 use super::tests::{setup, Case};
-use super::thread_asks::tests::{asking_turn, conversation, finish, grant, next_turn};
+use super::thread_asks::tests::{conversation, finish, grant, next_turn};
 use crate::Store;
 use orkestr_v2_application::runtime::{ProviderAdmission, ProviderEvent, RuntimeStore};
-use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, OwnerId};
+use orkestr_v2_contracts::{
+    ConversationId, InputAuthor, MessageInput, MessageRequest, OwnerId, OwnerInputSource,
+};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
 pub(crate) struct LedgerCase {
     case: Case,
     browser: String,
+    adapter: String,
     turns: Mutex<HashMap<ConversationId, ProviderAdmission>>,
 }
 
@@ -24,9 +27,22 @@ impl LedgerCase {
             .save_session(&browser, &case.owner)
             .await
             .unwrap();
+        let service = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let adapter = format!("browser:{}", Uuid::new_v4().simple());
+        case.store
+            .create_service_credential(&browser, "synthetic-hash", "synthetic adapter", &service)
+            .await
+            .unwrap()
+            .unwrap();
+        case.store
+            .exchange_service_session(&service, &adapter)
+            .await
+            .unwrap()
+            .unwrap();
         Self {
             case,
             browser,
+            adapter,
             turns: Mutex::default(),
         }
     }
@@ -40,13 +56,16 @@ impl LedgerCase {
     pub(crate) fn home(&self) -> &ConversationId {
         &self.case.conversation
     }
-    /// A machine session of the owner (as the WhatsApp adapter holds).
+    /// An owner bearer session used by internal test helpers.
     pub(crate) fn token(&self) -> &str {
         &self.case.token
     }
     /// The owner's interactive browser session.
     pub(crate) fn browser(&self) -> &str {
         &self.browser
+    }
+    pub(crate) fn adapter(&self) -> &str {
+        &self.adapter
     }
     pub(crate) fn database(&self) -> PathBuf {
         self.case.root.join("core.sqlite3")
@@ -65,7 +84,15 @@ impl LedgerCase {
     }
     /// A dispatched, running Deep turn of `c`, started by a fresh owner input.
     pub(crate) async fn running_turn(&self, c: &ConversationId, key: &str) {
-        let (_, turn) = asking_turn(&self.case, c, key).await;
+        self.message(
+            c,
+            key,
+            &format!("synthetic input {key}"),
+            Some(InputAuthor::Owner),
+            true,
+        )
+        .await;
+        let turn = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), turn);
     }
     /// Finish the running turn of `c`, then start the next one, which takes
@@ -92,7 +119,7 @@ impl LedgerCase {
         )
     }
     /// Admit one message with this author; `authenticated` records the owner
-    /// machine session as its request source (like the WhatsApp adapter).
+    /// service session as its request source (like the WhatsApp adapter).
     pub(crate) async fn message(
         &self,
         c: &ConversationId,
@@ -109,15 +136,21 @@ impl LedgerCase {
         let owner = &self.case.owner;
         let admission = if authenticated {
             store
-                .admit_authenticated_attributed(
-                    &self.case.token,
+                .admit_message_request(
+                    &self.adapter,
                     owner,
                     c,
-                    &input,
-                    None,
-                    None,
-                    None,
-                    author,
+                    MessageRequest {
+                        client_message_id: input.client_message_id,
+                        text: input.text,
+                        reply_to: None,
+                        expected_provider_generation: None,
+                        continuation_source_run_id: None,
+                        author,
+                        retry_of: None,
+                        owner_input_source: (author == Some(InputAuthor::Owner))
+                            .then_some(OwnerInputSource::WhatsappAdapter),
+                    },
                     None,
                 )
                 .await

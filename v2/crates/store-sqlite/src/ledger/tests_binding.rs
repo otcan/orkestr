@@ -4,7 +4,7 @@
 use super::binding::{consider, Candidate};
 use super::tests_fixture::*;
 use super::*;
-use orkestr_v2_contracts::{InputAuthor, MessageInput, ReplyTo};
+use orkestr_v2_contracts::{InputAuthor, MessageRequest, OwnerInputSource, ReplyTo};
 use std::time::Duration;
 
 /// One pass of the background binder.
@@ -12,7 +12,7 @@ pub(super) async fn pass(store: &Store) -> u32 {
     store.ledger_bind_owner_messages(50).await.unwrap()
 }
 
-/// An owner WhatsApp message (machine source) quoting an earlier message.
+/// An owner WhatsApp message quoting an earlier message.
 pub(super) async fn quoting(lab: &Lab, key: &str, text: &str, quote: &str, own: bool) -> Uuid {
     quoting_sent(lab, key, text, quote, own, None).await
 }
@@ -34,24 +34,20 @@ pub(super) async fn quoting_sent(
         is_own_reply: own,
         unavailable: false,
     };
-    let input = MessageInput {
+    let input = MessageRequest {
         client_message_id: key.into(),
         text: text.into(),
+        reply_to: Some(reply),
+        expected_provider_generation: None,
+        continuation_source_run_id: None,
+        author: Some(InputAuthor::Owner),
+        retry_of: None,
+        owner_input_source: Some(OwnerInputSource::WhatsappAdapter),
     };
     tokio::time::sleep(Duration::from_millis(5)).await;
     let admission = lab
         .store()
-        .admit_authenticated_attributed(
-            lab.case.token(),
-            lab.case.owner(),
-            &lab.c,
-            &input,
-            Some(&reply),
-            None,
-            None,
-            Some(InputAuthor::Owner),
-            None,
-        )
+        .admit_message_request(lab.case.adapter(), lab.case.owner(), &lab.c, input, None)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;

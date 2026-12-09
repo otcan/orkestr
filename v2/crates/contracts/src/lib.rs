@@ -199,11 +199,40 @@ pub struct MessageRequest {
     /// accept it advertise `message_author` in `/api/v2/health` `features`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<InputAuthor>,
+    /// The intake surface used for a new owner-authored input. Core records
+    /// it only with its matching authenticated session kind. Generic callers
+    /// leave it absent. Advertised as `owner_input_source_v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_source: Option<OwnerInputSource>,
     /// The earlier attempt of this same input that Core retired for
     /// re-admission (ORK-780). Message lists then show this message only.
     /// Servers that accept it advertise `message_retries_v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<MessageId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerInputSource {
+    WebComposer,
+    WhatsappAdapter,
+}
+impl OwnerInputSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WebComposer => "web_composer",
+            Self::WhatsappAdapter => "whatsapp_adapter",
+        }
+    }
+
+    pub fn accepts_session(self, kind: &str) -> bool {
+        match self {
+            Self::WebComposer => kind == "browser",
+            // The adapter uses a service cookie, or an owner cookie on older
+            // installations configured with the owner's login.
+            Self::WhatsappAdapter => matches!(kind, "service_browser" | "browser"),
+        }
+    }
 }
 /// Verified author of an admitted input. Only `Owner` may command a thread ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

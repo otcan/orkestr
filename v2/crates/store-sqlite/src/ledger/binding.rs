@@ -3,8 +3,8 @@
 //! Core through the unchanged adapter path; this internal pass reads what was
 //! admitted and records which request, if any, each owner message answers.
 //!
-//! Authority: only messages whose verified author is the owner
-//! (`message_authors.author = 'owner'`) are ever read. Members, V1 owner
+//! Authority: only the verified owner's WhatsApp or web composer inputs and
+//! their edits can answer a request. Members, V1 owner
 //! relays, external senders, relayed agents and the connected assistant
 //! (`v1_agent`) are never considered. A reference (`R-n` in the owner's own
 //! words, or in the quoted text of the assistant's own reply) resolves only to
@@ -37,7 +37,6 @@ use super::binding_text::{
 };
 use super::rows::load_request;
 use super::*;
-use orkestr_v2_contracts::ReplyTo;
 use sqlx::Connection;
 
 /// One owner message to consider.
@@ -97,7 +96,6 @@ pub(super) async fn consider(
     if linked != 0 {
         return Ok(false);
     }
-    // The same owner-message verification every ledger command uses.
     let found = match owner_message(tx, owner, conversation, *message).await {
         Ok(found) => found,
         Err(ResourceError::Conflict(_)) => return Ok(false),
@@ -117,7 +115,12 @@ pub(super) async fn consider(
     else {
         return Ok(false);
     };
-    let link = decide(tx, candidate, &found, accepted).await?;
+    let input = match binding_input(tx, owner, conversation, *message, found).await {
+        Ok(input) => input,
+        Err(ResourceError::Conflict(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let link = decide(tx, candidate, input.as_ref(), accepted).await?;
     sqlx::query("INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,request_id,response_id,considered_ms) VALUES(?,?,?,?,?,?,?)")
         .bind(owner).bind(message.to_string()).bind(conversation).bind(link.binding.as_str())
         .bind(link.request.map(|r| r.to_string())).bind(link.response.map(|r| r.to_string())).bind(now_ms())
@@ -128,7 +131,7 @@ pub(super) async fn consider(
 async fn decide(
     tx: &mut Transaction<'_, Sqlite>,
     candidate: &Candidate,
-    found: &OwnerMessage,
+    input: Option<&OwnerInput>,
     accepted: i64,
 ) -> Result<Link> {
     let Candidate {
@@ -151,48 +154,21 @@ async fn decide(
             response: Some(Uuid::parse_str(&response).map_err(unavailable)?),
         });
     }
-    // Edited or deleted before the binder saw it: the original answers
-    // nothing; an edit answers through its own notice message.
-    let revised: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM message_revisions WHERE target_message_id=?")
-            .bind(&id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-    if revised != 0 {
+    let Some(input) = input else {
         return Ok(Link::unbound(MessageBinding::None, None));
-    }
-    // A revision notice: an edit counts as the owner's message with the
-    // corrected words (quoting what the original quoted) unless a later
-    // revision replaced it; a removal answers nothing.
-    let notice: Option<(String, String, Option<String>, bool)> = sqlx::query_as("SELECT v.target_message_id,v.kind,v.text,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) FROM message_revisions v WHERE v.notice_message_id=?")
-        .bind(&id)
-        .fetch_optional(&mut **tx).await.map_err(unavailable)?;
-    let (words, quoting) = match notice {
-        None => (found.text.clone(), id.clone()),
-        Some((target, kind, Some(text), false)) if kind == "edit" => (text, target),
-        Some(_) => return Ok(Link::unbound(MessageBinding::None, None)),
     };
-    let reply: Option<String> =
-        sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
-            .bind(&quoting)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-    // Only the assistant's own reply can carry a request card; a quote of
-    // anyone else's message names nothing.
-    let quote = reply
-        .and_then(|reply| serde_json::from_str::<ReplyTo>(&reply).ok())
+    // Only the assistant's own reply can carry a request card.
+    let quote = input
+        .quote
+        .as_ref()
         .filter(|quote| quote.is_own_reply && !quote.unavailable);
     // A card answered through its quote is answered as it was when sent.
-    let card_ms = match quote.as_ref().and_then(|quote| quote.sent_at.as_deref()) {
+    let card_ms = match quote.and_then(|quote| quote.sent_at.as_deref()) {
         Some(sent) => card_time(tx, sent).await?,
         None => None,
     };
-    let quoted = quote
-        .as_ref()
-        .map_or("", |quote| unclipped_quote(&quote.text));
-    let body = body(&words);
+    let quoted = quote.map_or("", |quote| unclipped_quote(&quote.text));
+    let body = body(&input.text);
     let mut refs: Vec<(i64, bool)> = request_numbers(quoted)
         .into_iter()
         .map(|n| (n, true))
@@ -248,7 +224,7 @@ async fn decide(
         RequestKind::Approval => None,
         RequestKind::Choice => chosen(after_leading_ref(body, named.number), &request.options)
             .map(|option| ResponseValue::Choice { option, note: None }),
-        _ => owner_words(&words, Some(named.number)).map(|text| ResponseValue::Text { text }),
+        _ => owner_words(&input.text, Some(named.number)).map(|text| ResponseValue::Text { text }),
     };
     let Some(value) = value else {
         return Ok(Link::unbound(
@@ -256,7 +232,7 @@ async fn decide(
             Some(named.request),
         ));
     };
-    apply(tx, candidate, found, named, value).await
+    apply(tx, candidate, input.channel, named, value).await
 }
 
 /// Record the answer as the owner's `request.respond` from this message,
@@ -264,7 +240,7 @@ async fn decide(
 async fn apply(
     tx: &mut Transaction<'_, Sqlite>,
     candidate: &Candidate,
-    found: &OwnerMessage,
+    channel: LedgerChannel,
     named: Named,
     value: ResponseValue,
 ) -> Result<Link> {
@@ -275,11 +251,7 @@ async fn apply(
     };
     let caller = Caller::Owner {
         owner: OwnerId(Uuid::parse_str(&candidate.owner).map_err(unavailable)?),
-        channel: if found.machine {
-            LedgerChannel::Whatsapp
-        } else {
-            LedgerChannel::Web
-        },
+        channel,
         source_message: Some(candidate.message),
         binding: Some(binding),
     };

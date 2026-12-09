@@ -95,17 +95,12 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops exactly 0110 then 0109, and a reopen applies both.
+    // Empty: the DDL drops three migrations, and a reopen reapplies them.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
-    let below = migrator
-        .iter()
-        .map(|m| m.version)
-        .filter(|v| *v < 109)
-        .max()
-        .unwrap();
-    assert_eq!(versions(case.store()).await, (known, 1, 110));
+    let latest = migrator.iter().map(|m| m.version).max().unwrap();
+    assert_eq!(versions(case.store()).await, (known, 1, latest));
     let mut tx = case
         .store()
         .pool
@@ -113,6 +108,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .await
         .unwrap();
     for (check, ddl) in [
+        (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
         (ROLLBACK_0109_CHECK, ROLLBACK_0109_DDL),
     ] {
@@ -127,10 +123,10 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 2, 1, below));
+    assert_eq!(versions(case.store()).await, (known - 3, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
-    assert_eq!(versions(&reopened).await, (known, 1, 110));
+    assert_eq!(versions(&reopened).await, (known, 1, latest));
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
     )
@@ -172,13 +168,24 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    let marked: i64 = sqlx::query_scalar(ROLLBACK_0111_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(marked, 0);
+    sqlx::raw_sql(ROLLBACK_0111_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::raw_sql(ROLLBACK_0110_DDL)
         .execute(&mut *tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let (_, _, max) = versions(case.store()).await;
-    assert_eq!(max, 109);
+    let versions_after_rollback: (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=109), EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=110)",
+    ).fetch_one(&case.store().pool).await.unwrap();
+    assert_eq!(versions_after_rollback, (true, false));
     let tables: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
     )
@@ -188,7 +195,12 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
     assert_eq!(tables, 10);
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
-    assert_eq!(versions(&reopened).await.2, 110);
+    let reapplied: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=110)")
+            .fetch_one(&reopened.pool)
+            .await
+            .unwrap();
+    assert!(reapplied);
     reopened.close().await;
     case.finish().await;
 }

@@ -35,6 +35,7 @@ pub(crate) async fn admit_with_request_source_in(
     credential: Option<&str>,
     released: Option<&crate::source_context::ReleasedContinuation>,
     ledger_answer: bool,
+    owner_input_source: Option<OwnerInputSource>,
 ) -> Result<Admission> {
     if !admission_arguments_valid(
         reply_to,
@@ -58,9 +59,12 @@ pub(crate) async fn admit_with_request_source_in(
     };
     let admission = admit_in_transaction(&mut *tx, owner, conversation, input).await?;
     if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
-        sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id) VALUES(?,?,?,?,?)")
+        let surface = owner_input_source
+            .filter(|source| author == Some(InputAuthor::Owner) && source.accepts_session(&kind));
+        sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id,owner_input_source) VALUES(?,?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
-                .bind(kind).bind(hash).bind(service).execute(&mut *tx).await.map_err(db)?;
+                .bind(kind).bind(hash).bind(service).bind(surface.map(OwnerInputSource::as_str))
+                .execute(&mut *tx).await.map_err(db)?;
     }
     if !admission.duplicate {
         if let Some(expected) = expected_provider_generation {

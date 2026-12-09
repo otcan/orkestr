@@ -1,5 +1,6 @@
 use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
+use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
 
 mod attributed;
 use attributed::admission_arguments_valid;
@@ -104,6 +105,7 @@ impl Store {
             author,
             None,
             None,
+            None,
         )
         .await
     }
@@ -133,6 +135,36 @@ impl Store {
             author,
             Some(credential),
             released,
+            None,
+        )
+        .await
+    }
+
+    /// Admit an HTTP message with its intake surface, if one was declared.
+    pub async fn admit_message_request(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        request: MessageRequest,
+        released: Option<&crate::source_context::ReleasedContinuation>,
+    ) -> Result<Admission> {
+        let author = request.author;
+        let source = request.owner_input_source;
+        let expected = request.expected_provider_generation;
+        let run = request.continuation_source_run_id.clone();
+        let (input, reply) = request.into_parts();
+        self.admit_with_request_source(
+            owner,
+            conversation,
+            &input,
+            reply.as_ref(),
+            expected,
+            run.as_ref(),
+            author,
+            Some(credential),
+            released,
+            source,
         )
         .await
     }
@@ -149,6 +181,7 @@ impl Store {
         author: Option<InputAuthor>,
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
+        owner_input_source: Option<OwnerInputSource>,
     ) -> Result<Admission> {
         if !admission_arguments_valid(
             reply_to,
@@ -170,6 +203,7 @@ impl Store {
             credential,
             released,
             false,
+            owner_input_source,
         )
         .await?;
         tx.commit().await.map_err(db)?;

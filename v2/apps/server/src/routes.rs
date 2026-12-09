@@ -136,7 +136,6 @@ pub async fn message(
 ) -> Result<impl IntoResponse, Error> {
     let (owner, credential) = crate::archived_history_http::owner_credential(&s, &headers).await?;
     let request = json(body)?;
-    let expected_provider_generation = request.expected_provider_generation;
     let continuation_source_run_id = request.continuation_source_run_id.clone();
     // The caller states the author it verified: the web composer sends
     // `owner`, a delivery adapter the sender it checked. A session (cookie or
@@ -145,10 +144,8 @@ pub async fn message(
     // an explicit author the input is unattributed and never commands a
     // thread ask. Core records the authenticated request source separately;
     // a claimed owner author is never proof of a human browser origin.
-    let author = request.author;
     // A re-admitted input names its retired earlier attempt (ORK-780).
     let retry_of = request.retry_of.clone();
-    let (input, reply_to) = request.into_parts();
     let conversation = conversation(id)?;
     // ORK-792: a continuation of a run a Root-recorded release cut.
     let released = match (&continuation_source_run_id, &s.release_interruptions) {
@@ -162,15 +159,11 @@ pub async fn message(
     let admitted = tokio::spawn(async move {
         let admitted = s
             .store
-            .admit_authenticated_attributed(
+            .admit_message_request(
                 &credential,
                 &owner,
                 &conversation,
-                &input,
-                reply_to.as_ref(),
-                expected_provider_generation,
-                continuation_source_run_id.as_ref(),
-                author,
+                request,
                 released.as_ref(),
             )
             .await?;

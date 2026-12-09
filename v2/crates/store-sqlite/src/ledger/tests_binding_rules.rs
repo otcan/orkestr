@@ -3,9 +3,10 @@
 //! a guess between several, and the revision the owner saw.
 use super::binding_text::{after_leading_ref, body, chosen, request_numbers};
 use super::tests_binding::{choice, link, pass, quoting, responses};
+use super::tests_binding_provenance::post;
 use super::tests_fixture::*;
 use super::*;
-use orkestr_v2_contracts::InputAuthor;
+use orkestr_v2_contracts::{InputAuthor, OwnerInputSource};
 use std::time::Duration;
 
 /// 1 while the request is still open.
@@ -51,18 +52,14 @@ async fn only_the_owners_own_messages_are_ever_considered() {
         Some(("none".into(), None, None))
     );
     assert_eq!(open_state(&lab, r.id).await, 1);
-    // The owner's own web message (browser, no machine source) binds.
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let web = lab
-        .case
-        .message(
-            &lab.c,
-            "web-1",
-            "R-1: Main street 1",
-            Some(InputAuthor::Owner),
-            false,
-        )
-        .await;
+    let web = post(
+        &lab,
+        lab.case.browser(),
+        "web-1",
+        "R-1: Main street 1",
+        Some(OwnerInputSource::WebComposer),
+    )
+    .await;
     assert_eq!(pass(lab.store()).await, 1);
     let response = &lab.detail(task).await.responses[0];
     assert_eq!(

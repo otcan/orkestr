@@ -7,6 +7,54 @@ use super::*;
 /// Distinct references read from one message: naming more is never one answer.
 pub(super) const REFS_MAX: usize = 16;
 
+/// A reserved note header at the start of the input, possibly inside the
+/// adapter's envelope or pasted as a block quote. The envelope's real chat
+/// rules line is allowed before a WhatsApp message with its transport header.
+pub(super) fn note_header(text: &str, whatsapp: bool) -> bool {
+    fn unquote(text: &str) -> &str {
+        text.trim_start_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '>' | '"' | '\'' | '“' | '‘')
+        })
+    }
+    let text = text.trim_start();
+    let text = if whatsapp {
+        crate::production_runtime::fast_rules::leading_line(text)
+            .map_or(text, |line| text[line.len()..].trim_start())
+    } else {
+        text
+    };
+    let text = unquote(text);
+    if note_line(text) {
+        return true;
+    }
+    let words = unquote(body(text));
+    // In a group with labelled participants the adapter prepends `Name: `.
+    note_line(words)
+        || (whatsapp
+            && words
+                .lines()
+                .next()
+                .and_then(|line| line.split_once(": "))
+                .is_some_and(|(_, rest)| note_line(unquote(rest))))
+}
+
+fn note_line(text: &str) -> bool {
+    let line = text.split(['\r', '\n']).next().unwrap_or_default();
+    if line.starts_with("Host tool result for operation ") {
+        return true;
+    }
+    let Some((header, _)) = line.split_once(']') else {
+        return false;
+    };
+    ["[Chat rules ", "[Note from thread ", "[Peer note pn-"]
+        .iter()
+        .any(|prefix| header.starts_with(prefix))
+        || header
+            .strip_prefix("[Operator note (not typed by ")
+            .and_then(|rest| rest.split_once(')'))
+            .is_some_and(|(name, _)| !name.is_empty())
+}
+
 /// Approval keywords (folded: lowercase, dotless `ı` as `i`).
 const APPROVE: [&str; 9] = [
     "approve",
@@ -76,6 +124,13 @@ pub(super) fn body(text: &str) -> &str {
     loop {
         let (paragraph, tail) = rest.split_once("\n\n").unwrap_or((rest, ""));
         let line = paragraph.trim();
+        let line = line.split_once(": ").map_or(line, |(_, after_label)| {
+            if after_label.starts_with("[Replying to ") {
+                after_label
+            } else {
+                line
+            }
+        });
         if !(line.starts_with('[') && line.ends_with(']') && !line.contains('\n')) {
             return rest;
         }

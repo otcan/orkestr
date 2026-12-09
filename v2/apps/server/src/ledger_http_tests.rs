@@ -254,6 +254,84 @@ async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt(
 }
 
 #[tokio::test]
+async fn the_composer_can_bind_but_generic_owner_posts_using_the_same_cookie_cannot() {
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let grant = grant_header(&case).await;
+    let agent = case.path("/ledger/commands");
+    let (status, created) = send(&case.state, "POST", &agent, &[&grant], &task_create("a-1")).await;
+    assert_eq!(status, 201, "{created}");
+    let task = created["task"]["id"].as_str().unwrap();
+    let (status, opened) = send(
+        &case.state,
+        "POST",
+        &agent,
+        &[&grant],
+        &request_open("a-2", task, "address"),
+    )
+    .await;
+    assert_eq!(status, 201, "{opened}");
+    let reference = opened["request"]["short_ref"].as_str().unwrap();
+    let path = case.path("/messages");
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let (status, value) = owner_post(
+        &case,
+        &path,
+        &json!({
+            "client_message_id": uuid::Uuid::new_v4().to_string(), "author": "owner",
+            "text": format!("{reference}: a generic API input"),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 202, "{value}");
+    assert_eq!(
+        case.state
+            .store
+            .ledger_bind_owner_messages(50)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let (status, composer) = owner_post(
+        &case,
+        &path,
+        &json!({
+            "client_message_id": uuid::Uuid::new_v4().to_string(), "author": "owner",
+            "owner_input_source": "web_composer", "text": format!("{reference}: Main street 1"),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 202, "{composer}");
+    assert_eq!(
+        case.state
+            .store
+            .ledger_bind_owner_messages(50)
+            .await
+            .unwrap(),
+        1
+    );
+    let (status, detail) = send(
+        &case.state,
+        "GET",
+        &format!("/api/v2/ledger/tasks/{task}"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["responses"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        detail["responses"][0]["source_message_id"],
+        composer["message_id"]
+    );
+    assert_eq!(detail["responses"][0]["channel"], "web");
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn agent_routes_take_the_grant_alone_and_owner_routes_never_take_it() {
     let case = fixture::running(false).await;
     let grant = grant_header(&case).await;
