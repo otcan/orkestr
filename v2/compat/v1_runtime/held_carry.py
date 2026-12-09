@@ -59,7 +59,9 @@ MAX_CARRY = 11
 CARRY_TEXT_MAX_BYTES = 32 * 1024
 # The stopped turn's window normally closes seconds after its run stopped;
 # a window the old process left open is closed by the next one at its start.
-CARRY_WAIT_S = 600
+# Well inside Core's own wait for the resume (cut_release.rs): a longer wait
+# would let Core release or pass over the messages this carry still wants.
+CARRY_WAIT_S = 200
 SCAN_ROWS = 64
 OPEN_WINDOW = ("opening", "active", "retiring", "reconciliation_required")
 NOTE = ("[%d later message(s) from the same sender arrived while the stopped turn was working and were held "
@@ -134,8 +136,11 @@ def collect(worker, head, deep, now=None):
                 stopped = "core_queued"  # Core put its own intent back in line: it runs it itself.
                 break
             # Most often its own Fast proposal still awaits acceptance: Core
-            # keeps that run open and refuses until it is accepted.
-            settle_fast(worker, row)
+            # keeps that run open and refuses until it is accepted. Without
+            # one, Core already retired it (its cut-pass): it never runs.
+            if not settle_fast(worker, row):
+                stopped = "core_retired"
+                break
             if waited < CARRY_WAIT_S:
                 return wait(worker, head, "retirement_refused", len(rows))
             stopped = "core_owns_input"
@@ -146,7 +151,7 @@ def collect(worker, head, deep, now=None):
     head.pop("held_carry_wait", None)  # Saved with the continuation.
     if carried or stopped not in (None, "not_held_by_cut"):
         # A message left behind keeps today's path; recovery alerts when it closes.
-        log(worker, "release_held_carry", head, alert=stopped in ("carry_full", "hold_unknown", "core_owns_input"),
+        log(worker, "release_held_carry", head, alert=stopped in ("carry_full", "hold_unknown", "core_owns_input", "core_retired"),
             run=cut, carried=len(carried), stopped=stopped or "none")
     return carried
 
@@ -164,12 +169,13 @@ def wait(worker, head, why, count):
 def settle_fast(worker, row):
     """Accept the row's own pending Fast proposal through its Fast watch, as
     intake_fast does (and Worker.settle_own_fast for the head). Best effort:
-    the watch's next pass accepts it too."""
+    the watch's next pass accepts it too. True while its Fast watch is open
+    (its Fast may still hold the retirement back)."""
     from .worker import transient
     with worker.ledger.connect() as db:
         found = db.execute("SELECT data FROM fast_watch WHERE input_id=? AND closed=0", (row["remote_id"],)).fetchone()
     if not found:
-        return
+        return False
     watch = json.loads(found[0])
     ids = set(watch.get("matched_runs") or ()) | set(row.get("matched_runs") or ())
     try:
@@ -182,6 +188,7 @@ def settle_fast(worker, row):
     except Exception as error:
         if transient(error):
             raise
+    return True
 
 
 def carry(text, rows):

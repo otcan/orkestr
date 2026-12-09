@@ -97,6 +97,13 @@ class CarryCase(Recorded):
             self.peer.retirable.add(message)
         return row
 
+    def pending_fast(self, row):
+        """The row's own Fast watch is still open."""
+        with self.ledger.connect() as db:
+            db.execute("INSERT INTO fast_watch(event_id,input_id,data) VALUES (?,?,?)",
+                       (row["intake"]["event_id"], row["remote_id"], "{}"))
+        return row
+
     def cut(self, window="closed", record=True):
         """The release train stops the head's Deep turn."""
         if record:
@@ -214,7 +221,8 @@ class CarryTests(CarryCase):
 
     def test_a_refused_retirement_waits_then_carries_once_core_allows_it(self):
         self.busy_turn()
-        rows = [self.joined("p1", "first"), self.joined("p2", "second", retirable=False), self.joined("p3", "third")]
+        rows = [self.joined("p1", "first"), self.pending_fast(self.joined("p2", "second", retirable=False)),
+                self.joined("p3", "third")]
         self.cut()
         log = self.step() + self.step()  # Its own Fast proposal still awaits acceptance.
         self.assertNotIn("continued", self.head())
@@ -228,7 +236,7 @@ class CarryTests(CarryCase):
     def test_core_refusing_a_retirement_past_the_bound_ends_the_carry_in_order_and_alerts(self):
         self.busy_turn()
         first = self.joined("p1", "first")
-        kept = self.joined("p2", "second", retirable=False)
+        kept = self.pending_fast(self.joined("p2", "second", retirable=False))
         third = self.joined("p3", "third")
         self.cut()
         with patch.object(held_carry, "CARRY_WAIT_S", 0):
@@ -247,12 +255,38 @@ class CarryTests(CarryCase):
         self.assertEqual(self.ledger.input(kept["remote_id"])["settled"]["outcome"], "held")
         self.assertIn("ALERT orkestr-v2-wa-adapter input_closed_release_hold", err.getvalue())
         self.assertNotIn("input_closed_owner_stop", err.getvalue())
+        self.assertIn("retired=already", err.getvalue(), "refused, no request queued: Core retired it")
         # Retired in Core too, so it never holds back the cut's later releases.
         third_row = self.ledger.input(third["remote_id"])
         with contextlib.redirect_stderr(io.StringIO()) as err:
             recovery.recover(self.worker, third_row, "window_ended_without_deep")
         self.assertEqual(self.peer.retired.get("m-p3"), "adapter-release-close:m-p3")
         self.assertIn("retired=yes", err.getvalue())
+
+    def test_a_message_core_already_retired_is_not_waited_for(self):
+        self.assertLess(held_carry.CARRY_WAIT_S, 360, "inside Core's wait for the resume")
+        self.busy_turn()
+        first = self.joined("p1", "first")
+        self.joined("p2", "second", retirable=False)  # Core's cut-pass retired it; no Fast pending.
+        self.cut()
+        log = self.step()
+        self.assertEqual(self.head()["held_carry"]["inputs"], [first["remote_id"]])
+        self.assertNotIn("release_held_carry_waiting", log)
+        self.assertIn("ALERT orkestr-v2-wa-adapter release_held_carry ", log)
+        self.assertIn("stopped=core_retired", log)
+
+    def test_a_release_held_message_core_queued_again_is_not_closed(self):
+        self.busy_turn()
+        row = self.joined("p1", "first", retirable=False)
+        self.record()
+        self.peer.window_queue = [dict(input_event_id="m-p1-event", input_message_id="m-p1", state="queued")]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertTrue(recovery.recover(self.worker, self.ledger.input(row["remote_id"]), "window_setup_failed"))
+        kept = self.ledger.input(row["remote_id"])
+        self.assertNotEqual(kept["phase"], "completed", "Core may still run it: keep matching it")
+        self.assertIn("wait=release_hold_queued", err.getvalue())
+        self.assertNotIn("input_closed_release_hold", err.getvalue())
+        self.assertEqual(self.peer.retire_calls, [])
 
     def test_a_message_core_queued_again_runs_by_itself_without_a_wait(self):
         self.busy_turn()

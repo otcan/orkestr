@@ -181,11 +181,17 @@ def recover(worker, data, reason, started=False):
             # continuation (held_carry.py): it is not answered. Say so, and
             # retire it in Core, where an unretired joined input would hold
             # back the release of the cut's later inputs (cut_release.rs).
+            if queued_for(worker, data) != "not_queued":
+                # Core put its own intent back in line and may still run it:
+                # keep matching it, bounded as any input Core still owns.
+                return wait_or_close(worker, data, now, reason, "release_hold_queued")
             receipt = retire(worker, data["intake"]["message_id"], "adapter-release-close:",
                              "adapter_closed_release_hold")
             worker.ledger.finish_silently(data, "held")
+            # Refused with no request of its own queued: Core already retired
+            # it (its cut-pass), so it never runs either.
             log(worker, "input_closed_release_hold", data, alert=True, reason=reason,
-                run=hold.get("boundary_run_id"), retired="yes" if receipt else "no")
+                run=hold.get("boundary_run_id"), retired="yes" if receipt else "already")
             return True
         worker.ledger.finish_silently(data, "held")
         log(worker, "input_closed_owner_stop", data, reason=reason)
