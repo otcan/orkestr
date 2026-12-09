@@ -7,6 +7,10 @@ pub struct ServiceCredential {
     pub label: String,
     pub expires_at: i64,
     pub revoked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_scope: Option<String>,
 }
 
 impl Store {
@@ -116,7 +120,7 @@ impl Store {
     }
 
     pub async fn service_credentials(&self, browser: &str) -> Result<Vec<ServiceCredential>> {
-        let rows = sqlx::query("SELECT k.id,k.label,k.expires_at,k.revoked FROM service_credentials k JOIN auth_sessions s ON s.owner_id=k.owner_id WHERE s.token_hash=? AND s.kind='browser' AND s.expires_at>unixepoch() ORDER BY k.id")
+        let rows = sqlx::query("SELECT k.id,k.label,k.expires_at,k.revoked,k.purpose,k.conversation_scope FROM service_credentials k JOIN auth_sessions s ON s.owner_id=k.owner_id WHERE s.token_hash=? AND s.kind='browser' AND s.expires_at>unixepoch() ORDER BY k.id")
             .bind(digest(browser)).fetch_all(&self.pool).await.map_err(db)?;
         Ok(rows
             .iter()
@@ -125,6 +129,8 @@ impl Store {
                 label: r.get(1),
                 expires_at: r.get(2),
                 revoked: r.get(3),
+                purpose: r.get(4),
+                conversation_scope: r.get(5),
             })
             .collect())
     }

@@ -56,7 +56,7 @@ async fn coordinator_routes_require_the_scoped_active_service_credential() {
     let token = "1".repeat(64);
     let id = issue(&case, &token, true).await;
     let other = "2".repeat(64);
-    issue(&case, &other, false).await;
+    let unscoped_id = issue(&case, &other, false).await;
     let grant = grant_header(&case).await;
     let body = opening("open", "coord:address", "Which address?").to_string();
     let commands = case.path("/ledger/coordinator-commands");
@@ -71,6 +71,25 @@ async fn coordinator_routes_require_the_scoped_active_service_credential() {
     enroll(&case).await;
 
     let cookie = format!("Cookie: orkestr_v2_session={}", case.cookie);
+    let (status, credentials) = send(
+        &case.state,
+        "GET",
+        "/api/v2/browser/service-credentials",
+        &[&cookie],
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{credentials}");
+    let credentials = credentials.as_array().unwrap();
+    let scoped = credentials.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(scoped["purpose"], "coordinator");
+    assert_eq!(scoped["conversation_scope"], case.conversation.to_string());
+    assert!(scoped.get("service_token").is_none());
+    let unscoped = credentials
+        .iter()
+        .find(|row| row["id"] == unscoped_id)
+        .unwrap();
+    assert!(unscoped.get("purpose").is_none() && unscoped.get("conversation_scope").is_none());
     let adapter = "3".repeat(64);
     assert!(case
         .state

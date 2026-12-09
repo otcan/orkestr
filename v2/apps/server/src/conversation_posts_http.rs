@@ -161,7 +161,13 @@ async fn pending_with_footers(
                 .await
             {
                 Ok(footer) => footer,
-                Err(ResourceError::Unauthorized) => None,
+                Err(ResourceError::Unauthorized) => {
+                    eprintln!(
+                        "WARN orkestr-v2-server coordinator_post_footer_unauthorized conversation={conversation} post={}",
+                        post.id
+                    );
+                    None
+                }
                 Err(error) => return Err(failure(error)),
             }
         } else {
