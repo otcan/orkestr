@@ -296,6 +296,13 @@ impl Store {
                 None => text,
             },
         };
+        // ORK-902: input a system cut held, answered after a newer owner
+        // message, is read as such.
+        let text = if super::cut_release::update_note(&mut tx, &row).await? {
+            super::cut_release::with_update_note(&text)
+        } else {
+            text
+        };
         // A Deep turn without the adapter's chat rules line (typed in the web
         // app, a timer, accepted results) reads the chat's rules like a
         // WhatsApp-typed one: the line of the latest earlier adapter intake

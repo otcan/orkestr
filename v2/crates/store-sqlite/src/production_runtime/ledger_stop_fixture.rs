@@ -16,6 +16,11 @@ pub(crate) enum Cut {
     /// The owner's web Stop (its key is a canonical UUID). `hold`: it cuts a
     /// Stop boundary that holds the queued inputs (not during native attach).
     Owner { hold: bool },
+    /// The guarded Stop route in Hold mode with a non-owner key, as the
+    /// release train (`release-…`, `forced-release…`) and operators
+    /// (`lead-…`) call it: it cuts a Stop boundary that holds every queued
+    /// input.
+    Guarded,
 }
 
 impl LedgerCase {
@@ -56,6 +61,16 @@ impl LedgerCase {
                         )
                         .await
                 }
+                Cut::Guarded => {
+                    handle
+                        .stop_execution_control_authenticated_holding(
+                            &self.browser,
+                            c,
+                            &request,
+                            true,
+                        )
+                        .await
+                }
                 _ => {
                     handle
                         .stop_execution_for_release_train_authenticated(&self.browser, c, &request)
@@ -81,6 +96,70 @@ impl LedgerCase {
     pub(crate) async fn start_turn(&self, c: &ConversationId, key: &str) {
         let next = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), next);
+    }
+
+    /// One due occurrence of a fresh interval timer of `c`, admitted by the
+    /// timer scheduler with its queued `timer-window:` intent. Its message.
+    pub(crate) async fn timer_input(&self, c: &ConversationId, name: &str) -> uuid::Uuid {
+        use crate::history_import::timers::{
+            authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
+            TimerTarget,
+        };
+        let namespace = uuid::Uuid::new_v4();
+        let store = &self.case.store;
+        store
+            .import_dormant_timer_for(
+                &self.browser,
+                &self.case.owner,
+                &TimerImportRequest {
+                    namespace,
+                    source_namespace: "synthetic-v1".into(),
+                    source_timer_id: format!("timer-{name}"),
+                    source_enabled: true,
+                    schedule: TimerSchedule::Interval { every_ms: 60_000 },
+                },
+                &TimerTarget {
+                    conversation_id: c.clone(),
+                    label: format!("Synthetic {name}"),
+                    source_thread_id: "synthetic-thread".into(),
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .enable_durable_timer(
+                &self.browser,
+                &self.case.owner,
+                &DurableTimerEnable {
+                    timer: TimerEnableRequest {
+                        namespace,
+                        expected_revision: 1,
+                        request_key: format!("enable-{name}"),
+                        conversation_id: c.clone(),
+                    },
+                    instruction: "Synthetic scheduled task".into(),
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE dormant_timers SET next_due_ms=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-1 WHERE namespace=?")
+            .bind(namespace.to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let issuer = self
+            .case
+            .handle
+            .authorize_timer_scheduler(namespace)
+            .await
+            .unwrap();
+        let fired = self
+            .case
+            .handle
+            .admit_authorized_timer_turn(&issuer, namespace, true)
+            .await
+            .unwrap();
+        fired.input.message_id.0
     }
 
     /// A process restart: the store closes and reopens from its file, and the

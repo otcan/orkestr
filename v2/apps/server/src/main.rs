@@ -324,11 +324,16 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let restricted = restricted_state.start_restricted();
     // Task Ledger (ORK-888): binds the owner's own replies to ledger requests.
     let ledger_binding = orkestr_v2_server::ledger_binding_task::start(store.clone());
+    // ORK-902: release the queue holds of the cut this process follows,
+    // before it serves anything, so the dispatcher finds their intents queued.
+    let started_ms = orkestr_v2_server::ledger_observer::now_ms();
+    orkestr_v2_server::ledger_observer::release_cut_holds(&store, started_ms).await;
     // Task Ledger: follows queued continuations to their runs (ORK-886), and
     // wakes the window dispatcher when it puts a stranded answer back in line.
     let ledger_observer = orkestr_v2_server::ledger_observer::start_waking(
         store.clone(),
         timer_state.ledger_dispatch_wake(),
+        started_ms,
     );
     let mut timers = timer_supervisor
         .map(|(supervisor, bootstrap)| timer_state.start_timers(supervisor, bootstrap));

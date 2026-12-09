@@ -6,6 +6,9 @@
 //! (`Store::ledger_rebind`) puts back in line, once, a web answer whose
 //! withdrawn intent a system Stop of its source turn stranded, or retires it
 //! visibly. It then wakes the dispatcher, which repeats every check.
+//! ORK-902: each tick (and once at startup, before serving) also releases the
+//! queue holds of the system cut this process follows
+//! (`Store::release_current_cut_holds`).
 use orkestr_v2_store_sqlite::Store;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
@@ -25,12 +28,58 @@ pub struct LedgerObserver {
 }
 
 pub fn start(store: Store) -> LedgerObserver {
-    start_waking(store, None)
+    start_waking(store, None, now_ms())
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(i64::MAX)
+}
+
+/// Inputs released per pass of the current cut's holds (ORK-902).
+const CUT_BATCH: u32 = 200;
+
+/// Release the queue holds of the system cut this process, started at
+/// `started_ms`, follows (`Store::release_current_cut_holds`), in bounded
+/// passes. Returns how many were released. Each release is logged with
+/// identifiers only.
+pub async fn release_cut_holds(store: &Store, started_ms: i64) -> usize {
+    let mut total = 0;
+    for _ in 0..PASSES {
+        match store.release_current_cut_holds(started_ms, CUT_BATCH).await {
+            Ok(released) => {
+                for hold in &released {
+                    eprintln!(
+                        "orkestr-v2-server cut_hold_released conversation={} message={} boundary={} intent={}",
+                        hold.conversation_id,
+                        hold.message_id,
+                        hold.boundary_event_id,
+                        if hold.restored_intent { "restored" } else { "queued" }
+                    );
+                }
+                total += released.len();
+                if released.len() < CUT_BATCH as usize {
+                    break;
+                }
+            }
+            Err(error) => {
+                eprintln!("orkestr-v2-server cut_hold_release_failed error={error:?}");
+                break;
+            }
+        }
+    }
+    total
 }
 
 /// `wake`: the window dispatcher's wake (`AppState::ledger_dispatch_wake`).
 /// Without it, a re-queued intent waits for the dispatcher's next wake.
-pub fn start_waking(store: Store, wake: Option<DispatchWake>) -> LedgerObserver {
+/// `started_ms`: this process's start, for the current cut's holds (ORK-902):
+/// each tick releases any of them that became releasable (for example a
+/// Stop acknowledged late), never one this process cut itself.
+pub fn start_waking(store: Store, wake: Option<DispatchWake>, started_ms: i64) -> LedgerObserver {
     let (stop, mut stopped) = watch::channel(false);
     let handle = tokio::spawn(async move {
         loop {
@@ -47,8 +96,9 @@ pub fn start_waking(store: Store, wake: Option<DispatchWake>) -> LedgerObserver 
                     }
                 }
             }
+            let released = release_cut_holds(&store, started_ms).await;
             match store.ledger_rebind(BATCH).await {
-                Ok(0) => {}
+                Ok(0) if released == 0 => {}
                 Ok(_) => {
                     if let Some(wake) = &wake {
                         wake();
