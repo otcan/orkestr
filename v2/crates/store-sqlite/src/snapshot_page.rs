@@ -6,7 +6,22 @@ use crate::intake::message_origin;
 use crate::{db, parse, Store};
 use orkestr_v2_application::{Result, StoreError};
 use orkestr_v2_contracts::*;
-use sqlx::{sqlite::SqliteRow, Row};
+use sqlx::{sqlite::SqliteRow, Row, SqliteConnection};
+
+fn snapshot_select() -> String {
+    format!(
+        "SELECT m.id,m.sequence,m.actor_kind,m.text,m.request_key,r.reply_to,
+                c.reason AS coordinator_disposition,{},{}
+         FROM messages m
+         LEFT JOIN message_reply_to r ON r.message_id=m.id
+         LEFT JOIN owner_input_retirements c ON c.message_id=m.id AND c.reason='{}'
+         {}",
+        crate::message_revisions::SNAPSHOT_COLUMNS,
+        crate::message_retries::COLUMN,
+        InputDisposition::COORDINATOR_ATTACHED,
+        crate::message_revisions::SNAPSHOT_JOINS,
+    )
+}
 
 /// The visible messages of one conversation in `(lower, upper]`, in sequence
 /// order. `newest_first` reads from the upper end; callers that return a
@@ -14,14 +29,33 @@ use sqlx::{sqlite::SqliteRow, Row};
 pub(crate) fn snapshot_sql(newest_first: bool) -> String {
     // An attempt retired for re-admission is shown once, as its successor.
     format!(
-        "SELECT m.id,m.sequence,m.actor_kind,m.text,m.request_key,r.reply_to,c.reason AS coordinator_disposition,{},{} FROM messages m LEFT JOIN message_reply_to r ON r.message_id=m.id LEFT JOIN owner_input_retirements c ON c.message_id=m.id AND c.reason='{}' {} WHERE m.conversation_id=? AND m.owner_id=? AND m.sequence>? AND m.sequence<=? AND {} ORDER BY m.sequence{} LIMIT ?",
-        crate::message_revisions::SNAPSHOT_COLUMNS,
-        crate::message_retries::COLUMN,
-        InputDisposition::COORDINATOR_ATTACHED,
-        crate::message_revisions::SNAPSHOT_JOINS,
+        "{} WHERE m.conversation_id=? AND m.owner_id=? AND m.sequence>? AND m.sequence<=? AND {} ORDER BY m.sequence{} LIMIT ?",
+        snapshot_select(),
         crate::message_retries::VISIBLE,
         if newest_first { " DESC" } else { "" },
     )
+}
+
+pub(crate) async fn snapshot_message_by_id(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    id: &str,
+) -> Result<Option<Message>> {
+    let sql = format!(
+        "{} WHERE m.id=? AND m.owner_id=? AND m.conversation_id=?",
+        snapshot_select()
+    );
+    sqlx::query(&sql)
+        .bind(id)
+        .bind(owner.to_string())
+        .bind(conversation.to_string())
+        .fetch_optional(tx)
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(snapshot_message)
+        .transpose()
 }
 
 /// One snapshot row as the contract message.

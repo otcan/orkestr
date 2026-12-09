@@ -65,23 +65,9 @@ async fn lookup(
     conversation: &ConversationId,
     id: &str,
 ) -> Result<Option<ReplyTo>> {
-    let sql = format!(
-        "SELECT m.id,m.sequence,m.actor_kind,m.text,m.request_key,r.reply_to,{},{}
-         FROM messages m LEFT JOIN message_reply_to r ON r.message_id=m.id {}
-         WHERE m.id=? AND m.owner_id=? AND m.conversation_id=?",
-        crate::message_revisions::SNAPSHOT_COLUMNS,
-        crate::message_retries::COLUMN,
-        crate::message_revisions::SNAPSHOT_JOINS,
-    );
-    if let Some(row) = sqlx::query(&sql)
-        .bind(id)
-        .bind(owner.to_string())
-        .bind(conversation.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?
+    if let Some(message) =
+        crate::snapshot_page::snapshot_message_by_id(tx, owner, conversation, id).await?
     {
-        let message = crate::snapshot_page::snapshot_message(&row)?;
         let state = message.revisions.as_ref();
         if state.is_some_and(|state| state.notice_for.is_some()) {
             return Ok(None);
