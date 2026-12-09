@@ -19,6 +19,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qsl
 
 from v2.compat.v1_runtime import recovery, release_interruption, timer_cut_hold
+from v2.compat.v1_runtime.rust_client import RustClient, RustSession
 from v2.compat.v1_runtime.worker import Worker
 from v2.compat.v1_runtime.tests.test_timer_relay import Base, TimerPeer, _Stop, occurrence
 
@@ -145,16 +146,17 @@ class ReleaseCutHoldTests(CutHoldCase):
         self.pass_once()
         self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
 
-    def test_held_by_an_owner_stop_closes_as_before_with_an_alert(self):
-        # A forced release has no Root record either: the close is alerted.
+    def test_held_by_an_owner_stop_closes_as_before_logged_without_an_alert(self):
+        # A forced release has no Root record either: the close is logged.
         row = self.queued()
         self.cut(row, run="owner-stopped-run", recorded=False)
         log = self.pass_once()
         self.assertIsNone(self.ledger.next_input())
         self.assertEqual(self.finals(), [])
         self.assertEqual(self.ledger.messages(), [])
-        self.assertIn("ALERT orkestr-v2-wa-adapter timer_closed_stop_hold", log)
-        self.assertIn("record=none", log)
+        self.assertIn("orkestr-v2-wa-adapter timer_cut_hold_closed", log)
+        self.assertIn("reason=no_root_record", log)
+        self.assertNotIn("ALERT", log)
 
     def test_held_without_a_stop_hold_closes_as_before(self):
         # Disabled or handed back: Core lists it held, no Stop holds it.
@@ -335,6 +337,47 @@ class ReleaseCutHoldTests(CutHoldCase):
         self.assertEqual(self.windows(), [])
 
 
+class ProductionClientTests(CutHoldCase):
+    """The worker's real client, built as server.py builds it; only its
+    transport to Core is the synthetic peer."""
+    CONVERSATION = "00000000-0000-4000-8000-000000000002"
+
+    def client(self, source):
+        session = RustSession(origin="https://example.test", loopback_url="http://127.0.0.1:9",
+                              credentials_path=str(Path(self.temp.name) / "owner.json"),
+                              expected_owner="00000000-0000-4000-8000-000000000001", expected_source=source)
+        session.features = frozenset({recovery.HELD_LOOKUP_FEATURE})  # As its last identity check saw them.
+        client = RustClient(conversation_id=self.CONVERSATION, session=session)
+        client.request = self.peer.request  # Stub transport: no network, no login.
+        return client
+
+    def test_cores_restart_is_seen_through_the_pinned_session_source(self):
+        self.peer.conversation = self.CONVERSATION
+        row = occurrence(2, window="withdrawn", held=True)
+        self.peer.timer_rows = [row]
+        self.record()
+        self.peer.holds[row["message_id"]] = CUT
+        self.ledger.enqueue_timer(row)
+        draining = Worker(self.client("a" * 40), self.ledger, legacy_companions=True)
+        draining.release_interruption_dir = str(self.records)
+        self.assertEqual(draining.client.source, "a" * 40)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(draining.timer_window(self.ledger.next_input()))
+        mark = self.ledger.next_input()["cut_hold"]
+        self.assertEqual(mark["source"], SOURCE)
+        self.assertNotIn("core_up", mark, "the old Core is still running")
+        restarted = Worker(self.client(SOURCE), self.ledger, legacy_companions=True)
+        restarted.release_interruption_dir = str(self.records)
+        with patch.object(timer_cut_hold, "clock", return_value=time.time()) as now:
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertFalse(restarted.timer_window(self.ledger.next_input()))
+        mark = self.ledger.next_input()["cut_hold"]
+        self.assertEqual(mark["core_up"], now.return_value)
+        self.assertEqual(timer_cut_hold.deadline(mark),
+                         now.return_value + timer_cut_hold.RESUME_WAIT_S + timer_cut_hold.SLACK_S)
+        self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
+
+
 class DiscoveryTests(CutHoldCase):
     def test_an_occurrence_first_seen_under_a_release_hold_is_adopted(self):
         self.ledger.set_timer_cursor(0)
@@ -360,8 +403,11 @@ class DiscoveryTests(CutHoldCase):
             self.worker.discover_timers()
         self.assertEqual(self.ledger.timer_cursor(), 3)
         self.assertIsNone(self.ledger.next_input())
-        # A Stop without a Root record may be a forced release: alerted.
-        self.assertEqual(err.getvalue().count("ALERT orkestr-v2-wa-adapter timer_skipped_stop_hold"), 1)
+        # A Stop without a Root record may be a forced release: logged.
+        log = err.getvalue()
+        self.assertEqual(log.count("orkestr-v2-wa-adapter timer_cut_hold_closed"), 1, log)
+        self.assertIn("reason=no_root_record", log)
+        self.assertNotIn("ALERT", log)
 
     def test_a_release_between_the_listing_and_the_hold_read_is_adopted(self):
         self.ledger.set_timer_cursor(0)

@@ -23,11 +23,13 @@ An occurrence Core lists as held therefore:
 * is left open when Core released it between the listing and the hold read
   (the listing read again says so): the next pass takes the ordinary path;
 * closes as before when no Stop holds it (the timer was disabled or handed
-  back, or Core retired it), and with an operator ALERT when another Stop
-  holds it (the owner's, an operator's, or a forced release, which has no
-  Root record and which the adapter cannot tell apart), when Core cannot
-  release it (no intent, or one already dispatched into the stopped window:
-  Core passes it over) or when its hold cannot be read;
+  back, or Core retired it), and when another Stop holds it (the owner's, an
+  operator's, or a forced release: none has a Root record, and the adapter
+  cannot tell them apart; logged as `timer_cut_hold_closed
+  reason=no_root_record`, without an alert);
+* closes with an operator ALERT when Core cannot release it (no intent, or
+  one already dispatched into the stopped window: Core passes it over) or
+  when its hold cannot be read;
 * closes with an ALERT once Core no longer releases it (`deadline`). Core
   releases a cut's holds at the latest RESUME_WAIT_S after it accepted the
   cut at its restart (apps/server `cut_release.rs`), and then passes the rest
@@ -115,8 +117,8 @@ def waits(worker, data, row):
         value = release_cut(worker, hold)
         if value is None:
             # The owner's or an operator's Stop, or a forced release (no Root
-            # record): the adapter cannot tell them apart.
-            recovery.log(worker, "timer_closed_stop_hold", data, alert=True, run=run, record="none")
+            # record): the adapter cannot tell them apart. Logged, not alerted.
+            recovery.log(worker, "timer_cut_hold_closed", data, reason="no_root_record", run=run)
             return False
         mark = {"run_id": run, "boundary_event_id": hold.get("boundary_event_id"),
                 "since": min(now, value["interrupted_at_ms"] / 1000), "expires": value["expires_at_ms"] / 1000,
@@ -167,7 +169,7 @@ def adopt(worker, row):
     if release_cut(worker, hold) is not None:
         return True
     # Never adopted, as before; a forced release cannot be told apart.
-    print("ALERT orkestr-v2-wa-adapter timer_skipped_stop_hold conversation=%s message=%s run=%s record=none"
+    print("orkestr-v2-wa-adapter timer_cut_hold_closed conversation=%s message=%s reason=no_root_record run=%s"
           % (getattr(worker.client, "conversation", "?"), row["message_id"], hold.get("boundary_run_id")),
           file=sys.stderr, flush=True)
     return False
