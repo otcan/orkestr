@@ -165,7 +165,7 @@ def main(argv=None):
         if args.command == 'record':
             record_read(settings['watch_db'], args.conversation, args.sequences)
             return 0
-        status = Transport(settings).seen(manual_group(settings, args.target))
+        status = Transport(settings).seen(manual_group(settings, args.target), operator=True)
         print(status)
         return 0 if status in ('seen', 'unread:0') else 1
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, http.client.HTTPException):

@@ -34,6 +34,8 @@ store are entirely covered by the proof before issuing WhatsApp's chat-level
 read action. Missing history, unsupported WhatsApp Web backends, unread edits,
 or a mixture of consumed and unconsumed unread messages can delay receipts. The
 worker coalesces already-read chats and limits writes per chat and globally.
+Each request has a four-second browser budget. A timed-out dispatch is
+uncertain, and the in-page proof guard stays in place until the action settles.
 
 A deployment enables the built-in observer by pointing
 `ORKESTR_V2_WA_READ_RECEIPTS_CONFIG` to its private settings JSON. It declares
@@ -41,5 +43,6 @@ absolute paths for `core_db`, `transport_db`, `relay_db`, `watch_db`,
 `worker_socket`, `worker_env`, and `adapter_config`. Set `v1_threads_db` when the
 primary relay also handles V1 threads locally. The `watch_db` parent must be an
 existing private directory owned by the adapter user. The CLI uses the same
-settings file. Its explicit `manual` operation acknowledges the entire scoped
-group and is separate from the automatic binding policy.
+settings file. Its explicit, root-only `manual` operation acknowledges the
+entire scoped group and adds the worker's `X-Orkestr-Operator: root-cli` signal.
+Automatic requests carry exact IDs in a proof header of up to 12,288 bytes.

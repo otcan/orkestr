@@ -248,10 +248,17 @@ class TransportTests(unittest.TestCase):
             response.status = 200
             response.read.return_value = json.dumps({'ok': True, 'accountId': 'sender', 'chatId': CHAT, 'status': 'seen'})
             self.assertEqual(client.seen(CHAT, consumed=(WA,)), 'seen')
-            self.assertEqual(wire.request.call_args.args[3]['X-Orkestr-Consumed-WA'], WA)
-            for ids in ((), (WA, WA), (V1_WA,), (WA + '\r\n',)):
+            automatic = wire.request.call_args.args[3]
+            self.assertEqual(automatic['X-Orkestr-Consumed-WA'], WA)
+            self.assertNotIn('X-Orkestr-Operator', automatic)
+            maximum_ids = tuple(f'false_{CHAT}_{i:02}'.ljust(192, 'a') for i in range(64))
+            for ids in (None, (), (WA, WA), (V1_WA,), (WA + '\r\n',), maximum_ids):
                 with self.assertRaises(ValueError):
                     client.seen(CHAT, consumed=ids)
             self.assertEqual(wire.request.call_count, 1)
+            self.assertEqual(client.seen(CHAT, operator=True), 'seen')
+            manual = wire.request.call_args.args[3]
+            self.assertEqual(manual['X-Orkestr-Operator'], 'root-cli')
+            self.assertNotIn('X-Orkestr-Consumed-WA', manual)
             response.read.return_value = json.dumps({'ok': True, 'accountId': 'other', 'chatId': CHAT, 'status': 'seen'})
             self.assertEqual(client.seen(CHAT, consumed=(WA,)), 'unavailable')

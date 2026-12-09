@@ -11,6 +11,7 @@ from urllib.parse import quote
 GROUP_ID = re.compile(r'[0-9]+(?:-[0-9]+)?@g\.us')
 INBOUND_ID = re.compile(r'[a-zA-Z0-9@._-]{1,192}')
 MAX_INPUTS = 64
+MAX_PROOF_LENGTH = 12_288
 STATUSES = ('seen', 'unread:0', 'unconsumed', 'rate_limited', 'unavailable', 'uncertain')
 
 
@@ -63,15 +64,21 @@ class Transport:
     def __init__(self, settings):
         self.settings = settings
 
-    def seen(self, chat, consumed=None):
+    def seen(self, chat, consumed=None, *, operator=False):
         if not GROUP_ID.fullmatch(chat):
             raise ValueError('invalid_group_id')
         headers = {'Content-Type': 'application/json'}
-        if consumed is not None:
-            if (not 1 <= len(consumed) <= MAX_INPUTS or not all(inbound_id(chat, value) for value in consumed)
+        if operator and consumed is None:
+            headers['X-Orkestr-Operator'] = 'root-cli'
+        else:
+            if (operator or not isinstance(consumed, (tuple, list)) or not 1 <= len(consumed) <= MAX_INPUTS
+                    or not all(inbound_id(chat, value) for value in consumed)
                     or len(set(consumed)) != len(consumed)):
                 raise ValueError('invalid_consumed_ids')
-            headers['X-Orkestr-Consumed-WA'] = ','.join(consumed)
+            proof = ','.join(consumed)
+            if len(proof) > MAX_PROOF_LENGTH:
+                raise ValueError('invalid_consumed_ids')
+            headers['X-Orkestr-Consumed-WA'] = proof
         conn = UnixConnection(self.settings['worker_socket'])
         try:
             headers['Authorization'] = 'Bearer ' + worker_token(self.settings['worker_env'])
