@@ -10,12 +10,13 @@ WhatsApp.
 """
 import contextlib
 import io
+import json
 import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qsl
 
-from v2.compat.v1_runtime import held_carry, recovery
+from v2.compat.v1_runtime import fast_watch, held_carry, notices, recovery
 from v2.compat.v1_runtime.ledger import Ledger
 from v2.compat.v1_runtime.rust_client import ClientError
 from v2.compat.v1_runtime.worker import RELEASE_NOTICE, RELEASE_PREFIX, Refused, Worker
@@ -211,19 +212,74 @@ class CarryTests(CarryCase):
         self.assertEqual(self.ledger.input(unadmitted["remote_id"])["phase"], "queued")
         self.assertNotIn("after the cut", self.head()["intake_text"])
 
-    def test_core_refusing_a_retirement_ends_the_carry_in_order(self):
+    def test_a_refused_retirement_waits_then_carries_once_core_allows_it(self):
+        self.busy_turn()
+        rows = [self.joined("p1", "first"), self.joined("p2", "second", retirable=False), self.joined("p3", "third")]
+        self.cut()
+        log = self.step() + self.step()  # Its own Fast proposal still awaits acceptance.
+        self.assertNotIn("continued", self.head())
+        self.assertEqual(log.count("release_held_carry_waiting"), 1)
+        self.assertIn("wait=retirement_refused", log)
+        self.peer.retirable.add("m-p2")
+        self.step()
+        self.assertEqual(self.head()["held_carry"]["inputs"], [r["remote_id"] for r in rows])
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_core_refusing_a_retirement_past_the_bound_ends_the_carry_in_order_and_alerts(self):
         self.busy_turn()
         first = self.joined("p1", "first")
-        kept = self.joined("p2", "second", retirable=False)  # Core still owns it (e.g. its own intent).
+        kept = self.joined("p2", "second", retirable=False)
         third = self.joined("p3", "third")
         self.cut()
-        log = self.step()
+        with patch.object(held_carry, "CARRY_WAIT_S", 0):
+            log = self.step()
         self.assertEqual(self.head()["held_carry"]["inputs"], [first["remote_id"]])
         self.assertEqual([m for m, _, _ in self.peer.retire_calls], ["m-p1", "m-p2"])
         for row in (kept, third):
             self.assertNotIn("absorbed_into", self.ledger.input(row["remote_id"]))
+        self.assertIn("ALERT orkestr-v2-wa-adapter release_held_carry ", log)
         self.assertIn("stopped=core_owns_input", log)
         self.assertNotIn("third", self.head()["intake_text"])
+        # The message left behind closes with an alert, not as an owner stop.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            recovery.recover(self.worker, self.ledger.input(kept["remote_id"]), "window_ended_without_deep")
+        self.assertEqual(self.ledger.input(kept["remote_id"])["settled"]["outcome"], "held")
+        self.assertIn("ALERT orkestr-v2-wa-adapter input_closed_release_hold", err.getvalue())
+        self.assertNotIn("input_closed_owner_stop", err.getvalue())
+
+    def test_a_message_core_queued_again_runs_by_itself_without_a_wait(self):
+        self.busy_turn()
+        first = self.joined("p1", "first")
+        self.joined("p2", "second", retirable=False)
+        self.peer.window_queue = [dict(input_event_id="m-p2-event", input_message_id="m-p2", state="queued")]
+        self.cut()
+        log = self.step()
+        self.assertEqual(self.head()["held_carry"]["inputs"], [first["remote_id"]])
+        self.assertIn("stopped=core_queued", log)
+        self.assertNotIn("ALERT", log)
+
+    def test_a_pending_steer_of_the_same_sender_ends_the_carry(self):
+        self.busy_turn()
+        steering, _ = self.ledger.enqueue(dict(publicMessageId="p1", publicThreadId="thread", chatId="chat",
+                                                accountId="account", text="steer me"))
+        steering.update(phase="steering", steer=dict(at=time.time()))
+        self.ledger.save(steering)
+        self.joined("p2", "second")
+        self.cut()
+        self.step()
+        self.assertNotIn("held_carry", self.head())
+        self.assertEqual(self.peer.retire_calls, [])
+
+    def test_the_refusal_notice_counts_the_carried_messages(self):
+        self.busy_turn()
+        self.joined("p1", "first")
+        self.joined("p2", "second")
+        self.cut()
+        self.step()
+        with contextlib.redirect_stderr(io.StringIO()):
+            notice = self.ledger.refuse(self.head(), "deep_run_cancelled")
+        self.assertTrue(notice["text"].endswith(notices.render("en", "steered", count=2)), notice["text"])
 
     def test_another_senders_message_never_rides_on_this_turn(self):
         self.busy_turn()
@@ -286,6 +342,21 @@ class UnchangedTests(CarryCase):
         self.assertEqual((closed["phase"], closed["settled"]["outcome"]), ("completed", "held"))
         self.assertIn("input_closed_owner_stop", err.getvalue())
         self.assertEqual(self.peer.retire_calls, [])
+
+    def test_a_waiting_carry_accepts_the_messages_own_pending_fast(self):
+        self.busy_turn()
+        row = self.joined("p1", "first", retirable=False, author=dict(role="owner", id="synthetic-owner", label="O"))
+        fast_watch.ensure(self.ledger, self.ledger.input(row["remote_id"]))
+        with self.ledger.connect() as db:
+            watch = json.loads(db.execute("SELECT data FROM fast_watch WHERE input_id=?", (row["remote_id"],)).fetchone()[0])
+            watch["matched_runs"] = ["row-fast-run"]
+            db.execute("UPDATE fast_watch SET data=? WHERE input_id=?", (json.dumps(watch), row["remote_id"]))
+        accepted = []
+        self.worker.own_statuses = lambda ids, roles=None: {"fast": dict(run_id="row-fast-run",
+                                                                         phase="awaiting_acceptance"), "deep": None}
+        self.worker.accept_role = lambda data, role, ids, *rest: accepted.append((data["remote_id"], role, sorted(ids)))
+        held_carry.settle_fast(self.worker, self.ledger.input(row["remote_id"]))
+        self.assertEqual(accepted, [(row["remote_id"], "fast", ["row-fast-run"])])
 
     def test_an_older_cuts_hold_is_never_carried(self):
         self.busy_turn()

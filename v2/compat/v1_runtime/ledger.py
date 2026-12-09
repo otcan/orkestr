@@ -638,9 +638,11 @@ class Ledger:
                 # recovery.py retried a window that never started: plain words, no code.
                 message["text"] = notices.render(lang, "setup_unavailable", minutes=exhausted["minutes"],
                                                  attempts=exhausted["attempts"])
-            if data.get("steered"):
-                # Messages steered into this turn settle with this notice; say so.
-                message["text"] += notices.render(lang, "steered", count=len(data["steered"]))
+            from .held_carry import inputs as carried
+            riding = len(data.get("steered") or ()) + len(carried(data))
+            if riding:
+                # Messages steered or carried into this turn settle with this notice; say so.
+                message["text"] += notices.render(lang, "steered", count=riding)
             data["notice_language"] = lang  # Audit only; the export shape is unchanged.
             data.pop("blocked", None)
             if alert:

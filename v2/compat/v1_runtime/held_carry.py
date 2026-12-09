@@ -25,18 +25,24 @@ update, and settle with its final:
   still run (queued, no run but a finished Fast, no open window, no queued
   intent), and Core never runs or releases a retired input: the original
   can never run beside the continuation. A replay returns the same receipt;
-* a prefix of the queue: the first input that does not qualify ends the
-  carry, so a carried message never overtakes one that keeps its own path.
-  A message admitted after the cut is not held and follows the continuation;
+* a prefix of the queue: the first input that does not qualify (or a steer
+  or blocked row of the same sender) ends the carry, so a carried message
+  never overtakes one that keeps its own path. A message admitted after the
+  cut is not held and follows the continuation;
 * while the stopped turn's window is still closing, Core still lists the
-  messages in it (or has not cut their hold yet): the continuation waits for
-  the window to close, at most CARRY_WAIT_S;
+  messages in it (or has not cut their hold yet), and while a message's own
+  Fast proposal awaits acceptance Core refuses its retirement (the adapter
+  accepts it): the continuation waits, at most CARRY_WAIT_S, then goes on
+  with what it has and alerts. A message whose own intent Core put back in
+  line runs by itself;
 * the fold (the carried rows leave the queue, `absorbed_into` the head) and
   the continuation are one ledger transaction (`Ledger.continue_notice`).
 
 Without such messages nothing changes. Anything that does not qualify keeps
-today's path.
+today's path; `recovery.recover` alerts (`input_closed_release_hold`) when it
+closes a message held by a Root-recorded release cut.
 """
+import copy
 import json
 import sys
 import time
@@ -86,11 +92,14 @@ def candidates(ledger, head):
     found = []
     for (raw,) in rows:
         row = json.loads(raw)
-        if row.get("absorbed_into") or row.get("origin") or row.get("digest") or steer_holds(row):
+        if row.get("absorbed_into") or row.get("origin") or row.get("digest"):
             continue  # Core-owned (a timer), a pseudo row, or already folded elsewhere.
+        mine = same_sender(head, row)
+        if mine and (steer_holds(row) or row.get("blocked")):
+            break  # Its own decision is pending: nothing after it may overtake it.
         if not (row.get("intake") or {}).get("message_id"):
             break
-        if same_sender(head, row) and not row.get("blocked"):
+        if mine:
             found.append(row)
     return found
 
@@ -107,13 +116,8 @@ def collect(worker, head, deep, now=None):
     waited = now - seen / 1000 if isinstance(seen, int) else 0
     if worker.own_window_state_now(head) in OPEN_WINDOW:
         if waited < CARRY_WAIT_S:
-            if not head.get("held_carry_wait"):
-                head["held_carry_wait"] = True
-                worker.ledger.save(head)
-                log(worker, "release_held_carry_waiting", head, candidates=len(rows))
-            return None
+            return wait(worker, head, "window_closing", len(rows))
         log(worker, "release_held_carry_window_open", head, alert=True, waited_s=int(waited))
-    head.pop("held_carry_wait", None)  # Saved with the continuation.
     cut, carried, size, stopped = deep.get("run_id"), [], 0, None
     for row in rows:
         state, hold = recovery.hold_row(worker, row)
@@ -126,16 +130,58 @@ def collect(worker, head, deep, now=None):
             break
         receipt = recovery.retire(worker, row["intake"]["message_id"], CARRY_KEY, CARRY_REASON)
         if receipt is None:
-            stopped = "core_owns_input"  # Core may still run it itself.
+            if recovery.queued_for(worker, row) != "not_queued":
+                stopped = "core_queued"  # Core put its own intent back in line: it runs it itself.
+                break
+            # Most often its own Fast proposal still awaits acceptance: Core
+            # keeps that run open and refuses until it is accepted.
+            settle_fast(worker, row)
+            if waited < CARRY_WAIT_S:
+                return wait(worker, head, "retirement_refused", len(rows))
+            stopped = "core_owns_input"
             break
         row["held_carry_of"] = {"run_id": cut, "head": head["remote_id"], "retired": receipt}
         carried.append(row)
         size += len(text.encode())
+    head.pop("held_carry_wait", None)  # Saved with the continuation.
     if carried or stopped not in (None, "not_held_by_cut"):
-        # A held message left behind keeps today's path: it is closed silently.
-        log(worker, "release_held_carry", head, alert=stopped in ("carry_full", "hold_unknown"),
+        # A message left behind keeps today's path; recovery alerts when it closes.
+        log(worker, "release_held_carry", head, alert=stopped in ("carry_full", "hold_unknown", "core_owns_input"),
             run=cut, carried=len(carried), stopped=stopped or "none")
     return carried
+
+
+def wait(worker, head, why, count):
+    """Wait for the next pass (logged once); nothing is folded meanwhile, and
+    a retirement Core already made is returned again by its key."""
+    if not head.get("held_carry_wait"):
+        head["held_carry_wait"] = True
+        worker.ledger.save(head)
+        log(worker, "release_held_carry_waiting", head, candidates=count, wait=why)
+    return None
+
+
+def settle_fast(worker, row):
+    """Accept the row's own pending Fast proposal through its Fast watch, as
+    intake_fast does (and Worker.settle_own_fast for the head). Best effort:
+    the watch's next pass accepts it too."""
+    from .worker import transient
+    with worker.ledger.connect() as db:
+        found = db.execute("SELECT data FROM fast_watch WHERE input_id=? AND closed=0", (row["remote_id"],)).fetchone()
+    if not found:
+        return
+    watch = json.loads(found[0])
+    ids = set(watch.get("matched_runs") or ()) | set(row.get("matched_runs") or ())
+    try:
+        fast = worker.own_statuses(ids, roles=("fast",))["fast"] if ids else None
+        if (isinstance(fast, dict) and fast.get("run_id") in ids and fast.get("phase") == "awaiting_acceptance"
+                and "fast" not in watch.get("accepted", {})):
+            view = copy.copy(worker)
+            view.ledger = fast_watch.Ledger(worker.ledger)
+            view.accept_role(watch, "fast", ids)
+    except Exception as error:
+        if transient(error):
+            raise
 
 
 def carry(text, rows):

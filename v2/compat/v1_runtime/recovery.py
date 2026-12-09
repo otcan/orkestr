@@ -172,11 +172,18 @@ def recover(worker, data, reason, started=False):
         log(worker, "input_failed_too_old", data, alert=True, reason=reason)
         return True
     timer = data.get("origin") == "timer"
-    if not timer and held(worker, data) == "held":
+    state, hold = hold_row(worker, data) if not timer else ("not_held", None)
+    if state == "held":
         # An owner stop moved it to Core's held inputs: honour the stop. Core
         # would still retire a held queued row, so the adapter itself refuses.
         worker.ledger.finish_silently(data, "held")
-        log(worker, "input_closed_owner_stop", data, reason=reason)
+        if release_hold(worker, hold):
+            # A release cut held it and it did not ride in the stopped turn's
+            # continuation (held_carry.py): it is not answered. Say so.
+            log(worker, "input_closed_release_hold", data, alert=True, reason=reason,
+                run=hold.get("boundary_run_id"))
+        else:
+            log(worker, "input_closed_owner_stop", data, reason=reason)
         return True
     if started or ("arrived_at" not in data and not timer):
         data["retry_withheld"] = "run_started" if started else "pre_upgrade_row"
@@ -299,6 +306,14 @@ def held(worker, data):
     page of 50 left every later message 'unknown'). A held message whose
     input was retired afterwards still reads 'held': it never runs."""
     return hold_row(worker, data)[0]
+
+
+def release_hold(worker, hold):
+    """Whether Root recorded the run whose Stop boundary holds it as
+    interrupted by a release (release_interruption.py), not an owner stop."""
+    from .release_interruption import recorded
+    run = (hold or {}).get("boundary_run_id")
+    return recorded(getattr(worker, "release_interruption_dir", None), getattr(worker.client, "conversation", None), run)
 
 
 def hold_row(worker, data):
