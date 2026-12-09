@@ -30,7 +30,9 @@ fn the_deployed_release_accepts_its_recorded_cut_however_slow_the_train_was() {
     assert_eq!(
         accept(&slow, Some(&expired), Some(&deployed), &[], NOW),
         Some(Accepted {
-            resume_until_ms: NOW - 2 * HOUR
+            resume_until_ms: NOW - 2 * HOUR,
+            block_until_ms: NOW + RESUME_WAIT_MS,
+            until_ms: NOW - 2 * HOUR + SLACK_MS,
         })
     );
     // A fresh record: its resume is awaited, at most RESUME_WAIT_MS.
@@ -44,8 +46,22 @@ fn the_deployed_release_accepts_its_recorded_cut_however_slow_the_train_was() {
             NOW
         ),
         Some(Accepted {
-            resume_until_ms: NOW + RESUME_WAIT_MS
+            resume_until_ms: NOW + RESUME_WAIT_MS,
+            block_until_ms: NOW + RESUME_WAIT_MS,
+            until_ms: NOW + HOUR + SLACK_MS,
         })
+    );
+    // A crash restart of the same build long after the release: nothing.
+    let stale = record('a', NOW - SLACK_MS - 1);
+    assert_eq!(
+        accept(
+            &cut(false, NOW - SLACK_MS - HOUR),
+            Some(&stale),
+            Some(&deployed),
+            &[],
+            NOW
+        ),
+        None
     );
 }
 
@@ -99,7 +115,9 @@ fn a_cut_under_the_drain_it_was_made_in_is_accepted_whatever_the_source() {
     assert_eq!(
         accept(&inside, Some(&other), None, &[drain], NOW),
         Some(Accepted {
-            resume_until_ms: NOW + RESUME_WAIT_MS
+            resume_until_ms: NOW + RESUME_WAIT_MS,
+            block_until_ms: NOW + RESUME_WAIT_MS,
+            until_ms: NOW + HOUR + SLACK_MS,
         })
     );
     let before = cut(false, NOW - 11 * 60_000);
@@ -123,7 +141,11 @@ fn a_forced_release_counts_only_under_its_drain_and_awaits_no_resume() {
             &[drain],
             NOW
         ),
-        Some(Accepted { resume_until_ms: 0 })
+        Some(Accepted {
+            resume_until_ms: 0,
+            block_until_ms: NOW + RESUME_WAIT_MS,
+            until_ms: NOW + SLACK_MS,
+        })
     );
     // A crash restart outside any drain: nothing.
     assert_eq!(

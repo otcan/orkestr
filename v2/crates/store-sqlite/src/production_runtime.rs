@@ -78,7 +78,7 @@ mod native_attach_note;
 pub(crate) mod retired_inputs;
 mod stale_inputs;
 pub(crate) mod stop_origin;
-pub use cut_release::{CutCandidate, CutReleasePass, ReleasedHold};
+pub use cut_release::{CutCandidate, CutPassRule, CutReleasePass, ReleasedHold};
 #[cfg(test)]
 mod cut_release_tests;
 mod superseded_source;

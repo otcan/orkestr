@@ -22,11 +22,16 @@
 //! expiry, the cut's held inputs stay held and are parked: the window
 //! dispatcher skips their queued intents instead of withdrawing them. Then
 //! they are released in queue order, each once (`Store::release_cut_holds`).
-//! A refused restore is logged once and retried with a growing backoff.
+//! An input that cannot be released (a joined message the adapter has not
+//! carried yet, a refused restore) keeps the later ones parked until the
+//! same deadline; after it, it is passed over with an ALERT: it stays held
+//! and never runs, and the rest follows in order. A refused restore is
+//! logged once and retried with a growing backoff. A cut is dropped (and
+//! unparked) [`SLACK_MS`] after its record expired.
 use crate::deploy_drain::DrainEpisode;
 use crate::release_interruption::{RecordedCut, ReleaseInterruptions};
 use orkestr_v2_contracts::{ConversationId, RunId};
-use orkestr_v2_store_sqlite::{CutCandidate, Store};
+use orkestr_v2_store_sqlite::{CutCandidate, CutPassRule, Store};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -41,13 +46,22 @@ const BATCH: u32 = 200;
 const CANDIDATES: u32 = 500;
 const RETRY_FIRST_MS: i64 = 5_000;
 const RETRY_MAX_MS: i64 = 10 * 60 * 1000;
+/// How long after its record expired (or after a forced release's
+/// acceptance) a cut is still worked on; a release slower than this is not.
+pub const SLACK_MS: i64 = 6 * 60 * 60 * 1000;
 
 type SettleFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
-/// An accepted cut: until when its resume is awaited (0: not at all).
+/// An accepted cut and its deadlines (unix ms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Accepted {
+    /// Until when its resume is awaited (0: not at all).
     pub resume_until_ms: i64,
+    /// Until when an input that cannot be released blocks the later ones
+    /// (they stay parked); after it, such an input is passed over.
+    pub block_until_ms: i64,
+    /// When this process stops working on the cut at all.
+    pub until_ms: i64,
 }
 
 /// Whether `cut` is the update's cut (see the module notes). `record`: the
@@ -63,15 +77,23 @@ pub(crate) fn accept(
     let drained = episodes
         .iter()
         .any(|e| e.since_ms <= cut.cut_ms && cut.cut_ms <= e.until_ms);
+    let block_until_ms = now_ms.saturating_add(RESUME_WAIT_MS);
     if cut.forced {
-        return drained.then_some(Accepted { resume_until_ms: 0 });
+        return drained.then_some(Accepted {
+            resume_until_ms: 0,
+            block_until_ms,
+            until_ms: now_ms.saturating_add(SLACK_MS),
+        });
     }
     let record = record?;
     let deployed = source.is_some_and(|source| source == record.release_source);
-    (deployed || drained).then(|| Accepted {
-        resume_until_ms: record
-            .expires_at_ms
-            .min(now_ms.saturating_add(RESUME_WAIT_MS)),
+    // A crash restart of the same build long after its release accepts
+    // nothing: the record's expiry plus the slack bounds the cut's life.
+    let until_ms = record.expires_at_ms.saturating_add(SLACK_MS);
+    ((deployed || drained) && now_ms <= until_ms).then(|| Accepted {
+        resume_until_ms: record.expires_at_ms.min(block_until_ms),
+        block_until_ms,
+        until_ms,
     })
 }
 
@@ -194,8 +216,15 @@ impl CutReleases {
         };
         let mut total = 0;
         for (cut, accepted) in cuts {
-            let wait = accepted.resume_until_ms > now_ms;
-            let pass = match store.release_cut_holds(&cut, wait, &skip, BATCH).await {
+            if now_ms > accepted.until_ms {
+                self.drop_cut(&cut);
+                continue;
+            }
+            let rule = CutPassRule {
+                wait_for_resume: accepted.resume_until_ms > now_ms,
+                pass_blockers: now_ms >= accepted.block_until_ms,
+            };
+            let pass = match store.release_cut_holds(&cut, rule, &skip, BATCH).await {
                 Ok(pass) => pass,
                 Err(error) => {
                     eprintln!(
@@ -234,6 +263,17 @@ impl CutReleases {
                     );
                 }
             }
+            for hold in &pass.skipped {
+                if state
+                    .blocked
+                    .insert((cut.clone(), format!("skip:{}", hold.event_id)))
+                {
+                    eprintln!(
+                        "ALERT orkestr-v2-server cut_hold_passed_over conversation={} message={} boundary={cut}: it could not be released in time, stays held and never runs; the later inputs of this cut follow",
+                        hold.conversation_id, hold.message_id
+                    );
+                }
+            }
             if let Some(blocked) = &pass.blocked {
                 let key = (cut.clone(), blocked.event_id.clone());
                 if !pass.refused.contains(&blocked.event_id) && state.blocked.insert(key) {
@@ -244,11 +284,26 @@ impl CutReleases {
                 }
             }
             if pass.remaining == 0 {
-                state.accepted.remove(&cut);
-                state.blocked.retain(|(blocked_cut, _)| blocked_cut != &cut);
+                drop(state);
+                self.drop_cut(&cut);
             }
         }
         total
+    }
+
+    /// Stop working on `cut`: nothing of it stays parked.
+    fn drop_cut(&self, cut: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            let parked = state.parked.len();
+            state.parked.retain(|_, parked_cut| parked_cut != cut);
+            if state.parked.len() < parked {
+                eprintln!(
+                    "ALERT orkestr-v2-server cut_hold_unparked boundary={cut}: its deadline passed; its held inputs stay held"
+                );
+            }
+            state.accepted.remove(cut);
+            state.blocked.retain(|(blocked_cut, _)| blocked_cut != cut);
+        }
     }
 }
 
