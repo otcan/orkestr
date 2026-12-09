@@ -119,6 +119,7 @@ export class ThreadBindingController {
       chatId: optionalBodyString(body, "chatId", current.chatId || ""),
       displayName,
       enabled: optionalBodyBoolean(body, "enabled", current.enabled !== false),
+      read_receipts: optionalBodyBoolean(body, "read_receipts", current.read_receipts !== false),
       allowOtherPeople: optionalBodyBoolean(body, "allowOtherPeople", current.allowOtherPeople !== false),
       additionalParticipantsEnabled,
       additionalParticipantIds,

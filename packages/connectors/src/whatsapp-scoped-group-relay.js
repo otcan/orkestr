@@ -6,6 +6,7 @@ import {readGroupInputs} from './scoped-group-inbox.js';
 import {createScopedInputAdmission, forwardInputRevisions} from './scoped-group-input-intake.js';
 import {buildReplyTo} from './scoped-group-reply-quote.js';
 import {createScopedAcknowledgements} from './scoped-group-acknowledgements.js';
+import {createGroupReadReceiptJournal} from './scoped-group-read-receipts.js';
 import {acknowledgementActivity} from './scoped-acknowledgement-activity.js';
 import {createKeyedSerial} from './scoped-relay-serial.js';
 import crypto from 'node:crypto';
@@ -74,6 +75,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     CREATE TABLE IF NOT EXISTS reply_sent_text(provider_id TEXT PRIMARY KEY,request_id TEXT NOT NULL,text TEXT NOT NULL,sent_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS remote_delivery_reports(id TEXT PRIMARY KEY,reported_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS reply_file_attempts(id TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0);`);
+  const recordReadReceipt = createGroupReadReceiptJournal(db);
   const routeFence = config.routeControl ? createDeliveryRouteFence({dbPath:config.routeControl.dbPath}) : null;
   const staticGroups = new Map(config.groups.map(g => [g.chatId, g]));
   // With dynamicGroups, groups registered in the transport journal join live.
@@ -394,6 +396,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     if (admissionOnly) return;
     const suppressUpdates = threadSuppressesUpdates(routeThread);
     const {answers, messages} = await answersFor(group, route, suppressUpdates);
+    recordReadReceipt({thread: routeThread, group, input, route, messages, answers});
     const localCommentary = answers.filter(m => m.phase === 'commentary' && m.source !== 'rust-v2-adapter');
     const progress = progressBudget.select(input.id, localCommentary);
     for (const answer of answers) {

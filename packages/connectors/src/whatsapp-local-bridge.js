@@ -7474,6 +7474,20 @@ export async function createLocalWhatsAppChat({ name = "", senderAccountId = "",
   };
 }
 
+export async function markLocalWhatsAppScopedGroupSeen({ accountId, chatId, url, request, consumed, env = process.env }) {
+  const scoped = scopedNativeWorker(env);
+  if (!scoped || accountId !== scoped.accountId) {
+    throw Object.assign(new Error("scoped_worker_operation_denied"), { statusCode: 403 });
+  }
+  const runtime = runtimes.get(accountId);
+  const state = accountStates.get(accountId);
+  if (!runtime?.client || !state?.ready || state.chatOpsReady === false || state.runtimeUsable === false) {
+    scoped.seenGroupUnavailable(chatId);
+    throw Object.assign(new Error("whatsapp_local_bridge_not_ready"), { statusCode: 503 });
+  }
+  return scoped.seenGroup(accountId, runtime.client, url, request, consumed);
+}
+
 export async function generateLocalWhatsAppChatPicture({ accountId = "", chatId = "", title = "", env = process.env } = {}) {
   const normalized = normalizeAccountId(accountId, env);
   const id = String(chatId || "").trim();
