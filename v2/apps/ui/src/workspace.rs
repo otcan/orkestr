@@ -115,6 +115,8 @@ pub fn Workspace(
     });
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
+    use_page_request(global_views.ledger, move || open_page(Tab::Ledger));
+    crate::ledger_controller::use_ledger(tab, csrf.clone(), session_scope, onexpired);
     // Published sites (ORK-834): the open chat's Site link and the Sites page.
     let sites = crate::sites_view::use_sites_catalog(session_scope);
     // The URL follows the view: each change the owner makes is a history entry.
@@ -363,6 +365,14 @@ pub fn Workspace(
                                     }
                                 }
                             }
+                            if linked().is_none() {
+                                crate::ledger_strip::NeedsYouPill { thread: current(), onopen: move |_| {
+                                    if !tab().shows_chat() {
+                                        execution.write().select(&current(), "");
+                                    }
+                                    tab.set(Tab::Chat);
+                                } }
+                            }
                         }
                         if linked().is_none() {
                             crate::sites_view::HeaderSiteLink { sites, conversation: current(), onall: move |_| open_page(Tab::Sites) }
@@ -430,10 +440,10 @@ pub fn Workspace(
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
                         } else if tab() == Tab::Ledger {
                             // Owner-wide: requests waiting for the owner, never under a chat (ORK-889).
-                            crate::ledger_view::Ledger { key: "ledger-{session_scope.read().generation()}", csrf, session_scope, onexpired }
+                            crate::ledger_view::Ledger {}
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
-                            crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites), onledger: move |_| open_page(Tab::Ledger) }
+                            crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
                         } else {
                             crate::chat_settings_view::ChatSettings { key: "settings-{current()}-{session_scope.read().generation()}", conversation: current(), csrf, session_scope, onexpired }
                         }

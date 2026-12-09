@@ -137,6 +137,10 @@ pub fn Conversation(
     onexpired: EventHandler<()>,
 ) -> Element {
     let generation = session_scope.read().generation();
+    let viewer = session_scope
+        .read()
+        .retention_namespace()
+        .map(str::to_owned);
     let mut projection = use_signal(Projection::default);
     let mut opened = use_signal(|| false);
     let mut status = use_signal(|| "Loading history…".to_string());
@@ -330,6 +334,11 @@ pub fn Conversation(
         section { class: "conversation-pane native-conversation", "aria-label": "Conversation", "data-files-open": "{files_open}", "data-stream-status": "{status}",
             style { "{include_str!(\"conversation_layout.css\")}" }
             crate::execution_poll::ExecutionPoll { key: "{id}-{generation}", id: id.clone(), csrf: csrf.clone(), session_scope, execution, worker_tasks: false, headless: true, clock: Some(now), onexpired }
+            if !files_open {
+                if let Some(viewer) = viewer {
+                    crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
+                }
+            }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
                 crate::archived_history_view::ArchivedHistory { key: "archived-{id}-{generation}", id: id.clone(), session_scope, onexpired }
                 crate::intelligence_view::IntelligencePanel { key:"intelligence-{id}-{generation}", id:id.clone(), csrf:csrf.clone(), session_scope, execution, onexpired }

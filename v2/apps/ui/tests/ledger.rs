@@ -240,6 +240,44 @@ fn tasks_group_by_conversation_in_order() {
 }
 
 #[test]
+fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
+    let c2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let closed = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let request_at = |id, thread, created, state| {
+        let mut item = item(None);
+        let mut request = serde_json::to_value(item.request).unwrap();
+        request["id"] = json!(id);
+        request["conversation_id"] = json!(thread);
+        request["created_ms"] = json!(created);
+        request["state"] = json!(state);
+        item.request = serde_json::from_value(request).unwrap();
+        item
+    };
+    let list = NeedsYou::from_items(vec![
+        request_at(T1, C1, 200, "open"),
+        request_at(T2, c2, 150, "open"),
+        request_at(R1, C1, 100, "response_received"),
+        request_at(closed, closed, 0, "satisfied"),
+    ]);
+    let groups = list.threads();
+    assert_eq!(groups.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [C1, c2]);
+    assert_eq!(
+        list.items(C1)
+            .iter()
+            .map(|item| item.request.id.to_string())
+            .collect::<Vec<_>>(),
+        [R1, T1]
+    );
+    assert_eq!(list.items(c2).len(), 1);
+    assert!(list.items(closed).is_empty());
+    assert_eq!(list.total(), 3);
+    assert_eq!(
+        list.total(),
+        groups.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+    );
+}
+
+#[test]
 fn respond_commands_carry_the_seen_revision_and_exact_digest() {
     let r = request(Some(T1), "approval");
     let response = approval_response(&r, ApprovalDecision::Approve, " ok ").expect("action");

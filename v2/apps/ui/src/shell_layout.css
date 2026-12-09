@@ -107,6 +107,9 @@
 /* Narrow phones: the brand stays for screen readers; its row holds the controls. */
 @media (max-width: 30rem) {
  .app-brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+ .app-heading { padding-inline: .5rem; gap: .3rem; }
+ .global-nav { gap: .15rem; }
+ .global-link:not(.global-settings), .build-badge > button, .app-heading > .sign-out { padding-inline: .45rem; }
 }
 @media (max-width: 40rem) {
  .build-badge-source { display: none; }

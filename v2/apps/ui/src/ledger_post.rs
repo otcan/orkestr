@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Per request or task: the command last sent and its id, kept while the
-/// outcome is unknown. Owned by the page, so a card that disappears or is
-/// rebuilt by a poll never loses a send or its receipt.
+/// outcome is unknown. Owned by the workspace, so the same retry works from
+/// the ledger or the chat.
 pub type Pending = Signal<BTreeMap<String, (Value, String)>>;
 
 /// Posts the command. A new submission gets a new `command_id`; sending the

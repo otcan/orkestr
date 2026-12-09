@@ -24,9 +24,9 @@ const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/des
     (input.method === 'POST' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:start|stop|link)$/.test(input.path)) ||
     // The owner frees a desk (a chat's reservation) or ends viewing it (and revokes the link).
     (input.method === 'DELETE' && /^\/api\/v2\/desktops\/[a-z0-9][a-z0-9_-]{0,63}\/(?:reservation|viewing)$/.test(input.path));
-// The Task Ledger (ORK-889): the overview, the open tasks (optionally one
-// conversation, with a page size), one task, and the owner command endpoint.
-const ledger = (input.method === "GET" && (input.path === "/api/v2/ledger" ||
+// The Task Ledger: the owner overview, request list, open tasks (optionally
+// one conversation, with a page size), one task, and the command endpoint.
+const ledger = (input.method === "GET" && (["/api/v2/ledger", "/api/v2/ledger/needs-you"].includes(input.path) ||
         /^\/api\/v2\/ledger\/tasks(?:\?(?:conversation=[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}&)?closed=(?:true|false)(?:&limit=[0-9]{1,3})?)?$/.test(input.path) ||
         /^\/api\/v2\/ledger\/tasks\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(input.path))) ||
     (input.method === "POST" && input.path === "/api/v2/ledger/commands");

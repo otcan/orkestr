@@ -40,7 +40,42 @@ fn tasks_of(rows: &[SqliteRow]) -> Result<Vec<LedgerTask>> {
     rows.iter().map(task).collect()
 }
 
+async fn needs_you(c: &mut Conn, owner: &str, now: i64, limit: i64) -> Result<Vec<NeedsYouItem>> {
+    let rows = sqlx::query(NEEDS_YOU)
+        .bind(owner)
+        .bind(limit)
+        .fetch_all(c)
+        .await
+        .map_err(unavailable)?;
+    rows.iter()
+        .map(|row| {
+            let request = request(row)?;
+            let number: Option<i64> = column(row, "task_number")?;
+            Ok(NeedsYouItem {
+                waiting_ms: (now - request.updated_ms).max(0),
+                request,
+                task_title: column(row, "task_title")?,
+                task_short_ref: number.map(task_ref),
+                conversation_title: column(row, "conversation_title")?,
+            })
+        })
+        .collect()
+}
+
 impl Store {
+    /// A complete owner-scoped snapshot for the web request list and badges.
+    pub async fn ledger_needs_you(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+    ) -> Result<Vec<NeedsYouItem>> {
+        let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
+        // SQLite's negative LIMIT returns all matching rows.
+        let items = needs_you(&mut tx, &owner.to_string(), now_ms(), -1).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(items)
+    }
+
     /// `GET /api/v2/ledger`: what needs the owner, and task counts by state.
     pub async fn ledger_overview(
         &self,
@@ -51,24 +86,7 @@ impl Store {
         let c: &mut Conn = &mut tx;
         let me = owner.to_string();
         let now = now_ms();
-        let rows = sqlx::query(NEEDS_YOU)
-            .bind(&me)
-            .bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c)
-            .await
-            .map_err(unavailable)?;
-        let mut needs_you = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let request = request(row)?;
-            let number: Option<i64> = column(row, "task_number")?;
-            needs_you.push(NeedsYouItem {
-                waiting_ms: (now - request.updated_ms).max(0),
-                request,
-                task_title: column(row, "task_title")?,
-                task_short_ref: number.map(task_ref),
-                conversation_title: column(row, "conversation_title")?,
-            });
-        }
+        let needs_you = needs_you(c, &me, now, i64::from(LEDGER_PAGE_MAX)).await?;
         let active = sqlx::query(&format!("{DISPLAY_SELECT} WHERE t.owner_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.updated_ms DESC LIMIT ?"))
             .bind(&me).bind(OVERVIEW_ACTIVE_MAX)
             .fetch_all(&mut *c).await.map_err(unavailable)?;

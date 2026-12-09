@@ -29,9 +29,9 @@ fn task_create(command_id: &str) -> String {
     .to_string()
 }
 
-fn request_open(command_id: &str, task: &str) -> String {
+fn request_open(command_id: &str, task: &str, key: &str) -> String {
     json!({"command_id": command_id, "command": {
-        "kind": "request.open", "request_key": "legal-address", "task_id": task,
+        "kind": "request.open", "request_key": key, "task_id": task,
         "request_kind": "information",
         "question": "Which legal address goes on the cover page?",
         "after_answer": "Finish the cover page."}})
@@ -86,6 +86,52 @@ async fn enroll(case: &Case) {
 }
 
 #[tokio::test]
+async fn needs_you_returns_every_open_item_to_the_owner() {
+    use orkestr_v2_contracts::ledger::LEDGER_PAGE_MAX;
+
+    let case = fixture::running(false).await;
+    let grant = grant_header(&case).await;
+    let path = "/api/v2/ledger/needs-you";
+    for headers in [vec![], vec![grant.as_str()]] {
+        assert_eq!(send(&case.state, "GET", path, &headers, "").await.0, 401);
+    }
+
+    enroll(&case).await;
+    let agent = case.path("/ledger/commands");
+    let (status, created) =
+        send(&case.state, "POST", &agent, &[&grant], &task_create("task")).await;
+    assert_eq!(status, 201, "{created}");
+    let task = created["task"]["id"].as_str().unwrap();
+    let mut last_request = String::new();
+    for n in 0..=LEDGER_PAGE_MAX {
+        let body = request_open(&format!("open-{n}"), task, &format!("question-{n}"));
+        let (status, opened) = send(&case.state, "POST", &agent, &[&grant], &body).await;
+        assert_eq!(status, 201, "{opened}");
+        last_request = opened["request"]["id"].as_str().unwrap().to_owned();
+    }
+    let [cookie, ..] = browser(&case);
+    let (status, items) = send(&case.state, "GET", path, &[&cookie], "").await;
+    assert_eq!(status, 200, "{items}");
+    let items = items.as_array().unwrap();
+    assert_eq!(items.len(), LEDGER_PAGE_MAX as usize + 1);
+    assert!(items.iter().any(|i| i["request"]["id"] == last_request));
+
+    let answer = respond("answer", &last_request, 1, "Use the address on file.");
+    assert_eq!(
+        owner_post(&case, "/api/v2/ledger/commands", &answer)
+            .await
+            .0,
+        201
+    );
+    let (status, items) = send(&case.state, "GET", path, &[&cookie], "").await;
+    assert_eq!(status, 200);
+    let items = items.as_array().unwrap();
+    assert_eq!(items.len(), LEDGER_PAGE_MAX as usize);
+    assert!(items.iter().all(|i| i["request"]["id"] != last_request));
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt() {
     let case = fixture::running(false).await;
     let grant = grant_header(&case).await;
@@ -107,7 +153,7 @@ async fn an_agent_request_is_answered_once_by_the_owner_and_replays_its_receipt(
         "POST",
         &agent,
         &[&grant],
-        &request_open("a-2", &task),
+        &request_open("a-2", &task, "legal-address"),
     )
     .await;
     assert_eq!(status, 201, "{opened}");

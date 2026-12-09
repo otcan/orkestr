@@ -9,6 +9,50 @@ use orkestr_v2_contracts::ledger::{
     LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// One snapshot for the global badge, chat badges and both request lists.
+#[derive(Default)]
+pub struct NeedsYou {
+    threads: BTreeMap<String, Vec<NeedsYouItem>>,
+}
+
+impl NeedsYou {
+    pub fn from_items(items: Vec<NeedsYouItem>) -> Self {
+        let mut threads: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for item in items
+            .into_iter()
+            .filter(|i| i.request.state.is_unresolved())
+        {
+            threads
+                .entry(item.request.conversation_id.to_string())
+                .or_default()
+                .push(item);
+        }
+        for items in threads.values_mut() {
+            items.sort_by_key(|i| (i.request.created_ms, i.request.id));
+        }
+        Self { threads }
+    }
+
+    pub fn total(&self) -> usize {
+        self.threads.values().map(Vec::len).sum()
+    }
+
+    pub fn items(&self, thread: &str) -> &[NeedsYouItem] {
+        self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn threads(&self) -> Vec<(&str, &[NeedsYouItem])> {
+        let mut groups: Vec<_> = self
+            .threads
+            .iter()
+            .map(|(id, items)| (id.as_str(), items.as_slice()))
+            .collect();
+        groups.sort_by_key(|(id, items)| (items[0].request.created_ms, *id));
+        groups
+    }
+}
 
 /// How long ago, in the owner's words: "just now", "5 min", "3 h", "2 d".
 pub fn age_label(ms: i64) -> String {
