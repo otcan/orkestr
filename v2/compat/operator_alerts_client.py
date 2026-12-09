@@ -1,4 +1,5 @@
 """Best-effort client for the pinned, write-only operator alert route."""
+from dataclasses import dataclass
 import json
 import os
 import socket
@@ -14,6 +15,15 @@ REQUEST_MAX = 256 * 1024
 BATCH_MAX = 50
 TIMEOUT = 3.0
 CONFIG_FIELDS = service_client.FIELDS - {"cache_path"}
+
+
+@dataclass(frozen=True)
+class PushFailure:
+    message: str
+    retryable: bool
+
+    def __str__(self):
+        return self.message
 
 
 def _authority():
@@ -38,10 +48,13 @@ def _shutdown(sock):
 
 def _post(events):
     if not isinstance(events, list) or not 1 <= len(events) <= BATCH_MAX:
-        raise ValueError("invalid batch")
-    data = json.dumps(events, separators=(",", ":"), ensure_ascii=False).encode()
+        return PushFailure("invalid batch", retryable=False)
+    try:
+        data = json.dumps(events, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    except (TypeError, ValueError, RecursionError):
+        return PushFailure("invalid batch", retryable=False)
     if len(data) > REQUEST_MAX:
-        raise ValueError("oversized request")
+        return PushFailure("oversized request", retryable=False)
     connect, session, token = _authority()
     deadline = time.monotonic() + TIMEOUT
     connection = connect(
@@ -62,8 +75,10 @@ def _post(events):
             "Content-Type": "application/json", "Connection": "close",
         })
         with connection.getresponse() as response:
-            if not 200 <= response.status < 300:
-                return f"Core returned HTTP {response.status}"
+            status = response.status
+            if not 200 <= status < 300:
+                return PushFailure(f"Core returned HTTP {status}",
+                                   retryable=status == 429 or not 400 <= status < 500)
         return None
     finally:
         if timer is not None:
@@ -72,10 +87,10 @@ def _post(events):
 
 
 def push(events):
-    """Return one safe failure message or None. Callers need no exception handling."""
+    """Return a classified, safe failure or None. Callers need no exception handling."""
     try:
         return _post(events)
     except TimeoutError:
-        return "Core request timed out"
+        return PushFailure("Core request timed out", retryable=True)
     except Exception:
-        return "Core request failed"
+        return PushFailure("Core request failed", retryable=True)

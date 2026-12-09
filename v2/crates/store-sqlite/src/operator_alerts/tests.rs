@@ -66,6 +66,10 @@ async fn operator_alerts_upsert_deduplicates_and_follows_incident_state() {
     let snapshot = read(&case).await;
     assert_eq!(snapshot.totals.firing_action, 0);
     assert!(snapshot.alerts[0].resolved_at.is_some());
+    assert!(
+        !snapshot.alerts[0].action_item,
+        "Core clears the action flag on ok"
+    );
     let old = AlertEvent {
         occurred_at: Some(now - 2000),
         ..event("5", Severity::Crit)
@@ -308,5 +312,43 @@ async fn operator_alerts_owner_scope_and_expiry() {
             .severity,
         Severity::Crit
     );
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn operator_alerts_prunes_receipts_after_thirty_days() {
+    let case = LedgerCase::new().await;
+    issue(&case).await;
+    let expired = event("old", Severity::Warn);
+    let recent = event("recent", Severity::Warn);
+    let other_expired = event("other-old", Severity::Warn);
+    let old_keys = [event_key(&expired), event_key(&other_expired)];
+    assert_eq!(
+        write(&case, &[expired.clone(), recent.clone(), other_expired]).await,
+        3
+    );
+
+    for key in old_keys {
+        sqlx::query(
+            "UPDATE operator_alert_receipts SET received_ms=? WHERE owner_id=? AND event_key=?",
+        )
+        .bind(crate::conversation_resources::now_ms() - RECEIPT_RETENTION_MS - 1000)
+        .bind(case.owner().to_string())
+        .bind(key)
+        .execute(&case.store().pool)
+        .await
+        .unwrap();
+    }
+    assert_eq!(write(&case, &[recent]).await, 0);
+    let receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM operator_alert_receipts WHERE owner_id=?")
+            .bind(case.owner().to_string())
+            .fetch_one(&case.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(receipts, 1, "an idempotent write prunes expired receipts");
+    assert_eq!(write(&case, std::slice::from_ref(&expired)).await, 1);
+    assert_eq!(write(&case, &[expired]).await, 0);
+    assert_eq!(read(&case).await.alerts[0].count, 4);
     case.finish().await;
 }

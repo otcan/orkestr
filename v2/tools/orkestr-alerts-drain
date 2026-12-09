@@ -1,37 +1,87 @@
 #!/usr/bin/python3 -ISB
-"""Consume the independent notify spool. A failed Core push is logged once per job."""
+"""Send due alert handoffs from the spool owned by the independent units."""
 import json
 from pathlib import Path
+import re
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from compat.operator_alerts_client import BATCH_MAX, push
-from compat.operator_alerts_notify import JOB_MAX, SPOOL
+from compat.operator_alerts_client import BATCH_MAX, PushFailure, push
+from compat.operator_alerts_notify import JOB_MAX, SPOOL, jobs
+
+MAX_ATTEMPTS = 64
+MAX_AGE = 24 * 60 * 60
+MAX_DELAY = 30 * 60
+RETRY = re.compile(r"(.+)\.retry-([0-9]{1,2})-([0-9]{1,12})")
 
 
-def drain(directory=SPOOL):
-    for path in sorted(directory.glob("*.json")):
-        failure = None
+def read_events(path):
+    with path.open("rb") as file:
+        raw = file.read(JOB_MAX + 1)
+    if len(raw) > JOB_MAX:
+        raise ValueError
+    events = json.loads(raw)
+    if not isinstance(events, list) or not events or not all(isinstance(row, dict) for row in events):
+        raise ValueError
+    return events
+
+
+def send(path):
+    try:
+        events = read_events(path)
+    except (ValueError, RecursionError):
+        return PushFailure("invalid handoff", retryable=False)
+    except OSError:
+        return PushFailure("could not read handoff", retryable=True)
+    for offset in range(0, len(events), BATCH_MAX):
+        failure = push(events[offset:offset + BATCH_MAX])
+        if failure is not None:
+            return failure
+    return None
+
+
+def process(path, now):
+    if path.suffix == ".json":
+        name, failures, due = path.stem, 0, 0
+    elif match := RETRY.fullmatch(path.name):
+        name, failures, due = match[1], int(match[2]), int(match[3])
+    else:
+        path.unlink(missing_ok=True)
+        return "invalid handoff filename"
+
+    # Renames preserve the original file mtime and the event IDs and payload.
+    # The path unit watches fresh .json jobs only. The timer checks due retries.
+    if now - path.stat().st_mtime >= MAX_AGE:
+        path.unlink(missing_ok=True)
+        return "handoff expired"
+    if failures >= MAX_ATTEMPTS:
+        path.unlink(missing_ok=True)
+        return "handoff exhausted its retry budget"
+    if due > now:
+        return None
+
+    problem = send(path)
+    if problem is None or not problem.retryable:
+        path.unlink(missing_ok=True)
+        return problem
+    failures += 1
+    if failures >= MAX_ATTEMPTS:
+        path.unlink(missing_ok=True)
+        return f"{problem}. Handoff exhausted its retry budget"
+    delay = min(60 * 2 ** (failures - 1), MAX_DELAY)
+    path.rename(path.with_name(f"{name}.retry-{failures}-{int(now) + delay}"))
+    return f"{problem}. Handoff retained for retry"
+
+
+def drain(directory=SPOOL, *, clock=time.time):
+    for path in jobs(directory):
         try:
-            with path.open("rb") as file:
-                raw = file.read(JOB_MAX + 1)
-            if len(raw) > JOB_MAX:
-                raise ValueError
-            events = json.loads(raw)
-            if not isinstance(events, list) or not events:
-                raise ValueError
-            for offset in range(0, len(events), BATCH_MAX):
-                problem = push(events[offset:offset + BATCH_MAX])
-                if problem:
-                    failure = problem
-                    break
-        except (OSError, ValueError, RecursionError):
-            failure = "invalid handoff"
-        finally:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                failure = "could not remove handoff"
+            failure = process(path, clock())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failure = "could not update handoff"
         if failure:
             print(f"orkestr-alerts-drain: {failure}", file=sys.stderr)
 

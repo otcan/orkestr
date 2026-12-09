@@ -107,11 +107,15 @@ def event(item, rules=(), rules_source=None):
     return result
 
 
+def jobs(directory):
+    return sorted((*directory.glob("*.json"), *directory.glob("*.retry-*")))
+
+
 def queue(items, rules=(), rules_source=None):
     """Publish a bounded, best-effort batch for the independent path unit."""
     if not items:
         return
-    if sum(1 for _ in SPOOL.glob("*.json")) >= QUEUE_MAX:
+    if len(jobs(SPOOL)) >= QUEUE_MAX:
         raise ValueError("alerts spool full")
     # Interrupted writes stay outside the watched directory.
     with tempfile.NamedTemporaryFile(mode="w", dir=SPOOL.parent, delete=False, encoding="utf-8") as file:

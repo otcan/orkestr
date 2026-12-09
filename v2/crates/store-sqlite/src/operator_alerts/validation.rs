@@ -8,7 +8,7 @@ fn line(text: &str, max: usize) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
-pub(super) fn validate(event: &AlertEvent, now: i64) -> Result<()> {
+pub(super) fn validate(event: &AlertEvent, now: i64) -> Result<bool> {
     let case = |value: &str| {
         value.len() <= 32
             && value.strip_prefix("#C-").is_some_and(|number| {
@@ -41,7 +41,7 @@ pub(super) fn validate(event: &AlertEvent, now: i64) -> Result<()> {
             .first_seen
             .is_none_or(|first| (1..=event.occurred_at.unwrap_or(now)).contains(&first))
     {
-        Ok(())
+        Ok(event.action_item && event.severity != Severity::Ok)
     } else {
         Err(StoreError::Invalid)
     }

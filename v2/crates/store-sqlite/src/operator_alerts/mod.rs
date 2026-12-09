@@ -7,6 +7,7 @@ use orkestr_v2_contracts::operator_alerts::{
 pub mod rollback;
 mod validation;
 
+const RECEIPT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 pub const WRITE_LIMIT: i64 = 1200;
@@ -46,6 +47,12 @@ impl Store {
         if events.is_empty() || events.len() > BATCH_MAX {
             return Err(StoreError::Invalid.into());
         }
+        sqlx::query("DELETE FROM operator_alert_receipts WHERE owner_id=? AND received_ms<?")
+            .bind(&owner)
+            .bind(now - RECEIPT_RETENTION_MS)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         let recent: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM operator_alert_receipts WHERE owner_id=? AND received_ms>?",
         )
@@ -56,7 +63,7 @@ impl Store {
         .map_err(db)?;
         let mut accepted = 0;
         for event in events {
-            validation::validate(event, now)?;
+            let action_item = validation::validate(event, now)?;
             let inserted = sqlx::query(
                 "INSERT INTO operator_alert_receipts(owner_id,event_key,received_ms) VALUES(?,?,?)
                  ON CONFLICT(owner_id,event_key) DO NOTHING",
@@ -75,7 +82,7 @@ impl Store {
             if recent + accepted as i64 > WRITE_LIMIT {
                 return Err(WriteError::RateLimited);
             }
-            upsert(&mut tx, &owner, event, now).await?;
+            upsert(&mut tx, &owner, event, action_item, now).await?;
         }
         if accepted != 0 {
             prune(&mut tx, &owner, now).await?;
@@ -144,6 +151,7 @@ async fn upsert(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     owner: &str,
     event: &AlertEvent,
+    action_item: bool,
     now: i64,
 ) -> Result<()> {
     let at = event.occurred_at.unwrap_or(now);
@@ -155,7 +163,7 @@ async fn upsert(
         .bind(&event.name)
         .bind(severity)
         .bind(severity)
-        .bind(event.action_item)
+        .bind(action_item)
         .bind(&event.case_id)
         .bind(&event.title)
         .bind(&event.what)

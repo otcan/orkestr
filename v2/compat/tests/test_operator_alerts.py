@@ -1,6 +1,7 @@
 """Synthetic producer and notify handoff checks, with no protected configuration."""
 from contextlib import redirect_stderr
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 import json
 import os
@@ -9,6 +10,8 @@ import runpy
 import socket
 import sys
 import tempfile
+from threading import Thread
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,21 +78,108 @@ class OperatorAlerts(unittest.TestCase):
         self.assertEqual(len(capped["title"].encode()), 256)
         self.assertLessEqual(len(capped["source"].encode()), 128)
 
-    def test_dead_core_handoff_is_consumed_and_logs_one_safe_line(self):
-        with tempfile.TemporaryDirectory() as temp, socket.socket() as dead:
+    def test_dead_core_retains_resolve_and_recovery_delivers_it(self):
+        received = []
+        mode = {"state": "firing"}
+
+        class Core(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.extend(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if self.path == client.PATH and received[-1]["severity"] == "ok":
+                    mode["state"] = "resolved"
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), Core, bind_and_activate=False) as core:
             directory = Path(temp) / "spool"
             directory.mkdir()
             # A bound port with no listening process gives a real refusal.
-            dead.bind(("127.0.0.1", 0))
+            core.server_bind()
             with patch.object(notify, "SPOOL", directory):
-                notify.queue([item()])
-            self.assertEqual(len(list(directory.glob("*.json"))), 1)
+                notify.queue([item(severity="ok")])
+            fresh, = notify.jobs(directory)
+            payload = fresh.read_bytes()
+            created = fresh.stat().st_mtime
+            now = time.time()
             drain = runpy.run_path(str(V2 / "tools/orkestr-alerts-drain"))["drain"]
             stderr = StringIO()
-            with patch.object(client, "_authority", return_value=authority(dead)), redirect_stderr(stderr):
-                drain(directory)
-            self.assertFalse(list(directory.glob("*.json")))
-            self.assertEqual(stderr.getvalue(), "orkestr-alerts-drain: Core request failed\n")
+            with patch.object(client, "_authority", return_value=authority(core.socket)), redirect_stderr(stderr):
+                drain(directory, clock=lambda: now)
+                retry, = notify.jobs(directory)
+                self.assertEqual(retry.read_bytes(), payload)
+                self.assertEqual(retry.stat().st_mtime, created)
+                self.assertFalse(list(directory.glob("*.json")), "the path unit must stop waking for this job")
+                self.assertEqual(mode["state"], "firing")
+
+                core.server_activate()
+                core.timeout = 2
+                worker = Thread(target=core.handle_request)
+                worker.start()
+                drain(directory, clock=lambda: now + 59)
+                self.assertTrue(retry.exists())
+                self.assertFalse(received)
+                drain(directory, clock=lambda: now + 60)
+                worker.join(timeout=3)
+
+            self.assertEqual(received, json.loads(payload))
+            self.assertEqual(mode["state"], "resolved")
+            self.assertFalse(notify.jobs(directory))
+            self.assertEqual(stderr.getvalue(), "orkestr-alerts-drain: Core request failed. Handoff retained for retry\n")
+
+    def test_http_statuses_classify_retries_and_job_lifetime_is_bounded(self):
+        class Core(BaseHTTPRequestHandler):
+            status = 200
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(self.status)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Core) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with patch.object(client, "_authority", return_value=authority(server.socket)):
+                    for status, retryable in ((422, False), (401, False), (429, True), (503, True)):
+                        Core.status = status
+                        result = client.push([notify.event(item())])
+                        self.assertEqual(result, client.PushFailure(f"Core returned HTTP {status}", retryable))
+            finally:
+                server.shutdown()
+                worker.join()
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "sample.json"
+            drain = runpy.run_path(str(V2 / "tools/orkestr-alerts-drain"))["drain"]
+            module = drain.__globals__
+            now = time.time()
+            for payload, failure, expected in (
+                ("invalid", None, "invalid handoff"),
+                ("[{}]", client.PushFailure("Core returned HTTP 422", False), "Core returned HTTP 422"),
+            ):
+                path.write_text(payload)
+                with patch.dict(module, {"push": lambda _: failure}), redirect_stderr(StringIO()) as stderr:
+                    drain(Path(temp), clock=lambda: now)
+                self.assertFalse(path.exists())
+                self.assertEqual(stderr.getvalue(), f"orkestr-alerts-drain: {expected}\n")
+            path.write_text("[{}]")
+            os.utime(path, (now - module["MAX_AGE"], now - module["MAX_AGE"]))
+            with patch.dict(module, {"push": self.fail}), redirect_stderr(StringIO()) as stderr:
+                drain(Path(temp), clock=lambda: now)
+            self.assertFalse(path.exists())
+            self.assertEqual(stderr.getvalue(), "orkestr-alerts-drain: handoff expired\n")
+            exhausted = path.with_name(f"sample.retry-{module['MAX_ATTEMPTS'] - 1}-{int(now)}")
+            exhausted.write_text("[{}]")
+            with patch.dict(module, {"push": lambda _: client.PushFailure("Core returned HTTP 503", True)}), redirect_stderr(StringIO()) as stderr:
+                drain(Path(temp), clock=lambda: now)
+            self.assertFalse(notify.jobs(Path(temp)))
+            self.assertIn("exhausted its retry budget", stderr.getvalue())
 
     @unittest.skipUnless(os.environ.get("ORKESTR_NOTIFY_PATCHED_COPY"), "requires a patched notify scratch copy")
     def test_patched_notify_delivery_and_retry_are_isolated_from_dead_core(self):
@@ -133,7 +223,7 @@ class OperatorAlerts(unittest.TestCase):
                 stderr = StringIO()
                 with redirect_stderr(stderr):
                     drain(core)
-                self.assertEqual(stderr.getvalue(), "orkestr-alerts-drain: Core request failed\n")
+                self.assertEqual(stderr.getvalue(), "orkestr-alerts-drain: Core request failed. Handoff retained for retry\n")
                 self.assertFalse(list(retry.glob("*.json")))
 
                 calls.clear()
@@ -145,6 +235,7 @@ class OperatorAlerts(unittest.TestCase):
                     drain(core)
                 self.assertTrue((retry / "alert.json").exists(), "Core failure cannot change the delivery retry")
                 self.assertFalse(list(core.glob("*.json")))
+                self.assertEqual(len(notify.jobs(core)), 2)
                 self.assertNotIn("core_alert_handoff_failed", log.read_text())
 
     def test_import_reads_active_episode_and_preserves_a_stable_event_id(self):
