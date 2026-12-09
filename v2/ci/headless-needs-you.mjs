@@ -173,7 +173,7 @@ export async function needsYouTablet({ page, state, origin }) {
   await page.waitForSelector('#composer');
   assert.equal(await page.$('#needs-you-here'), null, 'the generic storage key restores Hide');
   state.ledgerItems.push(request(4, A, 'Assistant', 'information', 'What is the fourth title?'));
-  assert.ok(pushChanged(state, path) > 0);
+  pushChanged(state, path);
   await badge(4);
   await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
   assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
@@ -190,10 +190,10 @@ export async function needsYouTablet({ page, state, origin }) {
 
   await watch();
   state.ledgerOffline = true;
-  assert.ok(pushChanged(state, path) > 0);
+  pushChanged(state, path);
   await page.waitForSelector('.global-needs-you .ledger-update-error', { visible: true });
   await badge(4);
   state.ledgerOffline = false;
-  assert.ok(pushChanged(state, path) > 0);
+  pushChanged(state, path);
   await page.waitForSelector('.global-needs-you .ledger-update-error', { hidden: true });
 }

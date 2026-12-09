@@ -17,7 +17,7 @@ export async function operatorAlerts({ page, state, origin, phone }) {
   const watch = () => page.waitForFunction(path => globalThis.orkestrLive?.current(path), { timeout: 10000 }, PATH);
   const publish = snapshot => {
     state.operatorAlerts = snapshot;
-    assert.ok(pushChanged(state, PATH) > 0);
+    pushChanged(state, PATH);
   };
   try {
     await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });

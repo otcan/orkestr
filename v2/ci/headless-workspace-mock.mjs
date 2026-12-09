@@ -1,7 +1,7 @@
 // Synthetic same-origin API for rendering the configured beta workspace in CI.
 // Fake IDs and text only; no provider, credential or real server is involved.
 import { createServer } from 'node:http';
-import { liveChannelMock } from './headless-live-channel-mock.mjs';
+import { liveChannelMock, snapshotTag } from './headless-live-channel-mock.mjs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { trackerApi } from './headless-tracker-mock.mjs';
@@ -269,9 +269,13 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: id, provider: 'codex', role: 'deep',
       controls: { stop: true, steer: true, accept: true }, limits: LIMITS, window: state.window[id] });
   }
-  if (path === '/api/v2/operator-alerts' && req.method === 'GET') return json(res, 200, state.operatorAlerts);
+  if (path === '/api/v2/operator-alerts' && req.method === 'GET') {
+    res.setHeader('etag', snapshotTag(state, path));
+    return json(res, 200, state.operatorAlerts);
+  }
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
+    res.setHeader('etag', snapshotTag(state, path));
     const open = state.ledgerItems.filter(({ request }) => ['open', 'response_received'].includes(request.state));
     const counts = Object.create(null);
     for (const { request } of open) counts[request.conversation_id] = (counts[request.conversation_id] ?? 0) + 1;
