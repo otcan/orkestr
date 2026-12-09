@@ -36,11 +36,12 @@ pub(crate) async fn authorized(
     .map_err(unavailable)?;
     let Some(row) = row else { return Ok(false) };
     let namespace = row
-        .get::<&str, _>("namespace")
+        .try_get::<&str, _>("namespace")
+        .map_err(unavailable)?
         .parse()
         .map_err(unavailable)?;
-    let schedule = schedule::decode(row.get("schedule_json"))?;
+    let schedule = schedule::decode(row.try_get("schedule_json").map_err(unavailable)?)?;
     let suppression =
         policy_pause::load(tx, owner, namespace, &schedule, Some(&conversation_id)).await?;
-    Ok(!suppression.blocks(row.get("due_ms")))
+    Ok(!suppression.blocks(row.try_get("due_ms").map_err(unavailable)?))
 }

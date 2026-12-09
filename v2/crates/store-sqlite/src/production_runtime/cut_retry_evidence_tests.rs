@@ -1,6 +1,94 @@
 use super::*;
 
 #[tokio::test]
+async fn a_corrupt_retry_schedule_is_passed_over_and_later_input_releases() {
+    let (incident, later) = Incident::with_schedule_and_later_input(
+        TimerSchedule::Interval { every_ms: 60_000 },
+        Some("after-bad-retry"),
+    )
+    .await;
+    let later = later.unwrap();
+    let case = &incident.case;
+    assert!(held(case, later).await);
+    incident.resume().await;
+    sqlx::query("UPDATE dormant_timers SET schedule_json='corrupt' WHERE namespace=?")
+        .bind(incident.namespace.to_string())
+        .execute(&case.store().pool)
+        .await
+        .unwrap();
+
+    let pass = incident.pass(false, true).await;
+    let timer = incident.timer.input_message_id.0;
+    assert!(pass.retry_queued.is_empty());
+    assert_eq!(pass.skipped.len(), 1);
+    assert_eq!(pass.skipped[0].message_id, timer.to_string());
+    assert_eq!(
+        pass.skipped[0].disposition,
+        Some("cut_retry_error:unavailable")
+    );
+    assert_eq!(messages(&pass), ids(&[later]));
+    assert_eq!(pass.remaining, 0);
+    // Authorization failed after writing both the replacement and hold
+    // deletion. The savepoint restores both before recording the refusal.
+    assert_eq!(
+        intent(case, timer).await,
+        (incident.timer.request_key.clone(), "dispatched".into())
+    );
+    assert!(held(case, timer).await);
+    assert!(!held(case, later).await);
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM cut_timer_retry_dispositions WHERE event_id=?")
+            .bind(incident.timer.input_event_id.to_string())
+            .fetch_one(&case.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(reason, "cut_retry_error:unavailable");
+    let again = incident.pass(false, true).await;
+    assert!(again.skipped.is_empty());
+    assert_eq!(again.remaining, 0);
+}
+
+#[tokio::test]
+async fn withdrawal_records_a_disposition_when_the_cut_retry_cannot_be_retired() {
+    let incident = Incident::new().await;
+    incident.resume().await;
+    assert_eq!(incident.pass(false, true).await.retry_queued.len(), 1);
+    let case = &incident.case;
+    let event = incident.timer.input_event_id.to_string();
+    // Keep the inbox queued but give it run evidence that bars retirement.
+    let (run, _) = case.running_run(&incident.conversation).await;
+    sqlx::query("UPDATE production_runs SET event_id=?,message_id=? WHERE id=?")
+        .bind(&event)
+        .bind(incident.timer.input_message_id.to_string())
+        .bind(run.to_string())
+        .execute(&case.store().pool)
+        .await
+        .unwrap();
+    let retry = incident.retry();
+    let withdrawn = case
+        .store()
+        .withdraw_queued_execution_window_authenticated(
+            case.browser(),
+            &incident.conversation,
+            &retry.request_key,
+            QueuedWindowWithdrawal::ReconciliationRequired,
+        )
+        .await
+        .unwrap();
+    assert_eq!(withdrawn.state, QueuedWindowState::Withdrawn);
+    assert!(!held(case, incident.timer.input_message_id.0).await);
+    let (state, reason): (String, String) = sqlx::query_as(
+        "SELECT i.state,d.reason FROM reasoning_inbox i JOIN cut_timer_retry_dispositions d ON d.event_id=i.event_id WHERE i.event_id=?",
+    )
+    .bind(&event)
+    .fetch_one(&case.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "queued");
+    assert_eq!(reason, "cut_retry_not_retirable");
+}
+
+#[tokio::test]
 async fn run_proposal_final_and_timer_outcome_each_prevent_retry() {
     for evidence in ["run", "proposal", "final", "outcome"] {
         let incident = Incident::new().await;
@@ -179,13 +267,22 @@ async fn a_pause_after_reservation_still_fences_provider_dispatch() {
         bound.consume_execution(&reserved).await,
         Err(RuntimeStoreError::Fenced)
     ));
-    let state: String =
-        sqlx::query_scalar("SELECT dispatch_state FROM production_runs WHERE event_id=?")
-            .bind(incident.timer.input_event_id.to_string())
-            .fetch_one(&case.store().pool)
-            .await
-            .unwrap();
-    assert_eq!(state, "reserved");
+    let reservation: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT dispatch_state,reservation_hash,reserve_key FROM production_runs WHERE event_id=?",
+    )
+    .bind(incident.timer.input_event_id.to_string())
+    .fetch_one(&case.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(reservation, ("quarantined".into(), None, None));
+    case.store()
+        .pause_timer(case.browser(), case.owner(), incident.namespace, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        bound.consume_execution(&reserved).await.unwrap(),
+        ExecutionConsumption::ReconciliationRequired
+    ));
 }
 
 #[tokio::test]

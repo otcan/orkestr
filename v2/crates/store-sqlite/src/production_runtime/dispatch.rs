@@ -63,13 +63,26 @@ impl Store {
         {
             return Err(RuntimeStoreError::Conflict);
         }
-        store
+        if let Err(error) = store
             .check_cut_retry_before_consume(
                 &mut tx,
                 &claim.provider.run.conversation_id,
                 row.get("event_id"),
             )
-            .await?;
+            .await
+        {
+            if error == RuntimeStoreError::Fenced {
+                // The exact reservation was never consumed. Revoke its
+                // locator before releasing the writer so a later policy
+                // change cannot make it usable again. Window reconciliation
+                // settles the run and its binding.
+                sqlx::query("UPDATE production_runs SET dispatch_state='quarantined',candidate_hash=NULL,reservation_hash=NULL,reserve_key=NULL WHERE id=?")
+                    .bind(claim.provider.run.run_id.to_string())
+                    .execute(&mut *tx).await.map_err(db)?;
+                tx.commit().await.map_err(db)?;
+            }
+            return Err(error);
+        }
         let context = store.context()?;
         let message_id: String = row.get("message_id");
         let text = match store.worker_task_input_in(&mut tx, &row).await? {

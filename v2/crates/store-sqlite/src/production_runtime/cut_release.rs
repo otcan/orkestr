@@ -271,12 +271,18 @@ impl Store {
             pass.parked.splice(0..0, later);
             break;
         }
-        // A passed-over input is retired, so that it can never run later
-        // (after a restart that accepts the cut again) and stays visible. The
-        // owner of a task ledger input is asked once (`ledger::cut_pass`).
+        // Retire passed-over inputs and ask the owner of a ledger input once.
+        // A retry error already has a durable disposition and its hold stays
+        // in place, even when the input identity cannot form a retirement.
         if let Some(first) = rows.first() {
-            let owner = OwnerId(first.owner.parse().map_err(db)?);
             for hold in &pass.skipped {
+                if hold
+                    .disposition
+                    .is_some_and(|reason| reason.starts_with(super::cut_timer_retry::ERROR_PREFIX))
+                {
+                    continue;
+                }
+                let owner = OwnerId(first.owner.parse().map_err(db)?);
                 let conversation = ConversationId(hold.conversation_id.parse().map_err(db)?);
                 let message = orkestr_v2_contracts::MessageId(hold.message_id.parse().map_err(db)?);
                 let retired = super::retired_inputs::retire_if_unstarted(

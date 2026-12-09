@@ -1,4 +1,5 @@
-use super::super::cut_timer_retry::KEY_PREFIX;
+use super::super::cut_timer_retry::{record_disposition, KEY_PREFIX};
+use super::super::retired_inputs::{retire_if_unstarted, InputRetirement};
 use super::*;
 use crate::history_import::timers::occurrence_retry;
 
@@ -22,9 +23,9 @@ pub(in crate::production_runtime) async fn replace_cut_timer_dispatch(
     .bind(&retry.request_key)
     .bind(digest)
     .bind(clock)
-    .bind(previous.get::<i64, _>("position"))
-    .bind(previous.get::<&str, _>("request_key"))
-    .bind(previous.get::<&str, _>("window_id"))
+    .bind(previous.try_get::<i64, _>("position").map_err(db)?)
+    .bind(previous.try_get::<&str, _>("request_key").map_err(db)?)
+    .bind(previous.try_get::<&str, _>("window_id").map_err(db)?)
     .execute(&mut *tx)
     .await
     .map_err(db)?
@@ -74,12 +75,12 @@ pub(super) async fn validate_intent(
             Ok(())
         };
     };
-    if row.get::<&str, _>("state") != "queued"
-        || row.get::<&str, _>("request_key") != input.request_key
-        || row.get::<&str, _>("input_request_key") != input.input_request_key
-        || row.get::<&str, _>("message_id") != input.input_message_id.to_string()
-        || row.get::<&str, _>("owner_id") != owner.to_string()
-        || row.get::<&str, _>("conversation_id") != conversation.to_string()
+    if row.try_get::<&str, _>("state").map_err(db)? != "queued"
+        || row.try_get::<&str, _>("request_key").map_err(db)? != input.request_key
+        || row.try_get::<&str, _>("input_request_key").map_err(db)? != input.input_request_key
+        || row.try_get::<&str, _>("message_id").map_err(db)? != input.input_message_id.to_string()
+        || row.try_get::<&str, _>("owner_id").map_err(db)? != owner.to_string()
+        || row.try_get::<&str, _>("conversation_id").map_err(db)? != conversation.to_string()
     {
         return Err(RuntimeStoreError::Fenced);
     }
@@ -128,6 +129,9 @@ impl Store {
 
 /// The retry's window released the input without running it. Keep the key
 /// spent, and record a terminal disposition so a later cut cannot retry it.
+/// A cut retry already follows the ordinary failed-open attempts. Another
+/// attempt would need a new key and proof for both opener and joined-window
+/// releases, including the broker's input-reuse checks.
 pub(super) async fn finish_unrun(
     tx: &mut SqliteConnection,
     window: Uuid,
@@ -161,7 +165,7 @@ pub(super) async fn record_failure(tx: &mut SqliteConnection, row: &SqliteRow) -
         }
         _ => "cut retry ended when the window released the occurrence unrun",
     };
-    super::super::retired_inputs::retire_if_unstarted(
+    let retired = retire_if_unstarted(
         tx,
         &owner,
         &conversation,
@@ -170,5 +174,8 @@ pub(super) async fn record_failure(tx: &mut SqliteConnection, row: &SqliteRow) -
         reason,
     )
     .await?;
+    if retired == InputRetirement::NotRetirable {
+        record_disposition(tx, row.get("event_id"), "cut_retry_not_retirable").await?;
+    }
     Ok(())
 }

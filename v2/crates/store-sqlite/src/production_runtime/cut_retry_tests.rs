@@ -26,6 +26,13 @@ impl Incident {
     }
 
     async fn with_schedule(schedule: TimerSchedule) -> Self {
+        Self::with_schedule_and_later_input(schedule, None).await.0
+    }
+
+    async fn with_schedule_and_later_input(
+        schedule: TimerSchedule,
+        later_key: Option<&str>,
+    ) -> (Self, Option<Uuid>) {
         let (case, conversation, cut_run) = busy().await;
         let message = case
             .timer_input_with_schedule(&conversation, "failed-opens", schedule)
@@ -57,21 +64,28 @@ impl Incident {
         let second = dispatch(&case, &conversation, &timer).await.unwrap();
         fail_open(&case, &conversation, &second, &timer.input_event_id).await;
         assert_eq!(intent(&case, message).await.1, "dispatched");
+        let later = match later_key {
+            Some(key) => Some(owner_input(&case, &conversation, key).await),
+            None => None,
+        };
         case.stop_turn(&conversation, &release_key(cut_run), Cut::Guarded)
             .await;
         let cut = boundary(&case, cut_run).await;
         assert!(held(&case, message).await);
-        Self {
-            case,
-            conversation,
-            timer,
-            namespace: namespace.parse().unwrap(),
-            claim,
-            next_due,
-            cut,
-            cut_run,
-            last_window: second.window_id,
-        }
+        (
+            Self {
+                case,
+                conversation,
+                timer,
+                namespace: namespace.parse().unwrap(),
+                claim,
+                next_due,
+                cut,
+                cut_run,
+                last_window: second.window_id,
+            },
+            later,
+        )
     }
 
     async fn pass(&self, wait: bool, deadline_passed: bool) -> CutReleasePass {

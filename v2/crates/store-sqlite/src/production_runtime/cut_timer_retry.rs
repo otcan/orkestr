@@ -5,6 +5,7 @@ use orkestr_v2_contracts::{ConversationId, EventId, ExecutionWindowRequest, Mess
 use sqlx::sqlite::SqliteRow;
 
 pub(crate) const KEY_PREFIX: &str = "cut-retry:";
+pub(super) const ERROR_PREFIX: &str = "cut_retry_error:";
 
 pub(super) enum Decision {
     Queued,
@@ -41,24 +42,30 @@ const FAILED_OPENS: &str = "
  WHERE a.event_id=?4 OR a.message_id=?3 ORDER BY w.generation LIMIT 3";
 
 async fn archived_dispatch(tx: &mut SqliteConnection, row: &SqliteRow) -> Result<bool> {
+    let owner = row.try_get::<&str, _>("owner_id").map_err(db)?;
+    let conversation = row.try_get::<&str, _>("conversation_id").map_err(db)?;
+    let message = row.try_get::<&str, _>("message_id").map_err(db)?;
+    let event = row.try_get::<&str, _>("event_id").map_err(db)?;
     let opens: Vec<(String, String, bool)> = sqlx::query_as(FAILED_OPENS)
-        .bind(row.get::<&str, _>("owner_id"))
-        .bind(row.get::<&str, _>("conversation_id"))
-        .bind(row.get::<&str, _>("message_id"))
-        .bind(row.get::<&str, _>("event_id"))
-        .bind(row.get::<&str, _>("input_request_key"))
+        .bind(owner)
+        .bind(conversation)
+        .bind(message)
+        .bind(event)
+        .bind(row.try_get::<&str, _>("input_request_key").map_err(db)?)
         .fetch_all(&mut *tx)
         .await
         .map_err(db)?;
-    let first = format!("timer-window:{}", row.get::<&str, _>("event_id"));
+    let first = format!("timer-window:{event}");
     let attempts_match = match opens.as_slice() {
         [(key, _, true)] => *key == first,
         [(key, _, true), (retry, _, true)] => *key == first && *retry == format!("{first}:retry1"),
         _ => false,
     };
-    let latest_matches = opens.last().is_some_and(|(key, window, _)| {
-        key == row.get::<&str, _>("request_key") && window == row.get::<&str, _>("window_id")
-    });
+    let request_key = row.try_get::<&str, _>("request_key").map_err(db)?;
+    let window_id = row.try_get::<&str, _>("window_id").map_err(db)?;
+    let latest_matches = opens
+        .last()
+        .is_some_and(|(key, window, _)| key == request_key && window == window_id);
     if !attempts_match || !latest_matches {
         return Ok(false);
     }
@@ -68,10 +75,10 @@ async fn archived_dispatch(tx: &mut SqliteConnection, row: &SqliteRow) -> Result
         "SELECT count(*) FROM execution_windows WHERE owner_id=? AND conversation_id=?
          AND (input_event_id=? OR input_message_id=?)",
     )
-    .bind(row.get::<&str, _>("owner_id"))
-    .bind(row.get::<&str, _>("conversation_id"))
-    .bind(row.get::<&str, _>("event_id"))
-    .bind(row.get::<&str, _>("message_id"))
+    .bind(owner)
+    .bind(conversation)
+    .bind(event)
+    .bind(message)
     .fetch_one(&mut *tx)
     .await
     .map_err(db)?;
@@ -99,7 +106,9 @@ async fn held_dispatch(
          JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id
          WHERE q.owner_id=? AND q.conversation_id=? AND q.message_id=? AND q.event_id=?
           AND (?5 IS NULL OR b.event_id=?5) AND h.reason='stop_boundary' AND {}
-          AND q.state='dispatched' AND q.input_request_key='timer:'||t.claim_id",
+          AND q.state='dispatched'
+          AND NOT EXISTS(SELECT 1 FROM cut_timer_retry_dispositions d WHERE d.event_id=q.event_id)
+          AND q.input_request_key='timer:'||t.claim_id",
         release_stop("sc")
     ))
     .bind(owner)
@@ -113,10 +122,14 @@ async fn held_dispatch(
 }
 
 async fn proof_refusal(tx: &mut SqliteConnection, row: &SqliteRow) -> Result<Option<&'static str>> {
-    if row.get::<&str, _>("request_key").starts_with(KEY_PREFIX) {
+    if row
+        .try_get::<&str, _>("request_key")
+        .map_err(db)?
+        .starts_with(KEY_PREFIX)
+    {
         return Ok(Some("the timer occurrence already used its cut retry"));
     }
-    if !row.get::<bool, _>("unstarted") || !archived_dispatch(tx, row).await? {
+    if !row.try_get::<bool, _>("unstarted").map_err(db)? || !archived_dispatch(tx, row).await? {
         return Ok(Some(
             "failed-open evidence does not prove the timer occurrence unstarted",
         ));
@@ -164,6 +177,51 @@ pub(super) async fn queue(
     owner: &str,
     held: &ReleasedHold,
 ) -> Result<Decision> {
+    let mut point = sqlx::Connection::begin(&mut *tx).await.map_err(db)?;
+    let attempt = queue_in(&mut point, owner, held).await;
+    if matches!(attempt, Ok(Decision::Queued)) {
+        point.commit().await.map_err(db)?;
+        return Ok(Decision::Queued);
+    }
+    point.rollback().await.map_err(db)?;
+    let reason = match attempt {
+        Ok(decision) => return Ok(decision),
+        Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
+            "timer occurrence is no longer authorized or has a pause policy"
+        }
+        Err(RuntimeStoreError::Busy) => "window intent queue was full at the cut retry deadline",
+        Err(RuntimeStoreError::InvalidInput) => "cut_retry_error:invalid_input",
+        Err(RuntimeStoreError::NotFound) => "cut_retry_error:not_found",
+        Err(RuntimeStoreError::Unauthorized) => "cut_retry_error:unauthorized",
+        Err(RuntimeStoreError::StaleLease) => "cut_retry_error:stale_lease",
+        Err(RuntimeStoreError::Expired) => "cut_retry_error:expired",
+        Err(RuntimeStoreError::Unavailable) => "cut_retry_error:unavailable",
+    };
+    // The hold still fences admission. Record the disposition with raw IDs
+    // so a malformed identity or a refused retirement cannot lose it.
+    record_disposition(tx, &held.event_id, reason).await?;
+    Ok(Decision::PassedOver(reason))
+}
+
+pub(super) async fn record_disposition(
+    tx: &mut SqliteConnection,
+    event: &str,
+    reason: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO cut_timer_retry_dispositions(event_id,reason) VALUES(?,?) ON CONFLICT(event_id) DO NOTHING")
+        .bind(event)
+        .bind(reason)
+        .execute(tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+async fn queue_in(tx: &mut SqliteConnection, owner: &str, held: &ReleasedHold) -> Result<Decision> {
+    let owner_id = OwnerId(owner.parse().map_err(db)?);
+    let conversation = ConversationId(held.conversation_id.parse().map_err(db)?);
+    let message = MessageId(held.message_id.parse().map_err(db)?);
+    let event = EventId(held.event_id.parse().map_err(db)?);
     let Some(row) = held_dispatch(
         tx,
         owner,
@@ -185,46 +243,19 @@ pub(super) async fn queue(
         request_key: format!(
             "{KEY_PREFIX}{}:{}",
             held.boundary_event_id,
-            row.get::<&str, _>("claim_id")
+            row.try_get::<&str, _>("claim_id").map_err(db)?
         ),
-        input_message_id: MessageId(held.message_id.parse().map_err(db)?),
-        input_event_id: EventId(held.event_id.parse().map_err(db)?),
-        input_request_key: row.get("input_request_key"),
+        input_message_id: message,
+        input_event_id: event,
+        input_request_key: row.try_get("input_request_key").map_err(db)?,
         expected_generation: 0,
         window_id: None,
         predecessor_window_id: None,
     };
-    let owner = OwnerId(owner.parse().map_err(db)?);
-    let conversation = ConversationId(held.conversation_id.parse().map_err(db)?);
-    let mut point = sqlx::Connection::begin(tx).await.map_err(db)?;
     sqlx::query("DELETE FROM production_held_inputs WHERE event_id=? AND boundary_event_id=? AND reason='stop_boundary'")
         .bind(&held.event_id).bind(&held.boundary_event_id)
-        .execute(&mut *point).await.map_err(db)?;
-    match execution_window::replace_cut_timer_dispatch(
-        &mut point,
-        &owner,
-        &conversation,
-        &retry,
-        &row,
-    )
-    .await
-    {
-        Ok(()) => {
-            point.commit().await.map_err(db)?;
-            Ok(Decision::Queued)
-        }
-        Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
-            point.rollback().await.map_err(db)?;
-            Ok(Decision::PassedOver(
-                "timer occurrence is no longer authorized or has a pause policy",
-            ))
-        }
-        Err(RuntimeStoreError::Busy) => {
-            point.rollback().await.map_err(db)?;
-            Ok(Decision::PassedOver(
-                "window intent queue was full at the cut retry deadline",
-            ))
-        }
-        Err(error) => Err(error),
-    }
+        .execute(&mut *tx).await.map_err(db)?;
+    execution_window::replace_cut_timer_dispatch(tx, &owner_id, &conversation, &retry, &row)
+        .await?;
+    Ok(Decision::Queued)
 }

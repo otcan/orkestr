@@ -8,7 +8,7 @@ pub(super) struct Held {
     pub(super) timer: bool,
     occurrence: bool,
     ours: bool,
-    retired: bool,
+    settled: bool,
     covered: bool,
     waiting: bool,
     pub(super) intent: Option<String>,
@@ -30,9 +30,9 @@ impl Held {
     }
 
     /// A person's or timer input a later pass may still release or pass
-    /// over: not retired, and no later explicit Stop covers it.
+    /// over: still unsettled, and no later explicit Stop covers it.
     pub(super) fn pending(&self) -> bool {
-        self.ours && !self.retired && !self.covered
+        self.ours && !self.settled && !self.covered
     }
 }
 
@@ -48,7 +48,8 @@ pub(in crate::production_runtime) async fn holds_pending(
 fn held_sql() -> String {
     format!(
         "SELECT h.event_id,h.message_id,b.owner_id,b.conversation_id,b.through_scope_sequence AS through,i.sequence,
-  EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=h.event_id) AS retired,
+  (EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=h.event_id)
+   OR EXISTS(SELECT 1 FROM cut_timer_retry_dispositions x WHERE x.event_id=h.event_id)) AS settled,
   EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=h.event_id) AS timer,
   {PERSON_INPUT} AS person,
   (i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL) AS waiting,
@@ -100,7 +101,7 @@ pub(super) async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Re
             ours: row.get::<bool, _>("person")
                 || row.get::<bool, _>("timer")
                 || row.get::<bool, _>("ledger_system"),
-            retired: row.get("retired"),
+            settled: row.get("settled"),
             covered: row.get("covered"),
             waiting: row.get("waiting"),
             intent: row.get("intent"),
@@ -125,7 +126,7 @@ pub(super) fn plan(
     };
     let mut release = Vec::new();
     for (index, held) in rows.iter().enumerate() {
-        if held.retired || !held.ours {
+        if held.settled || !held.ours {
             continue;
         }
         if held.covered {
@@ -139,13 +140,17 @@ pub(super) fn plan(
             continue;
         }
         let recover = rule.pass_blockers && held.cut_retry_candidate();
-        if skip.contains(event) || (!held.releasable() && !recover) {
+        let backing_off = skip.contains(event);
+        if backing_off || (!held.releasable() && !recover) {
             if rule.pass_blockers {
                 let mut hold = held.hold.clone();
-                if held.occurrence {
-                    hold.disposition =
-                        Some("timer occurrence has no releasable intent or proof it never started");
-                }
+                hold.disposition = if backing_off {
+                    Some("intent restore was still backing off at the cut deadline")
+                } else if held.occurrence {
+                    Some("timer occurrence has no releasable intent")
+                } else {
+                    None
+                };
                 pass.skipped.push(hold);
             } else {
                 pass.blocked = Some(held.hold.clone());
