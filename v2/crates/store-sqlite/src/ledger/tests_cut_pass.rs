@@ -183,6 +183,10 @@ async fn an_answer_without_a_task_is_only_asked_to_be_answered_again() {
             r.short_ref
         )
     );
+    assert_eq!(
+        notice.context.as_deref(),
+        Some("It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself.")
+    );
     lab.finish().await;
 }
 

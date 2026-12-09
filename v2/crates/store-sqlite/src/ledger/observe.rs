@@ -23,7 +23,8 @@
 //! owner's web answer is held `source_superseded` like a stranded one, so
 //! the owner's Resume admits it once more.
 //! A web answer still held after the grace period gets a Needs you notice
-//! if the cut pass never opened one (`answer_notice.rs`).
+//! if no notice is open and no recent release cut still holds its input
+//! (`answer_notice.rs`).
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The

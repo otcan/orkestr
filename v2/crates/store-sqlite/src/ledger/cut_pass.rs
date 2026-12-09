@@ -17,8 +17,8 @@
 //!   again, or his own message carries a newer answer
 //!   (`answer_notice.rs`), so it never invites a second run.
 //!
-//! Both are idempotent per continuation (their request key). A failed ask is
-//! logged as an ALERT and not retried: the input stays retired.
+//! Request keys stay stable per continuation. A failed ask is logged as an
+//! ALERT and not retried: the input stays retired.
 use super::answer_notice::{notice_cut, Answer};
 use super::rows::load_task;
 use super::system_admit::SYSTEM_INPUT_KEY;

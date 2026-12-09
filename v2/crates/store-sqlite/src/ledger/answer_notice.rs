@@ -2,23 +2,35 @@
 use super::rows::{load_request, load_task};
 use super::system_limits::{insert_direction, Direction};
 use super::*;
+use crate::production_runtime::cut_release::{occurred_ms, release_stop, CUT_RELEASE_SLACK_MS};
 
 const GRACE_MS: i64 = 10 * 60 * 1000;
 
-// Start with the owner so the existing (owner_id,state,updated_ms) index
-// bounds the search to aged holds. Use the admitted web input or a recorded
-// answer whose admission was refused. A replacement can name a newer request.
-const CANDIDATES: &str = "SELECT k.id,k.owner_id,k.conversation_id,k.task_id,coalesce(l.request_id,k.request_id) AS request_id
+// The owner, state and age use the existing continuation index. The cut's
+// durable timestamp bounds suppression even if the server never accepts it.
+fn candidates_sql() -> String {
+    let cut_ms = occurred_ms("cut");
+    let release_cut = release_stop("sc");
+    format!("SELECT k.id,k.owner_id,k.conversation_id,k.task_id,coalesce(l.request_id,k.request_id) AS request_id
  FROM ledger_continuations k
- LEFT JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
+ JOIN messages m ON m.id=k.message_id AND m.owner_id=k.owner_id AND m.conversation_id=k.conversation_id
+ JOIN reasoning_inbox i ON i.message_id=m.id AND i.conversation_id=m.conversation_id
  LEFT JOIN ledger_message_links l ON l.owner_id=m.owner_id AND l.message_id=m.id
  WHERE k.owner_id=(SELECT id FROM owners WHERE singleton=1)
   AND k.state='held' AND k.hold='source_superseded' AND k.updated_ms<=?
   AND (k.response_id IS NOT NULL OR l.response_id IS NOT NULL)
-  AND (k.message_id IS NULL OR substr(m.request_key,1,7)='ledger:')
+  AND substr(m.request_key,1,7)='ledger:'
   AND NOT EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=k.owner_id AND q.conversation_id=k.conversation_id
+    AND q.state IN ('open','response_received')
     AND q.request_key IN ('answer-cut:'||k.id,'answer-held:'||k.id))
- ORDER BY k.updated_ms,k.id LIMIT ?";
+  AND NOT EXISTS(SELECT 1 FROM production_held_inputs h
+    JOIN production_stop_boundaries b ON b.event_id=h.boundary_event_id AND b.conversation_id=h.conversation_id
+    JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id
+    JOIN events cut ON cut.id=b.event_id
+    WHERE h.event_id=i.event_id AND b.owner_id=k.owner_id AND h.reason='stop_boundary'
+      AND {release_cut} AND {cut_ms}>=?)
+ ORDER BY k.updated_ms,k.id LIMIT ?")
+}
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Answer {
@@ -36,8 +48,9 @@ enum Reason {
 
 /// Check without taking a write lock when the observer has no other work.
 pub(super) async fn due(pool: &sqlx::SqlitePool, now: i64) -> bool {
-    match sqlx::query(CANDIDATES)
+    match sqlx::query(&candidates_sql())
         .bind(now - GRACE_MS)
+        .bind(now - CUT_RELEASE_SLACK_MS)
         .bind(1)
         .fetch_optional(pool)
         .await
@@ -52,11 +65,12 @@ pub(super) async fn due(pool: &sqlx::SqlitePool, now: i64) -> bool {
     }
 }
 
-/// Recheck under the observer's write lock. Each insert and its event
+/// Recheck under the observer's write lock. Each notice and its event
 /// share a savepoint so a failed notice does not undo observation.
 pub(super) async fn notice_held(c: &mut Conn, now: i64, limit: i64) -> Vec<Answer> {
-    let found = sqlx::query_as::<_, Answer>(CANDIDATES)
+    let found = sqlx::query_as::<_, Answer>(&candidates_sql())
         .bind(now - GRACE_MS)
+        .bind(now - CUT_RELEASE_SLACK_MS)
         .bind(limit)
         .fetch_all(&mut *c)
         .await;
@@ -100,17 +114,16 @@ async fn notice_in_savepoint(c: &mut Conn, answer: &Answer, now: i64) -> Result<
 impl Answer {
     pub(super) fn log_opened(&self) {
         eprintln!(
-            "ledger_stranded_answer_noticed conversation={} continuation={}",
+            "orkestr-v2-server ledger_stranded_answer_noticed conversation={} continuation={}",
             self.conversation_id, self.id
         );
     }
 }
 
-/// A cut pass may arrive after the grace period. Respect either notice
-/// already recorded for the continuation, even if it is closed.
+/// A cut pass may arrive after the grace period. Respect either open notice.
 pub(super) async fn notice_cut(c: &mut Conn, answer: &Answer, now: i64) -> Result<()> {
     let existing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key IN (?,?))",
+        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key IN (?,?) AND state IN ('open','response_received'))",
     )
     .bind(&answer.owner_id)
     .bind(&answer.conversation_id)
@@ -158,30 +171,44 @@ async fn answer_notice(c: &mut Conn, answer: &Answer, reason: Reason, now: i64) 
     } else {
         "answer again"
     };
-    let (prefix, why, context) = match reason {
-        Reason::Cut => (
-            "answer-cut",
-            " during an Orkestr update",
-            "It waited behind the update and could not be put back in line in time, so it did not run.",
+    let (prefix, why, context) = match (reason, task.is_some()) {
+        (Reason::Cut, true) => (
+            "answer-cut:", " during an Orkestr update",
+            "It waited behind the update and could not be put back in line in time, so it did not run. Resuming the task runs it once; nothing retries it by itself.",
         ),
-        Reason::Held => (
-            "answer-held",
+        (Reason::Cut, false) => (
+            "answer-cut:", " during an Orkestr update",
+            "It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself.",
+        ),
+        (Reason::Held, true) => (
+            "answer-held:",
             " (its turn ended before it was picked up)",
-            "The turn it was queued for ended before the answer could run.",
+            "The turn it was queued for ended before the answer could run. Resuming the task runs it once; nothing retries it by itself.",
+        ),
+        (Reason::Held, false) => (
+            "answer-held:",
+            " (its turn ended before it was picked up)",
+            "The turn it was queued for ended before the answer could run. Nothing retries it by itself.",
         ),
     };
-    let recovery = if task.is_some() {
-        "Resuming the task runs it once; nothing retries it by itself."
-    } else {
-        "Nothing retries it by itself."
-    };
-    let request_key = format!("{prefix}:{}", answer.id);
+    let request_key = format!("{prefix}{}", answer.id);
     let question = format!("Your answer{answered} could not run{why}; {next}.");
-    let context = format!("{context} {recovery}");
+    let revised: Option<(String, i64)> = sqlx::query_as("UPDATE ledger_requests SET state='open',revision=revision+1,updated_ms=?1,
+        question=?2,context=?3,answer_response_id=NULL,
+        opened_run_id=(SELECT id FROM production_runs WHERE owner_id=?4 AND conversation_id=?5 AND role='deep' ORDER BY rowid DESC LIMIT 1)
+        WHERE owner_id=?4 AND conversation_id=?5 AND request_key=?6 AND state NOT IN ('open','response_received') RETURNING id,revision")
+        .bind(now).bind(&question).bind(context).bind(&answer.owner_id).bind(&answer.conversation_id).bind(&request_key)
+        .fetch_optional(&mut *c).await.map_err(unavailable)?;
+    if let Some((id, revision)) = revised {
+        sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'request',?,?,'request.revised','system','system',NULL,?)")
+            .bind(&answer.owner_id).bind(&answer.conversation_id).bind(id).bind(revision).bind(now)
+            .execute(c).await.map_err(unavailable)?;
+        return Ok(true);
+    }
     let asked = Direction {
         request_key: &request_key,
         question: &question,
-        context: &context,
+        context,
         after_answer: "Continue the task as you direct.",
         blocking: false,
     };

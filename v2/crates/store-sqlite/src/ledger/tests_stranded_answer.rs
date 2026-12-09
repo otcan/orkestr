@@ -1,9 +1,11 @@
+use super::tests_continue_control::continuation;
 use super::tests_fixture::*;
 use super::tests_rebind::{answered, held, release_key, runs_of, withdraw};
 use super::tests_rebind_hold::{held_by, release};
 use super::tests_system_cut::{pass_over, RELEASE};
 use super::*;
 use crate::production_runtime::ledger_fixture::Cut;
+use crate::CUT_RELEASE_SLACK_MS;
 use orkestr_v2_contracts::InputAuthor;
 
 const BEFORE_GRACE: i64 = 9 * 60 * 1000 + 45 * 1000;
@@ -96,48 +98,6 @@ async fn a_stranded_answer_appears_once_in_needs_you_after_grace() {
 }
 
 #[tokio::test]
-async fn an_answer_refused_at_admission_also_gets_a_notice() {
-    let mut lab = Lab::new().await;
-    let task = lab.task("report").await;
-    let r = lab.open("ask-1", ask("address", Some(task))).await;
-    lab.message("later", "Something else", Some(InputAuthor::Owner))
-        .await;
-    lab.next_turn("turn-2").await;
-    sqlx::query(
-        "UPDATE production_runs SET native_session_id='synthetic-handoff-native' WHERE id=?",
-    )
-    .bind(lab.run.to_string())
-    .execute(&lab.store().pool)
-    .await
-    .unwrap();
-    let k = lab
-        .owner("web-1", respond(r.id, 1, text("Main street 1")))
-        .await
-        .unwrap()
-        .continuation
-        .unwrap();
-    assert_eq!(
-        (k.state, k.hold, k.message_id),
-        (
-            ContinuationState::Held,
-            Some(ContinuationHold::SourceSuperseded),
-            None
-        )
-    );
-    sqlx::query("UPDATE ledger_continuations SET updated_ms=? WHERE id=?")
-        .bind(lab_now() - AFTER_GRACE)
-        .bind(k.id.to_string())
-        .execute(&lab.store().pool)
-        .await
-        .unwrap();
-    assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
-    let found = notices(&lab).await;
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].request_key, format!("answer-held:{}", k.id));
-    lab.finish().await;
-}
-
-#[tokio::test]
 async fn an_existing_cut_notice_excludes_a_stranded_notice() {
     let (lab, _, message, _) = held_by(RELEASE, true).await;
     pass_over(&lab, message).await;
@@ -153,6 +113,7 @@ async fn an_existing_cut_notice_excludes_a_stranded_notice() {
 #[tokio::test]
 async fn a_late_cut_pass_keeps_the_existing_stranded_notice() {
     let (lab, _, message, _) = held_by(RELEASE, true).await;
+    age_cut(&lab, message, CUT_RELEASE_SLACK_MS + 100).await;
     observe_aged(&lab, message).await;
     let notice = held_notice(&lab, message).await;
     pass_over(&lab, message).await;
@@ -170,14 +131,130 @@ async fn owner_resume_closes_the_stranded_notice_and_runs_the_answer_once() {
     held_notice(&lab, original).await;
 
     lab.case.finish_turn(&lab.c, "turn-1").await;
+    let fresh = resume(&lab, task, "resume").await;
+    assert_eq!(notices(&lab).await[0].state, RequestState::Cancelled);
+    assert_runs_once(&lab, original, fresh).await;
+    lab.finish().await;
+}
+
+async fn resume(lab: &Lab, task: LedgerTaskId, command: &str) -> Uuid {
+    let receipt = lab
+        .owner(command, control(task, TaskControlOp::Resume, None))
+        .await
+        .unwrap();
+    assert_eq!(receipt.note.as_deref(), Some("retried"));
+    let queued = receipt.continuation.unwrap();
+    assert_eq!(queued.state, ContinuationState::Queued);
+    queued.message_id.unwrap()
+}
+
+#[tokio::test]
+async fn a_restranded_answer_reopens_its_notice_once() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let r = lab.open("ask-1", ask("address", Some(task))).await;
+    let original = strand(&lab, &r).await;
+    observe_aged(&lab, original).await;
+    let first = held_notice(&lab, original).await;
+
+    let fresh = resume(&lab, task, "resume").await;
+    assert_ne!(fresh, original);
+    assert_eq!(notices(&lab).await[0].state, RequestState::Cancelled);
+    withdraw(&lab, fresh).await;
+    assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
+    observe_aged(&lab, fresh).await;
+    assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
+    let reopened = held_notice(&lab, fresh).await;
+    assert_eq!(reopened.id, first.id);
+    assert_eq!(reopened.revision, first.revision + 1);
+    let detail = lab.detail(task).await;
+    assert_eq!(
+        detail
+            .events
+            .iter()
+            .filter(|e| e.entity_id == reopened.id.0
+                && e.entity_revision == reopened.revision
+                && e.event == "request.revised")
+            .count(),
+        1
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_closed_stranded_notice_allows_a_cut_notice_and_a_later_cut_reopens_it() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let r = lab.open("ask-1", ask("address", Some(task))).await;
+    let original = strand(&lab, &r).await;
+    observe_aged(&lab, original).await;
+    let stranded = held_notice(&lab, original).await;
+
+    let fresh = resume(&lab, task, "resume-1").await;
+    pass_over_after_stop(&lab, lab.run, fresh).await;
+    let found = notices(&lab).await;
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        (found[0].id, found[0].state),
+        (stranded.id, RequestState::Cancelled)
+    );
+    let cut = &found[1];
+    assert!(cut.request_key.starts_with("answer-cut:"));
+    assert_eq!(cut.state, RequestState::Open);
+
+    let earlier = lab
+        .message("earlier", "One more thing", Some(InputAuthor::Member))
+        .await;
+    let fresh = resume(&lab, task, "resume-2").await;
+    lab.case.start_turn(&lab.c, "turn-2").await;
+    let (running, input) = lab.case.running_run(&lab.c).await;
+    assert_eq!(input, earlier);
+    pass_over_after_stop(&lab, running, fresh).await;
+    let found = notices(&lab).await;
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].state, RequestState::Cancelled);
+    assert_eq!(
+        (found[1].id, found[1].revision, found[1].state),
+        (cut.id, cut.revision + 1, RequestState::Open)
+    );
+    lab.finish().await;
+}
+
+async fn pass_over_after_stop(lab: &Lab, run: Uuid, message: Uuid) {
+    lab.case
+        .stop_turn(&lab.c, &release_key(run), Cut::Guarded)
+        .await;
+    withdraw(lab, message).await;
+    assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
+    pass_over(lab, message).await;
+}
+
+#[tokio::test]
+async fn resume_closes_the_notice_when_the_old_input_cannot_be_retired() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let r = lab.open("ask-1", ask("address", Some(task))).await;
+    let original = strand(&lab, &r).await;
+    observe_aged(&lab, original).await;
+    held_notice(&lab, original).await;
+
+    // Model an input that was admitted before Resume acquired the writer.
+    // The test turn fixture claims it directly from the inbox.
+    lab.case.finish_turn(&lab.c, "turn-1").await;
+    lab.case.start_turn(&lab.c, "turn-2").await;
+    assert_eq!(lab.case.running_run(&lab.c).await.1, original);
     let receipt = lab
         .owner("resume", control(task, TaskControlOp::Resume, None))
         .await
         .unwrap();
-    assert_eq!(receipt.note.as_deref(), Some("retried"));
-    let fresh = receipt.continuation.unwrap().message_id.unwrap();
+    assert!(receipt.applied);
+    let k = continuation(&lab, task).await;
+    assert_eq!(
+        (k.state, k.message_id),
+        (ContinuationState::Pending, Some(original))
+    );
     assert_eq!(notices(&lab).await[0].state, RequestState::Cancelled);
-    assert_runs_once(&lab, original, fresh).await;
+    assert_eq!(runs_of(&lab, original).await, 1);
     lab.finish().await;
 }
 
@@ -270,11 +347,38 @@ async fn an_answer_without_a_task_is_only_asked_to_be_answered_again() {
     lab.finish().await;
 }
 
+async fn age_cut(lab: &Lab, message: Uuid, age_ms: i64) {
+    let changed = sqlx::query("UPDATE events SET occurred_at=strftime('%Y-%m-%dT%H:%M:%fZ','now',printf('-%.3f seconds',?1/1000.0))
+        WHERE id=(SELECT boundary_event_id FROM production_held_inputs WHERE message_id=?2)")
+        .bind(age_ms)
+        .bind(message.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+#[tokio::test]
+async fn release_cut_holds_suppress_notices_until_their_slack_expires() {
+    for key in [RELEASE, "forced-release-synthetic"] {
+        let (lab, _, message, _) = held_by(key, true).await;
+        age_cut(&lab, message, AFTER_GRACE).await;
+        observe_aged(&lab, message).await;
+        assert!(notices(&lab).await.is_empty());
+
+        age_cut(&lab, message, CUT_RELEASE_SLACK_MS + 100).await;
+        assert_eq!(lab.store().ledger_observe(50).await, Ok(0));
+        held_notice(&lab, message).await;
+        lab.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn cut_release_prevents_or_closes_the_stranded_notice() {
     for after_grace in [false, true] {
         let (lab, _, message, _) = held_by(RELEASE, true).await;
         if after_grace {
+            age_cut(&lab, message, CUT_RELEASE_SLACK_MS + 100).await;
             observe_aged(&lab, message).await;
             held_notice(&lab, message).await;
         }

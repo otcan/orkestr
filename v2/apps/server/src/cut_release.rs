@@ -31,6 +31,7 @@
 use crate::deploy_drain::DrainEpisode;
 use crate::release_interruption::{RecordedCut, ReleaseInterruptions};
 use orkestr_v2_contracts::{ConversationId, RunId};
+pub use orkestr_v2_store_sqlite::CUT_RELEASE_SLACK_MS as SLACK_MS;
 use orkestr_v2_store_sqlite::{CutCandidate, CutPassRule, Store};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -46,9 +47,6 @@ const BATCH: u32 = 200;
 const CANDIDATES: u32 = 500;
 const RETRY_FIRST_MS: i64 = 5_000;
 const RETRY_MAX_MS: i64 = 10 * 60 * 1000;
-/// How long after its record expired (or after a forced release's
-/// acceptance) a cut is still worked on; a release slower than this is not.
-pub const SLACK_MS: i64 = 6 * 60 * 60 * 1000;
 
 type SettleFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
