@@ -24,9 +24,16 @@ pub(crate) struct Heartbeat {
 
 impl Heartbeat {
     pub(crate) fn is_live(&self) -> bool {
+        const MAX_LEASE_SECS: u64 = 600;
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .is_ok_and(|now| self.refreshed_at <= now.as_secs() && self.live_until > now.as_secs())
+            .is_ok_and(|now| {
+                let now = now.as_secs();
+                self.refreshed_at <= now
+                    && self.live_until > now
+                    && self.live_until <= now.saturating_add(MAX_LEASE_SECS)
+                    && self.live_until <= self.refreshed_at.saturating_add(MAX_LEASE_SECS)
+            })
     }
 }
 

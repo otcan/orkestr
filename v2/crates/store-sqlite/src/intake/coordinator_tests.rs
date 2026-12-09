@@ -177,6 +177,43 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 }
 
 #[tokio::test]
+async fn coordinator_fails_open_for_overlong_heartbeats() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, config) = pin(&case, session);
+    let now = seconds();
+    for (key, refreshed_at, live_until) in [
+        ("far-future", now, u64::MAX),
+        ("overlong-lease", now - 600, now + 120),
+    ] {
+        beat(&config, session, refreshed_at, live_until);
+        assert_eq!(store.coordinator_label(case.home()).await, None, "{key}");
+        let admission = post(
+            &case,
+            &store,
+            case.adapter(),
+            case.home(),
+            request(key, "normally queued"),
+        )
+        .await;
+        assert_eq!(admission.receipt.disposition, None, "{key}");
+        assert_eq!(
+            disposition(&store, &admission.receipt).await,
+            ("queued".into(), None),
+            "{key}"
+        );
+    }
+
+    let now = seconds();
+    beat(&config, session, now, now + 600);
+    assert_eq!(
+        store.coordinator_label(case.home()).await.as_deref(),
+        Some("Coordinator · Example")
+    );
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn coordinator_excludes_notes_timers_results_continuations_and_agents() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
