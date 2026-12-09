@@ -176,14 +176,19 @@ def recover(worker, data, reason, started=False):
     if state == "held":
         # An owner stop moved it to Core's held inputs: honour the stop. Core
         # would still retire a held queued row, so the adapter itself refuses.
-        worker.ledger.finish_silently(data, "held")
         if release_hold(worker, hold):
             # A release cut held it and it did not ride in the stopped turn's
-            # continuation (held_carry.py): it is not answered. Say so.
+            # continuation (held_carry.py): it is not answered. Say so, and
+            # retire it in Core, where an unretired joined input would hold
+            # back the release of the cut's later inputs (cut_release.rs).
+            receipt = retire(worker, data["intake"]["message_id"], "adapter-release-close:",
+                             "adapter_closed_release_hold")
+            worker.ledger.finish_silently(data, "held")
             log(worker, "input_closed_release_hold", data, alert=True, reason=reason,
-                run=hold.get("boundary_run_id"))
-        else:
-            log(worker, "input_closed_owner_stop", data, reason=reason)
+                run=hold.get("boundary_run_id"), retired="yes" if receipt else "no")
+            return True
+        worker.ledger.finish_silently(data, "held")
+        log(worker, "input_closed_owner_stop", data, reason=reason)
         return True
     if started or ("arrived_at" not in data and not timer):
         data["retry_withheld"] = "run_started" if started else "pre_upgrade_row"

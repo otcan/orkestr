@@ -247,6 +247,12 @@ class CarryTests(CarryCase):
         self.assertEqual(self.ledger.input(kept["remote_id"])["settled"]["outcome"], "held")
         self.assertIn("ALERT orkestr-v2-wa-adapter input_closed_release_hold", err.getvalue())
         self.assertNotIn("input_closed_owner_stop", err.getvalue())
+        # Retired in Core too, so it never holds back the cut's later releases.
+        third_row = self.ledger.input(third["remote_id"])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            recovery.recover(self.worker, third_row, "window_ended_without_deep")
+        self.assertEqual(self.peer.retired.get("m-p3"), "adapter-release-close:m-p3")
+        self.assertIn("retired=yes", err.getvalue())
 
     def test_a_message_core_queued_again_runs_by_itself_without_a_wait(self):
         self.busy_turn()
