@@ -198,9 +198,11 @@ async fn audit(
     Ok(())
 }
 
-/// Whether the running turn serves a timer occurrence's input.
+/// Whether the running turn serves a timer occurrence's input, or a task
+/// ledger system continuation's (ORK-896): both run without the owner, so
+/// neither may set a recurring timer that would bypass every cap.
 async fn timer_started(tx: &mut SqliteConnection, input: &str) -> Step<bool> {
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM dormant_timer_inputs WHERE message_id=?")
+    let n: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM dormant_timer_inputs WHERE message_id=?1)+(SELECT count(*) FROM ledger_system_continuations WHERE message_id=?1)")
         .bind(input)
         .fetch_one(tx)
         .await

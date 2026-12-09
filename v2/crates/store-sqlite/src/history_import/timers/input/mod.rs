@@ -70,7 +70,8 @@ async fn watermark(
 /// Every other boundary still counts as the owner's Stop, unknown keys
 /// included. A cut ahead of every recorded boundary is not this
 /// conversation's history and stays refused, as before.
-pub(super) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
+/// Also the owner Stop check of the ledger's system continuations (ORK-896).
+pub(crate) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
     format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND ({} OR {}))) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL, crate::source_context::NOT_OWNER_STOP_SQL)
 }
 /// The generation's enable-time Stop cut while no owner Stop followed it.

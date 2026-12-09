@@ -2,8 +2,8 @@
 //! and the agent's snapshot of its own conversation. Each read is one
 //! transaction, so its parts agree with its `snapshot_sequence`.
 use super::rows::{
-    continuation, display_of, event, load_task, request, requests_with_answers, response, task,
-    DISPLAY_SELECT, TASK_SELECT,
+    continuation, dependency, display_of, event, load_task, request, requests_with_answers,
+    response, system_continuation, task, DISPLAY_SELECT, TASK_SELECT,
 };
 use super::*;
 use sqlx::{sqlite::SqliteRow, Row};
@@ -181,10 +181,17 @@ impl Store {
         let events = sqlx::query("SELECT * FROM (SELECT * FROM ledger_events WHERE owner_id=?1 AND (entity_id=?2
               OR entity_id IN (SELECT id FROM ledger_requests WHERE task_id=?2 AND owner_id=?1)
               OR entity_id IN (SELECT r.id FROM ledger_responses r JOIN ledger_requests q ON q.id=r.request_id WHERE q.task_id=?2 AND q.owner_id=?1)
-              OR entity_id IN (SELECT id FROM ledger_continuations WHERE task_id=?2 AND owner_id=?1))
+              OR entity_id IN (SELECT id FROM ledger_continuations WHERE task_id=?2 AND owner_id=?1)
+              OR entity_id IN (SELECT id FROM ledger_system_continuations WHERE task_id=?2 AND owner_id=?1))
              ORDER BY sequence DESC LIMIT 50) ORDER BY sequence")
             .bind(&me).bind(&key).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(event).collect::<Result<Vec<_>>>()?;
+        let dependencies = sqlx::query("SELECT * FROM ledger_dependencies WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
+            .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
+            .iter().map(dependency).collect::<Result<Vec<_>>>()?;
+        let system_continuations = sqlx::query("SELECT * FROM ledger_system_continuations WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
+            .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
+            .iter().map(system_continuation).collect::<Result<Vec<_>>>()?;
         tx.commit().await.map_err(unavailable)?;
         Ok(LedgerTaskDetail {
             task,
@@ -193,6 +200,8 @@ impl Store {
             continuations,
             runs,
             events,
+            dependencies,
+            system_continuations,
         })
     }
 

@@ -102,13 +102,15 @@ pub struct Input {
 #[derive(Serialize)]
 pub struct Inputs {
     pub conversation_id: ConversationId,
-    pub inputs: Vec<Input>,
+    pub inputs: Vec<super::ledger_inputs::InputRow>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputQuery {
     pub after_sequence: Option<i64>,
     pub limit: Option<u16>,
+    /// `ledger`: also list task ledger system continuation inputs (ORK-896).
+    pub include: Option<String>,
 }
 
 fn schedule(value: ScheduleInput) -> TimerSchedule {
@@ -324,21 +326,31 @@ pub(super) async fn inputs(
     query: Result<Query<InputQuery>, QueryRejection>,
 ) -> Result<Json<Inputs>, Error> {
     let query = query.map_err(|_| error(HistoryError::Invalid))?.0;
+    let ledger = match query.include.as_deref() {
+        None => false,
+        Some("ledger") => true,
+        Some(_) => return Err(error(HistoryError::Invalid)),
+    };
     let (owner, credential) = owner_credential(&s, &headers).await?;
     let conversation = conversation(&id)?;
+    let (after, limit) = (query.after_sequence.unwrap_or(0), query.limit.unwrap_or(50));
     let rows = s
         .store
-        .conversation_timer_inputs(
-            &credential,
-            &owner,
-            &conversation,
-            query.after_sequence.unwrap_or(0),
-            query.limit.unwrap_or(50),
-        )
+        .conversation_timer_inputs(&credential, &owner, &conversation, after, limit)
         .await
         .map_err(error)?;
+    let timers: Vec<Input> = rows.into_iter().map(input).collect();
+    let inputs = if ledger {
+        let caller = (credential.as_str(), &owner);
+        super::ledger_inputs::merged(&s.store, caller, &conversation, after, limit, timers).await?
+    } else {
+        timers
+            .into_iter()
+            .map(super::ledger_inputs::InputRow::Timer)
+            .collect()
+    };
     Ok(Json(Inputs {
         conversation_id: conversation,
-        inputs: rows.into_iter().map(input).collect(),
+        inputs,
     }))
 }

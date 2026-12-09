@@ -11,6 +11,16 @@ impl Context {
         Ok(())
     }
 
+    /// Only the timer supervisor's own context: the task ledger's system
+    /// continuations (ORK-896) run with exactly the timers' standing authority.
+    pub(super) fn require_timer_supervisor(&self) -> Result<()> {
+        if self.namespace == NAMESPACE && self.key == KEY {
+            Ok(())
+        } else {
+            Err(RuntimeStoreError::Unauthorized)
+        }
+    }
+
     async fn timer_lease_live(&self, conn: &mut SqliteConnection) -> Result<bool> {
         let clock = now(conn).await?;
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM production_supervisors WHERE context_id=? AND owner_id=? AND provider_kind='codex' AND namespace=? AND supervisor_key=? AND incarnation_id=? AND generation=? AND lease_deadline_ms>?)")

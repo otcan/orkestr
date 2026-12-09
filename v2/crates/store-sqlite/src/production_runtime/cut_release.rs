@@ -26,7 +26,10 @@
 //!   settles those; external content) stays held. Neither blocks the rest.
 //! - People: the owner, group participants and local agents (owner decision
 //!   2026-11-18), and timer occurrences (a revoked timer stays held by its
-//!   own rule).
+//!   own rule). A task ledger system continuation (ORK-896) is released like
+//!   a timer occurrence: the timer supervisor admitted it with the same
+//!   standing authority, and nothing else would ever run it again (its
+//!   ledger continuation stays `queued`).
 //! - While the cut turn's resume is still expected (the server says so),
 //!   nothing is released until a later Deep turn of the conversation was
 //!   admitted: that resume, or a newer message. The inputs stay held and are
@@ -168,7 +171,9 @@ fn held_sql() -> String {
   {PERSON_INPUT} AS person,
   (i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL) AS waiting,
   q.state AS intent,
-  (q.state='withdrawn' AND (substr(q.request_key,1,length(?2))=?2 OR substr(q.request_key,1,length(?3))=?3)) AS restorable,
+  EXISTS(SELECT 1 FROM ledger_system_continuations ls WHERE ls.message_id=m.id AND ls.owner_id=b.owner_id AND ls.state='admitted')
+   AND substr(m.request_key,1,14)='ledger-system:' AND a.message_id IS NULL AS ledger_system,
+  (q.state='withdrawn' AND (substr(q.request_key,1,length(?2))=?2 OR substr(q.request_key,1,length(?3))=?3 OR substr(q.request_key,1,length(?4))=?4)) AS restorable,
   EXISTS(SELECT 1 FROM production_stop_boundaries ob JOIN production_cancellations oc ON oc.event_id=ob.event_id
    WHERE ob.owner_id=b.owner_id AND ob.conversation_id=b.conversation_id AND ob.event_id<>b.event_id
     AND ob.through_scope_sequence>b.through_scope_sequence AND ob.through_scope_sequence>=i.sequence AND {}) AS covered
@@ -196,6 +201,7 @@ async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Result<Vec<He
         .bind(boundary)
         .bind(RESTORABLE_KEYS[0])
         .bind(RESTORABLE_KEYS[1])
+        .bind(RESTORABLE_KEYS[2])
         .fetch_all(&mut *conn)
         .await
         .map_err(db)?;
@@ -211,8 +217,11 @@ async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Result<Vec<He
             },
             owner: row.get("owner_id"),
             through: row.get("through"),
-            timer: row.get("timer"),
-            ours: row.get::<bool, _>("person") || row.get::<bool, _>("timer"),
+            // A system continuation reads like a scheduled task in the note.
+            timer: row.get::<bool, _>("timer") || row.get::<bool, _>("ledger_system"),
+            ours: row.get::<bool, _>("person")
+                || row.get::<bool, _>("timer")
+                || row.get::<bool, _>("ledger_system"),
             retired: row.get("retired"),
             covered: row.get("covered"),
             waiting: row.get("waiting"),

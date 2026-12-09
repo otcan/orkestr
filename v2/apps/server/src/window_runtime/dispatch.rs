@@ -223,15 +223,16 @@ fn plan(
 }
 
 /// Intents Core queued itself: a timer firing (`timer-window:<event>`, and
-/// its one retry `…:retry1`) or an automatic result
-/// (`source-continuation:<event>`, likewise). Withdrawing one while the
+/// its one retry `…:retry1`), an automatic result
+/// (`source-continuation:<event>`, likewise) or a task ledger system
+/// continuation (`ledger-window:<event>`, ORK-896, likewise). Withdrawing one while the
 /// conversation's window awaits reconciliation lost it for good: nothing
 /// re-admits a result, and the adapter reopened a withdrawn timer firing
 /// under a fresh request key the manager refuses (`input_reused`), so that
 /// opening failed as well (2026-11-27). Waiting keeps the intent's own key,
 /// which Core and the manager both accept once the window is reconciled.
 fn core_owned(request_key: &str) -> bool {
-    ["timer-window:", "source-continuation:"]
+    ["timer-window:", "source-continuation:", "ledger-window:"]
         .iter()
         .any(|prefix| request_key.starts_with(prefix))
 }

@@ -104,7 +104,8 @@ fn ledger_note(rules: &DeepHouseRules, conversation: &str) -> Option<String> {
     Some(format!(
         "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
-  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.]",
+  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
+  An input that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action.]",
         grant_dir = rules.grant_dir,
         v2_url = rules.v2_url,
     ))
@@ -213,6 +214,30 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         )));
         assert!(note.contains("put its R-n reference and the question in your reply"));
         assert!(note.contains("Never record an answer or approval the owner did not give"));
+        // ORK-896: a system-continued turn learns it has no owner authority.
+        assert!(note.contains(
+            "[Automatic continuation by the system, not an owner message] is not the owner's"
+        ));
+        assert!(note.contains("still need an owner approval request for the exact action"));
+    }
+
+    #[test]
+    fn a_system_continued_turn_gets_the_guardrail_only_in_the_ledger_note() {
+        // ORK-896: the guardrail rides on the enrolled per-turn note, never on
+        // the house note or a new chat's generated files section.
+        let input = "[Automatic continuation by the system, not an owner message] T-1";
+        let text = deep_text(Some(&with_ledger()), CONVERSATION, input, true);
+        let parts: Vec<&str> = text.splitn(3, "\n\n").collect();
+        assert!(
+            !parts[0].contains("Automatic continuation"),
+            "not in the house note"
+        );
+        assert_ledger_note(parts[1]);
+        assert_eq!(parts[2], input);
+        let section = files_rules(&with_ledger(), CONVERSATION);
+        assert!(!section.contains("Automatic continuation"));
+        let unenrolled = deep_text(Some(&with_ledger()), CONVERSATION, input, false);
+        assert!(!unenrolled.contains("not the owner's"));
     }
 
     #[test]

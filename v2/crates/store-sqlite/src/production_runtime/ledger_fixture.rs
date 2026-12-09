@@ -1,10 +1,11 @@
 //! Test-only bridge for the task ledger tests (`crate::ledger`): an owner
 //! session, extra conversations, attributed messages and running Deep turns,
 //! built with the same fixtures the agent-timer and thread-ask tests use.
+use super::observation_tests::input;
 use super::tests::{setup, Case};
-use super::thread_asks::tests::{asking_turn, conversation, finish, next_turn};
+use super::thread_asks::tests::{asking_turn, conversation, finish, grant, next_turn};
 use crate::Store;
-use orkestr_v2_application::runtime::ProviderAdmission;
+use orkestr_v2_application::runtime::{ProviderAdmission, ProviderEvent, RuntimeStore};
 use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, OwnerId};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
@@ -126,6 +127,60 @@ impl LedgerCase {
                 .await
         };
         admission.unwrap().receipt.message_id.0
+    }
+    /// The provider supervisor that runs the Deep turns (not the timers').
+    pub(crate) fn provider_supervisor(&self) -> &Store {
+        &self.case.handle
+    }
+    /// The owner's Stop of the running turn of `c`: an owner Stop boundary
+    /// after everything so far. The guarded public Stop route is the only
+    /// writer of `request_revision` (which marks a Stop as the owner's);
+    /// this fixture has no execution window, so it records it directly.
+    pub(crate) async fn owner_stop(&self, c: &ConversationId) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        let cancel = self
+            .case
+            .handle
+            .request_cancel(&self.case.owner, &turn.run.run_id, "stop")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE production_cancellations SET request_revision=1 WHERE run_id=?")
+            .bind(turn.run.run_id.to_string())
+            .execute(&self.case.store.pool)
+            .await
+            .unwrap();
+        let control = ProviderAdmission {
+            run: cancel.new_fenced_admission,
+            binding: turn.binding.clone(),
+        };
+        self.case
+            .handle
+            .append_provider_event(
+                &self.case.owner,
+                &control,
+                &input(&control, 1, ProviderEvent::Stopped),
+            )
+            .await
+            .unwrap();
+    }
+    /// A thread ask from the running turn of `c` to `target`, with a fresh
+    /// thread-ask grant of `c`.
+    pub(crate) async fn thread_ask(
+        &self,
+        c: &ConversationId,
+        target: &ConversationId,
+    ) -> Result<(), crate::ResourceError> {
+        let grant = grant(&self.case, c, None).await;
+        let request = orkestr_v2_contracts::ThreadAskRequest {
+            request_key: "ledger-ask".into(),
+            target_conversation_id: target.clone(),
+            text: "Synthetic question".into(),
+        };
+        self.case
+            .store
+            .create_thread_ask(&grant, c, &request, true)
+            .await
+            .map(|_| ())
     }
     pub(crate) async fn finish(self) {
         self.case.store.close().await;

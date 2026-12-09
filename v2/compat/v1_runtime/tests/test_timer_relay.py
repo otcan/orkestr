@@ -19,10 +19,22 @@ def occurrence(sequence, window="dispatched", held=False, label="Morning brief")
             "source_timer_id": "305d54e89718", "held": held, "window": window}
 
 
+def system_input(sequence, window="dispatched", held=False):
+    """A task ledger system continuation input (ORK-896), as `include=ledger` lists it."""
+    continuation = "%08d-0000-4000-8000-00000000000a" % sequence
+    return {"origin": "ledger", "continuation_id": continuation, "task_id": "%08d-0000-4000-8000-00000000000b" % sequence,
+            "task_ref": "T-3", "label": "Automatic continuation T-3: Buyer clarification", "due_ms": 1_800_000_000_000,
+            "message_id": "m%07d-0000-4000-8000-000000000000" % sequence,
+            "event_id": "e%07d-0000-4000-8000-000000000000" % sequence, "sequence": sequence,
+            "request_key": "ledger-system:" + continuation, "held": held, "window": window}
+
+
 class TimerPeer(Peer):
     def __init__(self):
         super().__init__()
         self.timer_rows, self.reads = [], []
+        # A server before ORK-896 refuses the `include` parameter.
+        self.refuse_include = False
         self.digests, self.acked = [], []
         self.posts, self.posts_acked = [], []
 
@@ -33,8 +45,11 @@ class TimerPeer(Peer):
         self.reads.append((method, route))
         if route.startswith("/timer-inputs?"):
             query = dict(part.split("=") for part in route.split("?", 1)[1].split("&"))
+            if "include" in query and self.refuse_include:
+                raise ClientError("invalid_timer", 400)
             after, limit = int(query["after_sequence"]), int(query["limit"])
-            rows = [dict(r) for r in self.timer_rows if r["sequence"] > after][:limit]
+            listed = [r for r in self.timer_rows if query.get("include") == "ledger" or r.get("origin") != "ledger"]
+            rows = [dict(r) for r in listed if r["sequence"] > after][:limit]
             return 200, {"conversation_id": self.conversation, "inputs": rows}
         if route == "/messages":
             raise AssertionError("a timer occurrence is already admitted; it is never re-sent")
@@ -147,6 +162,72 @@ class TimerRelayTests(Base):
         data = self.ledger.next_input()
         with self.assertRaises(Refused):
             self.worker.step(data)
+
+
+class SystemContinuationRelayTests(Base):
+    """Task ledger system continuations ride the timer-input path (ORK-896)."""
+
+    def test_queued_continuation_keeps_the_dispatcher_fresh_and_is_exported_without_a_timer_outcome(self):
+        self.peer.outcome = lambda body: {"outcome": "silent", "deliver": False, "summary": "x", "replay": False}
+        self.ledger.set_timer_cursor(0)
+        self.peer.timer_rows = [system_input(2, window="queued")]
+        self.worker.run_once(_Stop())
+        self.assertIn(("GET", "/timer-inputs?after_sequence=0&limit=50&include=ledger"), self.peer.reads)
+        data = self.ledger.next_input()
+        self.assertEqual(data["phase"], "waiting_for_timer_dispatch")
+        self.assertEqual(data["ledger_system"], {"continuation_id": system_input(2)["continuation_id"], "task_ref": "T-3"})
+        self.assertIn(("GET", "/window"), self.peer.reads, "the window watch refreshes the dispatcher credential")
+        self.assertEqual(self.peer.mutations, [])
+        self.peer.timer_rows[0]["window"] = "dispatched"
+        self.worker.run_once(_Stop())
+        self.assertIsNone(self.ledger.next_input())
+        messages = self.ledger.messages()
+        user, reply = messages[0], messages[-1]
+        self.assertEqual((user["origin"], user["timerSourceId"], user["text"]),
+                         ("timer", "ledger", "Automatic continuation T-3: Buyer clarification"))
+        self.assertEqual((reply["parentMessageId"], reply["text"]), (user["id"], "deep result"))
+        self.assertEqual(getattr(self.peer, "outcomes", []), [], "no timer outcome: the reply is never silenced as a timer's")
+
+    def test_timer_rows_keep_their_order_and_behaviour_beside_ledger_rows(self):
+        self.peer.timer_rows = [occurrence(3), system_input(4)]
+        self.worker.discover_timers()
+        self.assertEqual(self.ledger.timer_cursor(), 4)
+        self.peer.timer_rows += [system_input(6), occurrence(7), system_input(8, held=True)]
+        self.worker.discover_timers()
+        rows = [m for m in self.ledger.messages() if m["role"] == "user"]
+        self.assertEqual([r["timerSourceId"] for r in rows], ["ledger", "305d54e89718"])
+        self.assertEqual(self.ledger.timer_cursor(), 8)
+
+    def test_a_server_before_the_ledger_rows_is_asked_for_timers_only(self):
+        self.peer.refuse_include = True
+        self.peer.timer_rows = [occurrence(3)]
+        self.worker.discover_timers()
+        self.worker.discover_timers()
+        listings = [route for _, route in self.peer.reads if route.startswith("/timer-inputs?")]
+        self.assertEqual(listings, ["/timer-inputs?after_sequence=0&limit=50&include=ledger",
+                                    "/timer-inputs?after_sequence=0&limit=50",
+                                    "/timer-inputs?after_sequence=3&limit=50"])
+        self.assertEqual(self.ledger.timer_cursor(), 3)
+        # Probed again later: an updated server lists ledger rows from then on.
+        self.worker._ledger_probe_at -= 601
+        self.peer.refuse_include = False
+        self.peer.timer_rows.append(system_input(5))
+        self.worker.discover_timers()
+        self.assertTrue(self.peer.reads[-1][1].endswith("&include=ledger"))
+        self.assertIsNone(self.worker._ledger_probe_at)
+        self.assertEqual(self.ledger.timer_cursor(), 5)
+
+    def test_malformed_ledger_rows_are_refused_and_identity_is_fixed(self):
+        broken = system_input(2)
+        broken["request_key"] = "timer:" + broken["continuation_id"]
+        self.peer.timer_rows = [broken]
+        with self.assertRaises(Refused):
+            self.worker.discover_timers()
+        self.ledger.enqueue_timer(system_input(4))
+        changed = system_input(4)
+        changed["event_id"] = "e9999999-0000-4000-8000-000000000000"
+        with self.assertRaises(Conflict):
+            self.ledger.enqueue_timer(changed)
 
 
 class SilentTimerTests(Base):

@@ -121,6 +121,53 @@ pub(super) fn complete(task: LedgerTaskId) -> LedgerCommand {
     })
 }
 
+/// Now by the test's clock (UTC ms).
+pub(super) fn lab_now() -> i64 {
+    now_ms()
+}
+
+pub(super) fn wait(task: LedgerTaskId, until_ms: i64) -> LedgerCommand {
+    LedgerCommand::TaskWait(TaskWait {
+        task_id: task,
+        until_ms,
+        timezone: "Europe/Berlin".into(),
+        reason: "The synthetic buyer answers on Fridays".into(),
+    })
+}
+
+/// A `fact` dependency, or a `task_outcome` one when `upstream` is given.
+pub(super) fn record(
+    task: LedgerTaskId,
+    key: &str,
+    upstream: Option<LedgerTaskId>,
+) -> LedgerCommand {
+    LedgerCommand::DependencyRecord(DependencyRecord {
+        task_id: task,
+        dependency_key: key.into(),
+        dependency_kind: if upstream.is_some() {
+            DependencyKind::TaskOutcome
+        } else {
+            DependencyKind::Fact
+        },
+        upstream_task_id: upstream,
+        description: format!("The synthetic condition {key} holds"),
+    })
+}
+
+pub(super) fn satisfy(task: LedgerTaskId, key: &str) -> LedgerCommand {
+    LedgerCommand::DependencySatisfy(DependencySatisfy {
+        task_id: task,
+        dependency_key: key.into(),
+        evidence: vec![Evidence {
+            kind: EvidenceKind::Link,
+            reference: format!("synthetic://{key}"),
+            sha256: None,
+            validation: "checked the synthetic source".into(),
+        }],
+        reason: format!("{key} was confirmed"),
+    })
+}
+
 impl Lab {
     /// An enrolled conversation with a running Deep turn and its grant.
     pub async fn new() -> Self {

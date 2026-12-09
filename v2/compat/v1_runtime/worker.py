@@ -47,6 +47,12 @@ from .intake_fast import (EVENT_WAIT_S, isolated as isolated_fast,
 PROGRESS_INTERVAL_S = 60
 PROGRESS_MAX_CHARS = 3500
 TIMER_PAGE = 50
+# Identity fields of a listed timer occurrence, and of a task ledger system
+# continuation relayed the same way (ORK-896).
+TIMER_INPUT_KEYS = ("message_id", "event_id", "namespace", "claim_id")
+LEDGER_INPUT_KEYS = ("message_id", "event_id", "continuation_id", "task_ref")
+# How long an older server's refusal of `include=ledger` is trusted.
+LEDGER_REPROBE_S = 600
 # Pass cadence. While an input is in flight a binding steps it every second;
 # an idle binding sleeps until its next Rust poll is due (at most IDLE_PASS_S)
 # and a new inbound input wakes it at once (see Signal). One host serves
@@ -259,6 +265,10 @@ class Worker:
         self.release_interruption_dir = None
         self.attachments = False
         self._timers_checked = None
+        # Also relay task ledger system continuations with timer inputs
+        # (ORK-896). A server that refuses the parameter is asked for timers
+        # only until this monotonic time, then probed again (it may update).
+        self._ledger_probe_at = None
         self._burst_due = None  # Wall time a waiting burst head may be sent.
         self._fast_since = None  # Monotonic time owner Fast work became pending.
         self._revoked_alerted = False
@@ -408,15 +418,32 @@ class Worker:
             raise
 
     def timer_inputs(self, after, limit=TIMER_PAGE):
-        value = self.call("GET", "/timer-inputs?after_sequence=%d&limit=%d" % (after, limit))
+        """Timer occurrences, and task ledger system continuations (ORK-896,
+        `origin: "ledger"`), admitted in this conversation after `after`.
+        Both are relayed the same way; a server that predates the ledger
+        rows refuses `include=ledger` and is asked for timers only."""
+        route = "/timer-inputs?after_sequence=%d&limit=%d" % (after, limit)
+        value = None
+        if self._ledger_probe_at is None or time.monotonic() >= self._ledger_probe_at:
+            try:
+                value = self.call("GET", route + "&include=ledger")
+                self._ledger_probe_at = None
+            except ClientError as error:
+                if getattr(error, "status", None) != 400:
+                    raise
+                self._ledger_probe_at = time.monotonic() + LEDGER_REPROBE_S
+        if value is None:
+            value = self.call("GET", route)
         rows = value.get("inputs") if isinstance(value, dict) else None
         if not isinstance(rows, list) or len(rows) > limit:
             raise Refused("timer_inputs_shape")
         previous = after
         for row in rows:
+            ledger = isinstance(row, dict) and row.get("origin") == "ledger"
+            prefix, keys = (("ledger-system:", LEDGER_INPUT_KEYS) if ledger else ("timer:", TIMER_INPUT_KEYS))
             if (not isinstance(row, dict) or type(row.get("sequence")) is not int or row["sequence"] <= previous or
-                    not str(row.get("request_key", "")).startswith("timer:") or
-                    not all(isinstance(row.get(k), str) and row[k] for k in ("message_id", "event_id", "namespace", "claim_id"))):
+                    not str(row.get("request_key", "")).startswith(prefix) or
+                    not all(isinstance(row.get(k), str) and row[k] for k in keys)):
                 raise Refused("timer_inputs_shape")
             previous = row["sequence"]
         return rows

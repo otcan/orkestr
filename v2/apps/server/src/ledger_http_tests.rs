@@ -291,3 +291,49 @@ async fn enrollment_answers_the_resulting_state_and_whether_it_changed() {
         (400, Some("ledger_invalid"))
     );
 }
+
+#[tokio::test]
+async fn system_limits_are_the_defaults_until_the_owner_overrides_them() {
+    // ORK-896, owner decision of 8 December 2026: 6 per hour, 24 per day and
+    // direction after 3 hops by default; only the owner's browser overrides.
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/system-limits");
+    let (status, value) = send(&case.state, "GET", &path, &[&case.auth()], "").await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(
+        value["limits"],
+        json!({"per_hour": 6, "per_day": 24, "max_hops": 3})
+    );
+    assert_eq!(value["overridden"], Value::Bool(false));
+    let headers = browser(&case);
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let set = json!({"limits": {"per_hour": 2, "per_day": 8, "max_hops": 0}}).to_string();
+    let (status, value) = send(&case.state, "PUT", &path, &headers, &set).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(
+        (
+            value["limits"]["max_hops"].as_u64(),
+            value["overridden"].as_bool()
+        ),
+        (Some(0), Some(true))
+    );
+    // Beyond the bounds, or with the machine bearer: refused, unchanged.
+    let wide = json!({"limits": {"per_hour": 13, "per_day": 8, "max_hops": 1}}).to_string();
+    let (status, value) = send(&case.state, "PUT", &path, &headers, &wide).await;
+    assert_eq!(
+        (status, value["code"].as_str()),
+        (400, Some("ledger_invalid"))
+    );
+    let (status, _) = send(&case.state, "PUT", &path, &[&case.auth()], &set).await;
+    assert_eq!(status, 401);
+    // `null` returns to the defaults.
+    let (status, value) = send(&case.state, "PUT", &path, &headers, r#"{"limits":null}"#).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(
+        (
+            value["limits"]["per_hour"].as_u64(),
+            value["overridden"].as_bool()
+        ),
+        (Some(6), Some(false))
+    );
+}

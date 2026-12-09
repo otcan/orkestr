@@ -176,3 +176,58 @@ str_enum!(
         None = "none"
     }
 );
+
+str_enum!(
+    /// A typed condition a task waits on (migration 0110, ORK-896).
+    /// `scheduled_time` is a timed check (`task.wait`); the other kinds are
+    /// satisfied with evidence (`dependency.satisfy`).
+    DependencyKind {
+        ScheduledTime = "scheduled_time", TaskOutcome = "task_outcome", Fact = "fact"
+    }
+);
+
+str_enum!(
+    /// A dependency is `waiting` until satisfied; a newer wait replaces an
+    /// open one (`superseded`); a closed task cancels its open ones.
+    DependencyState {
+        Waiting = "waiting", Satisfied = "satisfied", Superseded = "superseded",
+        Cancelled = "cancelled"
+    }
+);
+
+str_enum!(
+    /// Why a system continuation exists: a wait's time was reached, or a
+    /// dependency was satisfied and nothing else blocks the task.
+    SystemCause { WaitElapsed = "wait_elapsed", DependencySatisfied = "dependency_satisfied" }
+);
+
+str_enum!(
+    /// `scheduled` until the supervisor admits it (`admitted`: an input and
+    /// its window intent exist, followed as an ordinary continuation), or it
+    /// closes unadmitted (`superseded` by a newer cause, `cancelled`).
+    SystemContinuationState {
+        Scheduled = "scheduled", Admitted = "admitted", Superseded = "superseded",
+        Cancelled = "cancelled"
+    }
+);
+
+str_enum!(
+    /// Why a due system continuation is not admitted yet; it stays
+    /// scheduled and is retried.
+    SystemDeferral {
+        Paused = "paused", NotEnrolled = "not_enrolled",
+        ConversationUnavailable = "conversation_unavailable", TimersPaused = "timers_paused",
+        HourlyLimit = "hourly_limit", DailyLimit = "daily_limit", QueueFull = "queue_full",
+        /// The task waits for the owner's direction (chain limit reached).
+        NeedsDirection = "needs_direction",
+        /// Another continuation of the task is already pending or queued.
+        Carried = "carried",
+        /// The owner set a limit of 0 for this conversation.
+        Disabled = "disabled"
+    }
+);
+
+str_enum!(
+    /// Why a system continuation closed without being admitted.
+    SystemClosed { OwnerStop = "owner_stop", TaskClosed = "task_closed", Replaced = "replaced" }
+);

@@ -340,6 +340,80 @@ class LedgerCli(unittest.TestCase):
         self.assertIn("never answers on the owner's behalf", ' '.join(bind_help.split()))
 
 
+class LedgerWaits(unittest.TestCase):
+    """Waits, dependencies and automatic continuations (ORK-896)."""
+    setUp, run_cli, sent = LedgerCli.setUp, LedgerCli.run_cli, LedgerCli.sent
+
+    def test_command_bodies(self):
+        cases = [
+            (['wait', TASK, '--until', '2026-12-10T08:00:00Z', '--timezone', 'Europe/Berlin', '--reason', 'Buyer'],
+             {'kind': 'task.wait', 'task_id': TASK, 'until_ms': 1796889600000, 'timezone': 'Europe/Berlin',
+              'reason': 'Buyer'}),
+            (['dependency-record', TASK, '--key', 'draft', '--kind', 'task_outcome', '--upstream', REQUEST,
+              '--description', 'The draft task is done'],
+             {'kind': 'dependency.record', 'task_id': TASK, 'dependency_key': 'draft', 'dependency_kind': 'task_outcome',
+              'upstream_task_id': REQUEST, 'description': 'The draft task is done'}),
+            (['dependency-record', TASK, '--key', 'price', '--kind', 'fact', '--description', 'The price is known'],
+             {'kind': 'dependency.record', 'task_id': TASK, 'dependency_key': 'price', 'dependency_kind': 'fact',
+              'description': 'The price is known'}),
+            (['dependency-satisfy', TASK, '--key', 'price', '--evidence', 'link:https://example.org/p:read',
+              '--reason', 'Published today'],
+             {'kind': 'dependency.satisfy', 'task_id': TASK, 'dependency_key': 'price', 'reason': 'Published today',
+              'evidence': [{'kind': 'link', 'reference': 'https://example.org/p', 'validation': 'read'}]}),
+        ]
+        for argv, command in cases:
+            with self.subTest(argv=argv[0]):
+                FakeV2.calls = []
+                code, _, _ = self.run_cli(*argv)
+                self.assertEqual(self.sent()['command'], command)
+                self.assertEqual(code, 0)
+
+    def test_upstream_goes_with_task_outcome_only(self):
+        for argv in (['dependency-record', TASK, '--key', 'k', '--kind', 'fact', '--upstream', REQUEST,
+                      '--description', 'D'],
+                     ['dependency-record', TASK, '--key', 'k', '--kind', 'task_outcome', '--description', 'D']):
+            with self.subTest(argv=argv):
+                code, _, err = self.run_cli(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn('upstream_needs_task_outcome', err)
+        self.assertEqual(FakeV2.calls, [])
+
+    def test_scheduled_and_hop_limit_wording(self):
+        scheduled = {'id': REQUEST, 'state': 'scheduled', 'due_ms': 1796889600000, 'hop': 1}
+        FakeV2.answer = (201, receipt(kind='dependency.satisfy', task=TASK_REF, system_continuation=scheduled))
+        code, _, err = self.run_cli('dependency-satisfy', TASK, '--key', 'k', '--evidence', 'test:t:passed',
+                                    '--reason', 'R')
+        self.assertEqual(code, 0)
+        self.assertIn('Automatic continuation scheduled for 2026-12-10 08:00 UTC (hop 1,', err)
+        FakeV2.answer = (201, receipt(kind='dependency.satisfy', task=TASK_REF, request=REQ_REF,
+                                      note='hop_limit_direction_requested'))
+        code, _, err = self.run_cli('dependency-satisfy', TASK, '--key', 'k2', '--evidence', 'test:t:passed',
+                                    '--reason', 'R')
+        self.assertEqual(code, 0)
+        self.assertIn('the owner was asked for direction (R-4)', err)
+
+    def test_snapshot_shows_the_open_wait(self):
+        task = snapshot()['tasks'][0]
+        lines = LEDGER.WAITS.task_lines(dict(task, next_check_ms=1796889600000, next_check_timezone='Europe/Berlin'))
+        self.assertEqual(lines, ['    waits until: 2026-12-10 08:00 UTC (Europe/Berlin)'])
+        self.assertEqual(LEDGER.WAITS.task_lines(task), [])
+
+    def test_rules_say_what_a_system_turn_may_not_do(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION, 'instructions'])
+        flat = ' '.join(out.getvalue().split())
+        for text in ('[Automatic continuation by the system, not an owner message]',
+                     "standing authority of this chat's scheduled timers", 'approves nothing',
+                     'Sends or outreach to third parties, money, production changes, credentials and deletions',
+                     'request-open --kind approval', 'stop after 3 in a row', 'never invent evidence'):
+            self.assertIn(text, flat)
+        for code in ('ledger_wait_out_of_range', 'ledger_dependency_cycle', 'ledger_run_budget_spent',
+                     'ledger_upstream_not_completed', 'ledger_dependency_is_wait'):
+            self.assertIn(code, LEDGER.HINTS)
+        self.assertLess(len((ROOT / 'ledger_waits.py').read_text().splitlines()), 500)
+
+
 class LedgerGrant(unittest.TestCase):
     def test_grant_file_lookup_never_prints_it(self):
         with tempfile.TemporaryDirectory() as tmp:

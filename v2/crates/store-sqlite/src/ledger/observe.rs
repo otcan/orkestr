@@ -23,7 +23,7 @@ use super::*;
 /// it was steered into.
 const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
  SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,k.updated_ms,i.state AS inbox_state,
-  coalesce(substr(m.request_key,1,7)='ledger:',0) AS ledger_input,
+  coalesce(substr(m.request_key,1,7)='ledger:' OR substr(m.request_key,1,14)='ledger-system:',0) AS ledger_input,
   EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:')
    AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:' AND q.state<>'withdrawn') AS withdrawn,
   EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,18)='source-superseded:') AS superseded,

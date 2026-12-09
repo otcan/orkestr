@@ -56,7 +56,8 @@ struct FeedState {
 }
 
 /// One input released from a release cut's hold by this process (ORK-902):
-/// the cut's boundary sequence, and whether it is a timer occurrence.
+/// the cut's boundary sequence, and whether it is a timer occurrence (or a
+/// task ledger system continuation, which gets the same note).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CutReleaseMark {
     pub(crate) through: i64,

@@ -33,6 +33,7 @@ impl Ctx<'_> {
             request: None,
             response: None,
             continuation: None,
+            system_continuation: None,
             remaining_blockers: Vec::new(),
             note: None,
         }
@@ -83,7 +84,13 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner { .. },
-            C::TaskCreate(_) | C::TaskCheckpoint(_) | C::RequestOpen(_) | C::RequestBindMessage(_),
+            C::TaskCreate(_)
+            | C::TaskCheckpoint(_)
+            | C::RequestOpen(_)
+            | C::RequestBindMessage(_)
+            | C::TaskWait(_)
+            | C::DependencyRecord(_)
+            | C::DependencySatisfy(_),
         ) => Err(ResourceError::Invalid),
         _ => Ok(()),
     }
@@ -184,6 +191,9 @@ pub(super) async fn apply_unstored(
             };
             super::respond::respond(c, &ctx, answer).await
         }
+        C::TaskWait(command) => super::wait::task_wait(c, &ctx, command).await,
+        C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
+        C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
     }?;
     let now = ctx.now;
     Ok(Applied::Fresh(Fresh {
@@ -259,6 +269,7 @@ pub(super) async fn cancel_continuations(
     };
     let open = "state IN ('pending','held')";
     shift_continuations(c, &ctx.log(), task, open, shift, "continuation.cancelled").await?;
+    super::wait::close_waits(c, &ctx.log(), task).await?;
     super::retire::settle_queued(c, ctx, task, super::retire::Settle::Close(reason)).await
 }
 

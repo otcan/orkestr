@@ -1,0 +1,188 @@
+//! The task ledger's system continuations (ORK-896, architecture 15.3),
+//! admitted by the timer supervisor with the standing authority the
+//! conversation's durable timers have: the same lease and machine session
+//! (`timer_supervisor.rs`), the same pass and drain pause (`durable.rs`),
+//! and, like a timer occurrence (`timer_window.rs`), the ordinary input and
+//! its Core-owned window intent in one transaction, or nothing.
+//!
+//! Each due continuation gets its own `BEGIN IMMEDIATE` transaction that
+//! validates the supervisor context again, rechecks the task, enrollment,
+//! restriction or archive, timer pause, agent grant, owner Stop cut and the
+//! conversation's caps (`ledger::system_admit::gate`), then admits an
+//! unattributed input `ledger-system:<id>` and, with a window dispatcher,
+//! queues `ledger-window:<event>`. Nothing seeds a credential: dispatch
+//! waits for the dispatcher's remembered credential, as timer intents do.
+use super::*;
+use crate::ledger::system_admit::{self, Facts, Gate, SYSTEM_WINDOW_KEY};
+use crate::ResourceError;
+use orkestr_v2_contracts::{ConversationId, EventId, MessageId, MAX_QUEUED_WINDOW_REQUESTS};
+
+/// Due continuations per pass; each is one short transaction.
+const PASS_LIMIT: i64 = 8;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LedgerSystemTick {
+    /// Inputs admitted (with their window intent when a dispatcher runs).
+    pub admitted: u32,
+    /// Due but held back (paused, caps, unavailable); retried later.
+    pub deferred: u32,
+    /// Closed without admission (owner Stop, closed task).
+    pub closed: u32,
+    /// Item-local refusals, rolled back; retried on a later pass.
+    pub skipped: u32,
+}
+
+fn runtime(error: ResourceError) -> RuntimeStoreError {
+    match error {
+        ResourceError::Unavailable => RuntimeStoreError::Unavailable,
+        ResourceError::Unauthorized => RuntimeStoreError::Unauthorized,
+        _ => RuntimeStoreError::Conflict,
+    }
+}
+
+enum Step {
+    Admitted,
+    Deferred,
+    Closed,
+    Gone,
+}
+
+impl Store {
+    /// One bounded pass. Only the timer supervisor may run it; anything
+    /// else (a browser, adapter, worker or provider supervisor Store) is
+    /// refused before any read.
+    pub async fn advance_ledger_system(&self, queue_window: bool) -> Result<LedgerSystemTick> {
+        let context = self.context()?;
+        context.require_timer_supervisor()?;
+        let owner = context.owner.clone();
+        let now = crate::conversation_resources::now_ms();
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        context.validate(&mut tx).await?;
+        let due = system_admit::due(&mut tx, &owner, now, PASS_LIMIT)
+            .await
+            .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        let mut tick = LedgerSystemTick::default();
+        for id in due {
+            match self
+                .admit_ledger_system(&owner, &id, queue_window, now)
+                .await
+            {
+                Ok(Step::Admitted) => tick.admitted += 1,
+                Ok(Step::Deferred) => tick.deferred += 1,
+                Ok(Step::Closed) => tick.closed += 1,
+                Ok(Step::Gone) => {}
+                Err(RuntimeStoreError::Busy) => break,
+                Err(
+                    error @ (RuntimeStoreError::Unauthorized
+                    | RuntimeStoreError::Unavailable
+                    | RuntimeStoreError::Fenced
+                    | RuntimeStoreError::Expired),
+                ) => return Err(error),
+                // Rolled back; retried after a minute, not on every pass.
+                Err(_) => {
+                    tick.skipped += 1;
+                    // Best effort: a failed backoff write never ends the
+                    // pass; the row is simply tried again next pass.
+                    if let Err(error) = self.ledger_system_backoff(&owner, &id, now + 60_000).await
+                    {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"event":"ledger_system_backoff_failed","continuation":id,"reason":format!("{error:?}")})
+                        );
+                    }
+                }
+            }
+        }
+        Ok(tick)
+    }
+
+    async fn ledger_system_backoff(&self, owner: &OwnerId, id: &str, retry: i64) -> Result<()> {
+        let context = self.context()?;
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        system_admit::backoff(&mut tx, owner, id, retry)
+            .await
+            .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    async fn admit_ledger_system(
+        &self,
+        owner: &OwnerId,
+        id: &str,
+        queue_window: bool,
+        now: i64,
+    ) -> Result<Step> {
+        let context = self.context()?;
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        let Some(due) = system_admit::load_due(&mut tx, owner, id, now)
+            .await
+            .map_err(runtime)?
+        else {
+            return Ok(Step::Gone);
+        };
+        let conversation = due.conversation.to_string();
+        let unavailable =
+            super::thread_asks::unavailable_conversation(&mut tx, owner, &conversation)
+                .await
+                .map_err(runtime)?;
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
+        )
+        .bind(owner.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let facts = Facts {
+            unavailable,
+            queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
+            now,
+        };
+        let input = match system_admit::gate(&mut tx, owner, &due, &facts)
+            .await
+            .map_err(runtime)?
+        {
+            Gate::Admit(input) => input,
+            Gate::Deferred => {
+                tx.commit().await.map_err(db)?;
+                return Ok(Step::Deferred);
+            }
+            Gate::Closed => {
+                tx.commit().await.map_err(db)?;
+                return Ok(Step::Closed);
+            }
+        };
+        let admitted =
+            crate::intake::admit_in_transaction(&mut tx, owner, &due.conversation, &input)
+                .await
+                .map_err(|_| RuntimeStoreError::Conflict)?;
+        // A fresh key never replays: a duplicate means the row and its input
+        // disagree, so nothing is written.
+        if admitted.duplicate {
+            return Err(RuntimeStoreError::Conflict);
+        }
+        let message: MessageId = admitted.receipt.message_id.clone();
+        let event: EventId = admitted.receipt.event_id.clone();
+        if queue_window {
+            execution_window::enqueue_trusted_intent(
+                &mut tx,
+                owner,
+                &due.conversation,
+                message.clone(),
+                event.clone(),
+                &input.client_message_id,
+                format!("{SYSTEM_WINDOW_KEY}{}", event.0),
+            )
+            .await?;
+        }
+        system_admit::admitted(&mut tx, owner, &due, &message.to_string(), now)
+            .await
+            .map_err(runtime)?;
+        let conversation: ConversationId = due.conversation.clone();
+        self.commit_inbox(tx, &conversation).await.map_err(db)?;
+        Ok(Step::Admitted)
+    }
+}

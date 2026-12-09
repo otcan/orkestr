@@ -2,6 +2,7 @@
 mod calendar;
 mod conversation;
 pub mod durable;
+mod ledger_inputs;
 mod owner_controller;
 pub use owner_controller::DurableOwnerController;
 pub mod dto;

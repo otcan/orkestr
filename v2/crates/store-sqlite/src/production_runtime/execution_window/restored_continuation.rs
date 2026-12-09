@@ -1,6 +1,7 @@
 //! A withdrawn Core-owned intent goes back in line: a source continuation
-//! (ORK-886 follow-up, used by `ledger::rebind`) or a timer occurrence
-//! (ORK-902, used by `cut_release`).
+//! (ORK-886 follow-up, used by `ledger::rebind`), or a timer occurrence or a
+//! task ledger system continuation (ORK-902 and ORK-896, used by
+//! `cut_release`).
 //!
 //! The window dispatcher withdraws a queued `source-continuation:` intent
 //! (`input_unavailable`) when its source fence fails at that moment. An
@@ -39,10 +40,15 @@ pub(crate) async fn restore_withdrawn_continuation(
     restore_withdrawn_intent(tx, owner, conversation, event).await
 }
 
-/// Core-owned intent keys Core restores: a source continuation and a timer
-/// occurrence (ORK-902). Core queued both itself; nobody else sends them.
-pub(crate) const RESTORABLE_KEYS: [&str; 2] =
-    [super::queue::SOURCE_CONTINUATION_KEY, "timer-window:"];
+/// Core-owned intent keys Core restores: a source continuation, a timer
+/// occurrence (ORK-902) and a task ledger system continuation (ORK-896, the
+/// timer supervisor's `ledger-window:`). Core queued each itself; nobody
+/// else sends them, and nothing else re-admits their input.
+pub(crate) const RESTORABLE_KEYS: [&str; 3] = [
+    super::queue::SOURCE_CONTINUATION_KEY,
+    "timer-window:",
+    crate::ledger::system_admit::SYSTEM_WINDOW_KEY,
+];
 
 /// The same for any withdrawn intent of `event` whose key is one of
 /// [`RESTORABLE_KEYS`].
@@ -52,10 +58,11 @@ pub(crate) async fn restore_withdrawn_intent(
     conversation: &ConversationId,
     event: &str,
 ) -> Result<Restore> {
-    let Some(row) = sqlx::query("SELECT message_id,request_key,semantic_digest,input_request_key FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND event_id=? AND state='withdrawn' AND window_id IS NULL AND (substr(request_key,1,length(?))=? OR substr(request_key,1,length(?))=?)")
+    let Some(row) = sqlx::query("SELECT message_id,request_key,semantic_digest,input_request_key FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND event_id=? AND state='withdrawn' AND window_id IS NULL AND (substr(request_key,1,length(?))=? OR substr(request_key,1,length(?))=? OR substr(request_key,1,length(?))=?)")
         .bind(owner.to_string()).bind(conversation.to_string()).bind(event)
         .bind(RESTORABLE_KEYS[0]).bind(RESTORABLE_KEYS[0])
         .bind(RESTORABLE_KEYS[1]).bind(RESTORABLE_KEYS[1])
+        .bind(RESTORABLE_KEYS[2]).bind(RESTORABLE_KEYS[2])
         .fetch_optional(&mut *tx).await.map_err(db)?
     else {
         return Ok(Restore::Refused);
@@ -76,7 +83,8 @@ pub(crate) async fn restore_withdrawn_intent(
         return Ok(Restore::Refused);
     }
     // A restricted conversation never gets a Core-owned source continuation
-    // (`source_continuation::enqueue`).
+    // (`source_continuation::enqueue`) or a system continuation (the ledger
+    // gate defers it).
     let restricted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM restricted_threads WHERE conversation_id=? AND enabled=1",
     )

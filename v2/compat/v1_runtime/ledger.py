@@ -40,6 +40,8 @@ DIGEST_NAMESPACE = uuid.UUID("9b1e6a44-3c2d-4f8a-8d57-0a6c1e4b7f32")
 # Deterministic IDs for conversation posts (one pseudo timer input and one reply each).
 POST_NAMESPACE = uuid.UUID("3e8a1d5c-7b24-4f69-8c0e-5a9d2b6f4c17")
 POST_SOURCE_ID = "post"
+# Timer source id of a task ledger system continuation relayed as a timer input.
+LEDGER_SOURCE_ID = "ledger"
 # Deterministic IDs for web-UI owner messages mirrored to the group: one pseudo
 # timer input for the message itself, one for its answer, one per progress note.
 WEB_NAMESPACE = uuid.UUID("7c2e9b14-6d3a-4f8e-a1b5-9e0d4c7f2a68")
@@ -362,8 +364,14 @@ class Ledger:
         The input exists in Core; this only records it so its accepted Deep reply is
         exported with a V1-materializable parent. Capacity never refuses it: refusing
         would strand an admitted input without a relay.
+
+        A task ledger system continuation (`origin: "ledger"`, ORK-896) is adopted
+        the same way, as a timer-shaped input without a claim: it keeps the timer
+        path (window watch, export) and posts no timer outcome.
         """
-        identity = {k: record[k] for k in ("message_id", "event_id", "sequence", "request_key", "namespace", "claim_id")}
+        ledger = record.get("origin") == "ledger"
+        keys = ("continuation_id",) if ledger else ("namespace", "claim_id")
+        identity = {k: record[k] for k in ("message_id", "event_id", "sequence", "request_key") + keys}
         digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         remote_id = str(uuid.uuid5(TIMER_NAMESPACE, record["message_id"]))
         public_id = TIMER_PREFIX + remote_id
@@ -374,18 +382,27 @@ class Ledger:
                 if row[0] != digest:
                     raise Conflict("timer_identity_changed")
                 return json.loads(row[1]), True
-            label = record.get("label") or "Scheduled task"
-            text = ("Scheduled timer: " + label)[:TIMER_TEXT_LIMIT]
+            if ledger:
+                label = (record.get("label") or "Automatic continuation")[:TIMER_TEXT_LIMIT]
+                text = label
+                timer = {"namespace": None, "claim_id": None, "source_timer_id": LEDGER_SOURCE_ID,
+                         "label": label, "due_ms": record.get("due_ms")}
+            else:
+                label = record.get("label") or "Scheduled task"
+                text = ("Scheduled timer: " + label)[:TIMER_TEXT_LIMIT]
+                timer = {k: record.get(k) for k in ("namespace", "claim_id", "source_timer_id", "label", "due_ms")}
             data = {"remote_id": remote_id, "public_id": public_id, "origin": "timer", "text": text,
                     "public_thread_id": self.scope.get("public_thread_id"), "chat_id": self.scope.get("chat_id"),
                     "account_id": self.scope.get("account_id"),
-                    "timer": {k: record.get(k) for k in ("namespace", "claim_id", "source_timer_id", "label", "due_ms")},
+                    "timer": timer,
                     "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "intake": {"status": "accepted", "message_id": record["message_id"], "event_id": record["event_id"],
                                "sequence": record["sequence"]},
                     "cursor": record["sequence"] - 1, "phase": "admitted", "admitted_at": time.time(),
                     "keys": {"message": record["request_key"], "window": str(uuid.uuid4()),
                              "fast": str(uuid.uuid4()), "deep": str(uuid.uuid4())}}
+            if ledger:
+                data["ledger_system"] = {"continuation_id": record["continuation_id"], "task_ref": record.get("task_ref")}
             db.execute("INSERT INTO inputs VALUES (?,?,?,?)", (public_id, digest, remote_id, json.dumps(data)))
             return data, False
 
