@@ -1,22 +1,27 @@
 //! Optional installation-local coordinator pin and heartbeat.
-use crate::{ConversationId, Store, Uuid};
+#[cfg(unix)]
+use crate::Uuid;
+use crate::{ConversationId, Store};
 use serde::Deserialize;
+#[cfg(unix)]
+use std::{fs, io::Read, os::unix::fs::MetadataExt};
 use std::{
-    fs,
-    io::Read,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 struct Pin {
     conversation_id: ConversationId,
     session: Uuid,
     display: String,
+    heartbeat_uid: Option<u32>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Heartbeat {
+    #[cfg(unix)]
     session: Uuid,
     refreshed_at: u64,
     live_until: u64,
@@ -67,8 +72,10 @@ impl Store {
     }
 }
 
+#[cfg(unix)]
 fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Heartbeat, String)> {
-    let pin: Pin = read_json(open_pin(config)?)?;
+    let (pin_file, _) = open_regular(config)?;
+    let pin: Pin = read_json(pin_file)?;
     if &pin.conversation_id != conversation
         || pin.session.is_nil()
         || pin.display.trim().is_empty()
@@ -82,36 +89,36 @@ fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Hear
     } else {
         pin_dir
     };
-    let heartbeat_path = heartbeat_dir.join("coordinator-attached.json");
-    if !fs::metadata(&heartbeat_path).ok()?.is_file() {
+    let (heartbeat_file, metadata) =
+        open_regular(&heartbeat_dir.join("coordinator-attached.json"))?;
+    if metadata.mode() & 0o022 != 0 || pin.heartbeat_uid.is_some_and(|uid| metadata.uid() != uid) {
         return None;
     }
-    let heartbeat: Heartbeat = read_json(fs::File::open(heartbeat_path).ok()?)?;
+    let heartbeat: Heartbeat = read_json(heartbeat_file)?;
     if heartbeat.session != pin.session || !heartbeat.is_live() {
         return None;
     }
     Some((heartbeat, pin.display))
 }
 
-fn open_pin(path: &Path) -> Option<fs::File> {
-    if !fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0o400000 | 0o4000); // O_NOFOLLOW | O_NONBLOCK
-    }
-    options.open(path).ok()
+#[cfg(not(unix))]
+fn read_attachment(_: &Path, _: &ConversationId) -> Option<(Heartbeat, String)> {
+    None
 }
 
+#[cfg(unix)]
+fn open_regular(path: &Path) -> Option<(fs::File, fs::Metadata)> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = fs::File::from(open(path, flags, Mode::empty()).ok()?);
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata))
+}
+
+#[cfg(unix)]
 fn read_json<T: serde::de::DeserializeOwned>(file: fs::File) -> Option<T> {
     const MAX_BYTES: u64 = 4096;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_BYTES {
@@ -119,3 +126,6 @@ fn read_json<T: serde::de::DeserializeOwned>(file: fs::File) -> Option<T> {
     }
     serde_json::from_slice(&bytes).ok()
 }
+
+#[cfg(all(test, unix))]
+mod tests;

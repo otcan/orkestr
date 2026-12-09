@@ -88,6 +88,12 @@ fn agent_timer_daily_caps(
     caps
 }
 
+fn coordinator_config_path() -> PathBuf {
+    std::env::var_os("ORKESTR_V2_COORDINATOR_CONFIG_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/orkestr-coordinator/pin/coordinator-pin.json"))
+}
+
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let home =
         PathBuf::from(std::env::var("ORKESTR_V2_HOME").map_err(|_| "ORKESTR_V2_HOME is required")?);
@@ -130,13 +136,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .as_deref(),
     ))
-    .with_coordinator_config(Some(
-        std::env::var_os("ORKESTR_V2_COORDINATOR_CONFIG_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from("/var/lib/orkestr-coordinator/pin/coordinator-pin.json")
-            }),
-    ));
+    .with_coordinator_config(Some(coordinator_config_path()));
     // Import operator-supplied V1 browser recipients and seal plaintext residue.
     orkestr_v2_server::attachment_keys_http::startup(&store, &home).await;
     let origin = config.origin;
@@ -408,7 +408,36 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_timer_daily_caps, deep_burst_quiet_ms};
+    use super::{agent_timer_daily_caps, coordinator_config_path, deep_burst_quiet_ms, PathBuf};
+
+    #[test]
+    fn coordinator_config_file_override() {
+        const EXPECTED: &str = "ORKESTR_TEST_EXPECTED_COORDINATOR_CONFIG";
+        const OVERRIDE: &str = "ORKESTR_V2_COORDINATOR_CONFIG_FILE";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            assert_eq!(coordinator_config_path(), PathBuf::from(expected));
+            return;
+        }
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "tests::coordinator_config_file_override"]);
+        assert!(child
+            .env_remove(OVERRIDE)
+            .env(
+                EXPECTED,
+                "/var/lib/orkestr-coordinator/pin/coordinator-pin.json"
+            )
+            .status()
+            .unwrap()
+            .success());
+        let custom = "/example/operator/coordinator-config.json";
+        assert!(child
+            .env(OVERRIDE, custom)
+            .env(EXPECTED, custom)
+            .status()
+            .unwrap()
+            .success());
+    }
 
     #[test]
     fn agent_timer_daily_caps_from_env() {

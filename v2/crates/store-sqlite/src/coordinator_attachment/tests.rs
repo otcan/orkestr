@@ -1,0 +1,87 @@
+use super::{read_attachment, ConversationId, Path, Uuid};
+use crate::production_runtime::ledger_fixture::LedgerCase;
+use serde_json::json;
+use std::{
+    fs,
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn write_pin(config: &Path, conversation: &ConversationId, session: Uuid, uid: Option<u32>) {
+    let mut pin = json!({
+        "conversation_id": conversation, "session": session, "display": "Coordinator · Example"
+    });
+    if let Some(uid) = uid {
+        pin["heartbeat_uid"] = json!(uid);
+    }
+    fs::write(config, pin.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn coordinator_validates_heartbeat_file_next_to_a_custom_pin() {
+    let case = LedgerCase::new().await;
+    let config_dir = case.database().with_file_name("operator-config");
+    fs::create_dir(&config_dir).unwrap();
+    let config = config_dir.join("custom.json");
+    let heartbeat = config_dir.join("coordinator-attached.json");
+    let session = Uuid::new_v4();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::write(
+        &heartbeat,
+        json!({"session": session, "refreshed_at": now, "live_until": now + 120}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o644)).unwrap();
+    let uid = fs::metadata(&heartbeat).unwrap().uid();
+    let attachment = || read_attachment(&config, case.home());
+
+    write_pin(&config, case.home(), session, None);
+    assert!(attachment().is_some(), "legacy pin");
+    for mode in [0o664, 0o646] {
+        fs::set_permissions(&heartbeat, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(attachment().is_none(), "unsafe heartbeat mode {mode:o}");
+    }
+    fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o600)).unwrap();
+    write_pin(&config, case.home(), session, Some(uid ^ 1));
+    assert!(attachment().is_none(), "owner mismatch");
+    write_pin(&config, case.home(), session, Some(uid));
+    assert!(attachment().is_some(), "matching owner and stricter mode");
+
+    let original = config_dir.join("original.json");
+    fs::rename(&heartbeat, &original).unwrap();
+    symlink(&original, &heartbeat).unwrap();
+    assert!(attachment().is_none(), "symlink to a valid heartbeat");
+    fs::remove_file(&heartbeat).unwrap();
+    fs::create_dir(&heartbeat).unwrap();
+    assert!(attachment().is_none(), "directory at the heartbeat path");
+    case.finish().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn coordinator_heartbeat_fifo_is_rejected_without_blocking() {
+    use rustix::fs::{mkfifoat, Mode, CWD};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let case = LedgerCase::new().await;
+    let config = case.database().with_file_name("coordinator-pin.json");
+    let heartbeat = config.with_file_name("coordinator-attached.json");
+    let conversation = case.home().clone();
+    write_pin(&config, &conversation, Uuid::new_v4(), None);
+    mkfifoat(CWD, &heartbeat, Mode::RUSR | Mode::WUSR).unwrap();
+
+    // Test the synchronous read so the public async timeout cannot hide a blocked open.
+    let (result, completed) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let _ = result.send(read_attachment(&config, &conversation));
+    });
+    assert!(completed
+        .recv_timeout(Duration::from_secs(2))
+        .expect("reading a FIFO with no writer must return")
+        .is_none());
+    reader.join().unwrap();
+    case.finish().await;
+}
