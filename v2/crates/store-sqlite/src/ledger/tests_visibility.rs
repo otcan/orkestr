@@ -108,3 +108,32 @@ async fn needs_you_visibility_tracks_hide_unhide_and_archive() {
     assert!(sidebar.hidden.contains(&native.to_string()));
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn needs_you_keeps_a_conversation_with_no_recorded_v1_source_or_parent() {
+    let lab = Lab::new().await;
+    lab.open("open", ask("test-question", None)).await;
+
+    // This legacy registry alias has no lineage, import, or provision in Core.
+    // The conversation's durable source and parent are both NULL.
+    let owner = lab.case.owner();
+    let credential = lab.case.browser();
+    let alias = SidebarKey::V1("synthetic-registry-only".into());
+    assert!(lab
+        .store()
+        .set_sidebar_hidden(credential, owner, &alias, true, None)
+        .await
+        .unwrap());
+    check(&lab, true).await;
+
+    let sidebar = lab
+        .store()
+        .sidebar_conversations(credential, owner)
+        .await
+        .unwrap();
+    assert!(sidebar.hidden.contains(&alias.to_string()));
+    assert!(!sidebar
+        .hidden
+        .contains(&SidebarKey::V2(lab.c.clone()).to_string()));
+    lab.finish().await;
+}

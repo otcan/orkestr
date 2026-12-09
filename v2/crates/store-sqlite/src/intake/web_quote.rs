@@ -2,8 +2,6 @@
 use super::*;
 use crate::production_runtime::{accepted_quote, update_quote};
 
-const SNIPPET_MAX: usize = 80;
-
 pub(super) async fn resolve(
     tx: &mut sqlx::SqliteConnection,
     owner: &OwnerId,
@@ -36,10 +34,7 @@ pub(super) async fn resolve(
             .and_then(ReplyContext::quote);
         match quote {
             Some(quote) if quote.message_id.as_deref() == Some(id.as_str()) => {
-                let expected = format!("{}\n\n{body}", reply_line(&id, &quote));
-                // Older browser outboxes stored the same header without the ID.
-                let legacy = format!("{}\n\n{body}", reply_header(&quote));
-                if expected == stored || legacy == stored {
+                if matches_stored_reply(&stored, &body, &id, &quote) {
                     return Ok((with_text(input, stored), Some(quote)));
                 }
                 return Err(StoreError::Conflict);
@@ -155,6 +150,10 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn reply_header(quote: &ReplyTo) -> String {
+    format_reply_header(quote, &quote.header_snippet())
+}
+
+fn format_reply_header(quote: &ReplyTo, snippet: &str) -> String {
     if quote.unavailable {
         return "[Replying to an unavailable message]".into();
     }
@@ -163,14 +162,26 @@ fn reply_header(quote: &ReplyTo) -> String {
         Some("owner") => "your message",
         _ => "earlier message",
     };
-    format!(
-        "[Replying to {who}: \"{}\"]",
-        clip(&quote.text, SNIPPET_MAX)
-    )
+    format!("[Replying to {who}: \"{snippet}\"]")
 }
 
 fn reply_line(id: &str, quote: &ReplyTo) -> String {
     format!("{} [quoted message id: {id}]", reply_header(quote))
+}
+
+fn matches_stored_reply(stored: &str, body: &str, id: &str, quote: &ReplyTo) -> bool {
+    let Some((header, stored_body)) = stored.split_once("\n\n") else {
+        return false;
+    };
+    if stored_body != body {
+        return false;
+    }
+    // Keep retries of previously admitted quotes, including earlier formats
+    // that omitted the ID or used the excerpt before delimiter escaping.
+    let marker = format!(" [quoted message id: {id}]");
+    let header = header.strip_suffix(&marker).unwrap_or(header);
+    header == reply_header(quote)
+        || header == format_reply_header(quote, &clip(&quote.text, ReplyTo::SNIPPET_MAX))
 }
 
 /// Discard quote headers supplied by older clients. When reading a quoted
@@ -196,4 +207,25 @@ fn without_headers(text: &str, strip_routing: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_headers_with_unescaped_text_still_get_their_receipt() {
+        let id = "00000000-0000-4000-8000-000000000022";
+        let quote = quote(id, "owner", Some("Old [quoted text] \"x\""));
+        let legacy = "[Replying to your message: \"Old [quoted text] \"x\"\"]";
+        for header in [
+            legacy.to_owned(),
+            format!("{legacy} [quoted message id: {id}]"),
+            reply_line(id, &quote),
+        ] {
+            let stored = format!("{header}\n\nBody");
+            assert!(matches_stored_reply(&stored, "Body", id, &quote));
+            assert!(!matches_stored_reply(&stored, "Changed body", id, &quote));
+        }
+    }
 }
