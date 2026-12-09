@@ -314,7 +314,7 @@ impl Store {
                     self.workspace_handles
                         .0
                         .lock()
-                        .map_err(db)?
+                        .map_err(|_| RuntimeStoreError::Unavailable)?
                         .get(id)
                         .cloned()
                         .ok_or_else(|| fenced("workspace_unretained"))
@@ -451,7 +451,7 @@ impl Store {
         self.workspace_handles
             .0
             .lock()
-            .map_err(db)?
+            .map_err(|_| RuntimeStoreError::Unavailable)?
             .get(project)
             .cloned()
             .ok_or(RuntimeStoreError::Fenced)

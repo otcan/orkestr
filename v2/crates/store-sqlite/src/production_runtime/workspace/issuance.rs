@@ -75,7 +75,11 @@ impl Store {
         // An exact reopen does not revoke retained grants or their original
         // Root actor. Explicit replacement below owns generation changes.
         let installation = {
-            let mut handles = self.workspace_handles.0.lock().map_err(db)?;
+            let mut handles = self
+                .workspace_handles
+                .0
+                .lock()
+                .map_err(|_| RuntimeStoreError::Unavailable)?;
             handles
                 .entry(project.to_string())
                 .or_insert_with(|| installation.inner.clone())
@@ -132,7 +136,7 @@ impl Store {
         self.workspace_handles
             .0
             .lock()
-            .map_err(db)?
+            .map_err(|_| RuntimeStoreError::Unavailable)?
             .insert(grant.project.clone(), installation.inner.clone());
         Ok(WorkspaceGrant {
             project: grant.project.clone(),

@@ -195,7 +195,8 @@ pub(crate) struct Context {
     token_hash: String,
     window_bootstrap_only: bool,
 }
-pub(super) fn db(_: impl std::fmt::Display) -> RuntimeStoreError {
+pub(super) fn db(error: impl std::any::Any) -> RuntimeStoreError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     RuntimeStoreError::Unavailable
 }
 pub(super) fn valid(s: &str) -> bool {

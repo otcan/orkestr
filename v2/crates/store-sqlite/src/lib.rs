@@ -3,7 +3,7 @@ use orkestr_v2_application::{Result, StoreError};
 use orkestr_v2_contracts::*;
 use sha2::{Digest, Sha256};
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
     Row, SqlitePool,
 };
 use std::{path::Path, time::Duration};
@@ -52,6 +52,7 @@ pub use message_revisions::MessageRevisionError;
 pub mod browser_devices;
 pub mod owner_password;
 mod paths;
+mod pool;
 mod preflight;
 mod production_runtime;
 pub mod push_subscriptions;
@@ -79,6 +80,7 @@ mod source_intake;
 mod source_receipts;
 #[cfg(test)]
 mod sqlite_security_tests;
+mod store_diagnostics;
 #[cfg(test)]
 mod test_template;
 pub use production_runtime::{
@@ -145,7 +147,8 @@ pub struct Store {
     /// connection; shared by every handle of the same pool).
     changes: ChangeFeed,
 }
-fn db(_: impl std::fmt::Display) -> StoreError {
+fn db(error: impl std::any::Any) -> StoreError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     StoreError::Unavailable
 }
 /// SQLite options under which migrations run: its temporary storage stays in
@@ -206,13 +209,7 @@ impl Store {
             options
         };
         let changes = ChangeFeed::default();
-        let hooks = changes.clone();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(6)
-            .after_connect(move |connection, _| {
-                let hooks = hooks.clone();
-                Box::pin(async move { hooks.install(connection).await })
-            })
+        let pool = pool::options(&changes)
             .connect_with(options.clone())
             .await
             .map_err(db)?;

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
@@ -36,6 +36,7 @@ pub(crate) struct ConnectionWorker {
 }
 
 pub(crate) struct WorkerSharedState {
+    stopped: AtomicBool,
     transaction_depth: AtomicUsize,
     cached_statements_size: AtomicUsize,
     pub(crate) conn: Mutex<ConnectionState>,
@@ -94,6 +95,9 @@ enum Command {
     Ping {
         tx: oneshot::Sender<()>,
     },
+    InTransaction {
+        tx: oneshot::Sender<bool>,
+    },
     Shutdown {
         tx: oneshot::Sender<()>,
     },
@@ -117,6 +121,7 @@ impl ConnectionWorker {
                 };
 
                 let shared = Arc::new(WorkerSharedState {
+                    stopped: AtomicBool::new(false),
                     transaction_depth: AtomicUsize::new(0),
                     cached_statements_size: AtomicUsize::new(0),
                     // note: must be fair because in `Command::UnlockDb` we unlock the mutex
@@ -141,7 +146,7 @@ impl ConnectionWorker {
                 // would rollback an already completed transaction.
                 let mut ignore_next_start_rollback = false;
 
-                for (cmd, span) in command_rx {
+                for (cmd, span) in &command_rx {
                     let _guard = span.enter();
                     match cmd {
                         Command::Prepare { query, tx } => {
@@ -209,6 +214,7 @@ impl ConnectionWorker {
                         }
                         Command::Begin { tx, statement } => {
                             let depth = shared.transaction_depth.load(Ordering::Acquire);
+                            let custom = statement.is_some();
 
                             let statement = match statement {
                                 // custom `BEGIN` statements are not allowed if
@@ -226,8 +232,14 @@ impl ConnectionWorker {
                             let res =
                                 conn.handle
                                     .exec(statement)
-                                    .map(|_| {
+                                    .and_then(|_| {
+                                        // Validate before acknowledging, so cancellation can still
+                                        // roll back a successful BEGIN without a Transaction owner.
+                                        if custom && !conn.handle.in_transaction() {
+                                            return Err(Error::BeginFailed);
+                                        }
                                         shared.transaction_depth.fetch_add(1, Ordering::Release);
+                                        Ok(())
                                     });
                             let res_ok = res.is_ok();
 
@@ -236,17 +248,18 @@ impl ConnectionWorker {
                                 // `Transaction` was created and so there is no way to commit /
                                 // rollback this transaction. We need to roll it back
                                 // immediately otherwise it would remain started forever.
-                                if let Err(error) = conn
+                                if conn
                                     .handle
                                     .exec(rollback_ansi_transaction_sql(depth + 1))
                                     .map(|_| {
                                         shared.transaction_depth.fetch_sub(1, Ordering::Release);
                                     })
+                                    .is_err()
                                 {
                                     // The rollback failed. To prevent leaving the connection
                                     // in an inconsistent state we shutdown this worker which
                                     // causes any subsequent operation on the connection to fail.
-                                    tracing::error!(%error, "failed to rollback cancelled transaction");
+                                    tracing::error!("failed to rollback cancelled transaction");
                                     break;
                                 }
                             }
@@ -290,9 +303,8 @@ impl ConnectionWorker {
                                 Ok(())
                             };
 
-                            let res_ok = res.is_ok();
-
                             if let Some(tx) = tx {
+                                let res_ok = res.is_ok();
                                 if tx.blocking_send(res).is_err() && res_ok {
                                     // The ROLLBACK was processed but not acknowledged. This means
                                     // that the `Transaction` doesn't know it was rolled back and
@@ -300,6 +312,9 @@ impl ConnectionWorker {
                                     // rollback.
                                     ignore_next_start_rollback = true;
                                 }
+                            } else if res.is_err() {
+                                tracing::error!("failed to rollback dropped transaction");
+                                break;
                             }
                         }
                         Command::Serialize { schema, tx } => {
@@ -320,6 +335,9 @@ impl ConnectionWorker {
                         Command::Ping { tx } => {
                             tx.send(()).ok();
                         }
+                        Command::InTransaction { tx } => {
+                            tx.send(conn.handle.in_transaction()).ok();
+                        }
                         Command::Shutdown { tx } => {
                             // drop the connection references before sending confirmation
                             // and ending the command loop
@@ -328,6 +346,15 @@ impl ConnectionWorker {
                             let _ = tx.send(());
                             return;
                         }
+                    }
+                }
+
+                // Flume leaves queued commands alive while the connection owns
+                // the sender. Fail those requests before exiting the worker.
+                shared.stopped.store(true, Ordering::Release);
+                for (cmd, _) in command_rx.drain() {
+                    if let Command::Execute { tx, .. } = cmd {
+                        let _ = tx.send(Err(Error::WorkerCrashed));
                     }
                 }
             })?;
@@ -361,19 +388,14 @@ impl ConnectionWorker {
     ) -> Result<flume::Receiver<Result<Either<SqliteQueryResult, SqliteRow>, Error>>, Error> {
         let (tx, rx) = flume::bounded(chan_size);
 
-        self.command_tx
-            .send_async((
-                Command::Execute {
-                    query: query.into(),
-                    arguments: args.map(SqliteArguments::into_static),
-                    persistent,
-                    tx,
-                    limit,
-                },
-                Span::current(),
-            ))
-            .await
-            .map_err(|_| Error::WorkerCrashed)?;
+        self.send_command(Command::Execute {
+            query: query.into(),
+            arguments: args.map(SqliteArguments::into_static),
+            persistent,
+            tx,
+            limit,
+        })
+        .await?;
 
         Ok(rx)
     }
@@ -397,13 +419,15 @@ impl ConnectionWorker {
     }
 
     pub(crate) fn start_rollback(&mut self) -> Result<(), Error> {
-        self.command_tx
-            .send((Command::Rollback { tx: None }, Span::current()))
-            .map_err(|_| Error::WorkerCrashed)
+        self.send_command_blocking(Command::Rollback { tx: None })
     }
 
     pub(crate) async fn ping(&mut self) -> Result<(), Error> {
         self.oneshot_cmd(|tx| Command::Ping { tx }).await
+    }
+
+    pub(crate) async fn in_transaction(&mut self) -> Result<bool, Error> {
+        self.oneshot_cmd(|tx| Command::InTransaction { tx }).await
     }
 
     pub(crate) async fn deserialize(
@@ -435,10 +459,7 @@ impl ConnectionWorker {
     {
         let (tx, rx) = oneshot::channel();
 
-        self.command_tx
-            .send_async((command(tx), Span::current()))
-            .await
-            .map_err(|_| Error::WorkerCrashed)?;
+        self.send_command(command(tx)).await?;
 
         rx.await.map_err(|_| Error::WorkerCrashed)
     }
@@ -449,12 +470,34 @@ impl ConnectionWorker {
     {
         let (tx, rx) = rendezvous_oneshot::channel();
 
-        self.command_tx
-            .send_async((command(tx), Span::current()))
-            .await
-            .map_err(|_| Error::WorkerCrashed)?;
+        self.send_command(command(tx)).await?;
 
         rx.recv().await.map_err(|_| Error::WorkerCrashed)
+    }
+
+    fn check_running(&self) -> Result<(), Error> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Error::WorkerCrashed);
+        }
+        Ok(())
+    }
+
+    async fn send_command(&self, command: Command) -> Result<(), Error> {
+        self.check_running()?;
+        self.command_tx
+            .send_async((command, Span::current()))
+            .await
+            .map_err(|_| Error::WorkerCrashed)?;
+        // A send may race with the final drain and miss its receiver.
+        self.check_running()
+    }
+
+    fn send_command_blocking(&self, command: Command) -> Result<(), Error> {
+        self.check_running()?;
+        self.command_tx
+            .send((command, Span::current()))
+            .map_err(|_| Error::WorkerCrashed)?;
+        self.check_running()
     }
 
     pub(crate) async fn clear_cache(&mut self) -> Result<(), Error> {
@@ -465,12 +508,12 @@ impl ConnectionWorker {
         let (guard, res) = futures_util::future::join(
             // we need to join the wait queue for the lock before we send the message
             self.shared.conn.lock(),
-            self.command_tx
-                .send_async((Command::UnlockDb, Span::current())),
+            self.send_command(Command::UnlockDb),
         )
         .await;
 
-        res.map_err(|_| Error::WorkerCrashed)?;
+        res?;
+        self.check_running()?;
 
         Ok(guard)
     }
@@ -481,10 +524,7 @@ impl ConnectionWorker {
     pub(crate) fn shutdown(&mut self) -> impl Future<Output = Result<(), Error>> {
         let (tx, rx) = oneshot::channel();
 
-        let send_res = self
-            .command_tx
-            .send((Command::Shutdown { tx }, Span::current()))
-            .map_err(|_| Error::WorkerCrashed);
+        let send_res = self.send_command_blocking(Command::Shutdown { tx });
 
         async move {
             send_res?;

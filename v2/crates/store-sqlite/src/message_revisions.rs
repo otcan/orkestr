@@ -34,7 +34,8 @@ pub enum MessageRevisionError {
 use MessageRevisionError as E;
 type Result<T> = std::result::Result<T, MessageRevisionError>;
 
-fn db(_: impl std::fmt::Display) -> MessageRevisionError {
+fn db(error: impl std::any::Any) -> MessageRevisionError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     E::Unavailable
 }
 fn store(error: orkestr_v2_application::StoreError) -> MessageRevisionError {

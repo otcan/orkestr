@@ -51,7 +51,8 @@ pub enum VaultError {
     Unavailable,
 }
 pub type Result<T> = std::result::Result<T, VaultError>;
-fn db<T>(_: T) -> VaultError {
+fn db(error: impl std::any::Any) -> VaultError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::db"));
     VaultError::Unavailable
 }
 

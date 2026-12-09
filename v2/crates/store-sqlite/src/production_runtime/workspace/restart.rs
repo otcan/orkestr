@@ -42,7 +42,7 @@ impl Store {
         self.workspace_handles
             .0
             .lock()
-            .map_err(db)?
+            .map_err(|_| RuntimeStoreError::Unavailable)?
             .insert(project.to_string(), installation.inner.clone());
         Ok(WorkspaceGrant {
             project: project.to_string(),

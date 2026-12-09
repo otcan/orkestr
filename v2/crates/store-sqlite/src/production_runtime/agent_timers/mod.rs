@@ -61,7 +61,8 @@ pub(crate) use limits::daily_cap;
 const UPSERTED: &str = "upserted";
 
 type R<T> = std::result::Result<T, ResourceError>;
-fn unavailable(_: impl std::fmt::Display) -> ResourceError {
+fn unavailable(error: impl std::any::Any) -> ResourceError {
+    crate::store_diagnostics::unavailable(&error, concat!(module_path!(), "::unavailable"));
     ResourceError::Unavailable
 }
 fn grant_hash(grant: &str) -> String {
