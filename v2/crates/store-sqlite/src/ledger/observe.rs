@@ -17,11 +17,11 @@
 //! re-queues it once itself when a system Stop cut its source turn). A
 //! finished run never completes a task: only `task.complete` does.
 //!
-//! A system continuation (ORK-896) whose input a release cut passed over
-//! (retired with `cut-pass:`, ORK-902) is cancelled like any retired input,
-//! and its task's owner is asked for direction once
-//! (`system_limits::open_cut_direction`): nothing else would ever continue
-//! it, and nothing is scheduled again by itself.
+//! A ledger input a release cut passed over (retired with `cut-pass:`,
+//! ORK-902; the cut pass asks the owner, `cut_pass.rs`): a system
+//! continuation (ORK-896) is cancelled like any retired input, and an
+//! owner's web answer is held `source_superseded` like a stranded one, so
+//! the owner's Resume admits it once more.
 use super::*;
 
 /// One continuation that needs a step, with the facts that decide it. The
@@ -30,6 +30,7 @@ use super::*;
 const CANDIDATES: &str = "SELECT x.*,p.state AS run_state FROM (
  SELECT k.id,k.owner_id,k.conversation_id,k.task_id,k.state,k.run_id,k.message_id,k.updated_ms,i.state AS inbox_state,
   coalesce(substr(m.request_key,1,7)='ledger:' OR substr(m.request_key,1,14)='ledger-system:',0) AS ledger_input,
+  coalesce(substr(m.request_key,1,7)='ledger:',0) AS answer_input,
   EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:')
    AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.message_id=k.message_id AND substr(q.request_key,1,20)='source-continuation:' AND q.state<>'withdrawn') AS withdrawn,
   EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=k.message_id AND substr(r.request_key,1,18)='source-superseded:') AS superseded,
@@ -62,6 +63,8 @@ struct Candidate {
     admitted_run_id: Option<String>,
     run_state: Option<String>,
     ledger_input: bool,
+    /// An owner's web answer (M1), not a system continuation.
+    answer_input: bool,
     withdrawn: bool,
     superseded: bool,
     passed_over: bool,
@@ -93,6 +96,7 @@ fn step(k: &Candidate) -> Option<Step> {
     if k.message_id.is_some() {
         return match k.inbox_state.as_deref() {
             Some("retired") if k.ledger_input && k.superseded => Some(Step::Superseded),
+            Some("retired") if k.answer_input && k.passed_over => Some(Step::Superseded),
             Some("retired") => Some(Step::Cancel),
             Some("queued") if started => Some(Step::Requeue),
             Some("queued") if k.state == "queued" && k.ledger_input && k.withdrawn => {
@@ -187,8 +191,5 @@ async fn apply(c: &mut Conn, k: &Candidate, step: Step, now: i64) -> Result<bool
     sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'continuation',?,0,?,'system','system',NULL,?)")
         .bind(&k.owner_id).bind(&k.conversation_id).bind(&k.id).bind(event).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
-    if matches!(step, Step::Cancel) && k.ledger_input && k.passed_over {
-        super::system_limits::open_cut_direction(c, &k.owner_id, &k.id, now).await?;
-    }
     Ok(true)
 }

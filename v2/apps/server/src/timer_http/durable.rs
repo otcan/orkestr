@@ -101,6 +101,9 @@ pub struct DurableTimerController {
     test_pass: Option<TestPass>,
     #[cfg(test)]
     test_deferral_log: Option<Box<dyn FnMut(String) -> bool + Send>>,
+    /// Records the release cuts each ledger pass got.
+    #[cfg(test)]
+    pub(crate) test_ledger_cuts: Option<Arc<std::sync::Mutex<Vec<Vec<String>>>>>,
 }
 const DIGEST_CHECK: Duration = Duration::from_secs(30);
 impl DurableTimerController {
@@ -133,6 +136,8 @@ impl DurableTimerController {
             test_pass: None,
             #[cfg(test)]
             test_deferral_log: None,
+            #[cfg(test)]
+            test_ledger_cuts: None,
         }
     }
     pub(crate) fn with_tracker_mail(
@@ -146,6 +151,13 @@ impl DurableTimerController {
     pub fn with_pause(mut self, paused: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         self.paused = Some(paused);
         self
+    }
+    /// What the ledger pass gets: the release cuts this process accepted.
+    fn release_cuts(&self) -> Vec<String> {
+        self.cut_releases
+            .as_ref()
+            .map(|cuts| cuts.accepted_cuts())
+            .unwrap_or_default()
     }
     /// The release cuts this process accepted (ORK-902), for the ledger pass.
     pub(crate) fn with_cut_releases(
@@ -354,11 +366,11 @@ impl DurableTimerController {
                 }
             }
         }
-        let release_cuts = self
-            .cut_releases
-            .as_ref()
-            .map(|cuts| cuts.accepted_cuts())
-            .unwrap_or_default();
+        let release_cuts = self.release_cuts();
+        #[cfg(test)]
+        if let Some(seen) = &self.test_ledger_cuts {
+            seen.lock().unwrap().push(release_cuts.clone());
+        }
         result.ledger = ledger_pass::advance(
             &self.supervisor,
             self.queue_window,

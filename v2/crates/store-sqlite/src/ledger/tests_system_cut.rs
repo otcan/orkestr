@@ -106,7 +106,7 @@ pub(super) async fn system_input(lab: &Lab) -> (LedgerTaskId, Uuid) {
 }
 
 /// The system input, held by `key`'s Hold-mode Stop of the running turn.
-async fn held_by(key: &str) -> (Lab, LedgerTaskId, Uuid) {
+pub(super) async fn held_by(key: &str) -> (Lab, LedgerTaskId, Uuid) {
     let lab = Lab::new().await;
     let (task, message) = system_input(&lab).await;
     let key = key.replace("{run}", &lab.run.to_string());
@@ -253,21 +253,10 @@ async fn a_later_owner_stop_keeps_the_release_cuts_system_input_held() {
     lab.finish().await;
 }
 
-/// The owner's one `direction` request of the conversation.
-async fn direction(lab: &Lab) -> LedgerRequest {
-    let row = sqlx::query("SELECT * FROM ledger_requests WHERE kind='direction'")
-        .fetch_one(&lab.store().pool)
-        .await
-        .unwrap();
-    super::rows::request(&row).unwrap()
-}
-
-#[tokio::test]
-async fn a_system_input_passed_over_at_the_cut_asks_the_owner_once_and_never_runs() {
-    let (mut lab, task, message) = held_by(RELEASE).await;
-    // The dispatcher withdrew the held intent; its restore still backs off
-    // when the wait for a blocker ends, so the pass passes it over.
-    withdraw(&lab, message).await;
+/// The cut passes `message` over: its intent restore (the dispatcher
+/// withdrew it) still backs off when the wait for a blocker ends. It is
+/// retired with `cut-pass:`.
+pub(super) async fn pass_over(lab: &Lab, message: Uuid) {
     let event: String =
         sqlx::query_scalar("SELECT event_id FROM reasoning_inbox WHERE message_id=?")
             .bind(message.to_string())
@@ -278,7 +267,7 @@ async fn a_system_input_passed_over_at_the_cut_asks_the_owner_once_and_never_run
         wait_for_resume: false,
         pass_blockers: true,
     };
-    let passes = release_all_by(&lab, rule, &HashSet::from([event])).await;
+    let passes = release_all_by(lab, rule, &HashSet::from([event])).await;
     assert!(released(&passes).is_empty());
     let skipped: Vec<String> = passes[0]
         .skipped
@@ -293,8 +282,24 @@ async fn a_system_input_passed_over_at_the_cut_asks_the_owner_once_and_never_run
             .await
             .unwrap();
     assert!(key.starts_with("cut-pass:"), "{key}");
-    // The observer cancels its continuation and opens one direction request
-    // for the task, visible in Needs you.
+}
+
+/// The owner's one `direction` request of the conversation.
+pub(super) async fn direction(lab: &Lab) -> LedgerRequest {
+    let row = sqlx::query("SELECT * FROM ledger_requests WHERE kind='direction'")
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+    super::rows::request(&row).unwrap()
+}
+
+#[tokio::test]
+async fn a_system_input_passed_over_at_the_cut_asks_the_owner_once_and_never_runs() {
+    let (mut lab, task, message) = held_by(RELEASE).await;
+    withdraw(&lab, message).await;
+    pass_over(&lab, message).await;
+    // The pass asked the owner once for the task, in Needs you; the observer
+    // cancels the continuation.
     assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
     assert_eq!(
         continuation(&lab, task).await.state,
@@ -308,7 +313,7 @@ async fn a_system_input_passed_over_at_the_cut_asks_the_owner_once_and_never_run
     );
     assert!(
         asked.question.starts_with(&format!(
-            "An automatic continuation of {short_ref} could not run after an Orkestr update; the next step was a scheduled check."
+            "An automatic continuation of {short_ref} could not be put back in line during an Orkestr update; the next step was a scheduled check."
         )),
         "{}",
         asked.question

@@ -4,7 +4,9 @@
 //! it; otherwise the system input is admitted (`system_admit.rs`).
 use super::rows::load_task;
 use super::system_admit::{render, system_event, Due, SYSTEM_INPUT_KEY};
-use super::system_limits::{chain, limits_in, needs_direction, next_step, open_direction};
+use super::system_limits::{
+    chain, limits_in, needs_direction, next_step, open_direction, RAN_OR_MAY_RUN,
+};
 use super::*;
 use crate::history_import::timers::input::stop_revoked;
 use orkestr_v2_contracts::MessageInput;
@@ -261,7 +263,8 @@ async fn carried(c: &mut Conn, owner: &str, task: LedgerTaskId) -> Result<bool> 
         .fetch_one(c).await.map_err(unavailable)
 }
 
-/// The hourly or daily cap of the conversation, with when it frees up.
+/// The hourly or daily cap of the conversation, with when it frees up. A
+/// continuation passed over at a release cut never ran and is not counted.
 async fn limited(
     c: &mut Conn,
     owner: &str,
@@ -273,7 +276,7 @@ async fn limited(
         (HOUR_MS, limits.per_hour, SystemDeferral::HourlyLimit),
         (DAY_MS, limits.per_day, SystemDeferral::DailyLimit),
     ] {
-        let (count, oldest): (i64, Option<i64>) = sqlx::query_as("SELECT count(*),min(admitted_ms) FROM ledger_system_continuations WHERE owner_id=? AND conversation_id=? AND admitted_ms>?")
+        let (count, oldest): (i64, Option<i64>) = sqlx::query_as(&format!("SELECT count(*),min(s.admitted_ms) FROM ledger_system_continuations s WHERE s.owner_id=? AND s.conversation_id=? AND s.admitted_ms>? AND {RAN_OR_MAY_RUN}"))
             .bind(owner).bind(conversation).bind(now - window)
             .fetch_one(&mut *c).await.map_err(unavailable)?;
         if count >= i64::from(max) {

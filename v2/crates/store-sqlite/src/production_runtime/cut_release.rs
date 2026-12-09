@@ -54,8 +54,10 @@
 //! an accepted cut still holds such inputs ([`holds_pending`]), the timer
 //! supervisor admits no task ledger system continuation of its conversation
 //! (`ledger_system.rs`): it would overtake them and count as the resume.
+use super::retired_inputs::InputRetirement;
 use super::*;
 use crate::change_feed::CutReleaseMark;
+use crate::ledger::cut_pass::passed_over_at_cut;
 use orkestr_v2_contracts::ConversationId;
 use std::collections::HashSet;
 
@@ -383,13 +385,14 @@ impl Store {
             break;
         }
         // A passed-over input is retired, so that it can never run later
-        // (after a restart that accepts the cut again) and stays visible.
+        // (after a restart that accepts the cut again) and stays visible. The
+        // owner of a task ledger input is asked once (`ledger::cut_pass`).
         if let Some(first) = rows.first() {
             let owner = OwnerId(first.owner.parse().map_err(db)?);
             for hold in &pass.skipped {
                 let conversation = ConversationId(hold.conversation_id.parse().map_err(db)?);
                 let message = orkestr_v2_contracts::MessageId(hold.message_id.parse().map_err(db)?);
-                super::retired_inputs::retire_if_unstarted(
+                let retired = super::retired_inputs::retire_if_unstarted(
                     &mut tx,
                     &owner,
                     &conversation,
@@ -398,6 +401,9 @@ impl Store {
                     PASSED_OVER,
                 )
                 .await?;
+                if retired == InputRetirement::Retired {
+                    passed_over_at_cut(&mut tx, &first.owner, &hold.message_id).await;
+                }
             }
         }
         tx.commit().await.map_err(db)?;

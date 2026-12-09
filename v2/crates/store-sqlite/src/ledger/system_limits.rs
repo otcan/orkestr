@@ -3,9 +3,10 @@
 //! conversation, and the owner's direction after 3 consecutive automatic
 //! continuations. Only the owner overrides them per conversation, with his
 //! browser session (0 disables). Also the chain count and the owner's
-//! direction request that replaces a continuation past the chain limit, or
-//! one whose input a release cut passed over.
-use super::rows::{load_request, load_task};
+//! direction request that replaces a continuation past the chain limit
+//! (`cut_pass.rs` asks through the same request when a release cut passed
+//! a ledger input over).
+use super::rows::load_request;
 use super::*;
 
 /// The limits in force in a conversation and whether they are an override.
@@ -30,6 +31,12 @@ pub(crate) async fn limits_in(
     ))
 }
 
+/// An admitted system continuation (`ledger_system_continuations s`) whose
+/// input a release cut did not pass over (`cut-pass:`, ORK-902): one passed
+/// over never runs, so it counts neither against the caps nor in the chain.
+/// Migration 0110 has no closed reason for it, so the row stays `admitted`.
+pub(super) const RAN_OR_MAY_RUN: &str = "NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=s.message_id AND substr(r.request_key,1,9)='cut-pass:')";
+
 /// Consecutive automatic continuations of the conversation: those admitted
 /// after the owner's last own input and after his last accepted answer.
 /// Follow-up turns (thread-ask returns, other system inputs) never reset it.
@@ -37,7 +44,7 @@ pub(crate) async fn limits_in(
 /// and only messages from the oldest of them on are searched for the
 /// owner's last input (the conversation's sequence index).
 pub(crate) async fn chain(c: &mut Conn, owner: &str, conversation: &str) -> Result<i64> {
-    let latest: Vec<(i64, i64)> = sqlx::query_as("SELECT m.sequence,s.admitted_ms FROM ledger_system_continuations s JOIN messages m ON m.id=s.message_id AND m.owner_id=s.owner_id WHERE s.owner_id=? AND s.conversation_id=? AND s.admitted_ms IS NOT NULL ORDER BY s.admitted_ms DESC LIMIT ?")
+    let latest: Vec<(i64, i64)> = sqlx::query_as(&format!("SELECT m.sequence,s.admitted_ms FROM ledger_system_continuations s JOIN messages m ON m.id=s.message_id AND m.owner_id=s.owner_id WHERE s.owner_id=? AND s.conversation_id=? AND s.admitted_ms IS NOT NULL AND {RAN_OR_MAY_RUN} ORDER BY s.admitted_ms DESC LIMIT ?"))
         .bind(owner).bind(conversation).bind(i64::from(LEDGER_SYSTEM_HOP_CEILING) + 1)
         .fetch_all(&mut *c).await.map_err(unavailable)?;
     let (Some(oldest), Some(earliest)) = (
@@ -69,11 +76,13 @@ pub(crate) async fn needs_direction(c: &mut Conn, owner: &str, task: LedgerTaskI
 }
 
 /// Open the owner's blocking Needs-you `direction` request that replaces
-/// automatic continuations past the chain limit (at most one open per
-/// conversation; an existing one is returned). It is
-/// opened by the system, never with the agent's authority, and fenced to
-/// `run` (else the conversation's latest Deep run) so the owner's web answer
-/// continues the task like any answer.
+/// automatic continuations past the chain limit, or while the task already
+/// waits for his direction. An open one is joined instead: the task's own
+/// (whatever asked it, e.g. a continuation passed over at a cut), else the
+/// conversation's chain-limit request. It is opened by the system, never
+/// with the agent's authority, and fenced to `run` (else the conversation's
+/// latest Deep run) so the owner's web answer continues the task like any
+/// answer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_direction(
     c: &mut Conn,
@@ -88,14 +97,15 @@ pub(crate) async fn open_direction(
 ) -> Result<LedgerRequest> {
     let conversation = task.conversation_id.to_string();
     let request_key = format!("system-hop:{key}");
-    // One open direction request per conversation: a later continuation at
-    // the limit joins it instead of opening another.
+    // A later continuation joins an open request instead of opening another:
+    // the task's own blocking one, else the conversation's chain-limit one.
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2 AND (request_key=?3 OR (kind='direction' AND substr(request_key,1,11)='system-hop:' AND state IN ('open','response_received'))) ORDER BY state IN ('open','response_received') DESC,number DESC LIMIT 1",
+        "SELECT id FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2 AND (request_key=?3 OR (kind='direction' AND state IN ('open','response_received') AND (substr(request_key,1,11)='system-hop:' OR (task_id=?4 AND blocking=1)))) ORDER BY state IN ('open','response_received') DESC,task_id IS ?4 DESC,number DESC LIMIT 1",
     )
     .bind(owner)
     .bind(&conversation)
     .bind(&request_key)
+    .bind(task.id.to_string())
     .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?;
@@ -111,8 +121,20 @@ pub(crate) async fn open_direction(
         request_key: &request_key,
         question: &question,
         context,
+        after_answer: "Continue the task as you direct.",
+        blocking: true,
     };
-    insert_direction(c, owner, task, &asked, run, command_id, now).await
+    insert_direction(
+        c,
+        owner,
+        &conversation,
+        Some(task.id),
+        &asked,
+        run,
+        command_id,
+        now,
+    )
+    .await
 }
 
 /// The next step a system continuation of `cause` was for, in a question.
@@ -123,95 +145,45 @@ pub(super) fn next_step(cause: SystemCause) -> &'static str {
     }
 }
 
-/// An admitted system continuation whose input a release cut passed over
-/// (retired with `cut-pass:`, ORK-902) never runs, and nothing would ask
-/// again: its dependency was already met at admission. One blocking
-/// Needs-you `direction` request asks the owner instead, idempotent per
-/// continuation, joining the task's open direction request if it has one.
-/// Nothing is scheduled again: the owner's answer continues the work
-/// through his own input (M1). None when `continuation` is no admitted
-/// system continuation or its task closed.
-pub(super) async fn open_cut_direction(
-    c: &mut Conn,
-    owner: &str,
-    continuation: &str,
-    now: i64,
-) -> Result<Option<LedgerRequest>> {
-    let row: Option<(String, String)> = sqlx::query_as("SELECT task_id,cause FROM ledger_system_continuations WHERE id=? AND owner_id=? AND state='admitted'")
-        .bind(continuation).bind(owner)
-        .fetch_optional(&mut *c).await.map_err(unavailable)?;
-    let Some((task, cause)) = row else {
-        return Ok(None);
-    };
-    let task = load_task(c, owner, Uuid::parse_str(&task).map_err(unavailable)?).await?;
-    if task.lifecycle.is_closed() {
-        return Ok(None);
-    }
-    let request_key = format!("system-cut:{continuation}");
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2 AND (request_key=?3 OR (task_id=?4 AND kind='direction' AND blocking=1 AND state IN ('open','response_received'))) ORDER BY request_key=?3 DESC,number DESC LIMIT 1",
-    )
-    .bind(owner)
-    .bind(task.conversation_id.to_string())
-    .bind(&request_key)
-    .bind(task.id.to_string())
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(unavailable)?;
-    if let Some(id) = existing {
-        let id = Uuid::parse_str(&id).map_err(unavailable)?;
-        return load_request(c, owner, id).await.map(Some);
-    }
-    let step = next_step(SystemCause::parse(&cause).ok_or(ResourceError::Unavailable)?);
-    let question = format!(
-        "An automatic continuation of {} could not run after an Orkestr update; the next step was {step}. Should it continue, and how?",
-        task.short_ref
-    );
-    let context = "It waited while Orkestr was updated and could not be resumed in time, so it did not run, and it is not retried by itself. Nothing reserved to you was approved by it.";
-    let asked = Direction {
-        request_key: &request_key,
-        question: &question,
-        context,
-    };
-    insert_direction(c, owner, &task, &asked, None, None, now)
-        .await
-        .map(Some)
-}
-
 /// What a system `direction` request asks.
-struct Direction<'a> {
-    request_key: &'a str,
-    question: &'a str,
-    context: &'a str,
+pub(super) struct Direction<'a> {
+    pub request_key: &'a str,
+    pub question: &'a str,
+    pub context: &'a str,
+    pub after_answer: &'a str,
+    /// Blocking: the task waits for it (no system continuation runs).
+    pub blocking: bool,
 }
 
-/// Insert an open blocking `direction` request of `task` opened by the
-/// system, fenced to `run` (else the conversation's latest Deep run).
-async fn insert_direction(
+/// Insert an open `direction` request in `conversation` (of `task`, if
+/// any) opened by the system, fenced to `run` (else the conversation's
+/// latest Deep run).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn insert_direction(
     c: &mut Conn,
     owner: &str,
-    task: &LedgerTask,
+    conversation: &str,
+    task: Option<LedgerTaskId>,
     asked: &Direction<'_>,
     run: Option<Uuid>,
     command_id: Option<&str>,
     now: i64,
 ) -> Result<LedgerRequest> {
-    let conversation = task.conversation_id.to_string();
     let run = match run {
         Some(run) => Some(run.to_string()),
         None => sqlx::query_scalar("SELECT id FROM production_runs WHERE owner_id=? AND conversation_id=? AND role='deep' ORDER BY rowid DESC LIMIT 1")
-            .bind(owner).bind(&conversation)
+            .bind(owner).bind(conversation)
             .fetch_optional(&mut *c).await.map_err(unavailable)?,
     };
     let id = Uuid::new_v4();
     let number = next_number(c, true, owner).await?;
-    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,after_answer,blocking,state,revision,delivery,opened_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,'direction',?,?,?,1,'open',1,'web_only',?,?,?)")
-        .bind(id.to_string()).bind(owner).bind(&conversation).bind(task.id.to_string())
+    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,after_answer,blocking,state,revision,delivery,opened_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,'direction',?,?,?,?,'open',1,'web_only',?,?,?)")
+        .bind(id.to_string()).bind(owner).bind(conversation).bind(task.map(|t| t.to_string()))
         .bind(number).bind(asked.request_key).bind(asked.question).bind(asked.context)
-        .bind("Continue the task as you direct.").bind(run).bind(now).bind(now)
+        .bind(asked.after_answer).bind(asked.blocking).bind(run).bind(now).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'request',?,1,'request.opened','system','system',?,?)")
-        .bind(owner).bind(&conversation).bind(id.to_string()).bind(command_id).bind(now)
+        .bind(owner).bind(conversation).bind(id.to_string()).bind(command_id).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
     load_request(c, owner, id).await
 }

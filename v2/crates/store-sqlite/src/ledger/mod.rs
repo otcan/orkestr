@@ -35,6 +35,7 @@ mod binding_text;
 mod command;
 mod continue_web;
 mod control;
+pub(crate) mod cut_pass;
 pub(crate) mod fence;
 mod observe;
 mod query;
@@ -70,6 +71,8 @@ mod tests_continue_control;
 mod tests_continue_recovery;
 #[cfg(test)]
 mod tests_control;
+#[cfg(test)]
+mod tests_cut_pass;
 #[cfg(test)]
 mod tests_enrolled_turns;
 #[cfg(test)]

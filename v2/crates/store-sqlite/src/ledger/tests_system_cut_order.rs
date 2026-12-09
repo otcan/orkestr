@@ -3,7 +3,9 @@
 //! process accepted still holds inputs of the conversation is deferred,
 //! visibly and without spending the caps, until they were released (after
 //! the cut turn's resume); admitted at once after the drain, its turn would
-//! run ahead of them and count as that resume. A system input held by the
+//! run ahead of them and count as that resume (the cuts of other
+//! conversations defer nothing here; each new reason is marked once). A
+//! system input held by the
 //! cut runs in its place in the queue: after an owner message held before
 //! it, before one held after it.
 use super::system_gate::DEFERRED_BY_CUT;
@@ -229,4 +231,82 @@ async fn a_held_system_input_keeps_its_place_between_held_owner_messages() {
         );
         lab.finish().await;
     }
+}
+
+#[tokio::test]
+async fn a_cut_of_another_conversation_defers_nothing_here() {
+    let lab = Lab::new().await;
+    due_wait(&lab).await;
+    // The release cuts another conversation's turn, holding its input.
+    let other = lab.case.conversation("Other").await;
+    lab.case.running_turn(&other, "other-1").await;
+    let (run, _) = lab.case.running_run(&other).await;
+    let input = lab
+        .case
+        .message(
+            &other,
+            "other-held",
+            "Says other",
+            Some(InputAuthor::Owner),
+            true,
+        )
+        .await;
+    let key = RELEASE.replace("{run}", &run.to_string());
+    lab.case.stop_turn(&other, &key, Cut::Guarded).await;
+    assert_eq!(held_rows(&lab, input).await, 1);
+    let cuts = accepted(&lab).await;
+    assert_eq!(cuts.len(), 1);
+    let sup = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = sup.advance_ledger_system(true, &cuts).await.unwrap();
+    assert_eq!((tick.admitted, tick.deferred), (1, 0));
+    assert_eq!(events(&lab, DEFERRED_BY_CUT).await, 0);
+    lab.finish().await;
+}
+
+/// `times` passes that each defer the due continuation.
+async fn deferred(lab: &Lab, sup: &Store, cuts: &[String], times: usize) {
+    for _ in 0..times {
+        let tick = sup.advance_ledger_system(true, cuts).await.unwrap();
+        assert_eq!((tick.admitted, tick.deferred), (0, 1));
+        due_now(lab).await;
+    }
+}
+
+#[tokio::test]
+async fn a_deferral_marks_each_new_reason_once() {
+    let lab = Lab::new().await;
+    due_wait(&lab).await;
+    owner_input(&lab, "held").await;
+    release_cut(&lab).await;
+    let cuts = accepted(&lab).await;
+    let sup = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    // Retried every 30 s while the cut holds: marked once.
+    deferred(&lab, &sup, &cuts, 3).await;
+    assert_eq!(events(&lab, DEFERRED_BY_CUT).await, 1);
+    // The same deferral (`conversation_unavailable`) for another cause, a
+    // revoked agent grant, is marked once too, and so is the way back.
+    lab.store()
+        .revoke_agent_timer_grant(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    deferred(&lab, &sup, &cuts, 2).await;
+    assert_eq!(events(&lab, "continuation.system_deferred").await, 1);
+    lab.case.grant(&lab.c).await;
+    deferred(&lab, &sup, &cuts, 2).await;
+    assert_eq!(events(&lab, DEFERRED_BY_CUT).await, 2);
+    let deferral: Option<String> =
+        sqlx::query_scalar("SELECT deferral FROM ledger_system_continuations")
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(deferral.as_deref(), Some("conversation_unavailable"));
+    lab.finish().await;
 }
