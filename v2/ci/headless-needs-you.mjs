@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
-import { mockOperatorAlerts, operatorAlerts } from './headless-operator-alerts.mjs';
+import { operatorAlerts } from './headless-operator-alerts.mjs';
 
 const APPROVAL_DIGEST = 'd'.repeat(64);
 const requestId = n => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
@@ -16,7 +16,6 @@ const request = (n, thread, name, kind, question, extra = {}) => ({
 });
 
 export async function needsYou({ page, state, origin, phone }) {
-  await mockOperatorAlerts(page);
   const oldest = request(1, A, 'Assistant', 'approval', 'Approve the sample report?', {
     action: { digest: APPROVAL_DIGEST, summary: 'Save the sample report' },
   });
@@ -135,7 +134,6 @@ export async function needsYou({ page, state, origin, phone }) {
 }
 
 export async function needsYouTablet({ page, state, origin }) {
-  await mockOperatorAlerts(page);
   const path = '/api/v2/ledger/needs-you';
   const reads = () => state.requests.filter(request => request === `GET ${path}`).length;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

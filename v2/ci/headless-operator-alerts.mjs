@@ -5,41 +5,30 @@ import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 const PATH = '/api/v2/operator-alerts';
 const title = '<img src=x onerror="globalThis.syntheticAlertExecuted=true">';
 
-export async function mockOperatorAlerts(page) {
-  await page.evaluateOnNewDocument(path => {
-    const fetch = globalThis.fetch.bind(globalThis);
-    globalThis.operatorAlertReads = 0;
-    globalThis.operatorAlertSnapshot = {
-      alerts: [], totals: { firing_action: 0, firing: 0, resolved: 0 }, truncated: false,
-    };
-    globalThis.fetch = (input, init) => {
-      if (input !== path || init?.method !== 'GET') return fetch(input, init);
-      globalThis.operatorAlertReads++;
-      return Promise.resolve(new Response(JSON.stringify(globalThis.operatorAlertSnapshot), {
-        headers: { 'Content-Type': 'application/json' },
-      }));
-    };
-  }, PATH);
-}
-
 export async function operatorAlerts({ page, state, origin, phone }) {
   const priorChannel = state.liveChannel;
+  const priorAlerts = state.operatorAlerts;
+  const reads = () => state.requests.filter(request => request === `GET ${PATH}`).length;
   state.liveChannel = createLive();
   await page.evaluateOnNewDocument(() => {
     globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30 };
   });
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
   const watch = () => page.waitForFunction(path => globalThis.orkestrLive?.current(path), { timeout: 10000 }, PATH);
-  const publish = async snapshot => {
-    await page.evaluate(value => { globalThis.operatorAlertSnapshot = value; }, snapshot);
+  const publish = snapshot => {
+    state.operatorAlerts = snapshot;
     assert.ok(pushChanged(state, PATH) > 0);
   };
   try {
     await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await badge(2);
     await watch();
     await page.click('.global-needs-you');
-    await page.waitForFunction(() => document.querySelector('.operator-alerts')?.textContent.includes('No firing alerts.'));
+    await page.waitForFunction(() => location.hash === '#ledger' &&
+      document.querySelector('.operator-alerts .ledger-status')?.textContent === 'No firing alerts.');
+    assert.equal(await page.$('.operator-alerts .operator-alert'), null, 'the empty snapshot has no cards');
+    assert.ok(reads() > 0, 'the empty snapshot came from the HTTP fixture');
 
     const now = Date.now();
     const row = (name, source, severity, lastSeen, actionItem, state = 'firing') => ({
@@ -52,10 +41,11 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     const resolved = row('cleared', 'sample', 'ok', now, false, 'resolved');
     const info = row('notice', 'other', 'info', now - 1000, false);
     const nonAction = row('older', 'synthetic:dev', 'warn', now - 2000, false);
-    await publish({
+    publish({
       alerts: [first, info, nonAction, resolved], totals: { firing_action: 1, firing: 3, resolved: 1 }, truncated: false,
     });
     await badge(3);
+    await page.waitForSelector('.operator-alerts .operator-alert', { visible: true });
     const heading = '.operator-alerts h2';
     assert.equal(await page.$eval(heading, node => node.textContent), 'Alerts');
     assert.deepEqual(await page.$$eval('.operator-alert-group h3', nodes => nodes.slice(0, 2).map(node => node.textContent)),
@@ -79,7 +69,10 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     if (phone) {
       const viewport = page.viewport();
       for (const width of [390, 320, 640]) {
-        await page.setViewport({ width, height: 430 });
+        // Changing touch or mobile emulation reloads the document in Puppeteer.
+        await page.setViewport({ ...viewport, width, height: 430 });
+        await page.waitForFunction(w => innerWidth === w && location.hash === '#ledger' &&
+          document.querySelector('.operator-alerts .operator-alert'), {}, width);
         const overflows = await page.$eval('.operator-alerts', node => node.scrollWidth > node.clientWidth + 1);
         assert.equal(overflows, false, `alerts fit ${width} CSS pixels`);
       }
@@ -87,10 +80,10 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     }
     await watch();
     await new Promise(resolve => setTimeout(resolve, 750));
-    const quiet = await page.evaluate(() => globalThis.operatorAlertReads);
+    const quiet = reads();
     await new Promise(resolve => setTimeout(resolve, 5250));
-    assert.equal(await page.evaluate(() => globalThis.operatorAlertReads), quiet, 'quiet alerts never use a five-second poll');
-    await publish({
+    assert.equal(reads(), quiet, 'quiet alerts never use a five-second poll');
+    publish({
       alerts: [info, nonAction, resolved, { ...first, state: 'resolved', severity: 'ok', action_item: false }],
       totals: { firing_action: 0, firing: 2, resolved: 2 }, truncated: false,
     });
@@ -98,5 +91,6 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.waitForFunction(() => document.querySelector('.operator-alerts-resolved summary')?.textContent === 'Resolved (2)');
   } finally {
     state.liveChannel = priorChannel;
+    state.operatorAlerts = priorAlerts;
   }
 }
