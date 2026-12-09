@@ -335,9 +335,7 @@ pub fn Conversation(
             style { "{include_str!(\"conversation_layout.css\")}" }
             crate::execution_poll::ExecutionPoll { key: "{id}-{generation}", id: id.clone(), csrf: csrf.clone(), session_scope, execution, worker_tasks: false, headless: true, clock: Some(now), onexpired }
             if !files_open {
-                if let Some(viewer) = viewer {
-                    crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
-                }
+                crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
             }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
                 crate::archived_history_view::ArchivedHistory { key: "archived-{id}-{generation}", id: id.clone(), session_scope, onexpired }

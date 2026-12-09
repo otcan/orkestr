@@ -1,11 +1,11 @@
 //! One "Needs you" card: the request and the answer form for its kind.
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouItem, RequestKind, RequestState};
+use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouRequest, RequestKind, RequestState};
 use orkestr_v2_ui::ledger;
 
 #[component]
-pub fn NeedsYouCard(item: NeedsYouItem) -> Element {
+pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
     let busy = ledger.busy.read().contains(&request.id.to_string());
@@ -35,10 +35,7 @@ pub fn NeedsYouCard(item: NeedsYouItem) -> Element {
         (None, None) => "Thread request".to_owned(),
     };
     let kind = ledger::kind_label(request.kind);
-    let age = ledger::ago(
-        request.updated_ms.saturating_add(item.waiting_ms),
-        request.created_ms,
-    );
+    let age = ledger::ago((ledger.clock)(), request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
     let request_for_approval = request.clone();

@@ -86,7 +86,7 @@ async fn enroll(case: &Case) {
 }
 
 #[tokio::test]
-async fn needs_you_returns_every_open_item_to_the_owner() {
+async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
     use orkestr_v2_contracts::ledger::LEDGER_PAGE_MAX;
 
     let case = fixture::running(false).await;
@@ -102,32 +102,44 @@ async fn needs_you_returns_every_open_item_to_the_owner() {
         send(&case.state, "POST", &agent, &[&grant], &task_create("task")).await;
     assert_eq!(status, 201, "{created}");
     let task = created["task"]["id"].as_str().unwrap();
-    let mut last_request = String::new();
+    let mut ids = Vec::new();
     for n in 0..=LEDGER_PAGE_MAX {
         let body = request_open(&format!("open-{n}"), task, &format!("question-{n}"));
         let (status, opened) = send(&case.state, "POST", &agent, &[&grant], &body).await;
         assert_eq!(status, 201, "{opened}");
-        last_request = opened["request"]["id"].as_str().unwrap().to_owned();
+        ids.push(opened["request"]["id"].as_str().unwrap().to_owned());
     }
     let [cookie, ..] = browser(&case);
-    let (status, items) = send(&case.state, "GET", path, &[&cookie], "").await;
-    assert_eq!(status, 200, "{items}");
-    let items = items.as_array().unwrap();
-    assert_eq!(items.len(), LEDGER_PAGE_MAX as usize + 1);
-    assert!(items.iter().any(|i| i["request"]["id"] == last_request));
+    let conversation = case.conversation.to_string();
+    let shown_ids = |snapshot: &Value| {
+        snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["request"]["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (status, snapshot) = send(&case.state, "GET", path, &[&cookie], "").await;
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["total"], LEDGER_PAGE_MAX + 1);
+    assert_eq!(snapshot["truncated"], true);
+    assert_eq!(snapshot["by_conversation"][&conversation], LEDGER_PAGE_MAX + 1);
+    assert_eq!(shown_ids(&snapshot), ids[..LEDGER_PAGE_MAX as usize]);
+    assert_eq!(send(&case.state, "GET", path, &[&cookie], "").await.1, snapshot);
 
-    let answer = respond("answer", &last_request, 1, "Use the address on file.");
+    let answer = respond("answer", &ids[0], 1, "Use the address on file.");
     assert_eq!(
         owner_post(&case, "/api/v2/ledger/commands", &answer)
             .await
             .0,
         201
     );
-    let (status, items) = send(&case.state, "GET", path, &[&cookie], "").await;
+    let (status, snapshot) = send(&case.state, "GET", path, &[&cookie], "").await;
     assert_eq!(status, 200);
-    let items = items.as_array().unwrap();
-    assert_eq!(items.len(), LEDGER_PAGE_MAX as usize);
-    assert!(items.iter().all(|i| i["request"]["id"] != last_request));
+    assert_eq!(snapshot["total"], LEDGER_PAGE_MAX);
+    assert_eq!(snapshot["truncated"], false);
+    assert_eq!(snapshot["by_conversation"][&conversation], LEDGER_PAGE_MAX);
+    assert_eq!(shown_ids(&snapshot), ids[1..]);
     case.finish().await;
 }
 

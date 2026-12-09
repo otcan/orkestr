@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
+import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 
 const APPROVAL_DIGEST = 'd'.repeat(64);
 const requestId = n => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
@@ -73,7 +74,7 @@ export async function needsYou({ page, state, origin, phone }) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await pill(2);
   const hideKey = `orkestr.v2.needsYouHidden.${A}.${A}`;
-  assert.equal(await page.evaluate(key => localStorage.getItem(key), hideKey), '1');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), hideKey), 'count:2');
   await page.waitForSelector('#composer');
   assert.equal(await page.$('#needs-you-here'), null, 'the strip stays hidden across reload');
   state.browserGlobal = B;
@@ -128,4 +129,69 @@ export async function needsYou({ page, state, origin, phone }) {
     kind: 'request.respond', request_id: requestId(1), expected_request_revision: 1,
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
+}
+
+export async function needsYouTablet({ page, state, origin }) {
+  const path = '/api/v2/ledger/needs-you';
+  const reads = () => state.requests.filter(request => request === `GET ${path}`).length;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
+  const watch = () => page.waitForFunction(url => globalThis.orkestrLive?.current(url), { timeout: 10000 }, path);
+
+  // An authenticated viewer with no retention namespace, at the tablet width.
+  state.browserGlobal = undefined;
+  state.ledgerLimit = 2;
+  state.ledgerItems = [
+    request(1, A, 'Assistant', 'information', 'What is the first title?'),
+    request(2, A, 'Assistant', 'information', 'What is the second title?'),
+    request(3, B, 'Research notes', 'information', 'What is the third title?'),
+  ];
+  state.liveChannel = createLive();
+  await page.evaluateOnNewDocument(() => {
+    globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30 };
+  });
+  await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await badge(3);
+  await watch();
+  await page.waitForSelector('#needs-you-here [data-request="R-2"]', { visible: true });
+  assert.equal(await page.$eval('.ledger-more', n => getComputedStyle(n).display), 'none');
+
+  await sleep(750);
+  const quietReads = reads();
+  await sleep(5500);
+  assert.equal(reads(), quietReads, 'quiet live channel does not poll after five seconds');
+
+  await page.click('.ledger-hide');
+  await page.waitForFunction(key => localStorage.getItem(key) === 'count:2', {},
+    `orkestr.v2.needsYouHidden.viewer.${A}`);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await badge(3);
+  await watch();
+  await page.waitForSelector('#composer');
+  assert.equal(await page.$('#needs-you-here'), null, 'the generic storage key restores Hide');
+  state.ledgerItems.push(request(4, A, 'Assistant', 'information', 'What is the fourth title?'));
+  assert.ok(pushChanged(state, path) > 0);
+  await badge(4);
+  await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
+  assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
+
+  await page.click('.global-needs-you');
+  await page.waitForSelector('.ledger-page .ledger-omitted');
+  assert.deepEqual(await page.$$eval('.ledger-thread h3', nodes => nodes.map(n => n.textContent)), ['Assistant · 3 open']);
+  assert.equal(await page.$eval('.ledger-page .ledger-omitted', n => n.textContent), '2 more not shown');
+  await page.goto(`${origin}/#conversation/${B}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
+  await page.waitForFunction(() => document.querySelector('.ledger-pill')?.textContent === 'Needs you here 1');
+  assert.equal(await page.$('#needs-you-here .ledger-card'), null);
+  assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
+
+  await watch();
+  state.ledgerOffline = true;
+  assert.ok(pushChanged(state, path) > 0);
+  await page.waitForSelector('.global-needs-you .ledger-update-error', { visible: true });
+  await badge(4);
+  state.ledgerOffline = false;
+  assert.ok(pushChanged(state, path) > 0);
+  await page.waitForSelector('.global-needs-you .ledger-update-error', { hidden: true });
 }

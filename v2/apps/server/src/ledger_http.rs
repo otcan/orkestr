@@ -4,7 +4,7 @@
 //!
 //! Owner (browser cookie with CSRF, or an owner bearer):
 //! - `GET /api/v2/ledger`: Needs you, task counts and the snapshot sequence.
-//! - `GET /api/v2/ledger/needs-you`: all unresolved requests for the owner.
+//! - `GET /api/v2/ledger/needs-you`: oldest unresolved requests and exact counts.
 //! - `GET /api/v2/ledger/tasks?conversation=&closed=&limit=`: tasks.
 //! - `GET /api/v2/ledger/tasks/{id}`: one task with requests, responses,
 //!   continuations, runs and recent events.
@@ -137,12 +137,12 @@ async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Result<R
 
 async fn needs_you(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
-    let items = state
+    let snapshot = state
         .store
         .ledger_needs_you(&credential, &owner)
         .await
         .map_err(failure)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(items)).into_response())
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response())
 }
 
 #[derive(Default, serde::Deserialize)]

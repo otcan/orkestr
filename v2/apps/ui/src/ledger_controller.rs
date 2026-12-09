@@ -2,25 +2,28 @@
 use crate::ledger_post::{self, Pending, Send};
 use crate::transport::{self, Failure};
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{LedgerOverview, LedgerTask, LedgerTaskDetail, NeedsYouItem};
+use orkestr_v2_contracts::ledger::{LedgerOverview, LedgerTask, LedgerTaskDetail, NeedsYouSnapshot};
 use orkestr_v2_ui::{ledger, route::Tab, session_scope::SessionScope};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-const POLL_MS: u32 = 5_000;
-const POLL_MAX_MS: u32 = 30_000;
+const SNAPSHOT: &str = "/api/v2/ledger/needs-you";
+const FALLBACK_MS: u32 = 60_000;
 
 #[derive(Clone, Copy)]
-pub struct LedgerRequests(pub Signal<Option<ledger::NeedsYou>>);
+pub struct LedgerRequests {
+    pub snapshot: Signal<Option<ledger::NeedsYou>>,
+    pub read_error: Signal<String>,
+}
 
 impl LedgerRequests {
-    pub fn count(self, thread: &str) -> usize {
-        self.0
+    pub fn count(self, thread: &str) -> u32 {
+        self.snapshot
             .read()
             .as_ref()
-            .map_or(0, |list| list.items(thread).len())
+            .map_or(0, |list| list.count(thread))
     }
 }
 
@@ -30,8 +33,8 @@ pub struct LedgerState {
     pub tasks: Signal<Option<TaskList>>,
     pub selected: Signal<Option<String>>,
     pub detail: Signal<Option<LedgerTaskDetail>>,
-    pub read_error: Signal<String>,
     pub task_error: Signal<String>,
+    pub clock: Signal<i64>,
     pub busy: Signal<BTreeSet<String>>,
     pub send: Callback<(Option<String>, Send)>,
     pub jump_to: Signal<Option<String>>,
@@ -85,15 +88,29 @@ pub fn use_ledger(
     let mut tasks = use_signal(|| None::<TaskList>);
     let mut selected = use_signal(|| None::<String>);
     let mut detail = use_signal(|| None::<LedgerTaskDetail>);
-    let mut request_error = use_signal(String::new);
     let mut task_error = use_signal(String::new);
+    let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
     let mut refresh = use_signal(|| 0_u64);
     let jump_to = use_signal(|| None::<String>);
     let pending: Pending = use_signal(Default::default);
     let generation = scope.peek().generation();
-    use_drop(move || requests.0.set(None));
+    let mut waiting = use_signal(|| None::<document::Eval>);
+    let stop_wait = move || {
+        if let Some(wait) = waiting.peek().as_ref() {
+            let _ = wait.send(Value::Null);
+        }
+    };
+    use_drop(move || {
+        stop_wait();
+        requests.snapshot.set(None);
+        requests.read_error.set(String::new());
+    });
+    use_effect(move || {
+        let _ = refresh();
+        stop_wait();
+    });
 
     let show_tasks = use_memo(move || tab() == Tab::Ledger);
     use_effect(move || {
@@ -106,37 +123,33 @@ pub fn use_ledger(
         refresh += 1;
     });
 
-    // The existing ledger read/wait cycle now lives for the signed-in workspace.
-    // Task reads only run while the owner has the full ledger page open.
+    // Both request views share one watch. The snapshot's event sequence also
+    // wakes task details, which are fetched only while the Ledger page is open.
     use_future(move || async move {
-        let mut failures = 0_u32;
+        let mut since = Some(0);
         loop {
             while document::eval("return document.hidden === true;")
                 .join::<bool>()
                 .await
                 .unwrap_or(false)
             {
-                transport::wait_for_wake(60_000).await;
+                transport::wait_for_wake(FALLBACK_MS).await;
             }
             let revision = *refresh.peek();
-            let result = get::<Vec<NeedsYouItem>>("/api/v2/ledger/needs-you").await;
+            let result = get::<NeedsYouSnapshot>(SNAPSHOT).await;
             if !scope.peek().is_current(generation) {
                 return;
             }
             match result {
-                Ok(items) => {
-                    requests.0.set(Some(ledger::NeedsYou::from_items(items)));
-                    request_error.set(String::new());
-                    failures = 0;
+                Ok(snapshot) => {
+                    requests.snapshot.set(Some(ledger::NeedsYou::from_snapshot(snapshot)));
+                    requests.read_error.set(String::new());
                 }
                 Err(e) if e.status == 401 => {
                     onexpired.call(());
                     return;
                 }
-                Err(e) => {
-                    request_error.set(read_error(e));
-                    failures = failures.saturating_add(1);
-                }
+                Err(e) => requests.read_error.set(read_error(e)),
             }
 
             if *show_tasks.peek() {
@@ -177,13 +190,25 @@ pub fn use_ledger(
                 }
             }
 
-            let wait = POLL_MS
-                .saturating_mul(1 << failures.min(3))
-                .min(POLL_MAX_MS);
-            let mut waited = 0;
-            while waited < wait && *refresh.peek() == revision {
-                transport::sleep(250).await;
-                waited += 250;
+            while *refresh.peek() == revision {
+                let retry = !requests.read_error.peek().is_empty()
+                    || (*show_tasks.peek() && !task_error.peek().is_empty());
+                let wait = if retry {
+                    crate::live::waiting_with_retry(SNAPSHOT, since, FALLBACK_MS)
+                } else {
+                    crate::live::waiting(SNAPSHOT, since, FALLBACK_MS)
+                };
+                waiting.set(Some(wait));
+                let wake = wait.join::<crate::live::Wake>().await;
+                waiting.set(None);
+                let Ok(wake) = wake else {
+                    transport::sleep(FALLBACK_MS).await;
+                    break;
+                };
+                since = Some(wake.version);
+                if wake.reason != "timeout" || retry {
+                    break;
+                }
             }
         }
     });
@@ -233,8 +258,8 @@ pub fn use_ledger(
         tasks,
         selected,
         detail,
-        read_error: request_error,
         task_error,
+        clock,
         busy,
         send,
         jump_to,

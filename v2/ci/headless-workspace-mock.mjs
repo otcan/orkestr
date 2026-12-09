@@ -62,7 +62,8 @@ export function createState() {
     // ORK-786: a conversation's execution status as the test sets it
     // ({phase, run_id, revision, capabilities, ...}), or 'unavailable' (503).
     execution: {},
-    ledgerItems: [], ledgerPosts: [], ledgerLoseNext: false, browserGlobal: A,
+    ledgerItems: [], ledgerPosts: [], ledgerLoseNext: false, ledgerOffline: false,
+    ledgerLimit: 200, browserGlobal: A, liveChannel: null,
     // ORK-797: this many payload reads of Queued errands answer 503 first.
     payloadBusy: 0,
     // "New WhatsApp chat": the first attempt stops at the adapter binding.
@@ -338,7 +339,15 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: id, provider: 'codex', role: 'deep',
       controls: { stop: true, steer: true, accept: true }, limits: LIMITS, window: state.window[id] });
   }
-  if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') return json(res, 200, state.ledgerItems);
+  if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
+    if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
+    const open = state.ledgerItems.filter(({ request }) => ['open', 'response_received'].includes(request.state));
+    const counts = Object.create(null);
+    for (const { request } of open) counts[request.conversation_id] = (counts[request.conversation_id] ?? 0) + 1;
+    const items = open.toSorted((a, b) => a.request.created_ms - b.request.created_ms).slice(0, state.ledgerLimit);
+    return json(res, 200, { items, by_conversation: counts, total: open.length,
+      truncated: items.length < open.length, snapshot_sequence: state.ledgerPosts.length });
+  }
   if (path === '/api/v2/ledger' && req.method === 'GET') {
     return json(res, 200, { needs_you: state.ledgerItems, tasks_by_state: [], open_requests: state.ledgerItems.length,
       enrolled_conversations: 2, snapshot_sequence: 0, generated_ms: Date.now() });

@@ -17,14 +17,16 @@ pub fn Ledger() -> Element {
         tasks,
         mut selected,
         mut detail,
-        read_error,
         task_error,
+        clock,
         busy,
         send,
         mut refresh,
         ..
     } = use_context();
-    let snapshot = requests.0.read();
+    let snapshot = requests.snapshot.read();
+    let read_error = requests.read_error;
+    let now_ms = clock();
     let tasks = tasks.read();
     let task_groups = tasks
         .as_ref()
@@ -45,10 +47,16 @@ pub fn Ledger() -> Element {
                         p { class: "ledger-status", role: "status", "Nothing needs you right now." }
                     },
                     Some(list) => rsx! {
+                        if list.omitted() > 0 {
+                            p { class: "ledger-status",
+                                "{list.total()} open · "
+                                span { class: "ledger-omitted", "{list.omitted()} more not shown" }
+                            }
+                        }
                         for (id, items) in list.threads() {
                             section { key: "{id}", class: "ledger-group ledger-thread",
                                 div { class: "ledger-group-heading",
-                                    h3 { "{ledger::conversation_label(items, id)} · {items.len()} open" }
+                                    h3 { "{ledger::conversation_label(items, id)} · {list.count(id)} open" }
                                     a { class: "ledger-open-thread",
                                         href: Route::Conversation { id: id.into(), tab: Tab::Chat }.hash(), "Open thread" }
                                 }
@@ -85,7 +93,7 @@ pub fn Ledger() -> Element {
                                             span { class: "ledger-task-title", "{t.short_ref} {t.title}" }
                                             span { class: "ledger-task-state", "{ledger::state_label(t.display)}" }
                                             span { class: "ledger-task-next", "{t.next_step.clone().unwrap_or_else(|| \"No next step recorded\".into())}" }
-                                            span { class: "ledger-task-meta", "{ledger::open_requests_text(t.open_requests)} · updated {ledger::ago(list.overview.generated_ms, t.updated_ms)}" }
+                                            span { class: "ledger-task-meta", "{ledger::open_requests_text(t.open_requests)} · updated {ledger::ago(now_ms, t.updated_ms)}" }
                                         }
                                     }
                                 }
@@ -100,7 +108,7 @@ pub fn Ledger() -> Element {
                 TaskDetail {
                     key: "{d.task.id}",
                     busy: busy.read().contains(&d.task.id.to_string()),
-                    detail: d, now_ms: tasks.as_ref().map_or(0, |list| list.overview.generated_ms),
+                    detail: d, now_ms,
                     onsend: move |command| send.call((None, command)),
                     onclose: move |_| { selected.set(None); detail.set(None); },
                 }

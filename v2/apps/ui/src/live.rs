@@ -39,7 +39,7 @@ fn script(
     since: Option<u64>,
     legacy_ms: u32,
     cancellable: bool,
-    conversation: bool,
+    refresh_while_live: bool,
 ) -> String {
     let path = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".into());
     let since = since.map_or_else(|| "null".to_string(), |v| v.to_string());
@@ -48,7 +48,7 @@ fn script(
     } else {
         "const stop=new AbortController();"
     };
-    let healthy_ms = if conversation { legacy_ms } else { 0 };
+    let healthy_ms = if refresh_while_live { legacy_ms } else { 0 };
     format!(
         "{stop}const live=globalThis.orkestrLive;\
          if(!live){{await new Promise(r=>{{const t=setTimeout(r,{legacy_ms});stop.signal.addEventListener('abort',()=>{{clearTimeout(t);r();}});}});return {{reason:'legacy',version:0,live:false,state:'off'}};}}\
@@ -98,4 +98,9 @@ async fn wait_for(path: &str, mut since: Option<u64>, legacy_ms: u32, conversati
 /// message (a manual refresh); then the wake reason is `aborted`.
 pub fn waiting(path: &str, since: Option<u64>, legacy_ms: u32) -> document::Eval {
     document::eval(&script(path, since, legacy_ms, true, false))
+}
+
+/// A failed read can retry on the same watch even while the channel is healthy.
+pub fn waiting_with_retry(path: &str, since: Option<u64>, retry_ms: u32) -> document::Eval {
+    document::eval(&script(path, since, retry_ms, true, true))
 }

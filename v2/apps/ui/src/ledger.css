@@ -36,6 +36,7 @@
 .global-needs-you { display: inline-flex; align-items: center; gap: .3rem; white-space: nowrap; }
 .ledger-count { flex: none; border-radius: 1rem; padding: .05rem .4rem; background: var(--warn-soft); color: var(--warn-text); font-size: .73rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .chat-needs-you { background: #ffddb8; color: #813a00; }
+.ledger-update-error { flex: none; color: var(--danger-text); font-weight: 700; }
 @media (prefers-color-scheme: dark) {
  .chat-needs-you { background: #593019; color: #ffbd82; }
 }

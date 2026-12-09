@@ -43,13 +43,14 @@ fn logout_and_owner_change_fence_old_receipts_without_cross_owner_drafts() {
     assert!(drafts.is_empty()); // No hidden cross-owner cache restored.
 }
 #[test]
-fn invalid_identity_cannot_resume_or_retain_drafts() {
+fn authenticated_session_without_a_retention_namespace_cannot_restore_drafts() {
     let mut session = SessionScope::default();
     let mut drafts = BTreeMap::new();
     session.activate("owner-a-global", &mut drafts);
     drafts.insert("conversation".into(), draft("private"));
-    let invalid = session.activate("", &mut drafts);
-    assert!(!session.is_current(invalid));
+    let generation = session.activate("", &mut drafts);
+    assert!(session.is_current(generation));
+    assert!(session.retention_namespace().is_none());
     assert!(drafts.is_empty());
 }
 #[test]

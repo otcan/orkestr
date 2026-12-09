@@ -171,8 +171,10 @@ fn App() -> Element {
     let mut execution = use_signal(orkestr_v2_ui::execution::Execution::default);
     let mut host_resources = use_signal(orkestr_v2_ui::host_resources::HostResources::default);
     let open_metrics = use_context_provider(|| host_metrics_panel::OpenHostMetrics(Signal::new(0)));
-    let ledger_requests =
-        use_context_provider(|| ledger_controller::LedgerRequests(Signal::new(None)));
+    let ledger_requests = use_context_provider(|| ledger_controller::LedgerRequests {
+        snapshot: Signal::new(None),
+        read_error: Signal::new(String::new()),
+    });
     let global_views = use_context_provider(|| GlobalViews {
         desks: Signal::new(0),
         settings: Signal::new(0),
@@ -247,13 +249,14 @@ fn App() -> Element {
                 host_resources.write().clear_owner();
                 held_inputs.write().clear_owner();
                 task_drafts.write().clear_owner();
+                let namespace = session.global_conversation_id.unwrap_or_default();
                 session_scope
                     .write()
-                    .activate(&session.global_conversation_id, &mut drafts.write());
+                    .activate(&namespace, &mut drafts.write());
                 task_drafts
                     .write()
                     .activate(session_scope.read().generation());
-                recover(session.global_conversation_id.clone());
+                recover(namespace);
                 global.set(String::new());
                 current.set(String::new());
                 csrf.set(session.csrf_token);
@@ -311,14 +314,19 @@ fn App() -> Element {
                             "Apps"
                         }
                         {
-                            let count = ledger_requests.0.read().as_ref().map_or(0, |list| list.total());
+                            let count = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
+                            let unavailable = !ledger_requests.read_error.read().is_empty();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
-                                    "aria-label": "Needs you, {count} open",
+                                    "aria-label": if unavailable { "Needs you, {count} open, updates unavailable" } else { "Needs you, {count} open" },
+                                    title: if unavailable { "Needs you updates are unavailable" } else { "Open Needs you" },
                                     onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
                                     span { class: "global-needs-you-label", "Needs you" }
                                     span { class: "ledger-count", "aria-hidden": "true", "{count}" }
+                                    if unavailable {
+                                        span { class: "ledger-update-error", "aria-hidden": "true", "!" }
+                                    }
                                 }
                             }
                         }
@@ -393,9 +401,10 @@ fn App() -> Element {
                     host_resources.write().clear_owner();
                     held_inputs.write().clear_owner();
                     task_drafts.write().clear_owner();
-                    session_scope.write().activate(&session.global_conversation_id, &mut drafts.write());
+                    let namespace = session.global_conversation_id.unwrap_or_default();
+                    session_scope.write().activate(&namespace, &mut drafts.write());
                     task_drafts.write().activate(session_scope.read().generation());
-                    recover(session.global_conversation_id.clone());
+                    recover(namespace);
                     refresh += 1;
                     global.set(String::new());
                     current.set(String::new());

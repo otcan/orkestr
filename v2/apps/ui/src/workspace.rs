@@ -116,7 +116,18 @@ pub fn Workspace(
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
     use_page_request(global_views.ledger, move || open_page(Tab::Ledger));
-    crate::ledger_controller::use_ledger(tab, csrf.clone(), session_scope, onexpired);
+    let ledger = crate::ledger_controller::use_ledger(tab, csrf.clone(), session_scope, onexpired);
+    let mut jump_to = ledger.jump_to;
+    use_effect(move || {
+        let Some(target) = jump_to() else { return };
+        if tab() != Tab::Chat
+            || linked().is_some()
+            || current() != target
+            || ledger.requests.count(&target) == 0
+        {
+            jump_to.set(None);
+        }
+    });
     // Published sites (ORK-834): the open chat's Site link and the Sites page.
     let sites = crate::sites_view::use_sites_catalog(session_scope);
     // The URL follows the view: each change the owner makes is a history entry.

@@ -1,6 +1,7 @@
 //! Task Ledger page logic (ORK-889): receipts, counts and command bodies.
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, TaskControlOp,
+    ApprovalDecision, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
+    NeedsYouSnapshot, TaskControlOp,
 };
 use orkestr_v2_ui::ledger::*;
 use serde_json::{json, Value};
@@ -34,6 +35,16 @@ fn item(task: Option<&str>) -> NeedsYouItem {
         task_short_ref: None,
         conversation_title: Some("Taxes".into()),
         waiting_ms: 0,
+    }
+}
+
+fn card(task: Option<&str>) -> NeedsYouRequest {
+    let item = item(task);
+    NeedsYouRequest {
+        request: item.request,
+        task_title: item.task_title,
+        task_short_ref: item.task_short_ref,
+        conversation_title: item.conversation_title,
     }
 }
 
@@ -225,7 +236,7 @@ fn tasks_group_by_conversation_in_order() {
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].0, C1);
     assert_eq!(groups[0].1.len(), 2);
-    let mut titled = item(Some(T1));
+    let mut titled = card(Some(T1));
     titled.request = serde_json::from_value(
         serde_json::to_value(&titled.request)
             .map(|mut v| {
@@ -244,7 +255,7 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
     let c2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     let closed = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     let request_at = |id, thread, created, state| {
-        let mut item = item(None);
+        let mut item = card(None);
         let mut request = serde_json::to_value(item.request).unwrap();
         request["id"] = json!(id);
         request["conversation_id"] = json!(thread);
@@ -253,12 +264,18 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
         item.request = serde_json::from_value(request).unwrap();
         item
     };
-    let list = NeedsYou::from_items(vec![
-        request_at(T1, C1, 200, "open"),
-        request_at(T2, c2, 150, "open"),
-        request_at(R1, C1, 100, "response_received"),
-        request_at(closed, closed, 0, "satisfied"),
-    ]);
+    let list = NeedsYou::from_snapshot(NeedsYouSnapshot {
+        items: vec![
+            request_at(T1, C1, 200, "open"),
+            request_at(T2, c2, 150, "open"),
+            request_at(R1, C1, 100, "response_received"),
+            request_at(closed, closed, 0, "satisfied"),
+        ],
+        by_conversation: [(C1.into(), 2), (c2.into(), 1)].into(),
+        total: 3,
+        truncated: false,
+        snapshot_sequence: 0,
+    });
     let groups = list.threads();
     assert_eq!(
         groups.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -276,7 +293,38 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
     assert_eq!(list.total(), 3);
     assert_eq!(
         list.total(),
-        groups.iter().map(|(_, rows)| rows.len()).sum::<usize>()
+        groups.iter().map(|(_, rows)| rows.len() as u64).sum::<u64>()
+    );
+}
+
+#[test]
+fn omitted_cards_still_contribute_to_global_and_thread_counts() {
+    let c2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let list = NeedsYou::from_snapshot(NeedsYouSnapshot {
+        items: vec![card(None)],
+        by_conversation: [(C1.into(), 2), (c2.into(), 200)].into(),
+        total: 202,
+        truncated: true,
+        snapshot_sequence: 1,
+    });
+    assert_eq!(list.total(), 202);
+    assert_eq!(list.omitted(), 201);
+    assert_eq!(list.count(C1), 2);
+    assert_eq!(list.items(C1).len(), 1);
+    assert_eq!(list.count(c2), 200);
+    assert!(list.items(c2).is_empty());
+}
+
+#[test]
+fn hide_key_falls_back_to_a_generic_viewer_and_stays_thread_scoped() {
+    assert_eq!(
+        needs_you_hide_key(None, C1),
+        format!("orkestr.v2.needsYouHidden.viewer.{C1}")
+    );
+    assert_ne!(needs_you_hide_key(None, C1), needs_you_hide_key(None, T1));
+    assert_ne!(
+        needs_you_hide_key(None, C1),
+        needs_you_hide_key(Some(T1), C1)
     );
 }
 

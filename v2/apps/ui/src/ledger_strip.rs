@@ -4,6 +4,45 @@ use crate::{
     transport,
 };
 use dioxus::prelude::*;
+use orkestr_v2_ui::ledger::needs_you_hide_key;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hide {
+    Loading,
+    Visible,
+    Legacy,
+    AtCount(u32),
+}
+
+impl Hide {
+    fn from_storage(value: Option<&str>) -> Self {
+        match value {
+            Some("1") => Self::Legacy,
+            Some(value) => value
+                .strip_prefix("count:")
+                .and_then(|n| n.parse().ok())
+                .map_or(Self::Visible, Self::AtCount),
+            None => Self::Visible,
+        }
+    }
+
+    fn after_count(self, count: u32) -> Self {
+        match self {
+            Self::Legacy if count > 0 => Self::AtCount(count),
+            Self::AtCount(previous) if count > 0 && count <= previous => Self::AtCount(count),
+            Self::Legacy | Self::AtCount(_) => Self::Visible,
+            other => other,
+        }
+    }
+
+    fn persist(self, key: &str) {
+        match self {
+            Self::Visible => transport::store_flag(key, false),
+            Self::AtCount(count) => transport::store_value(key, &format!("count:{count}")),
+            _ => {}
+        }
+    }
+}
 
 #[component]
 pub fn NeedsYouPill(thread: String, onopen: EventHandler<()>) -> Element {
@@ -16,8 +55,8 @@ pub fn NeedsYouPill(thread: String, onopen: EventHandler<()>) -> Element {
     rsx! {
         if count > 0 {
             button { class: "ledger-pill", r#type: "button", onclick: move |_| {
-                    jump_to.set(Some(thread.clone()));
                     onopen.call(());
+                    jump_to.set(Some(thread.clone()));
                 },
                 "Needs you here {count}"
             }
@@ -26,19 +65,39 @@ pub fn NeedsYouPill(thread: String, onopen: EventHandler<()>) -> Element {
 }
 
 #[component]
-pub fn NeedsYouStrip(thread: String, viewer: String) -> Element {
+pub fn NeedsYouStrip(thread: String, viewer: Option<String>) -> Element {
     let ledger = use_context::<LedgerState>();
     let mut jump_to = ledger.jump_to;
-    let storage_key = format!("orkestr.v2.needsYouHidden.{viewer}.{thread}");
-    let mut hidden = use_signal(|| None::<bool>);
+    let storage_key = needs_you_hide_key(viewer.as_deref(), &thread);
+    let mut hide = use_signal(|| Hide::Loading);
     let mut expanded = use_signal(|| false);
     let load_key = storage_key.clone();
     use_future(move || {
         let key = load_key.clone();
         async move {
-            let saved = transport::stored_flag(&key).await.unwrap_or(false);
-            if hidden.peek().is_none() {
-                hidden.set(Some(saved));
+            let saved = transport::stored_value(&key).await;
+            if *hide.peek() == Hide::Loading {
+                hide.set(Hide::from_storage(saved.as_deref()));
+            }
+        }
+    });
+    let watched_thread = thread.clone();
+    let count = use_memo(move || {
+        ledger
+            .requests
+            .snapshot
+            .read()
+            .as_ref()
+            .map(|list| list.count(&watched_thread))
+    });
+    let update_key = storage_key.clone();
+    use_effect(move || {
+        if let Some(count) = count() {
+            let previous = hide();
+            let next = previous.after_count(count);
+            if previous != next {
+                hide.set(next);
+                next.persist(&update_key);
             }
         }
     });
@@ -49,16 +108,18 @@ pub fn NeedsYouStrip(thread: String, viewer: String) -> Element {
             return;
         }
         jump_to.set(None);
-        hidden.set(Some(false));
-        transport::store_flag(&show_key, false);
+        hide.set(Hide::Visible);
+        Hide::Visible.persist(&show_key);
         let _ = document::eval(
             "requestAnimationFrame(() => { const strip = document.getElementById('needs-you-here'); strip?.scrollIntoView({block: 'nearest'}); strip?.focus({preventScroll: true}); }); return null;",
         );
     });
 
-    let snapshot = ledger.requests.0.read();
+    let snapshot = ledger.requests.snapshot.read();
     let items: &[_] = snapshot.as_ref().map_or(&[], |list| list.items(&thread));
-    let visible = hidden() == Some(false) && !items.is_empty();
+    let open = count().unwrap_or_default();
+    let omitted = u64::from(open).saturating_sub(items.len() as u64);
+    let visible = hide() == Hide::Visible && open > 0;
     if !visible && !ledger.has_feedback(&thread) {
         return rsx! {};
     }
@@ -70,9 +131,10 @@ pub fn NeedsYouStrip(thread: String, viewer: String) -> Element {
                 div { class: "ledger-group-heading",
                     h3 { "Needs you here" }
                     button { r#type: "button", class: "ledger-hide", onclick: move |_| {
-                        hidden.set(Some(true));
+                        let preference = Hide::AtCount(open);
+                        hide.set(preference);
                         expanded.set(false);
-                        transport::store_flag(&storage_key, true);
+                        preference.persist(&storage_key);
                     }, "Hide" }
                 }
                 ul { class: "ledger-cards",
@@ -94,6 +156,9 @@ pub fn NeedsYouStrip(thread: String, viewer: String) -> Element {
                             }
                         }
                     }
+                }
+                if omitted > 0 {
+                    p { class: "ledger-status ledger-omitted", "{omitted} more not shown" }
                 }
             }
         }
