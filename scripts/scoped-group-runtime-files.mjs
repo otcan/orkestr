@@ -41,6 +41,7 @@ export const scopedRuntimeFiles = Object.freeze([
   'packages/connectors/src/scoped-acknowledgement-activity.js',
   'packages/connectors/src/scoped-relay-serial.js',
   'packages/connectors/src/whatsapp-scoped-remote-watch.js',
+  'packages/connectors/src/whatsapp-scoped-needs-you-report.js',
   'packages/connectors/src/whatsapp-scoped-group-relay.js',
   'scripts/scoped-group-relay.mjs',
   'apps/cli/src/api-client.js',

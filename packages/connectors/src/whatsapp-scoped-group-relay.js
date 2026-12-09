@@ -15,7 +15,8 @@ import path from 'node:path';
 import {createDeliveryRouteFence} from './whatsapp-delivery-route-fence.js';
 import {scopedRouteMembership} from './whatsapp-scoped-route-membership.js';
 import {DatabaseSync} from 'node:sqlite';
-import {isReplyDocument, needsYouReplyPart, scopedGroupReplyChunks} from './whatsapp-scoped-group-formatting.js';
+import {isReplyDocument, scopedGroupReplyChunks} from './whatsapp-scoped-group-formatting.js';
+import {scopedNeedsYouDeliveryReport} from './whatsapp-scoped-needs-you-report.js';
 import {createRelayReplyFiles} from './whatsapp-scoped-relay-reply-files.js';
 import {quotedGroupInput, relayQuoteLookups, sendQuotedOnce} from './whatsapp-scoped-deep-quote.js'; // Grouped V2 Deep finals.
 import {groupMediaAllowed, groupMediaPolicy} from './whatsapp-scoped-group-inbound-media.js'; // Images and documents.
@@ -261,15 +262,8 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     // poll without resending (every chunk above is already 'sent').
     if (answer.remoteMessageId && !db.prepare('SELECT 1 FROM remote_delivery_reports WHERE id=?').get(payloadId)) {
       const requestIds = chunks.map((_, index) => `reply:${key(`${input.id}:${answer.id}:${index}`)}`);
-      const receipt = id => JSON.parse(db.prepare('SELECT provider_ids FROM reply_receipts WHERE id=?').get(id)?.provider_ids || '[]');
-      const connectorMessageIds = requestIds.flatMap(receipt);
-      const part = needsYouReplyPart(chunks, answer.text);
-      const footer = part === null ? {} : {footerMessageIds: part < 0 ? [] : receipt(requestIds[part])};
-      const sentAt = part !== null && part >= 0
-        ? db.prepare('SELECT max(sent_at) AS at FROM reply_sent_text WHERE request_id=?').get(requestIds[part])?.at
-        : null;
       await api(`/api/threads/${encodeURIComponent(group.threadId)}/messages/${encodeURIComponent(answer.id)}/scoped-relay-delivery`,
-        {method: 'POST', body: {requestIds, connectorMessageIds, ...footer, deliveredAt: sentAt || new Date().toISOString()}});
+        {method: 'POST', body: scopedNeedsYouDeliveryReport(db, requestIds, chunks, answer.text)});
       db.prepare('INSERT OR IGNORE INTO remote_delivery_reports VALUES(?,?)').run(payloadId, new Date().toISOString());
       log({event: 'remote_delivery_reported', threadId: group.threadId, messageId: answer.id});
     }
