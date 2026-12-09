@@ -43,8 +43,8 @@ export async function needsYou({ page, state, origin, phone }) {
 
   await page.click('.global-needs-you');
   await page.waitForSelector('.ledger-thread .ledger-card');
-  assert.equal(await page.$eval('.global-needs-you', node => node.getAttribute('aria-current')), 'page');
-  assert.equal(await page.evaluate(() => location.hash), '#ledger');
+  await page.waitForFunction(() => location.hash === '#ledger' &&
+    document.querySelector('.global-needs-you')?.getAttribute('aria-current') === 'page');
   const groups = await page.$$eval('.ledger-thread', nodes => nodes.map(n => ({
     title: n.querySelector('h3').textContent,
     requests: [...n.querySelectorAll('.ledger-card')].map(card => card.dataset.request),

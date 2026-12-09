@@ -72,6 +72,9 @@
 .conversation-row[data-system=true] .avatar { opacity: .75; outline: 1px dashed var(--border-strong); outline-offset: 1px; }
 .conversation-row[data-system=true] .conversation-name { font-style: italic; }
 
+@media (min-width: 52.01rem) and (max-width: 90rem) {
+ .global-link { padding-inline: .65rem; }
+}
 /* Phones and narrow tablets: the list is a drawer; touch targets are 44px. */
 @media (max-width: 52rem) {
  .workspace { grid-template-columns: minmax(0, 1fr); }
@@ -109,7 +112,10 @@
  .app-brand { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
  .app-heading { padding-inline: .5rem; gap: .3rem; }
  .global-nav { gap: .15rem; }
- .global-link:not(.global-settings), .build-badge > button, .app-heading > .sign-out { padding-inline: .45rem; }
+ .global-link:not(.global-settings), .build-badge > button, .app-heading > .sign-out { padding-inline: .35rem; }
+ .build-badge > button { justify-content: center; min-width: 44px; }
+ .build-badge-prerelease, .build-badge .chevron { display: none; }
+ .global-needs-you .ledger-count { padding-inline: .25rem; }
 }
 @media (max-width: 40rem) {
  .build-badge-source { display: none; }
