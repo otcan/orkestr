@@ -144,6 +144,10 @@ async fn an_earlier_input_that_stays_held_keeps_the_later_ones_and_retired_never
     assert!(kept.released.is_empty());
     assert_eq!(kept.blocked.unwrap().message_id, withdrawn.to_string());
     assert!(held(&case, later).await);
+    // The later input stays parked meanwhile: the dispatcher leaves its
+    // queued intent alone (review P2-A).
+    assert!(kept.parked.contains(&event_of(&case, later).await));
+    assert_eq!(intent(&case, later).await.1, "queued");
     // Once that input is carried (retired), the later one follows; the
     // retired ones are never released.
     retire(withdrawn, "adapter-carry:withdrawn").await;
@@ -195,7 +199,7 @@ async fn a_release_between_the_dispatchers_check_and_its_withdrawal_keeps_the_in
     // ... the release pass runs ...
     let released = case
         .store()
-        .release_cut_holds(&cut, false, &HashSet::new(), 1)
+        .release_cut_holds(&cut, rule(false, false), &HashSet::new(), 1)
         .await
         .unwrap();
     assert_eq!(messages(&released), ids(&[input]));
@@ -259,14 +263,88 @@ async fn a_refused_restore_keeps_the_hold_and_is_reported_then_skipped() {
     assert_eq!(refused.refused, vec![event.clone()]);
     assert_eq!(refused.blocked.unwrap().message_id, timer.to_string());
     assert!(held(&case, timer).await && held(&case, later).await);
+    // Both stay parked, so the later intent is never withdrawn meanwhile.
+    assert!(refused.parked.contains(&event_of(&case, later).await));
     // While it backs off, the pass names it as the block without retrying.
     let skip = HashSet::from([event]);
     let skipped = case
         .store()
-        .release_cut_holds(&cut, false, &skip, 50)
+        .release_cut_holds(&cut, rule(false, false), &skip, 50)
         .await
         .unwrap();
     assert!(skipped.refused.is_empty() && skipped.released.is_empty());
     assert_eq!(skipped.blocked.unwrap().message_id, timer.to_string());
+    assert!(skipped.parked.contains(&event_of(&case, later).await));
+    // Once the wait for a blocker is over, it is passed over and stays held;
+    // the later input follows (review P2-B).
+    let over = case
+        .store()
+        .release_cut_holds(&cut, rule(false, true), &skip, 50)
+        .await
+        .unwrap();
+    assert_eq!(messages(&over), ids(&[later]));
+    assert_eq!(over.skipped[0].message_id, timer.to_string());
+    assert!(over.parked.is_empty() && over.blocked.is_none());
+    assert_eq!(over.remaining, 0);
+    assert!(held(&case, timer).await && !held(&case, later).await);
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn a_joined_input_blocks_until_the_deadline_then_is_passed_over() {
+    let (case, c, run) = busy().await;
+    let joined = owner_input(&case, &c, "joined").await;
+    let later = owner_input(&case, &c, "later").await;
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    // The joined message has no intent of its own (its window took it).
+    sqlx::query("DELETE FROM execution_window_queue WHERE message_id=?")
+        .bind(joined.to_string())
+        .execute(&case.store().pool)
+        .await
+        .unwrap();
+    let kept = pass(&case, &cut, false).await;
+    assert_eq!(kept.blocked.unwrap().message_id, joined.to_string());
+    assert!(kept.parked.contains(&event_of(&case, later).await));
+    let over = case
+        .store()
+        .release_cut_holds(&cut, rule(false, true), &HashSet::new(), 50)
+        .await
+        .unwrap();
+    assert_eq!(messages(&over), ids(&[later]));
+    assert_eq!(over.skipped[0].message_id, joined.to_string());
+    assert!(held(&case, joined).await);
+    case.start_turn(&c, "turn-2").await;
+    assert_eq!(case.running_run(&c).await.1, later);
+    assert_eq!(run_of(&case, joined).await, None);
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn an_older_owner_stop_does_not_cover_a_later_cuts_input() {
+    let (case, c, first) = busy().await;
+    let kept = owner_input(&case, &c, "kept").await;
+    case.stop_turn(&c, &Uuid::new_v4().to_string(), Cut::Owner { hold: true })
+        .await;
+    let newer = case
+        .message(&c, "newer", "Says newer", Some(InputAuthor::Owner), true)
+        .await;
+    case.start_turn(&c, "turn-2").await;
+    assert_eq!(case.running_run(&c).await.1, newer);
+    let (second, _) = case.running_run(&c).await;
+    let queued = owner_input(&case, &c, "queued").await;
+    case.stop_turn(&c, &release_key(second), Cut::Guarded).await;
+    let cut = boundary(&case, second).await;
+    // Hand the owner-held input to the release cut as well: the owner's
+    // older boundary covers its sequence, yet is not after this cut.
+    sqlx::query("UPDATE production_held_inputs SET boundary_event_id=? WHERE message_id=?")
+        .bind(&cut)
+        .bind(kept.to_string())
+        .execute(&case.store().pool)
+        .await
+        .unwrap();
+    let released = pass(&case, &cut, false).await;
+    assert_eq!(messages(&released), ids(&[kept, queued]));
+    let _ = boundary(&case, first).await;
     case.finish().await;
 }
