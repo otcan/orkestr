@@ -209,6 +209,9 @@ pub struct MessageRequest {
     /// Servers that accept it advertise `message_retries_v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<MessageId>,
+    /// Adapter-only evidence for the WhatsApp numbered answer forms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whatsapp_ledger_reply: Option<ledger::WhatsappLedgerReply>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

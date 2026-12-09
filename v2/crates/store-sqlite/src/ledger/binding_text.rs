@@ -90,8 +90,13 @@ pub(super) fn owner_words(text: &str, number: Option<i64>) -> Option<String> {
     let words = match number {
         Some(number) => after_leading_ref(words, number),
         None => words,
-    }
-    .trim();
+    };
+    answer_text(words)
+}
+
+/// Bound the answer without interpreting any of its words.
+pub(super) fn answer_text(words: &str) -> Option<String> {
+    let words = words.trim();
     let mut end = words.len().min(LEDGER_TEXT_MAX);
     while !words.is_char_boundary(end) {
         end -= 1;
@@ -201,26 +206,30 @@ pub(super) fn after_leading_ref(text: &str, number: i64) -> &str {
 /// `option <key>` (case-insensitive, ignoring spacing and a final `.`/`!`).
 /// Anything else, or several options, is no choice.
 pub(super) fn chosen(answer: &str, options: &[RequestOption]) -> Option<String> {
-    fn norm(value: &str) -> String {
-        let words: Vec<&str> = value
-            .trim()
-            .trim_end_matches(['.', '!'])
+    choice(answer, options, true)
+}
+
+pub(super) fn choice(answer: &str, options: &[RequestOption], legacy: bool) -> Option<String> {
+    let norm = |value: &str| {
+        let value = value.trim();
+        let value = if legacy {
+            value.trim_end_matches(['.', '!'])
+        } else {
+            value
+        };
+        value
             .split_whitespace()
-            .collect();
-        words.join(" ").to_lowercase()
-    }
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
     let said = norm(answer);
-    let named: Vec<&RequestOption> = options
-        .iter()
-        .filter(|option| {
-            let key = norm(&option.key);
-            said == key || said == norm(&option.label) || said == format!("option {key}")
-        })
-        .collect();
-    match named[..] {
-        [option] if !said.is_empty() => Some(option.key.clone()),
-        _ => None,
-    }
+    let mut named = options.iter().filter(|option| {
+        let key = norm(&option.key);
+        said == key || said == norm(&option.label) || (legacy && said == format!("option {key}"))
+    });
+    let option = named.next()?;
+    (!said.is_empty() && named.next().is_none()).then(|| option.key.clone())
 }
 
 /// The explicit approval form `R-<n> approve` / `R-<n> decline`: only the

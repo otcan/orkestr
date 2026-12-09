@@ -12,7 +12,7 @@
 //
 // Kept free of core imports: the standalone bridge's import graph stays closed.
 import {notificationKey} from './whatsapp-timer-notification-proof.js';
-import {FAST_TIMER_SOURCE_ID, encodeReplyEntry, validQuotedMessageId, replyEntrySendFields, scopedGroupReplyChunks, scopedReplyDeliveryType, scopedReplyHeader} from './whatsapp-scoped-group-formatting.js';
+import {FAST_TIMER_SOURCE_ID, decodeReplyEntry, encodeReplyEntry, needsYouReplyPart, validQuotedMessageId, replyEntrySendFields, scopedGroupReplyChunks, scopedReplyDeliveryType, scopedReplyHeader} from './whatsapp-scoped-group-formatting.js';
 
 export const remoteTimerParentEvent = 'whatsapp_remote_timer_parent_materialized';
 const remoteTimerParentSource = 'orkestr-v2-timer';
@@ -197,7 +197,9 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     // Report the confirmed send; a failed report retries next tick without resending.
     const requestIds = chunks.map((_, i) => baseId + ':' + i).filter(id => proofs.get(id)?.state === 'sent');
     if (!requestIds.length) { await close(threadId, event, answer, 'suppressed', 'expired', 'expired'); return sent; }
-    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), deliveredAt: at()});
+    const part = needsYouReplyPart(requestIds.map(id => decodeReplyEntry(proofs.get(id).text)), answer.text);
+    const footer = part === null ? {} : {footerMessageIds: part < 0 ? [] : proofs.receipts([requestIds[part]])};
+    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), ...footer, deliveredAt: at()});
     proofs.finish(event.messageId, 'delivered', at());
     return sent;
   }

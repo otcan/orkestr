@@ -1,7 +1,7 @@
 //! Resolve the owner's words from a trusted chat intake or its edit.
 use super::binding_text::{body, note_header};
 use super::*;
-use orkestr_v2_contracts::ReplyTo;
+use crate::intake::ReplyContext;
 use sqlx::Row;
 
 const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
@@ -48,7 +48,8 @@ pub(super) async fn owner_message(
 
 pub(super) struct OwnerInput {
     pub text: String,
-    pub quote: Option<ReplyTo>,
+    pub context: Option<ReplyContext>,
+    pub edit_notice: Option<String>,
     pub channel: LedgerChannel,
     pub accepted_ms: Option<i64>,
 }
@@ -74,7 +75,7 @@ pub(super) async fn binding_input(
     let id = message.to_string();
     let revision = sqlx::query("SELECT v.target_message_id,v.kind,v.text,v.source,v.part,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) AS superseded FROM message_revisions v WHERE v.notice_message_id=?")
         .bind(&id).fetch_optional(&mut *c).await.map_err(unavailable)?;
-    let (text, quoting, channel) = if let Some(revision) = revision {
+    let (text, quoting, channel, edit_notice) = if let Some(revision) = revision {
         let target: String = revision.get("target_message_id");
         let original = owner_message(
             c,
@@ -99,7 +100,7 @@ pub(super) async fn binding_input(
         if note_header(&text, false) {
             return Err(NOT_OWNER);
         }
-        (text, target, channel)
+        (text, target, channel, Some(found.text))
     } else {
         let channel = chat_source(&found)?;
         let revised: bool = sqlx::query_scalar(
@@ -112,7 +113,7 @@ pub(super) async fn binding_input(
         if revised {
             return Ok(None);
         }
-        (found.text, id, channel)
+        (found.text, id, channel, None)
     };
     let reply: Option<String> =
         sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
@@ -120,19 +121,27 @@ pub(super) async fn binding_input(
             .fetch_optional(c)
             .await
             .map_err(unavailable)?;
-    let mut quote: Option<ReplyTo> = reply.and_then(|json| serde_json::from_str(&json).ok());
-    if quote
-        .as_ref()
-        .is_some_and(|quote| note_header(&quote.text, false))
-    {
-        if body(&text).trim().is_empty() {
+    let mut context: Option<ReplyContext> = reply.and_then(|json| serde_json::from_str(&json).ok());
+    if let Some(ReplyContext::Whatsapp { whatsapp, .. }) = &context {
+        if channel != LedgerChannel::Whatsapp || note_header(&whatsapp.text, false) {
             return Err(NOT_OWNER);
         }
-        quote = None;
+    }
+    if context
+        .as_ref()
+        .and_then(ReplyContext::quote_ref)
+        .is_some_and(|quote| note_header(&quote.text, false))
+    {
+        if body(&text).trim().is_empty() || matches!(context, Some(ReplyContext::Whatsapp { .. })) {
+            return Err(NOT_OWNER);
+        }
+        // An ordinary note quote cannot name a request for the owner's words.
+        context = None;
     }
     Ok(Some(OwnerInput {
         text,
-        quote,
+        context,
+        edit_notice,
         channel,
         accepted_ms: found.accepted_ms,
     }))

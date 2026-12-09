@@ -7,8 +7,8 @@ import threading
 import time
 import uuid
 
-from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, PROGRESS_LIMIT, WEB_TEXT_LIMIT,
-                     no_reply)
+from .ledger import (DEFAULT_MAX_INPUT_AGE_S, DIGEST_NAMESPACE as DIGEST_REPLY_NAMESPACE, LOCAL_ROLES,
+                     PROGRESS_LIMIT, WEB_NAMESPACE, WEB_TEXT_LIMIT, no_reply)
 from . import failure_cause
 from .attachment_files import MEDIA_EXTENSIONS, attachment_export_settings, export_attachment
 from . import execution_mode, intake_ahead
@@ -24,6 +24,7 @@ from . import deep_group
 from . import held_carry
 from . import timer_cut_hold
 from . import deep_updates
+from . import needs_you, local_reply_mirror
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
 from . import switch_command
@@ -816,7 +817,9 @@ class Worker:
                   % (getattr(self.client, "conversation", "?"), watch["message_id"]), file=sys.stderr, flush=True)
             return
         text, files = reply_files.prepare(self, text)
-        self.ledger.complete_web(watch, text, self.provider_identity(run_id=run_id), attachments=files)
+        reply_id = str(uuid.uuid5(WEB_NAMESPACE, "answer-reply:" + watch["message_id"]))
+        footer = needs_you.prepare(self, reply_id, text)
+        self.ledger.complete_web(watch, text, self.provider_identity(run_id=run_id), attachments=files, footer=footer)
 
     def finish_digest(self, data):
         digest = data["digest"]
@@ -1097,6 +1100,7 @@ class Worker:
         deep_group.quote(data, reply)
         held_carry.quote(data, reply)
         parallel_watch.quote(data, statuses.get("deep"), reply)
+        group_footer = None
         if text is None:
             # V1 never transports an exact NO_REPLY; it acknowledges it as no_reply.
             reply.update(text="NO_REPLY", noReply=True)
@@ -1105,7 +1109,13 @@ class Worker:
             reply["text"], files = reply_files.prepare(self, text)
             if files:
                 reply["attachments"] = files
-        self.ledger.complete(data, reply)
+            author = data.get("author") or {}
+            if author.get("role") not in LOCAL_ROLES:
+                needs_you.append(reply, needs_you.prepare(self, reply["id"], reply["text"]))
+            elif local_reply_mirror.wanted(data, "final", reply):
+                _, group_reply_id = local_reply_mirror.copy_ids(data["remote_id"], reply["id"])
+                group_footer = needs_you.prepare(self, group_reply_id, reply["text"])
+        self.ledger.complete(data, reply, group_footer=group_footer)
 
     def own_statuses(self, ids, roles=None):
         """Status of this input's own Fast and Deep runs, looked up by run ID

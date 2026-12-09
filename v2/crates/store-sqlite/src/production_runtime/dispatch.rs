@@ -286,14 +286,37 @@ impl Store {
             .await
             .map_err(db)?,
         };
+        // A pre-ledger upgrade fixture cannot carry numbered reply context.
+        #[cfg(test)]
+        let legacy =
+            super::execution_window::provider_handoff_migration_fixture::legacy_dispatch_fixture(
+                &mut tx,
+            )
+            .await?;
+        #[cfg(not(test))]
+        let legacy = false;
+        let answers = if legacy || claim.provider.run.role == Role::Worker {
+            Vec::new()
+        } else {
+            crate::ledger::whatsapp_turn::answers_for_dispatch(
+                &mut tx,
+                row.get("owner_id"),
+                row.get("conversation_id"),
+                row.get("id"),
+                &message_id,
+                row.get("scope_sequence"),
+            )
+            .await
+            .map_err(|_| RuntimeStoreError::Unavailable)?
+        };
         // A continuation of an accepted turn lists its results under one note
         // (continuation_groups); a grouped Deep turn answers every input it
         // consumed, numbered.
-        let text = match super::continuation_groups::text(&mut tx, &row).await? {
+        let text = match super::continuation_groups::text(&mut tx, &row, &answers).await? {
             Some(results) => results,
-            None => match super::deep_groups::text(&mut tx, &row).await? {
+            None => match super::deep_groups::text(&mut tx, &row, &answers).await? {
                 Some(grouped) => grouped,
-                None => text,
+                None => crate::ledger::whatsapp_turn::annotate(&answers, &message_id, text),
             },
         };
         // ORK-902: input this process released from a release cut's hold,
@@ -451,14 +474,6 @@ impl Store {
         // turn's prompt only; the window enforces it, this read changes nothing.
         // Historical unit fixtures dispatch on a database from before windows
         // existed (see handoff_context::attach); production always reads.
-        #[cfg(test)]
-        let legacy =
-            super::execution_window::provider_handoff_migration_fixture::legacy_dispatch_fixture(
-                &mut tx,
-            )
-            .await?;
-        #[cfg(not(test))]
-        let legacy = false;
         let work_deadline_ms = if !legacy
             && claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
         {

@@ -247,7 +247,10 @@ export async function recordScopedRelayRemoteDelivery({ thread, messageId, body 
   if (outcome !== "delivered") return recordNotSent({ thread, message, remote, outcome, body }, env);
   const requestIds = receiptIds(body.requestIds);
   const providerIds = receiptIds(body.connectorMessageIds || []);
-  if (!requestIds.length) throw statusError("scoped_relay_delivery_invalid", 400);
+  const footerIds = body.footerMessageIds === undefined ? undefined : receiptIds(body.footerMessageIds);
+  if (!requestIds.length || footerIds?.some(id => !providerIds.includes(id))) {
+    throw statusError("scoped_relay_delivery_invalid", 400);
+  }
   const outboxJobId = `scoped-relay:${crypto.createHash("sha256").update(requestIds.join("\n")).digest("hex").slice(0, 40)}`;
   if (notSentOutcomes.has(pickString(message.deliveryState))) throw statusError("scoped_relay_delivery_conflict", 409);
   if (pickString(message.deliveryState) === "delivered") {
@@ -260,6 +263,7 @@ export async function recordScopedRelayRemoteDelivery({ thread, messageId, body 
     deliveredAt,
     mirrorOutboxJobId: outboxJobId,
     whatsappMessageIds: providerIds,
+    ...(footerIds === undefined ? {} : { footerMessageIds: footerIds }),
     observedVia: "whatsapp_scoped_group_relay",
   }, env);
   await appendEvent({

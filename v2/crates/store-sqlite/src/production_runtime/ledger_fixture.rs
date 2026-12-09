@@ -148,6 +148,7 @@ impl LedgerCase {
                         continuation_source_run_id: None,
                         author,
                         retry_of: None,
+                        whatsapp_ledger_reply: None,
                         owner_input_source: (author == Some(InputAuthor::Owner))
                             .then_some(OwnerInputSource::WhatsappAdapter),
                     },

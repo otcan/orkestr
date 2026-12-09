@@ -319,14 +319,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, {"ok": False, "error": "invalid_ack"})
         text = lambda key, size=256: isinstance(body.get(key), str) and 0 < len(body[key]) <= size
         ids = body.get("connectorMessageIds", [])
+        footer_ids = body.get("footerMessageIds")
         if (not text("remoteMessageId") or not text("parentPublicMessageId") or not text("localMessageId") or
                 body.get("publicThreadId") != binding.config["public_thread_id"] or body.get("outcome") not in OUTCOMES or
                 not isinstance(ids, list) or len(ids) > 32 or not all(isinstance(x, str) and 0 < len(x) <= 256 for x in ids) or
+                ("footerMessageIds" in body and
+                 (not isinstance(footer_ids, list) or len(footer_ids) > 32 or
+                  not all(isinstance(item, str) and item in ids for item in footer_ids))) or
                 any(key in body and not text(key) for key in ("outboxJobId", "deliveryState", "deliveredAt", "reason"))):
             return self.answer(400, {"ok": False, "error": "invalid_ack"})
         record = {key: body[key] for key in ("outcome", "parentPublicMessageId", "localMessageId", "outboxJobId",
                                             "deliveryState", "deliveredAt", "reason") if key in body}
         record["connectorMessageIds"] = ids
+        if footer_ids is not None:
+            record["footerMessageIds"] = footer_ids
         try:
             result = binding.ledger.acknowledge(body["remoteMessageId"], record)
         except LookupError:

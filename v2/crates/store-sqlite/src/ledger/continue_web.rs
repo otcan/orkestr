@@ -207,6 +207,7 @@ async fn continue_one(
         None,
         true,
         None,
+        None,
     )
     .await;
     let refused = match admitted {

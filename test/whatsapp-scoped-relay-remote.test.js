@@ -258,7 +258,10 @@ test("the mirrored reply is never sent by the legacy outbox and is acknowledged 
     /scoped_relay_delivery_target_invalid/);
   await assert.rejects(recordScopedRelayRemoteDelivery({ thread, messageId: reply.id, body: { requestIds: [] } }, env),
     /scoped_relay_delivery_invalid/);
-  const body = { requestIds: ["reply:one", "reply:two"], connectorMessageIds: ["provider-1", "provider-2"], deliveredAt: "2026-01-01T00:00:00Z" };
+  const body = { requestIds: ["reply:one", "reply:two"], connectorMessageIds: ["provider-1", "provider-2"],
+    footerMessageIds: ["provider-2"], deliveredAt: "2026-01-01T00:00:00Z" };
+  await assert.rejects(recordScopedRelayRemoteDelivery({ thread, messageId: reply.id,
+    body: { ...body, footerMessageIds: ["unrelated-provider"] } }, env), /scoped_relay_delivery_invalid/);
   const recorded = await recordScopedRelayRemoteDelivery({ thread, messageId: reply.id, body }, env);
   assert.equal(recorded.duplicate, false);
   assert.equal((await recordScopedRelayRemoteDelivery({ thread, messageId: reply.id, body }, env)).duplicate, true);
@@ -275,6 +278,7 @@ test("the mirrored reply is never sent by the legacy outbox and is acknowledged 
   assert.equal(ack.localMessageId, reply.id);
   assert.match(ack.outboxJobId, /^scoped-relay:[0-9a-f]{40}$/);
   assert.deepEqual(ack.connectorMessageIds, ["provider-1", "provider-2"]);
+  assert.deepEqual(ack.footerMessageIds, ["provider-2"]);
   await deliverWhatsAppReplies(env, fetchImpl);
   assert.equal(runtime.acks.length, 1, "a settled report is not repeated");
 });

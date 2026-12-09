@@ -101,3 +101,37 @@ pub fn parse_request_ref(value: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests;
+
+/// The maximum number of actionable items shown in a WhatsApp footer.
+pub const WHATSAPP_LEDGER_ITEMS_MAX: usize = 3;
+
+/// A stable request number and the revision shown in a delivered footer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappLedgerItem {
+    pub number: i64,
+    pub revision: i64,
+}
+
+/// Transport evidence from the adapter's delivery journal at intake.
+/// `text` is the owner's message before agent context is added.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappLedgerReply {
+    pub text: String,
+    pub items: Vec<WhatsappLedgerItem>,
+    pub quoted: bool,
+}
+impl WhatsappLedgerReply {
+    pub fn valid(&self) -> bool {
+        self.text.len() <= LEDGER_TEXT_MAX
+            && self.items.len() <= WHATSAPP_LEDGER_ITEMS_MAX
+            && self.items.iter().enumerate().all(|(i, item)| {
+                item.number > 0
+                    && item.revision > 0
+                    && !self.items[..i]
+                        .iter()
+                        .any(|other| other.number == item.number)
+            })
+    }
+}

@@ -42,6 +42,7 @@ pub(super) async fn quoting_sent(
         continuation_source_run_id: None,
         author: Some(InputAuthor::Owner),
         retry_of: None,
+        whatsapp_ledger_reply: None,
         owner_input_source: Some(OwnerInputSource::WhatsappAdapter),
     };
     tokio::time::sleep(Duration::from_millis(5)).await;
