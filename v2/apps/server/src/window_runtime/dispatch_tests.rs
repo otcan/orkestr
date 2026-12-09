@@ -325,6 +325,41 @@ async fn saturated_capacity_queues_durably_then_dispatches_exactly_once() {
 }
 
 #[tokio::test]
+async fn a_parked_cut_hold_keeps_its_intent_while_the_next_input_runs() {
+    // ORK-902: an input a release cut holds for the cut turn's resume.
+    let f = fixture().await;
+    let waiting = f.conversation("parked").await;
+    let parked = f.request(&waiting, "parked").await;
+    let resume = f.request(&waiting, "resume").await;
+    for request in [&parked, &resume] {
+        f.store
+            .enqueue_execution_window_authenticated(BROWSER, &waiting, request)
+            .await
+            .unwrap();
+    }
+    let releases = Arc::new(crate::cut_release::CutReleases::default());
+    releases.park_for_tests(&parked.input_event_id.to_string(), "cut");
+    let controller = f.controller(8).with_cut_releases(releases);
+    controller.queue.swept.store(true, Ordering::Release);
+    controller.drain_locked(BROWSER).await;
+    let state = |request: ExecutionWindowRequest| {
+        let (store, waiting) = (f.store.clone(), waiting.clone());
+        async move {
+            store
+                .queued_execution_window_authenticated(BROWSER, &waiting, &request)
+                .await
+                .unwrap()
+                .unwrap()
+                .state
+        }
+    };
+    // Neither admitted nor withdrawn; the input behind it was dispatched.
+    assert_eq!(state(parked.clone()).await, QueuedWindowState::Queued);
+    assert_eq!(state(resume.clone()).await, QueuedWindowState::Dispatched);
+    controller.queue.close().await;
+}
+
+#[tokio::test]
 async fn restart_sweep_reconciles_every_orphaned_window_and_frees_capacity() {
     let f = fixture().await;
     let (a, b, c) = (

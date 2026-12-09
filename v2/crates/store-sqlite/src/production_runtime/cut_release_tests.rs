@@ -1,16 +1,16 @@
-//! ORK-902: the queue holds of the current system cut are released once after
-//! the restart, in order. Every test cuts through the real guarded Stop route
-//! in Hold mode, which creates the Stop boundary and its held inputs.
-use super::cut_release::UPDATE_NOTE;
+//! ORK-902: the holds of a release cut are released once, in order, after the
+//! cut turn's resume. Every test cuts through the real guarded Stop route in
+//! Hold mode, which creates the Stop boundary and its held inputs.
+use super::cut_release_note::{UPDATE_NOTE, UPDATE_NOTE_TIMER};
 use super::ledger_fixture::{Cut, LedgerCase};
 use crate::source_context::ReleasedContinuation;
+use crate::CutReleasePass;
 use orkestr_v2_contracts::{
     ConversationId, EventId, ExecutionWindowRequest, InputAuthor, MessageId, MessageInput,
-    OwnerInputRetirementRequest, QueuedWindowWithdrawal, RunId,
+    OwnerInputRetirementRequest, QueuedWindowState, QueuedWindowWithdrawal, RunId,
 };
+use std::collections::HashSet;
 use uuid::Uuid;
-
-const HOUR_MS: i64 = 60 * 60 * 1000;
 
 fn now_ms() -> i64 {
     i64::try_from(
@@ -43,17 +43,20 @@ async fn event_of(case: &LedgerCase, message: Uuid) -> String {
         .unwrap()
 }
 
-/// An owner WhatsApp message (author owner, the adapter's machine session)
-/// queued behind the busy turn, with the window intent Core queued for it.
-async fn owner_input(case: &LedgerCase, c: &ConversationId, key: &str) -> Uuid {
+/// The Stop boundary `run`'s Stop cut.
+async fn boundary(case: &LedgerCase, run: Uuid) -> String {
+    sqlx::query_scalar("SELECT event_id FROM production_stop_boundaries WHERE run_id=?")
+        .bind(run.to_string())
+        .fetch_one(&case.store().pool)
+        .await
+        .unwrap()
+}
+
+/// A message with this author (the adapter's machine session) queued behind
+/// the busy turn, with the window intent the adapter queued for it.
+async fn input_by(case: &LedgerCase, c: &ConversationId, key: &str, author: InputAuthor) -> Uuid {
     let message = case
-        .message(
-            c,
-            key,
-            &format!("Owner says {key}"),
-            Some(InputAuthor::Owner),
-            true,
-        )
+        .message(c, key, &format!("Says {key}"), Some(author), true)
         .await;
     let request = ExecutionWindowRequest {
         request_key: format!("window:{key}"),
@@ -69,6 +72,10 @@ async fn owner_input(case: &LedgerCase, c: &ConversationId, key: &str) -> Uuid {
         .await
         .unwrap();
     message
+}
+
+async fn owner_input(case: &LedgerCase, c: &ConversationId, key: &str) -> Uuid {
+    input_by(case, c, key, InputAuthor::Owner).await
 }
 
 async fn held(case: &LedgerCase, message: Uuid) -> bool {
@@ -96,258 +103,33 @@ async fn run_of(case: &LedgerCase, message: Uuid) -> Option<String> {
         .unwrap()
 }
 
-async fn release(case: &LedgerCase, started_ms: i64) -> usize {
+async fn pass(case: &LedgerCase, cut: &str, wait: bool) -> CutReleasePass {
     case.store()
-        .release_current_cut_holds(started_ms, 50)
+        .release_cut_holds(cut, wait, &HashSet::new(), 50)
         .await
         .unwrap()
-        .len()
 }
 
-#[tokio::test]
-async fn a_release_cut_is_released_once_after_the_restart_in_order() {
-    let (mut case, c, run) = busy().await;
-    let inputs = [
-        owner_input(&case, &c, "first").await,
-        owner_input(&case, &c, "second").await,
-        owner_input(&case, &c, "third").await,
-    ];
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    for input in inputs {
-        assert!(held(&case, input).await);
-    }
-    // The cut is this process's own (made after it started): never released.
-    assert_eq!(release(&case, now_ms() - HOUR_MS).await, 0);
-    case.restart().await;
-    let started = now_ms();
-    let released = case
-        .store()
-        .release_current_cut_holds(started, 50)
-        .await
-        .unwrap();
-    assert_eq!(
-        released
-            .iter()
-            .map(|h| h.message_id.clone())
-            .collect::<Vec<_>>(),
-        inputs.iter().map(Uuid::to_string).collect::<Vec<_>>()
-    );
-    assert!(released.iter().all(|h| !h.restored_intent));
-    for input in inputs {
-        assert!(!held(&case, input).await);
-        assert_eq!(intent(&case, input).await.1, "queued");
-    }
-    case.restart().await;
-    assert_eq!(release(&case, started).await, 0);
-    // One turn takes all three, in arrival order, exactly once.
-    let text = case.start_turn_text(&c, "turn-2").await;
-    // Listed together, numbered in arrival order (a quick burst reads as one
-    // split message).
-    assert!(
-        text.contains("3 owner messages") || text.contains("as 3 WhatsApp messages"),
-        "{text}"
-    );
-    let (a, b, d) = (
-        text.find("Owner says first").unwrap(),
-        text.find("Owner says second").unwrap(),
-        text.find("Owner says third").unwrap(),
-    );
-    assert!(a < b && b < d);
-    assert!(!text.contains(UPDATE_NOTE));
-    let turn = run_of(&case, inputs[0]).await.unwrap();
-    for input in inputs {
-        assert_eq!(run_of(&case, input).await, Some(turn.clone()));
-    }
-    case.finish().await;
+fn messages(pass: &CutReleasePass) -> Vec<String> {
+    pass.released.iter().map(|h| h.message_id.clone()).collect()
 }
 
-#[tokio::test]
-async fn inputs_held_behind_a_newer_answered_message_arrive_with_the_update_note() {
-    let (case, c, run) = busy().await;
-    let older = owner_input(&case, &c, "older").await;
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    // A newer owner message arrives after the cut and is answered first.
-    let newer = case
-        .message(
-            &c,
-            "newer",
-            "Owner says newer",
-            Some(InputAuthor::Owner),
-            true,
-        )
-        .await;
-    case.start_turn(&c, "turn-2").await;
-    assert_eq!(case.running_run(&c).await.1, newer);
-    case.finish_turn(&c, "turn-2").await;
-    assert_eq!(release(&case, now_ms()).await, 1);
-    let text = case.start_turn_text(&c, "turn-3").await;
-    assert!(text.contains(UPDATE_NOTE), "{text}");
-    assert!(text.ends_with("Owner says older"), "{text}");
-    assert!(run_of(&case, older).await.is_some());
-    case.finish().await;
+fn ids(inputs: &[Uuid]) -> Vec<String> {
+    inputs.iter().map(Uuid::to_string).collect()
 }
 
-#[tokio::test]
-async fn an_owner_stop_keeps_its_hold() {
-    let (case, c, _) = busy().await;
-    let input = owner_input(&case, &c, "kept").await;
-    let owner_key = Uuid::new_v4().to_string();
-    case.stop_turn(&c, &owner_key, Cut::Owner { hold: true })
-        .await;
-    assert!(held(&case, input).await);
-    assert_eq!(release(&case, now_ms()).await, 0);
-    assert!(held(&case, input).await);
-    case.finish().await;
-}
-
-#[tokio::test]
-async fn an_owner_stop_after_the_system_stop_keeps_the_hold() {
-    let (case, c, run) = busy().await;
-    let input = owner_input(&case, &c, "kept").await;
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    let later = case
-        .message(
-            &c,
-            "later",
-            "Owner says later",
-            Some(InputAuthor::Owner),
-            true,
-        )
-        .await;
-    case.start_turn(&c, "turn-2").await;
-    assert_eq!(case.running_run(&c).await.1, later);
-    let owner_key = Uuid::new_v4().to_string();
-    case.stop_turn(&c, &owner_key, Cut::Owner { hold: true })
-        .await;
-    assert_eq!(release(&case, now_ms()).await, 0);
-    assert!(held(&case, input).await);
-    case.finish().await;
-}
-
-#[tokio::test]
-async fn a_timer_occurrence_is_released_and_its_withdrawn_intent_restored() {
-    let (case, c, run) = busy().await;
-    let timer = case.timer_input(&c, "daily-check").await;
-    let (key, state) = intent(&case, timer).await;
-    assert!(key.starts_with("timer-window:"));
-    assert_eq!(state, "queued");
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    assert!(held(&case, timer).await);
-    // The dispatcher refused the held occurrence and withdrew its intent.
-    case.store()
-        .withdraw_queued_execution_window_authenticated(
-            case.browser(),
-            &c,
-            &key,
-            QueuedWindowWithdrawal::InputUnavailable,
-        )
-        .await
-        .unwrap();
-    let released = case
-        .store()
-        .release_current_cut_holds(now_ms(), 50)
-        .await
-        .unwrap();
-    assert_eq!(released.len(), 1);
-    assert!(released[0].restored_intent);
-    assert_eq!(intent(&case, timer).await, (key, "queued".into()));
-    case.start_turn(&c, "turn-2").await;
-    assert_eq!(case.running_run(&c).await.1, timer);
-    case.finish().await;
-}
-
-#[tokio::test]
-async fn a_held_input_without_a_restorable_intent_or_retired_stays_held() {
-    let (case, c, run) = busy().await;
-    let withdrawn = owner_input(&case, &c, "withdrawn").await;
-    let retired = owner_input(&case, &c, "retired").await;
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    for (input, key) in [(withdrawn, "window:withdrawn"), (retired, "window:retired")] {
-        case.store()
-            .withdraw_queued_execution_window_authenticated(
-                case.browser(),
-                &c,
-                key,
-                QueuedWindowWithdrawal::InputUnavailable,
-            )
-            .await
-            .unwrap();
-        assert!(held(&case, input).await);
-    }
-    case.store()
-        .retire_owner_input_for_browser(
-            case.browser(),
-            &c,
-            &MessageId(retired),
-            &OwnerInputRetirementRequest {
-                request_key: "hand-retire-1".into(),
-                reason: "Retired by hand".into(),
-            },
-        )
-        .await
-        .unwrap();
-    // The adapter's withdrawn intent is not Core's to restore, and the
-    // retired input never runs: both keep their visible hold.
-    assert_eq!(release(&case, now_ms()).await, 0);
-    assert!(held(&case, withdrawn).await && held(&case, retired).await);
-    case.finish().await;
-}
-
-#[tokio::test]
-async fn holds_of_an_older_cut_are_never_released() {
-    let (case, c, run) = busy().await;
-    let older = owner_input(&case, &c, "older").await;
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    // Too long before this process started.
-    assert_eq!(release(&case, now_ms() + 3 * HOUR_MS).await, 0);
-    // A later system cut is the current one: only its own holds are released.
-    let later = case
-        .message(
-            &c,
-            "later",
-            "Owner says later",
-            Some(InputAuthor::Owner),
-            true,
-        )
-        .await;
-    case.start_turn(&c, "turn-2").await;
-    assert_eq!(case.running_run(&c).await.1, later);
-    let newest = owner_input(&case, &c, "newest").await;
-    let (second, _) = case.running_run(&c).await;
-    case.stop_turn(&c, &release_key(second), Cut::Guarded).await;
-    assert!(held(&case, older).await && held(&case, newest).await);
-    let released = case
-        .store()
-        .release_current_cut_holds(now_ms(), 50)
-        .await
-        .unwrap();
-    assert_eq!(
-        released
-            .iter()
-            .map(|h| h.message_id.clone())
-            .collect::<Vec<_>>(),
-        vec![newest.to_string()]
-    );
-    assert!(held(&case, older).await);
-    case.finish().await;
-}
-
-#[tokio::test]
-async fn the_release_resume_and_released_inputs_each_run_once() {
-    let (case, c, run) = busy().await;
-    let input = owner_input(&case, &c, "held").await;
-    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
-    // The train's resume of the cut turn (ORK-792), admitted after the cut.
+/// The train's resume of the cut turn (ORK-792): a fenced continuation of
+/// `run` with its release grant, admitted after the cut.
+async fn resume(case: &LedgerCase, c: &ConversationId, run: Uuid) -> Uuid {
     let grant = ReleasedContinuation {
         source_run_id: RunId(run),
         provider_generation: 0,
     };
-    let resumed = case
-        .store()
+    case.store()
         .admit_authenticated_attributed(
             case.token(),
             case.owner(),
-            &c,
+            c,
             &MessageInput {
                 client_message_id: "release-resume-1".into(),
                 text: "Continue the turn the release interrupted.".into(),
@@ -362,14 +144,168 @@ async fn the_release_resume_and_released_inputs_each_run_once() {
         .unwrap()
         .receipt
         .message_id
-        .0;
-    assert!(!held(&case, resumed).await);
-    assert_eq!(release(&case, now_ms()).await, 1);
-    // The released input was queued first and runs first; the resume still
-    // runs after it, once.
+        .0
+}
+
+#[tokio::test]
+async fn the_cut_turns_resume_runs_first_then_the_held_inputs_once_in_order() {
+    let (mut case, c, run) = busy().await;
+    let inputs = [
+        owner_input(&case, &c, "first").await,
+        owner_input(&case, &c, "second").await,
+    ];
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    // The resume is still expected: nothing is released, the inputs park.
+    let parked = pass(&case, &cut, true).await;
+    assert!(parked.released.is_empty() && !parked.resumed);
+    assert_eq!(parked.parked.len(), 2);
+    assert_eq!(parked.remaining, 2);
+    for input in inputs {
+        assert!(held(&case, input).await);
+        assert_eq!(intent(&case, input).await.1, "queued");
+    }
+    // The resume runs first; the held inputs are not part of its turn.
+    let resumed = resume(&case, &c, run).await;
+    case.start_turn(&c, "turn-2").await;
+    assert_eq!(case.running_run(&c).await.1, resumed);
+    for input in inputs {
+        assert_eq!(run_of(&case, input).await, None);
+    }
+    // Then the held inputs are released, in arrival order, exactly once.
+    let released = pass(&case, &cut, true).await;
+    assert!(released.resumed);
+    assert_eq!(messages(&released), ids(&inputs));
+    assert!(released.released.iter().all(|h| !h.restored_intent));
+    assert_eq!((released.remaining, released.parked.len()), (0, 0));
+    assert!(messages(&pass(&case, &cut, true).await).is_empty());
+    case.restart().await;
+    assert!(messages(&pass(&case, &cut, false).await).is_empty());
+    case.finish_turn(&c, "turn-2").await;
+    let text = case.start_turn_text(&c, "turn-3").await;
+    let (a, b) = (
+        text.find("Says first").unwrap(),
+        text.find("Says second").unwrap(),
+    );
+    assert!(a < b, "{text}");
+    assert!(!text.contains(UPDATE_NOTE), "{text}");
+    let turn = run_of(&case, inputs[0]).await.unwrap();
+    assert_eq!(run_of(&case, inputs[1]).await, Some(turn));
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM production_runs WHERE role='deep' AND message_id IN (?,?,?)",
+    )
+    .bind(resumed.to_string())
+    .bind(inputs[0].to_string())
+    .bind(inputs[1].to_string())
+    .fetch_one(&case.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(runs, 2);
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn without_a_resume_to_wait_for_the_holds_are_released_at_once() {
+    let (case, c, run) = busy().await;
+    let inputs = [
+        owner_input(&case, &c, "first").await,
+        owner_input(&case, &c, "second").await,
+        owner_input(&case, &c, "third").await,
+    ];
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    let released = pass(&case, &cut, false).await;
+    assert_eq!(messages(&released), ids(&inputs));
+    for input in inputs {
+        assert!(!held(&case, input).await);
+        assert_eq!(intent(&case, input).await.1, "queued");
+    }
+    // One turn takes all three, in arrival order, exactly once.
+    let text = case.start_turn_text(&c, "turn-2").await;
+    let (a, b, d) = (
+        text.find("Says first").unwrap(),
+        text.find("Says second").unwrap(),
+        text.find("Says third").unwrap(),
+    );
+    assert!(a < b && b < d, "{text}");
+    assert!(!text.contains(UPDATE_NOTE));
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn held_inputs_answered_after_a_newer_message_carry_the_update_note() {
+    let (case, c, run) = busy().await;
+    let older = owner_input(&case, &c, "older").await;
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    assert!(messages(&pass(&case, &cut, true).await).is_empty());
+    // A newer owner message arrives after the cut and is answered first,
+    // without the note (it was never held).
+    let newer = case
+        .message(&c, "newer", "Says newer", Some(InputAuthor::Owner), true)
+        .await;
+    let text = case.start_turn_text(&c, "turn-2").await;
+    assert_eq!(case.running_run(&c).await.1, newer);
+    assert!(!text.contains(UPDATE_NOTE), "{text}");
+    case.finish_turn(&c, "turn-2").await;
+    // That turn ends the wait for the resume.
+    assert_eq!(messages(&pass(&case, &cut, true).await), ids(&[older]));
+    let text = case.start_turn_text(&c, "turn-3").await;
+    assert!(text.contains(UPDATE_NOTE), "{text}");
+    assert!(text.ends_with("Says older"), "{text}");
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn a_timer_occurrence_is_released_with_its_intent_restored_and_its_own_note() {
+    let (case, c, run) = busy().await;
+    let timer = case.timer_input(&c, "daily-check").await;
+    let (key, state) = intent(&case, timer).await;
+    assert!(key.starts_with("timer-window:"));
+    assert_eq!(state, "queued");
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    assert!(held(&case, timer).await);
+    // The dispatcher refused the held occurrence and withdrew its intent.
+    case.store()
+        .withdraw_queued_execution_window_authenticated(
+            case.browser(),
+            &c,
+            &key,
+            QueuedWindowWithdrawal::InputUnavailable,
+        )
+        .await
+        .unwrap();
+    // A newer owner message is answered first.
+    case.message(&c, "newer", "Says newer", Some(InputAuthor::Owner), true)
+        .await;
+    case.start_turn(&c, "turn-2").await;
+    case.finish_turn(&c, "turn-2").await;
+    let released = pass(&case, &cut, true).await;
+    assert_eq!(messages(&released), ids(&[timer]));
+    assert!(released.released[0].restored_intent);
+    assert_eq!(intent(&case, timer).await, (key, "queued".into()));
+    let text = case.start_turn_text(&c, "turn-3").await;
+    assert_eq!(case.running_run(&c).await.1, timer);
+    assert!(text.contains(UPDATE_NOTE_TIMER), "{text}");
+    assert!(!text.contains(UPDATE_NOTE), "{text}");
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn a_resume_that_comes_after_the_wait_still_runs_once_after_the_released_input() {
+    let (case, c, run) = busy().await;
+    let input = owner_input(&case, &c, "held").await;
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    // The resume did not come within the wait: the input is released.
+    assert_eq!(messages(&pass(&case, &cut, false).await), ids(&[input]));
     case.start_turn(&c, "turn-2").await;
     assert_eq!(case.running_run(&c).await.1, input);
     case.finish_turn(&c, "turn-2").await;
+    // The late resume is still the cut run's one continuation (the released
+    // input was covered by the run's own Stop boundary), and runs once.
+    let resumed = resume(&case, &c, run).await;
     case.start_turn(&c, "turn-3").await;
     assert_eq!(case.running_run(&c).await.1, resumed);
     let runs: i64 = sqlx::query_scalar(
@@ -383,3 +319,6 @@ async fn the_release_resume_and_released_inputs_each_run_once() {
     assert_eq!(runs, 2);
     case.finish().await;
 }
+
+#[path = "cut_release_rules_tests.rs"]
+mod rules;

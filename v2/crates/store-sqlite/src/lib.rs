@@ -58,7 +58,7 @@ pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
 pub use production_runtime::MetadataFenceDiagnostics;
-pub use production_runtime::{ReleasedHold, CURRENT_CUT_WINDOW_MS};
+pub use production_runtime::{CutCandidate, CutReleasePass, ReleasedHold};
 mod replay;
 mod runtime;
 pub mod service_credentials;

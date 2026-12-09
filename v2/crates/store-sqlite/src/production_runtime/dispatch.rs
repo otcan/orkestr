@@ -296,12 +296,12 @@ impl Store {
                 None => text,
             },
         };
-        // ORK-902: input a system cut held, answered after a newer owner
-        // message, is read as such.
-        let text = if super::cut_release::update_note(&mut tx, &row).await? {
-            super::cut_release::with_update_note(&text)
-        } else {
-            text
+        // ORK-902: input this process released from a release cut's hold,
+        // answered after a newer message, is read as such.
+        let text = match super::cut_release_note::update_note(&mut tx, &row, &store.changes).await?
+        {
+            Some(note) => super::cut_release_note::with_update_note(&text, note),
+            None => text,
         };
         // A Deep turn without the adapter's chat rules line (typed in the web
         // app, a timer, accepted results) reads the chat's rules like a
