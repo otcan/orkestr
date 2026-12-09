@@ -223,6 +223,7 @@ async fn continue_one(
             let entity = conversation.to_string();
             log.append(c, &entity, "continuation", id, 0, "continuation.queued")
                 .await?;
+            super::cut_pass::close_answer_notice(c, log, &entity, id).await?;
             let k = load(c, log.owner, id).await?;
             return Ok((ref_of_continuation(&k), conversation));
         }

@@ -12,9 +12,13 @@
 //!   continuation `source_superseded`, so the task's Resume by the owner
 //!   admits it once more (`continue_web.rs`), as for any stranded answer
 //!   (`rebind.rs`). One non-blocking notice (`answer-cut:<id>`) in Needs you
-//!   says so.
+//!   says so (without a task, only that he can answer again). It is closed
+//!   once the answer moves on: the Resume or a newer answer admitted it
+//!   again, or his own message carries a newer answer
+//!   ([`close_answer_notice`]), so it never invites a second run.
 //!
-//! Both are idempotent per continuation (their request key).
+//! Both are idempotent per continuation (their request key). A failed ask is
+//! logged as an ALERT and not retried: the input stays retired.
 use super::rows::{load_request, load_task};
 use super::system_admit::SYSTEM_INPUT_KEY;
 use super::system_limits::{insert_direction, next_step, Direction};
@@ -36,8 +40,7 @@ pub(crate) async fn passed_over_at_cut(c: &mut SqliteConnection, owner: &str, me
     };
     if let Some(reason) = failed {
         eprintln!(
-            "{}",
-            serde_json::json!({"event":"ledger_cut_pass_ask_failed","message":message,"reason":reason})
+            "ALERT orkestr-v2-server ledger_cut_pass_ask_failed message={message} reason={reason}: the owner was not asked; the input stays retired and is not retried"
         );
     }
 }
@@ -150,13 +153,16 @@ async fn answer_notice(
         }
         None => String::new(),
     };
-    let question = format!(
-        "Your answer{answered} could not run during an Orkestr update; Resume it or answer again."
-    );
+    // Resume works per task: without one, the owner can only answer again.
+    let (next, context) = match task {
+        Some(_) => ("Resume it or answer again", "It waited behind the update and could not be put back in line in time, so it did not run. Resuming the task runs it once; nothing retries it by itself."),
+        None => ("answer again", "It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself."),
+    };
+    let question = format!("Your answer{answered} could not run during an Orkestr update; {next}.");
     let asked = Direction {
         request_key: &request_key,
         question: &question,
-        context: "It waited behind the update and could not be put back in line in time, so it did not run. Resuming the task runs it once; nothing retries it by itself.",
+        context,
         after_answer: "Continue the task as you direct.",
         blocking: false,
     };
@@ -173,4 +179,36 @@ async fn answer_notice(
     )
     .await?;
     Ok(())
+}
+
+/// The owner's answer of `continuation` moved on: the notice of an answer
+/// passed over at a cut is closed (`cancelled`), so it never invites a
+/// second run. Nothing without an open notice.
+pub(super) async fn close_answer_notice(
+    c: &mut Conn,
+    log: &Log<'_>,
+    conversation: &str,
+    continuation: &str,
+) -> Result<()> {
+    let notice: Option<(String, i64)> = sqlx::query_as("SELECT id,revision FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=? AND state IN ('open','response_received')")
+        .bind(log.owner).bind(conversation).bind(format!("answer-cut:{continuation}"))
+        .fetch_optional(&mut *c).await.map_err(unavailable)?;
+    let Some((id, revision)) = notice else {
+        return Ok(());
+    };
+    sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")
+        .bind(log.now)
+        .bind(&id)
+        .execute(&mut *c)
+        .await
+        .map_err(unavailable)?;
+    log.append(
+        c,
+        conversation,
+        "request",
+        &id,
+        revision,
+        "request.cancelled",
+    )
+    .await
 }

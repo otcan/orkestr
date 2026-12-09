@@ -1,9 +1,9 @@
 //! Task ledger inputs a release cut passed over (ORK-902, `cut-pass:`),
 //! through the real Hold-mode Stop path. An owner's web answer is held
-//! `source_superseded` with one non-blocking notice, and the owner's Resume
-//! runs it once. A system continuation passed over spends no cap and no
+//! `source_superseded` with one non-blocking notice (without a task: answer
+//! again), and the owner's Resume or a newer answer runs it once and closes
+//! the notice. A system continuation passed over spends no cap and no
 //! chain hop, and a later wait of its task joins its direction request.
-use super::tests_continue_control::continuation;
 use super::tests_fixture::*;
 use super::tests_rebind::{answered, held, quiet, release_key, runs_of, withdraw};
 use super::tests_system_cut::{direction, held_by, held_rows, pass_over, HOUR, RELEASE};
@@ -20,31 +20,52 @@ async fn request_by_key(lab: &Lab, key: &str) -> LedgerRequest {
     super::rows::request(&row).unwrap()
 }
 
+/// The owner's web answer to `r`, held by the release cut and passed over:
+/// either the observer held it before the pass (its withdrawn intent), or
+/// the pass retired it while its continuation was queued. Held
+/// `source_superseded` after it; its notice.
+async fn passed_over_answer(
+    lab: &Lab,
+    r: &RequestRef,
+    observed_first: bool,
+) -> (Uuid, LedgerRequest) {
+    let answer = answered(lab, r.id).await;
+    lab.case
+        .stop_turn(&lab.c, &release_key(lab.run), Cut::Guarded)
+        .await;
+    assert_eq!(held_rows(lab, answer).await, 1);
+    withdraw(lab, answer).await;
+    if observed_first {
+        assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
+    }
+    pass_over(lab, answer).await;
+    let moved = lab.store().ledger_observe(50).await.unwrap();
+    assert_eq!(moved, u32::from(!observed_first));
+    let (id, state, hold): (String, String, Option<String>) =
+        sqlx::query_as("SELECT id,state,hold FROM ledger_continuations WHERE message_id=?")
+            .bind(answer.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (state.as_str(), hold.as_deref()),
+        ("held", Some("source_superseded"))
+    );
+    (
+        answer,
+        request_by_key(lab, &format!("answer-cut:{id}")).await,
+    )
+}
+
 #[tokio::test]
 async fn a_web_answer_passed_over_at_the_cut_is_held_noticed_and_resumed_once() {
-    // Either the observer held the answer before the pass (its withdrawn
-    // intent), or the pass retired it while its continuation was queued.
     for observed_first in [true, false] {
         let mut lab = Lab::new().await;
         let task = lab.task("report").await;
         let r = lab.open("ask-1", ask("address", Some(task))).await;
-        let answer = answered(&lab, r.id).await;
-        lab.case
-            .stop_turn(&lab.c, &release_key(lab.run), Cut::Guarded)
-            .await;
-        assert_eq!(held_rows(&lab, answer).await, 1);
-        withdraw(&lab, answer).await;
-        if observed_first {
-            assert_eq!(lab.store().ledger_observe(50).await, Ok(1));
-            held(&lab, task, answer).await;
-        }
-        pass_over(&lab, answer).await;
-        let moved = lab.store().ledger_observe(50).await.unwrap();
-        assert_eq!(moved, u32::from(!observed_first));
+        let (answer, notice) = passed_over_answer(&lab, &r, observed_first).await;
         held(&lab, task, answer).await;
         // One non-blocking notice, in Needs you; nothing waits on it.
-        let k = continuation(&lab, task).await;
-        let notice = request_by_key(&lab, &format!("answer-cut:{}", k.id)).await;
         assert_eq!(
             (notice.kind, notice.blocking, notice.state, notice.task_id),
             (
@@ -77,7 +98,8 @@ async fn a_web_answer_passed_over_at_the_cut_is_held_noticed_and_resumed_once() 
             .await,
             1
         );
-        // The owner's Resume admits it once more; that input runs, once.
+        // The owner's Resume admits it once more and closes the notice; that
+        // input runs, once.
         let retried = lab
             .owner("r1", control(task, TaskControlOp::Resume, None))
             .await
@@ -87,6 +109,8 @@ async fn a_web_answer_passed_over_at_the_cut_is_held_noticed_and_resumed_once() 
         assert_eq!(k.state, ContinuationState::Queued);
         let fresh = k.message_id.unwrap();
         assert_ne!(fresh, answer);
+        let closed = request_by_key(&lab, &notice.request_key).await;
+        assert_eq!(closed.state, RequestState::Cancelled);
         lab.case.start_turn(&lab.c, "turn-2").await;
         assert_eq!(lab.case.running_run(&lab.c).await.1, fresh);
         assert_eq!(
@@ -95,6 +119,71 @@ async fn a_web_answer_passed_over_at_the_cut_is_held_noticed_and_resumed_once() 
         );
         lab.finish().await;
     }
+}
+
+#[tokio::test]
+async fn a_newer_answer_closes_the_notice_and_only_it_runs() {
+    // On the web (it takes the held continuation over) or in the owner's
+    // own WhatsApp message (his message carries it).
+    for whatsapp in [false, true] {
+        let lab = Lab::new().await;
+        let task = lab.task("report").await;
+        let r = lab.open("ask-1", ask("address", Some(task))).await;
+        let phone = RequestOpen {
+            blocking: false,
+            ..ask("phone", Some(task))
+        };
+        let later = lab.open("ask-2", phone).await;
+        let (answer, notice) = passed_over_answer(&lab, &r, false).await;
+        let newer = if whatsapp {
+            let text_of = format!("{}: 12345", later.short_ref);
+            let message = lab
+                .message("wa-2", &text_of, Some(InputAuthor::Owner))
+                .await;
+            let receipt = lab
+                .whatsapp("wa-cmd-2", respond(later.id, 1, text("12345")), message)
+                .await
+                .unwrap();
+            assert!(receipt.applied);
+            message
+        } else {
+            let receipt = lab
+                .owner("w2", respond(later.id, 1, text("12345")))
+                .await
+                .unwrap();
+            let k = receipt.continuation.unwrap();
+            assert_eq!(k.state, ContinuationState::Queued);
+            k.message_id.unwrap()
+        };
+        assert_ne!(newer, answer);
+        let closed = request_by_key(&lab, &notice.request_key).await;
+        assert_eq!(closed.state, RequestState::Cancelled);
+        // The newer answer runs once; the one passed over never does.
+        lab.case.start_turn(&lab.c, "turn-2").await;
+        assert_eq!(lab.case.running_run(&lab.c).await.1, newer);
+        lab.case.finish_turn(&lab.c, "turn-2").await;
+        assert_eq!(
+            (runs_of(&lab, answer).await, runs_of(&lab, newer).await),
+            (0, 1)
+        );
+        lab.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_task_is_only_asked_to_be_answered_again() {
+    let lab = Lab::new().await;
+    let r = lab.open("ask-1", ask("address", None)).await;
+    let (_, notice) = passed_over_answer(&lab, &r, false).await;
+    assert_eq!((notice.task_id, notice.blocking), (None, false));
+    assert_eq!(
+        notice.question,
+        format!(
+            "Your answer to {} could not run during an Orkestr update; answer again.",
+            r.short_ref
+        )
+    );
+    lab.finish().await;
 }
 
 #[tokio::test]
