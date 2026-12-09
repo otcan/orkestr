@@ -173,6 +173,29 @@ pub struct NeedsYouItem {
     pub waiting_ms: i64,
 }
 
+/// A request card without a read-time sample, so an unchanged watch keeps its ETag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedsYouRequest {
+    pub request: LedgerRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_short_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_title: Option<String>,
+}
+
+/// `GET /api/v2/ledger/needs-you`. Counts include requests outside the card limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedsYouSnapshot {
+    pub items: Vec<NeedsYouRequest>,
+    pub by_conversation: std::collections::BTreeMap<String, u32>,
+    pub total: u64,
+    pub truncated: bool,
+    /// Also wakes an open Tasks view when a ledger event changes its details.
+    pub snapshot_sequence: i64,
+}
+
 /// `GET /api/v2/ledger`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerOverview {

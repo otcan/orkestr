@@ -987,6 +987,8 @@ export const scenarios = [
     assert.equal(await page.$eval('.files-private-toggle', n => n.getAttribute('aria-expanded')), 'true');
     await page.click('.files-private-toggle');
     await page.waitForFunction(() => !document.querySelector('.files-drawer [aria-label="Thread files"]'));
+    // The drawer header stays sticky as the expanded section scrolls.
+    await page.$eval('.files-more-toggle', toggle => toggle.scrollIntoView({ block: 'center' }));
     await page.click('.files-more-toggle');
     // Escape closes Files, back to Chat with focus on the Files destination.
     await page.keyboard.press('Escape');

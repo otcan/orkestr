@@ -8,13 +8,18 @@ use super::rows::{
 use super::*;
 use sqlx::{sqlite::SqliteRow, Row};
 
-/// Unresolved requests of the owner, most important task first.
-const NEEDS_YOU: &str = "SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title
+/// Fields shared by the oldest-first web cards and the priority-ordered overview.
+const NEEDS_YOU: &str =
+    "SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title
  FROM ledger_requests r
  LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
  LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id
- WHERE r.owner_id=? AND r.state IN ('open','response_received')
- ORDER BY coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number LIMIT ?";
+ WHERE r.owner_id=? AND r.state IN ('open','response_received')";
+const OLDEST_FIRST: &str = "r.created_ms, r.number";
+const PRIORITY_FIRST: &str =
+    "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";
+// Leave space for the count summary within the live channel's 4 MiB read budget.
+const NEEDS_YOU_CARD_BYTES: usize = 3 * 1024 * 1024;
 
 const AGENT_REQUEST_WINDOW_MS: i64 = 86_400_000;
 /// Active tasks the overview derives display counts for (most recently
@@ -40,7 +45,78 @@ fn tasks_of(rows: &[SqliteRow]) -> Result<Vec<LedgerTask>> {
     rows.iter().map(task).collect()
 }
 
+fn fit_card_bytes(items: &mut Vec<NeedsYouRequest>) -> Result<()> {
+    let mut remaining = NEEDS_YOU_CARD_BYTES;
+    let mut shown = 0;
+    for item in items.iter() {
+        let length = serde_json::to_vec(item).map_err(unavailable)?.len() + 1;
+        if length > remaining {
+            break;
+        }
+        remaining -= length;
+        shown += 1;
+    }
+    items.truncate(shown);
+    Ok(())
+}
+
+async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYouRequest>> {
+    let rows = sqlx::query(&format!("{NEEDS_YOU} ORDER BY {order} LIMIT ?"))
+        .bind(owner)
+        .bind(i64::from(LEDGER_PAGE_MAX))
+        .fetch_all(c)
+        .await
+        .map_err(unavailable)?;
+    rows.iter()
+        .map(|row| {
+            let number: Option<i64> = column(row, "task_number")?;
+            Ok(NeedsYouRequest {
+                request: request(row)?,
+                task_title: column(row, "task_title")?,
+                task_short_ref: number.map(task_ref),
+                conversation_title: column(row, "conversation_title")?,
+            })
+        })
+        .collect()
+}
+
 impl Store {
+    /// A bounded card list and exact owner-scoped badge counts from one read.
+    pub async fn ledger_needs_you(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+    ) -> Result<NeedsYouSnapshot> {
+        let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
+        let me = owner.to_string();
+        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST).await?;
+        fit_card_bytes(&mut items)?;
+        let counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT conversation_id, count(*) FROM ledger_requests
+             WHERE owner_id=? AND state IN ('open','response_received') GROUP BY conversation_id",
+        )
+        .bind(&me)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        let mut by_conversation = std::collections::BTreeMap::new();
+        let mut total = 0;
+        for (conversation, count) in counts {
+            let count = u32::try_from(count).map_err(unavailable)?;
+            by_conversation.insert(conversation, count);
+            total += u64::from(count);
+        }
+        let snapshot_sequence = event_sequence(&mut tx, &me).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(NeedsYouSnapshot {
+            truncated: total > items.len() as u64,
+            items,
+            by_conversation,
+            total,
+            snapshot_sequence,
+        })
+    }
+
     /// `GET /api/v2/ledger`: what needs the owner, and task counts by state.
     pub async fn ledger_overview(
         &self,
@@ -51,24 +127,17 @@ impl Store {
         let c: &mut Conn = &mut tx;
         let me = owner.to_string();
         let now = now_ms();
-        let rows = sqlx::query(NEEDS_YOU)
-            .bind(&me)
-            .bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c)
-            .await
-            .map_err(unavailable)?;
-        let mut needs_you = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let request = request(row)?;
-            let number: Option<i64> = column(row, "task_number")?;
-            needs_you.push(NeedsYouItem {
-                waiting_ms: (now - request.updated_ms).max(0),
-                request,
-                task_title: column(row, "task_title")?,
-                task_short_ref: number.map(task_ref),
-                conversation_title: column(row, "conversation_title")?,
-            });
-        }
+        let needs_you = needs_you(c, &me, PRIORITY_FIRST)
+            .await?
+            .into_iter()
+            .map(|item| NeedsYouItem {
+                waiting_ms: (now - item.request.updated_ms).max(0),
+                request: item.request,
+                task_title: item.task_title,
+                task_short_ref: item.task_short_ref,
+                conversation_title: item.conversation_title,
+            })
+            .collect();
         let active = sqlx::query(&format!("{DISPLAY_SELECT} WHERE t.owner_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.updated_ms DESC LIMIT ?"))
             .bind(&me).bind(OVERVIEW_ACTIVE_MAX)
             .fetch_all(&mut *c).await.map_err(unavailable)?;

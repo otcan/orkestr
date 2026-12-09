@@ -8,6 +8,7 @@ use orkestr_v2_ui::build_identity::identity;
 pub fn BuildBadge() -> Element {
     let mut expanded = use_signal(|| false);
     let build = identity();
+    let (version, prerelease) = build.version.split_once('-').unwrap_or((build.version, ""));
     let source = build.source_commit.unwrap_or("Unknown (unpinned build)");
     let short = build.source_commit.map(|s| &s[..7]).unwrap_or("unpinned");
     let hint = format!(
@@ -29,7 +30,11 @@ pub fn BuildBadge() -> Element {
             button { r#type: "button", title: "{hint}", "aria-label": "Build version details",
                 "aria-expanded": "{expanded}", "aria-controls": "header-build-details",
                 onclick: move |_| expanded.set(!expanded()),
-                "v{build.version}"
+                span { "v{version}"
+                    if !prerelease.is_empty() {
+                        span { class: "build-badge-prerelease", "-{prerelease}" }
+                    }
+                }
                 span { class: "build-badge-source", " · {short}" }
                 crate::workspace::Chevron {}
             }

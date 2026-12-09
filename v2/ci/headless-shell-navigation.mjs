@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
+import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
 assert.ok(process.env.UI_BUNDLE_DIR, 'UI_BUNDLE_DIR is required');
@@ -83,16 +84,14 @@ async function headerAndBadge(label, phone) {
     const h = document.querySelector('.app-heading'), r = h.getBoundingClientRect();
     const badge = h.querySelector(':scope > .build-badge').getBoundingClientRect();
     return { height: Math.round(r.height), badgeRight: badge.right, badgeTop: badge.top, width: innerWidth, text: h.innerText,
-      global: [...h.querySelectorAll('nav[aria-label="Global"] button')].map(b => b.textContent.trim()),
+      global: [...h.querySelectorAll('nav[aria-label="Global"] button')].map(b =>
+        b.querySelector('.global-needs-you-label')?.textContent ?? b.textContent.trim()),
       inConversationNav: [...document.querySelectorAll('nav[aria-label="Conversation"] button')].map(b => b.textContent.trim()) };
   });
-  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Settings'], 'global resources live in the header');
-  for (const global of ['Virtual desks', 'Apps', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
+  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Needs you', 'Settings'], 'global resources live in the header');
+  for (const global of ['Virtual desks', 'Apps', 'Needs you', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
   if (!phone) assert.ok(view.height <= 64, `${label}: one compact header row, got ${view.height}px`);
-  // Settings (ORK-789) and Apps join the header without wrapping its
-  // controls: desks, Apps, Settings, build and Sign out share one row at
-  // every width.
-  const rows = await page.evaluate(() => ['.global-link', '.global-apps', '.global-settings', '.build-badge > button', '.app-heading > .sign-out']
+  const rows = await page.evaluate(() => ['.global-link', '.global-apps', '.global-needs-you', '.global-settings', '.build-badge > button', '.app-heading > .sign-out']
     .map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.top + r.height / 2)]; }));
   const middles = rows.map(([, y]) => y);
   assert.ok(Math.max(...middles) - Math.min(...middles) <= 6, `${label}: header controls on one row ${JSON.stringify(rows)}`);
@@ -428,7 +427,7 @@ async function compactLayout(label, phone) {
   }
   if (phone) for (const [name, height] of layout.targets) assert.ok(height >= 44, `${label}: ${name} is ${height}px tall (44px touch target)`);
   // Every action stays reachable: header and conversation controls are on screen.
-  for (const selector of ['.global-link', '.global-apps', '.global-settings', '#more-tabs-toggle', '.build-badge > button', '.app-heading > .sign-out', phone ? '.threads-toggle' : '.sidebar-collapse']) {
+  for (const selector of ['.global-link', '.global-apps', '.global-needs-you', '.global-settings', '#more-tabs-toggle', '.build-badge > button', '.app-heading > .sign-out', phone ? '.threads-toggle' : '.sidebar-collapse']) {
     const box = await page.$eval(selector, n => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; });
     assert.ok(box.width > 0 && box.left >= 0 && box.right <= await page.evaluate(() => innerWidth) + 1, `${label}: ${selector} reachable`);
   }
@@ -493,6 +492,14 @@ try {
     await new Promise(r => setTimeout(r, 400));
     await screenshot(label, 'chat-dark');
     await page.emulateMediaFeatures([]);
+    if (label === '1280' || label === '390') {
+      stage = `${label}:needs-you`;
+      await needsYou({ page, state, origin, phone });
+    }
+    if (label === '768') {
+      stage = `${label}:needs-you-live-and-truncated`;
+      await needsYouTablet({ page, state, origin });
+    }
     await page.close();
   }
   assert.deepEqual(errors, [], 'Browser rendering errors');

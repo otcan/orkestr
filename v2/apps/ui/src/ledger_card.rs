@@ -1,12 +1,14 @@
 //! One "Needs you" card: the request and the answer form for its kind.
-use crate::ledger_post::Send;
+use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouItem, RequestKind, RequestState};
+use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouRequest, RequestKind, RequestState};
 use orkestr_v2_ui::ledger;
 
 #[component]
-pub fn NeedsYouCard(item: NeedsYouItem, busy: bool, onsend: EventHandler<Send>) -> Element {
+pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
+    let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
+    let busy = ledger.busy.read().contains(&request.id.to_string());
     let mut text = use_signal(String::new);
     let mut note = use_signal(String::new);
     // The revision the owner has read; a poll that brings a newer one asks
@@ -20,7 +22,10 @@ pub fn NeedsYouCard(item: NeedsYouItem, busy: bool, onsend: EventHandler<Send>) 
                 return;
             }
             let command = ledger::respond_command(&request, response);
-            onsend.call((request.id.to_string(), request.short_ref.clone(), command));
+            ledger.send.call((
+                Some(request.conversation_id.to_string()),
+                (request.id.to_string(), request.short_ref.clone(), command),
+            ));
         })
     };
     let heading = match (&item.task_short_ref, &item.task_title) {
@@ -29,20 +34,19 @@ pub fn NeedsYouCard(item: NeedsYouItem, busy: bool, onsend: EventHandler<Send>) 
         (Some(r), None) => r.clone(),
         (None, None) => "Thread request".to_owned(),
     };
-    let conversation = item
-        .conversation_title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| "Untitled conversation".into());
     let kind = ledger::kind_label(request.kind);
+    let age = ledger::ago((ledger.clock)(), request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
     let request_for_approval = request.clone();
     rsx! {
         li { class: "ledger-card", "data-request": "{request.short_ref}",
-            h3 { class: "ledger-card-title", "{heading}" }
-            p { class: "ledger-meta", "{conversation} · {request.short_ref} · {kind} · {ledger::waiting_text(item.waiting_ms)}" }
-            p { class: "ledger-question", "{request.question}" }
+            p { class: "ledger-card-ref",
+                span { class: "ledger-kind", "{kind}" }
+                span { class: "ledger-meta", "{request.short_ref}" }
+            }
+            h4 { class: "ledger-question", "{request.question}" }
+            p { class: "ledger-meta", "{heading} · {age}" }
             if let Some(context) = request.context.as_deref() {
                 p { class: "ledger-context", "{context}" }
             }
@@ -107,7 +111,7 @@ pub fn NeedsYouCard(item: NeedsYouItem, busy: bool, onsend: EventHandler<Send>) 
                         textarea { rows: "3", value: "{text}", oninput: move |e| text.set(e.value()) }
                     }
                     div { class: "ledger-actions",
-                        button { r#type: "submit", disabled: busy || changed || ledger::text_response(&text()).is_none(), "Send answer" }
+                        button { r#type: "submit", disabled: busy || changed || ledger::text_response(&text()).is_none(), "Send" }
                     }
                 }
             }

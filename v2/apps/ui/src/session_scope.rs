@@ -15,15 +15,15 @@ impl SessionScope {
             .checked_add(1)
             .expect("session generation exhausted");
     }
-    /// Without a stable owner identifier, retain drafts only for the same
-    /// authenticated global conversation. A changed binding clears them all.
+    /// Marks a confirmed browser session as active. Draft retention needs
+    /// the same known owner binding across sessions.
     pub fn activate(&mut self, global: &str, drafts: &mut BTreeMap<String, Draft>) -> u64 {
         self.advance();
         if global.is_empty() || self.binding.as_deref() != Some(global) {
             drafts.clear();
         }
         self.binding = (!global.is_empty()).then(|| global.to_string());
-        self.active = !global.is_empty();
+        self.active = true;
         self.generation
     }
     pub fn invalidate(&mut self) {
