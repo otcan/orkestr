@@ -1187,3 +1187,12 @@ observations older than five seconds cannot authorize a working acknowledgement.
 The response contains no message text, credentials, provider session or run IDs.
 This read never starts, steers, acknowledges or sends anything; readiness is not
 proof that a reply reached its recipient.
+
+### Host input observer
+
+A deployment may set `ORKESTR_V2_INPUT_OBSERVER` to an absolute path to a
+trusted local executable. The adapter supervises one child in a background
+thread and restarts it after an exit. The child receives no adapter credentials
+or input payloads. Its deployment supplies its own read-only access to the
+committed input state and defines which consumption events to observe. It
+runs independently of admission, dispatch and reply delivery.
