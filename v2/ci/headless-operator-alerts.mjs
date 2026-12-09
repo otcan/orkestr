@@ -57,6 +57,8 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     assert.equal(await page.evaluate(() => globalThis.syntheticAlertExecuted), undefined);
     assert.equal(await page.$eval('.operator-alert a', node => node.href), 'https://example.invalid/alert');
     assert.match(await page.$eval('.operator-alert-meta', node => node.textContent), /action item.*× 3.*Last seen/);
+    assert.equal(await page.$eval('.operator-alert-meta', node => getComputedStyle(node).display),
+      'flex', 'the Alerts stylesheet is applied to alert metadata');
     const chatCounts = await page.$$eval('.chat-needs-you', nodes => nodes.map(node => node.textContent).sort());
     assert.deepEqual(chatCounts, ['1', '1']);
     const summary = '.operator-alerts-resolved summary';
@@ -73,8 +75,9 @@ export async function operatorAlerts({ page, state, origin, phone }) {
         await page.setViewport({ ...viewport, width, height: 430 });
         await page.waitForFunction(w => innerWidth === w && location.hash === '#ledger' &&
           document.querySelector('.operator-alerts .operator-alert'), {}, width);
-        const overflows = await page.$eval('.operator-alerts', node => node.scrollWidth > node.clientWidth + 1);
-        assert.equal(overflows, false, `alerts fit ${width} CSS pixels`);
+        const { scroll, client } = await page.$eval('.operator-alerts',
+          node => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+        assert.ok(scroll <= client + 1, `alerts fit ${width} CSS pixels (content ${scroll}, box ${client})`);
       }
       await page.setViewport(viewport);
     }
