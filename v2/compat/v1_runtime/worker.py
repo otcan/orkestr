@@ -21,6 +21,7 @@ from . import recovery
 from . import thread_ask_relay
 from . import input_revisions
 from . import deep_group
+from . import held_carry
 from . import deep_updates
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
@@ -1036,7 +1037,7 @@ class Worker:
         if not single and parallel_watch.deferred(self, data, deep, text, statuses.get("deep")):
             return  # The writer answers it: its own Deep run is awaited.
         if (not single and text is not None and data.get("origin") is None and not deep_group.grouped(data)
-                and repeats_fast(data, text)):
+                and not held_carry.inputs(data) and repeats_fast(data, text)):
             # "Thanks" answered twice: the Fast reply already said this.
             print("orkestr-v2-wa-adapter deep_final_repeats_fast conversation=%s input=%s"
                   % (getattr(self.client, "conversation", "?"), data["remote_id"]), file=sys.stderr, flush=True)
@@ -1058,6 +1059,7 @@ class Worker:
         except Exception:
             pass  # A footer detail never holds up the final.
         deep_group.quote(data, reply)
+        held_carry.quote(data, reply)
         parallel_watch.quote(data, statuses.get("deep"), reply)
         if text is None:
             # V1 never transports an exact NO_REPLY; it acknowledges it as no_reply.
@@ -1425,8 +1427,13 @@ class Worker:
                 self.accept_role(data, "fast", ids)
             except Exception:
                 pass
+        # Messages of the same sender this release cut held ride along (ORK-902).
+        carried = held_carry.collect(self, data, deep) if released else []
+        if carried is None:
+            return True  # The stopped turn's window is still closing.
         text = deep_group.carry(self.ledger, data, data.get("intake_text") or compose(data))
-        text = auto_steer.carry(self.ledger, data, text)
+        text = held_carry.carry(auto_steer.carry(self.ledger, data, text), carried)
+        held_carry.prepare(self, carried)
         previous = data["intake"]["message_id"]
         for key in RESET_KEYS:
             data.pop(key, None)
@@ -1441,7 +1448,7 @@ class Worker:
                           else (CONTINUE_PREFIX, CONTINUE_NOTICE))
         data.update(intake_text=prefix + text, phase="queued",
                     queued_at=time.time(), continued=continued, continuation_guard=guard)
-        self.ledger.continue_notice(data, notice, run_identity(deep))
+        self.ledger.continue_notice(data, notice, run_identity(deep), carried=carried)
         return True
 
     def own_window_state_now(self, data):
