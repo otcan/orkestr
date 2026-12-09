@@ -60,14 +60,19 @@ class CutHoldCase(Base):
         worker.release_interruption_dir = str(self.records)
         return worker
 
-    def record(self, run_id=CUT, stopped_s_ago=0):
+    def record(self, run_id=CUT, stopped_s_ago=0, expires_in_s=30 * 60):
         now = int(time.time() * 1000)
         at = now - stopped_s_ago * 1000
         path = self.records / (run_id + ".json")
         path.write_text(json.dumps(dict(format=release_interruption.FORMAT, conversation_id=self.peer.conversation,
                                         run_id=run_id, release_source=SOURCE, interrupted_at_ms=at,
-                                        provider_generation=0, expires_at_ms=now + 30 * 60_000)))
+                                        provider_generation=0, expires_at_ms=now + expires_in_s * 1000)))
         path.chmod(0o440)
+
+    def at(self, seconds, worker=None):
+        """One pass with the adapter's wait clock at `seconds` (unix)."""
+        with patch.object(timer_cut_hold, "clock", return_value=seconds):
+            return self.pass_once(worker)
 
     def queued(self, sequence=2):
         """The occurrence waits in Core's window queue behind a busy turn."""
@@ -140,15 +145,16 @@ class ReleaseCutHoldTests(CutHoldCase):
         self.pass_once()
         self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
 
-    def test_held_by_an_owner_stop_closes_as_before(self):
+    def test_held_by_an_owner_stop_closes_as_before_with_an_alert(self):
+        # A forced release has no Root record either: the close is alerted.
         row = self.queued()
         self.cut(row, run="owner-stopped-run", recorded=False)
         log = self.pass_once()
         self.assertIsNone(self.ledger.next_input())
         self.assertEqual(self.finals(), [])
         self.assertEqual(self.ledger.messages(), [])
-        self.assertIn("timer_closed_stop_hold", log)
-        self.assertNotIn("ALERT", log)
+        self.assertIn("ALERT orkestr-v2-wa-adapter timer_closed_stop_hold", log)
+        self.assertIn("record=none", log)
 
     def test_held_without_a_stop_hold_closes_as_before(self):
         # Disabled or handed back: Core lists it held, no Stop holds it.
@@ -172,32 +178,110 @@ class ReleaseCutHoldTests(CutHoldCase):
                 self.assertIn("ALERT orkestr-v2-wa-adapter timer_closed_release_hold", log)
                 self.assertEqual(self.windows(), [])
 
-    def test_a_cut_pass_ends_the_wait_with_an_alert_at_the_bound(self):
+    def test_a_cut_pass_ends_the_wait_with_an_alert_after_cores_restart(self):
         # Core passed the occurrence over (retired `cut-pass:`): its hold
         # stays and the listing still reads held. The bound closes it.
         row = self.queued()
         self.cut(row)
-        self.pass_once()
-        data = self.ledger.next_input()
-        later = data["cut_hold"]["since"] + timer_cut_hold.CUT_WAIT_S
-        with patch.object(timer_cut_hold.time, "time", return_value=later - 1):
-            self.pass_once()
+        self.peer.source = SOURCE  # Core already runs the release's source.
+        start = time.time()
+        self.at(start)
+        mark = self.ledger.next_input()["cut_hold"]
+        self.assertEqual(mark["core_up"], start)
+        end = start + timer_cut_hold.RESUME_WAIT_S + timer_cut_hold.SLACK_S
+        self.assertEqual(timer_cut_hold.deadline(mark), end)
+        self.at(end - 1)
         self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
-        with patch.object(timer_cut_hold.time, "time", return_value=later):
-            log = self.pass_once()
+        log = self.at(end)
         self.assertIsNone(self.ledger.next_input())
         self.assertIn("ALERT orkestr-v2-wa-adapter timer_cut_release_wait_expired", log)
+        self.assertIn("restart_seen=yes", log)
         self.assertEqual(self.ledger.messages(), [])
         self.assertEqual(self.windows(), [])
 
-    def test_the_bound_counts_from_the_stop(self):
+    def test_a_slow_train_still_waits_for_cores_restart_and_delivers_once(self):
+        # Core restarts 12 minutes after the stop and releases the hold
+        # within its resume wait: past a bound counted from the stop.
         row = self.queued()
-        self.record(stopped_s_ago=timer_cut_hold.CUT_WAIT_S + 5)
+        self.peer.source = "a" * 40  # The old Core, still draining.
+        self.cut(row)
+        stop = time.time()
+        self.at(stop)
+        self.assertNotIn("core_up", self.ledger.next_input()["cut_hold"])
+        self.at(stop + 11 * 60)
+        self.peer.source = SOURCE  # The adapter talks to the new Core.
+        self.at(stop + 12 * 60)
+        mark = self.ledger.next_input()["cut_hold"]
+        self.assertEqual(mark["core_up"], stop + 12 * 60)
+        self.at(stop + 17 * 60)
+        self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
+        self.release(row)
+        self.at(stop + 18 * 60)
+        self.assertEqual(self.ledger.next_input()["phase"], "waiting_for_timer_dispatch")
+        row["window"] = "dispatched"
+        self.at(stop + 19 * 60)
+        self.assertIsNone(self.ledger.next_input())
+        self.assertEqual(len(self.finals()), 1)
+        self.assertEqual(self.windows(), [])
+
+    def test_without_a_restart_the_wait_ends_long_after_the_stop(self):
+        # An aborted train: Core never shows the release's source.
+        row = self.queued()
+        self.record(stopped_s_ago=timer_cut_hold.UNSEEN_WAIT_S - 60)
         self.peer.holds[row["message_id"]] = CUT
         row.update(held=True, window="withdrawn")
-        log = self.pass_once()
+        self.assertEqual(self.ledger.next_input()["phase"], "waiting_for_timer_dispatch")
+        self.pass_once()
+        self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
+        log = self.at(time.time() + 61)
         self.assertIsNone(self.ledger.next_input())
         self.assertIn("ALERT orkestr-v2-wa-adapter timer_cut_release_wait_expired", log)
+        self.assertIn("restart_seen=no", log)
+
+    def test_no_wait_outlasts_the_record_expiry_by_more_than_the_slack(self):
+        row = self.queued()
+        self.record(expires_in_s=60)
+        self.peer.holds[row["message_id"]] = CUT
+        row.update(held=True, window="withdrawn")
+        now = time.time()
+        self.at(now)
+        mark = self.ledger.next_input()["cut_hold"]
+        self.assertAlmostEqual(timer_cut_hold.deadline(mark), now + 60 + timer_cut_hold.EXPIRY_SLACK_S, delta=2)
+        log = self.at(timer_cut_hold.deadline(mark))
+        self.assertIsNone(self.ledger.next_input())
+        self.assertIn("timer_cut_release_wait_expired", log)
+
+    def test_a_release_between_the_listing_and_the_hold_read_is_not_closed(self):
+        # The listing still read held; Core released the hold before the
+        # lookup. The listing read again shows it queued.
+        for waiting in (False, True):
+            with self.subTest(waiting=waiting):
+                self.setUp()
+                row = self.queued()
+                self.cut(row)
+                if waiting:
+                    self.pass_once()
+                    self.assertEqual(self.ledger.next_input()["phase"], timer_cut_hold.PHASE)
+                lookup = self.peer.held_page
+
+                def released_on_lookup(route, row=row, lookup=lookup):
+                    page = lookup(route)
+                    self.release(row)
+                    page["held"] = []
+                    return page
+                self.peer.held_page = released_on_lookup
+                log = self.pass_once()
+                self.assertIn("timer_hold_released_meanwhile", log)
+                self.assertNotIn("ALERT", log)
+                self.assertIsNotNone(self.ledger.next_input())
+                self.peer.held_page = lookup
+                self.pass_once()
+                self.assertEqual(self.ledger.next_input()["phase"], "waiting_for_timer_dispatch")
+                row["window"] = "dispatched"
+                self.pass_once()
+                self.assertIsNone(self.ledger.next_input())
+                self.assertEqual(len(self.finals()), 1)
+                self.assertEqual(self.windows(), [])
 
     def test_core_retiring_a_waiting_occurrence_closes_it_with_an_alert(self):
         # Its Stop hold is gone yet Core lists it held: retired or disabled.
@@ -271,9 +355,48 @@ class DiscoveryTests(CutHoldCase):
         disabled = occurrence(3, window="queued", held=True)
         self.peer.holds[owner["message_id"]] = "owner-stopped-run"
         self.peer.timer_rows = [owner, disabled]
-        self.worker.discover_timers()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.worker.discover_timers()
         self.assertEqual(self.ledger.timer_cursor(), 3)
         self.assertIsNone(self.ledger.next_input())
+        # A Stop without a Root record may be a forced release: alerted.
+        self.assertEqual(err.getvalue().count("ALERT orkestr-v2-wa-adapter timer_skipped_stop_hold"), 1)
+
+    def test_a_release_between_the_listing_and_the_hold_read_is_adopted(self):
+        self.ledger.set_timer_cursor(0)
+        row = occurrence(2, window="withdrawn", held=True)
+        self.peer.holds[row["message_id"]] = CUT
+        self.peer.timer_rows = [row]
+        lookup = self.peer.held_page
+
+        def released_on_lookup(route):
+            page = lookup(route)
+            self.release(row)
+            page["held"] = []
+            return page
+        self.peer.held_page = released_on_lookup
+        self.worker.discover_timers()
+        self.peer.held_page = lookup
+        self.assertEqual(self.ledger.timer_cursor(), 2)
+        self.assertIsNotNone(self.ledger.next_input(), "adopted, not skipped past")
+        row["window"] = "dispatched"
+        self.pass_once()
+        self.assertIsNone(self.ledger.next_input())
+        self.assertEqual(len(self.finals()), 1)
+
+    def test_an_unreadable_hold_is_adopted_and_closed_with_an_alert(self):
+        self.ledger.set_timer_cursor(0)
+        row = occurrence(2, window="withdrawn", held=True)
+        self.peer.timer_rows = [row]
+        self.peer.held_page = lambda route: {"held": "broken"}
+        self.worker.discover_timers()
+        self.assertEqual(self.ledger.timer_cursor(), 2)
+        self.assertIsNotNone(self.ledger.next_input(), "never skipped silently")
+        log = self.pass_once()
+        self.assertIsNone(self.ledger.next_input())
+        self.assertIn("ALERT orkestr-v2-wa-adapter timer_closed_hold_unknown", log)
+        self.assertEqual(self.ledger.messages(), [])
 
 
 if __name__ == "__main__":
