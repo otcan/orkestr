@@ -50,6 +50,17 @@ struct FeedState {
     /// Milliseconds after `born` of the last counted commit, plus one (zero:
     /// none yet).
     last: AtomicU64,
+    /// ORK-902: inputs this process released from a release cut's Stop
+    /// boundary hold (`production_runtime::cut_release`), by event id.
+    cut_released: Mutex<HashMap<String, CutReleaseMark>>,
+}
+
+/// One input released from a release cut's hold by this process (ORK-902):
+/// the cut's boundary sequence, and whether it is a timer occurrence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CutReleaseMark {
+    pub(crate) through: i64,
+    pub(crate) timer: bool,
 }
 
 impl Default for ChangeFeed {
@@ -61,6 +72,7 @@ impl Default for ChangeFeed {
                 acceptance: watch::channel(()).0,
                 born: Instant::now(),
                 last: AtomicU64::default(),
+                cut_released: Mutex::default(),
             }),
         }
     }
@@ -108,6 +120,17 @@ impl ChangeFeed {
     /// Also used when the server installs the local handle for an active window.
     pub fn wake_acceptance(&self) {
         self.state.acceptance.send_replace(());
+    }
+    /// Records that this process released `event` from a release cut's hold
+    /// (after the release committed).
+    pub(crate) fn mark_cut_released(&self, event: &str, mark: CutReleaseMark) {
+        if let Ok(mut marks) = self.state.cut_released.lock() {
+            marks.insert(event.to_owned(), mark);
+        }
+    }
+    /// Whether this process released `event` from a release cut's hold.
+    pub(crate) fn cut_released(&self, event: &str) -> Option<CutReleaseMark> {
+        self.state.cut_released.lock().ok()?.get(event).copied()
     }
     /// The current revision (monotonic, wraps only after 2^64 commits).
     pub fn revision(&self) -> u64 {

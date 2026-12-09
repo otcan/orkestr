@@ -18,7 +18,8 @@
 //!   release train's one continuation of a cut run (ORK-792,
 //!   `source_context::source_binding_released_once`). An answer fenced to the
 //!   cut run is never "the" continuation after the cut. A later run that only
-//!   took such an answer does not end that continuation. So the train's
+//!   took such an answer, or an ordinary input queued before the cut (ORK-902:
+//!   a released Stop boundary hold), does not end that continuation. So the train's
 //!   resume of the cut turn and the owner's answer both run, once each, in
 //!   queue order.
 //!
@@ -102,10 +103,12 @@ pub(crate) async fn answer_survives_system_stop(
 /// out. `holder` is `""` at admission, else the continuation being
 /// dispatched. The run is cancelled and its binding is live on its native
 /// session. Either no later run exists (ready one generation ahead), or every
-/// later run took a ledger answer fenced to this run as its input, and the
-/// latest of them is running (busy) or was accepted (ready one generation
-/// ahead). No other input admitted after the cut is fenced to it, ledger
-/// answers aside, and the holder itself came after the cut.
+/// later run took as its input a ledger answer fenced to this run, or an
+/// ordinary input (no fence) the run's own Stop boundary covers, such as one
+/// whose hold a release cut released (ORK-902). The latest of them is
+/// running (busy) or was accepted (ready one generation ahead). No other
+/// input admitted after the cut is fenced to it, ledger answers aside, and
+/// the holder itself came after the cut.
 pub(crate) async fn released_once_past_answers(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -124,7 +127,10 @@ pub(crate) async fn released_once_past_answers(
         OR (b.state='ready' AND b.generation=l.binding_generation+1 AND l.state='succeeded'
             AND EXISTS(SELECT 1 FROM production_acceptances a WHERE a.run_id=l.id AND a.owner_id=l.owner_id AND a.conversation_id=l.conversation_id)))
        AND NOT EXISTS(SELECT 1 FROM production_runs o WHERE o.session_id=r.session_id AND o.id!=r.id AND o.binding_generation>=r.binding_generation
-            AND NOT EXISTS(SELECT 1 FROM source_admission_fences ofe WHERE ofe.message_id=o.message_id AND ofe.source_run_id=r.id AND {})))
+            AND NOT EXISTS(SELECT 1 FROM source_admission_fences ofe WHERE ofe.message_id=o.message_id AND ofe.source_run_id=r.id AND {})
+            AND NOT EXISTS(SELECT 1 FROM messages om JOIN production_stop_boundaries ob ON ob.run_id=r.id
+                 WHERE om.id=o.message_id AND om.sequence<=ob.through_scope_sequence
+                 AND NOT EXISTS(SELECT 1 FROM source_admission_fences omf WHERE omf.message_id=om.id))))
  )
  AND NOT EXISTS(SELECT 1 FROM source_admission_fences f JOIN messages m ON m.id=f.message_id WHERE f.source_run_id=r.id AND f.message_id<>?4 AND m.sequence>{cut} AND NOT {})
  AND (?4='' OR EXISTS(SELECT 1 FROM messages h WHERE h.id=?4 AND h.owner_id=r.owner_id AND h.conversation_id=r.conversation_id AND h.sequence>{cut})))",

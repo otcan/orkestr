@@ -1,5 +1,6 @@
-//! A withdrawn Core-owned source continuation intent goes back in line
-//! (ORK-886 follow-up, used by `ledger::rebind`).
+//! A withdrawn Core-owned intent goes back in line: a source continuation
+//! (ORK-886 follow-up, used by `ledger::rebind`) or a timer occurrence
+//! (ORK-902, used by `cut_release`).
 //!
 //! The window dispatcher withdraws a queued `source-continuation:` intent
 //! (`input_unavailable`) when its source fence fails at that moment. An
@@ -35,9 +36,26 @@ pub(crate) async fn restore_withdrawn_continuation(
     conversation: &ConversationId,
     event: &str,
 ) -> Result<Restore> {
-    let Some(row) = sqlx::query("SELECT message_id,request_key,semantic_digest,input_request_key FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND event_id=? AND state='withdrawn' AND window_id IS NULL AND substr(request_key,1,20)=?")
+    restore_withdrawn_intent(tx, owner, conversation, event).await
+}
+
+/// Core-owned intent keys Core restores: a source continuation and a timer
+/// occurrence (ORK-902). Core queued both itself; nobody else sends them.
+pub(crate) const RESTORABLE_KEYS: [&str; 2] =
+    [super::queue::SOURCE_CONTINUATION_KEY, "timer-window:"];
+
+/// The same for any withdrawn intent of `event` whose key is one of
+/// [`RESTORABLE_KEYS`].
+pub(crate) async fn restore_withdrawn_intent(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    event: &str,
+) -> Result<Restore> {
+    let Some(row) = sqlx::query("SELECT message_id,request_key,semantic_digest,input_request_key FROM execution_window_queue WHERE owner_id=? AND conversation_id=? AND event_id=? AND state='withdrawn' AND window_id IS NULL AND (substr(request_key,1,length(?))=? OR substr(request_key,1,length(?))=?)")
         .bind(owner.to_string()).bind(conversation.to_string()).bind(event)
-        .bind(super::queue::SOURCE_CONTINUATION_KEY)
+        .bind(RESTORABLE_KEYS[0]).bind(RESTORABLE_KEYS[0])
+        .bind(RESTORABLE_KEYS[1]).bind(RESTORABLE_KEYS[1])
         .fetch_optional(&mut *tx).await.map_err(db)?
     else {
         return Ok(Restore::Refused);

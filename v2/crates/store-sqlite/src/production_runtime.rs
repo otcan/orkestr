@@ -6,7 +6,9 @@ use sqlx::{Row, SqliteConnection};
 use uuid::Uuid;
 mod execution_window;
 pub(crate) use execution_window::enqueue_trusted_intent;
-pub(crate) use execution_window::{restore_withdrawn_continuation, Restore};
+pub(crate) use execution_window::{
+    restore_withdrawn_continuation, restore_withdrawn_intent, Restore, RESTORABLE_KEYS,
+};
 #[cfg(test)]
 mod historical_guard_fixture;
 pub use execution_window::{
@@ -68,12 +70,17 @@ pub use fast_slots::MAX_AUXILIARY_FAST_SLOTS;
 pub use parallel_deep::MAX_PARALLEL_DEEP_SLOTS;
 mod parallel_deep_turns;
 pub use parallel_deep_turns::{PARALLEL_DEEP_DEFAULT_EFFORT, PARALLEL_DEFER};
+mod cut_release;
+mod cut_release_note;
 mod fence;
 mod held_inputs;
 mod native_attach_note;
 pub(crate) mod retired_inputs;
 mod stale_inputs;
 pub(crate) mod stop_origin;
+pub use cut_release::{CutCandidate, CutPassRule, CutReleasePass, ReleasedHold};
+#[cfg(test)]
+mod cut_release_tests;
 mod superseded_source;
 pub use fast::FastAdmissionInput;
 mod fast_source;

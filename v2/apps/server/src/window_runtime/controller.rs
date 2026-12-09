@@ -55,6 +55,9 @@ pub(crate) struct Controller {
     pub(super) opening: tokio::sync::Mutex<()>,
     pub(super) queue: QueueState,
     pub(super) drain: Arc<crate::deploy_drain::DeployDrain>,
+    /// Release cut holds kept for the cut turn's resume (ORK-902): their
+    /// queued intents wait instead of being withdrawn.
+    pub(super) cut_releases: Arc<crate::cut_release::CutReleases>,
     /// Spacing of automatic reconcile attempts the manager refused.
     pub(super) reconcile_backoff: stranded::backoff::ReconcileBackoff,
 }
@@ -90,6 +93,7 @@ impl Controller {
             opening: tokio::sync::Mutex::new(()),
             queue,
             drain: Arc::default(),
+            cut_releases: Arc::default(),
             reconcile_backoff: Default::default(),
         })
     }
@@ -100,6 +104,15 @@ impl Controller {
         drain: Arc<crate::deploy_drain::DeployDrain>,
     ) -> Self {
         self.drain = drain;
+        self
+    }
+
+    /// Trusted startup only: share the process's release cut holds (ORK-902).
+    pub(crate) fn with_cut_releases(
+        mut self,
+        cut_releases: Arc<crate::cut_release::CutReleases>,
+    ) -> Self {
+        self.cut_releases = cut_releases;
         self
     }
 

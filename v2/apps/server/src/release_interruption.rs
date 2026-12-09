@@ -30,6 +30,15 @@ struct Record {
     expires_at_ms: i64,
 }
 
+/// A release cut Root recorded (ORK-902, [`ReleaseInterruptions::recorded`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordedCut {
+    /// The source commit the release deployed.
+    pub release_source: String,
+    /// Until when Core honours the cut run's one continuation.
+    pub expires_at_ms: i64,
+}
+
 pub(crate) struct ReleaseInterruptions {
     dir: PathBuf,
     owner_uid: u32,
@@ -58,6 +67,30 @@ impl ReleaseInterruptions {
         run: &RunId,
         now_ms: i64,
     ) -> Option<ReleasedContinuation> {
+        let record = self.valid(conversation, run)?;
+        (now_ms <= record.expires_at_ms).then(|| ReleasedContinuation {
+            source_run_id: run.clone(),
+            provider_generation: record.provider_generation,
+        })
+    }
+
+    /// ORK-902: Root recorded `run` of `conversation` as cut by a release,
+    /// expired or not: which source that release deployed and until when its
+    /// continuation is honoured. It proves a release cut; it grants nothing.
+    pub(crate) fn recorded(
+        &self,
+        conversation: &ConversationId,
+        run: &RunId,
+    ) -> Option<RecordedCut> {
+        let record = self.valid(conversation, run)?;
+        Some(RecordedCut {
+            release_source: record.release_source,
+            expires_at_ms: record.expires_at_ms,
+        })
+    }
+
+    /// The record of `run`, exactly valid for `conversation` (expiry aside).
+    fn valid(&self, conversation: &ConversationId, run: &RunId) -> Option<Record> {
         let record = self.read(run).ok()?;
         let source = &record.release_source;
         let valid = record.format == FORMAT
@@ -70,12 +103,8 @@ impl ReleaseInterruptions {
             && record.interrupted_at_ms > 0
             && record.provider_generation >= 0
             && record.expires_at_ms > record.interrupted_at_ms
-            && record.expires_at_ms - record.interrupted_at_ms <= MAX_WINDOW_MS
-            && now_ms <= record.expires_at_ms;
-        valid.then(|| ReleasedContinuation {
-            source_run_id: run.clone(),
-            provider_generation: record.provider_generation,
-        })
+            && record.expires_at_ms - record.interrupted_at_ms <= MAX_WINDOW_MS;
+        valid.then_some(record)
     }
 
     fn read(&self, run: &RunId) -> Result<Record, &'static str> {
@@ -249,6 +278,26 @@ mod tests {
             .records
             .grant(&case.conversation, &case.run, NOW)
             .is_none());
+        std::fs::remove_dir_all(&case.root).unwrap();
+    }
+
+    #[test]
+    fn an_expired_record_still_proves_its_release_cut_but_grants_nothing() {
+        let case = case();
+        write(&case, record(&case), 0o440);
+        let expiry = NOW + 30 * 60_000;
+        assert!(case
+            .records
+            .grant(&case.conversation, &case.run, expiry + 1)
+            .is_none());
+        let cut = case
+            .records
+            .recorded(&case.conversation, &case.run)
+            .unwrap();
+        assert_eq!(cut.release_source, "c".repeat(40));
+        assert_eq!(cut.expires_at_ms, expiry);
+        let other = ConversationId(Uuid::new_v4());
+        assert!(case.records.recorded(&other, &case.run).is_none());
         std::fs::remove_dir_all(&case.root).unwrap();
     }
 
