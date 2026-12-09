@@ -655,9 +655,11 @@ class Ledger:
                 # recovery.py retried a window that never started: plain words, no code.
                 message["text"] = notices.render(lang, "setup_unavailable", minutes=exhausted["minutes"],
                                                  attempts=exhausted["attempts"])
-            if data.get("steered"):
-                # Messages steered into this turn settle with this notice; say so.
-                message["text"] += notices.render(lang, "steered", count=len(data["steered"]))
+            from .held_carry import inputs as carried
+            riding = len(data.get("steered") or ()) + len(carried(data))
+            if riding:
+                # Messages steered or carried into this turn settle with this notice; say so.
+                message["text"] += notices.render(lang, "steered", count=riding)
             data["notice_language"] = lang  # Audit only; the export shape is unchanged.
             data.pop("blocked", None)
             if alert:
@@ -882,14 +884,19 @@ class Ledger:
             self.save(data, db)
             return True
 
-    def continue_notice(self, data, text, identity=None):
+    def continue_notice(self, data, text, identity=None, carried=()):
         """Save a re-queued input and tell the owner, in one transaction.
 
         Not bounded by the progress limit: an input continues at most once.
         `identity` names the stopped run (model_identity.run_identity).
+        `carried`: inputs a release cut held, folded into this continuation
+        in the same transaction (held_carry.py).
         """
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if carried:
+                from .held_carry import fold
+                fold(self, db, data, carried)
             self.save(data, db)
             message = {"id": str(uuid.uuid5(NOTICE_NAMESPACE, "continued:" + data["remote_id"])),
                        "role": "assistant", "state": "completed", "phase": "commentary", "kind": "progress",
@@ -1044,7 +1051,9 @@ class Ledger:
         db.executemany("UPDATE uploads SET bytes=NULL WHERE upload_id=?", [(i,) for i in ids])
         # Inputs folded into this one were answered by its reply (or notice).
         from .deep_group import settled_with
-        for remote_id in list(data.get("burst") or ()) + list(data.get("steered") or ()) + settled_with(data):
+        from .held_carry import inputs as carried
+        for remote_id in (list(data.get("burst") or ()) + list(data.get("steered") or ()) + settled_with(data) +
+                          carried(data)):
             row = db.execute("SELECT data FROM inputs WHERE remote_id=?", (remote_id,)).fetchone()
             if row and not json.loads(row[0]).get("settled"):
                 self._settle(db, json.loads(row[0]), outcome)
