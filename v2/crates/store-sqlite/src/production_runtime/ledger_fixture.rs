@@ -6,9 +6,7 @@ use super::tests::{setup, Case};
 use super::thread_asks::tests::{conversation, finish, grant, next_turn};
 use crate::Store;
 use orkestr_v2_application::runtime::{ProviderAdmission, ProviderEvent, RuntimeStore};
-use orkestr_v2_contracts::{
-    ConversationId, InputAuthor, MessageInput, MessageRequest, OwnerId, OwnerInputSource,
-};
+use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, MessageRequest, OwnerId};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
@@ -149,8 +147,7 @@ impl LedgerCase {
                         author,
                         retry_of: None,
                         whatsapp_ledger_reply: None,
-                        owner_input_source: (author == Some(InputAuthor::Owner))
-                            .then_some(OwnerInputSource::WhatsappAdapter),
+                        owner_input_source: None,
                     },
                     None,
                 )

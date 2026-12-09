@@ -2,30 +2,12 @@
 import copy
 from unittest.mock import patch
 
-from v2.compat.v1_runtime import intake
 from v2.compat.v1_runtime.intake_fast import drive
 from v2.compat.v1_runtime.rust_client import ClientError
 from v2.compat.v1_runtime.tests import intake_fixture as fixture
 
 
 class AcceptanceRaceTests(fixture.IntakeBase):
-
-    def test_only_verified_whatsapp_owner_inputs_declare_the_owner_intake_surface(self):
-        for role, supported, expected in (
-            ("owner", True, "whatsapp_adapter"),
-            ("owner", False, None),
-            ("member", True, None),
-            ("v1_owner", True, None),
-        ):
-            with self.subTest(role=role, supported=supported):
-                self.setUp()
-                self.peer.features = {intake.AUTHOR_FEATURE}
-                if supported:
-                    self.peer.features.add(intake.OWNER_INPUT_SOURCE_FEATURE)
-                intake.admit(self.worker, self.enqueue(role=role), merge_burst=False)
-                [request] = self.mutations("/messages")
-                self.assertEqual(request["author"], role)
-                self.assertEqual(request.get("owner_input_source"), expected)
 
     def conflict_once(self, change=None):
         def conflict(body):

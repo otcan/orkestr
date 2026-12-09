@@ -35,7 +35,7 @@ pub(crate) async fn admit_with_request_source_in(
     credential: Option<&str>,
     released: Option<&crate::source_context::ReleasedContinuation>,
     ledger_answer: bool,
-    owner_input_source: Option<OwnerInputSource>,
+    message_route: bool,
     whatsapp: Option<WhatsappLedgerReply>,
 ) -> Result<Admission> {
     if !admission_arguments_valid(
@@ -58,19 +58,15 @@ pub(crate) async fn admit_with_request_source_in(
     } else {
         None
     };
-    let surface = owner_input_source.filter(|source_kind| {
-        author == Some(InputAuthor::Owner)
-            && source
-                .as_ref()
-                .is_some_and(|(_, kind, _)| source_kind.accepts_session(kind))
-    });
+    let adapter_owner = message_route
+        && author == Some(InputAuthor::Owner)
+        && source
+            .as_ref()
+            .is_some_and(|(_, kind, service)| kind == "service_browser" && service.is_some());
     // The adapter gets footer evidence through the service session's footer
     // endpoint. A generic browser or bearer cannot attach it to a message.
     let whatsapp = whatsapp.filter(|evidence| {
-        surface == Some(OwnerInputSource::WhatsappAdapter)
-            && source
-                .as_ref()
-                .is_some_and(|(_, kind, _)| kind == "service_browser")
+        adapter_owner
             && evidence.valid()
             && (!evidence.quoted
                 || reply_to.is_some_and(|quote| {
@@ -81,7 +77,7 @@ pub(crate) async fn admit_with_request_source_in(
     if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
         sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id,owner_input_source) VALUES(?,?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
-                .bind(kind).bind(hash).bind(service).bind(surface.map(OwnerInputSource::as_str))
+                .bind(kind).bind(hash).bind(service).bind(adapter_owner.then_some("whatsapp_adapter"))
                 .execute(&mut *tx).await.map_err(db)?;
     }
     if !admission.duplicate {
@@ -162,15 +158,19 @@ pub(crate) async fn admit_with_request_source_in(
             .await
             .map_err(db)?;
     }
-    let reply_context = match whatsapp.filter(|_| !admission.duplicate) {
-        Some(whatsapp) => Some(ReplyContext::Whatsapp {
-            quote: reply_to.cloned(),
-            whatsapp,
-        }),
-        None => reply_to.cloned().map(ReplyContext::Quote),
+    let reply_context = if admission.duplicate {
+        None
+    } else {
+        match whatsapp {
+            Some(whatsapp) => Some(ReplyContext::Whatsapp {
+                quote: reply_to.cloned(),
+                whatsapp,
+            }),
+            None => reply_to.cloned().map(ReplyContext::Quote),
+        }
     };
     if let Some(reply_context) = reply_context {
-        // Replays never rewrite reply context or acquire footer evidence.
+        // Reply evidence is committed with the original authenticated input.
         sqlx::query("INSERT OR IGNORE INTO message_reply_to(message_id,reply_to) VALUES (?,?)")
             .bind(admission.receipt.message_id.to_string())
             .bind(serde_json::to_string(&reply_context).map_err(|_| StoreError::Invalid)?)

@@ -4,7 +4,7 @@
 use super::binding::{consider, Candidate};
 use super::tests_fixture::*;
 use super::*;
-use orkestr_v2_contracts::{InputAuthor, MessageRequest, OwnerInputSource, ReplyTo};
+use orkestr_v2_contracts::{InputAuthor, MessageRequest, ReplyTo};
 use std::time::Duration;
 
 /// One pass of the background binder.
@@ -43,7 +43,7 @@ pub(super) async fn quoting_sent(
         author: Some(InputAuthor::Owner),
         retry_of: None,
         whatsapp_ledger_reply: None,
-        owner_input_source: Some(OwnerInputSource::WhatsappAdapter),
+        owner_input_source: None,
     };
     tokio::time::sleep(Duration::from_millis(5)).await;
     let admission = lab

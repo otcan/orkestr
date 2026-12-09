@@ -81,7 +81,7 @@ pub(super) async fn bind_checks(
         _ => return Err(ResourceError::Invalid),
     };
     Ok(Recorder {
-        channel: found.channel,
+        channel: LedgerChannel::Whatsapp,
         source_message: Some(message),
         binding: Some(MessageBinding::AgentProposed),
         value: recorded,

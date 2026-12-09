@@ -1,6 +1,6 @@
 use super::*;
 use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
-use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
+use orkestr_v2_contracts::MessageRequest;
 
 mod attributed;
 mod reply_context;
@@ -108,7 +108,7 @@ impl Store {
             author,
             None,
             None,
-            None,
+            false,
             None,
         )
         .await
@@ -139,13 +139,14 @@ impl Store {
             author,
             Some(credential),
             released,
-            None,
+            false,
             None,
         )
         .await
     }
 
-    /// Admit an HTTP message with its intake surface, if one was declared.
+    /// Admit an HTTP message. A verified owner from the adapter service
+    /// session is eligible to carry ledger replies.
     pub async fn admit_message_request(
         &self,
         credential: &str,
@@ -155,7 +156,6 @@ impl Store {
         released: Option<&crate::source_context::ReleasedContinuation>,
     ) -> Result<Admission> {
         let author = request.author;
-        let source = request.owner_input_source;
         let expected = request.expected_provider_generation;
         let run = request.continuation_source_run_id.clone();
         let whatsapp = request.whatsapp_ledger_reply.take();
@@ -170,7 +170,7 @@ impl Store {
             author,
             Some(credential),
             released,
-            source,
+            true,
             whatsapp,
         )
         .await
@@ -188,7 +188,7 @@ impl Store {
         author: Option<InputAuthor>,
         credential: Option<&str>,
         released: Option<&crate::source_context::ReleasedContinuation>,
-        owner_input_source: Option<OwnerInputSource>,
+        message_route: bool,
         whatsapp: Option<WhatsappLedgerReply>,
     ) -> Result<Admission> {
         if !admission_arguments_valid(
@@ -211,7 +211,7 @@ impl Store {
             credential,
             released,
             false,
-            owner_input_source,
+            message_route,
             whatsapp,
         )
         .await?;

@@ -156,11 +156,10 @@ async fn admit(
     author: InputAuthor,
     credential: &str,
 ) -> Uuid {
-    let source = (credential == lab.case.adapter()).then_some(OwnerInputSource::WhatsappAdapter);
     admit_request(
         lab,
         credential,
-        footer_request(key, text, items, quoted, author, source),
+        footer_request(key, text, items, quoted, author, None),
     )
     .await
 }
@@ -337,7 +336,7 @@ async fn numbered_and_quoted_forms_skip_notes_and_inputs_without_adapter_provena
         InputAuthor::Owner,
         None,
     );
-    skipped.push(admit_request(&lab, adapter, unknown).await);
+    skipped.push(admit_request(&lab, lab.case.browser(), unknown).await);
     let mut note_quote = footer_request(
         "note-quote",
         "yes",

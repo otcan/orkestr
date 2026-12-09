@@ -3,9 +3,9 @@
 //! admitted through the ordinary input path and records which request, if
 //! any, each owner message answers.
 //!
-//! Authority: only the verified owner's WhatsApp or web composer inputs and
-//! their edits can answer a request. Members, V1 owner
-//! relays, external senders, relayed agents and the connected assistant
+//! Authority: the verified owner's input and edits must come from the
+//! WhatsApp adapter's service credential. Members, V1 owner relays,
+//! external senders, relayed agents and the connected assistant
 //! (`v1_agent`) are never considered. A reference (`R-n` in the owner's own
 //! words, or in the quoted text of the assistant's own reply) resolves only to
 //! a request of the message's own conversation that existed when the message
@@ -238,7 +238,7 @@ async fn decide(
             Some(named.request),
         ));
     };
-    apply(tx, candidate, input.channel, named, value).await
+    apply(tx, candidate, named, value).await
 }
 
 /// Resolve the adapter's frozen footer evidence through the same owner path.
@@ -296,7 +296,7 @@ async fn numbered(
         revision,
         quoted: evidence.quoted,
     };
-    apply(tx, candidate, input.channel, named, value).await
+    apply(tx, candidate, named, value).await
 }
 
 /// Record the answer as the owner's `request.respond` from this message,
@@ -304,7 +304,6 @@ async fn numbered(
 async fn apply(
     tx: &mut Transaction<'_, Sqlite>,
     candidate: &Candidate,
-    channel: LedgerChannel,
     named: Named,
     value: ResponseValue,
 ) -> Result<Link> {
@@ -315,7 +314,7 @@ async fn apply(
     };
     let caller = Caller::Owner {
         owner: OwnerId(Uuid::parse_str(&candidate.owner).map_err(unavailable)?),
-        channel,
+        channel: LedgerChannel::Whatsapp,
         source_message: Some(candidate.message),
         binding: Some(binding),
     };

@@ -62,19 +62,21 @@ def capture(db, data):
         return
 
     # Look up the actual connector message ID, never the owner's quoted text.
-    # An unquoted answer uses the most recently delivered footer in this chat.
+    # An unquoted answer uses the most recently delivered final in this chat.
     scope = (data["public_thread_id"], data["chat_id"], data["account_id"])
     exports = """FROM exports e JOIN inputs p ON p.remote_id=e.input_id
-        WHERE e.kind='final' AND json_type(e.message,'$.needsYou.items')='array'
+        WHERE e.kind='final'
         AND json_extract(p.data,'$.public_thread_id')=?
         AND json_extract(p.data,'$.chat_id')=? AND json_extract(p.data,'$.account_id')=?"""
-    delivered = ("SELECT json_extract(e.message,'$.needsYou.items') " + exports +
-                 " AND e.outcome='delivered' AND coalesce(json_array_length(e.ack,'$.footerMessageIds'),1)>0")
+    has_footer = """json_type(e.message,'$.needsYou.items')='array'
+        AND coalesce(json_array_length(e.ack,'$.footerMessageIds'),1)>0"""
+    delivered = (f"SELECT CASE WHEN {has_footer} THEN json_extract(e.message,'$.needsYou.items') END "
+                 + exports + " AND e.outcome='delivered'")
     rows = []
     if quoted_id:
         # Before quote resolution the relay may have only the bare stanza ID.
         suffix = "_" + quoted_id if "_" not in quoted_id else None
-        rows = db.execute(delivered + """ AND EXISTS(SELECT 1 FROM json_each(
+        rows = db.execute(delivered + f""" AND {has_footer} AND EXISTS(SELECT 1 FROM json_each(
                          coalesce(json_extract(e.ack,'$.footerMessageIds'),
                                   CASE WHEN json_array_length(e.ack,'$.connectorMessageIds')=1
                                        THEN json_extract(e.ack,'$.connectorMessageIds') END))
@@ -89,13 +91,14 @@ def capture(db, data):
             rows = db.execute(delivered + """ ORDER BY
                 coalesce(round((julianday(json_extract(e.ack,'$.deliveredAt')) - 2440587.5) * 86400000),
                          json_extract(e.ack,'$.ackedAtMs')) DESC, e.seq DESC LIMIT 1""", scope).fetchall()
-    if len(rows) == 1 or numbered:
+    items = rows[0][0] if len(rows) == 1 else None
+    if items is not None or numbered:
         # Long input still goes to the agent in full. An oversized candidate
         # cannot be truncated into a valid yes/no or option.
         data["whatsapp_ledger_reply"] = {
             "text": words if len(words.encode()) <= 4000 else "",
-            "items": json.loads(rows[0][0]) if len(rows) == 1 else [],
-            "quoted": bool(quoted_id and len(rows) == 1),
+            "items": json.loads(items) if items is not None else [],
+            "quoted": bool(quoted_id and items is not None),
         }
 
 

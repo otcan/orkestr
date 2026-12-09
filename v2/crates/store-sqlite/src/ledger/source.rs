@@ -11,8 +11,8 @@ pub(super) struct OwnerMessage {
     text: String,
     /// Acceptance time (UTC ms) of its `message_accepted` event.
     pub(super) accepted_ms: Option<i64>,
-    session: Option<String>,
-    source: Option<LedgerChannel>,
+    adapter_session: bool,
+    adapter_input: bool,
     /// The input a web answer admitted (`continue_web.rs`, key `ledger:`).
     ledger_input: bool,
 }
@@ -23,26 +23,19 @@ pub(super) async fn owner_message(
     conversation: &str,
     message: Uuid,
 ) -> Result<OwnerMessage> {
-    let row = sqlx::query("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted') AS accepted_ms,s.session_kind,s.owner_input_source,substr(m.request_key,1,7)='ledger:' AS ledger_input FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
+    let row = sqlx::query("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted') AS accepted_ms,s.session_kind,s.service_credential_id IS NOT NULL AS has_service_credential,s.owner_input_source,substr(m.request_key,1,7)='ledger:' AS ledger_input FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
         .bind(message.to_string()).bind(owner).bind(conversation)
         .fetch_optional(c).await.map_err(unavailable)?.ok_or(NOT_OWNER)?;
-    let session: Option<String> = row.get("session_kind");
-    let source = match (
-        session.as_deref(),
-        row.get::<Option<&str>, _>("owner_input_source"),
-    ) {
-        (Some("browser"), Some("web_composer")) => Some(LedgerChannel::Web),
-        (Some("service_browser" | "browser"), Some("whatsapp_adapter")) => {
-            Some(LedgerChannel::Whatsapp)
-        }
-        _ => None,
-    };
+    let adapter_session = row.get::<Option<&str>, _>("session_kind") == Some("service_browser")
+        && row.get::<bool, _>("has_service_credential");
+    let adapter_input = adapter_session
+        && row.get::<Option<&str>, _>("owner_input_source") == Some("whatsapp_adapter");
     Ok(OwnerMessage {
         text: row.get("text"),
         accepted_ms: row.get("accepted_ms"),
         ledger_input: row.get("ledger_input"),
-        session,
-        source,
+        adapter_session,
+        adapter_input,
     })
 }
 
@@ -50,16 +43,14 @@ pub(super) struct OwnerInput {
     pub text: String,
     pub context: Option<ReplyContext>,
     pub edit_notice: Option<String>,
-    pub channel: LedgerChannel,
     pub accepted_ms: Option<i64>,
 }
 
-fn chat_source(found: &OwnerMessage) -> Result<LedgerChannel> {
-    let channel = found.source.ok_or(NOT_OWNER)?;
-    if note_header(&found.text, channel == LedgerChannel::Whatsapp) {
+fn check_adapter_input(found: &OwnerMessage) -> Result<()> {
+    if !found.adapter_input || note_header(&found.text, true) {
         return Err(NOT_OWNER);
     }
-    Ok(channel)
+    Ok(())
 }
 
 /// Check provenance before interpreting any answer syntax. A revision must
@@ -75,7 +66,7 @@ pub(super) async fn binding_input(
     let id = message.to_string();
     let revision = sqlx::query("SELECT v.target_message_id,v.kind,v.text,v.source,v.part,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) AS superseded FROM message_revisions v WHERE v.notice_message_id=?")
         .bind(&id).fetch_optional(&mut *c).await.map_err(unavailable)?;
-    let (text, quoting, channel, edit_notice) = if let Some(revision) = revision {
+    let (text, quoting, edit_notice) = if let Some(revision) = revision {
         let target: String = revision.get("target_message_id");
         let original = owner_message(
             c,
@@ -84,12 +75,10 @@ pub(super) async fn binding_input(
             Uuid::parse_str(&target).map_err(unavailable)?,
         )
         .await?;
-        chat_source(&original)?;
-        let channel = match (found.session.as_deref(), revision.get::<&str, _>("source")) {
-            (Some("browser"), "web") => LedgerChannel::Web,
-            (Some("service_browser" | "browser"), "whatsapp") => LedgerChannel::Whatsapp,
-            _ => return Err(NOT_OWNER),
-        };
+        check_adapter_input(&original)?;
+        if !found.adapter_session || revision.get::<&str, _>("source") != "whatsapp" {
+            return Err(NOT_OWNER);
+        }
         if revision.get::<&str, _>("kind") != "edit"
             || revision.get::<bool, _>("part")
             || revision.get::<bool, _>("superseded")
@@ -100,9 +89,9 @@ pub(super) async fn binding_input(
         if note_header(&text, false) {
             return Err(NOT_OWNER);
         }
-        (text, target, channel, Some(found.text))
+        (text, target, Some(found.text))
     } else {
-        let channel = chat_source(&found)?;
+        check_adapter_input(&found)?;
         let revised: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM message_revisions WHERE target_message_id=?)",
         )
@@ -113,7 +102,7 @@ pub(super) async fn binding_input(
         if revised {
             return Ok(None);
         }
-        (found.text, id, channel, None)
+        (found.text, id, None)
     };
     let reply: Option<String> =
         sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
@@ -123,7 +112,7 @@ pub(super) async fn binding_input(
             .map_err(unavailable)?;
     let mut context: Option<ReplyContext> = reply.and_then(|json| serde_json::from_str(&json).ok());
     if let Some(ReplyContext::Whatsapp { whatsapp, .. }) = &context {
-        if channel != LedgerChannel::Whatsapp || note_header(&whatsapp.text, false) {
+        if note_header(&whatsapp.text, false) {
             return Err(NOT_OWNER);
         }
     }
@@ -142,7 +131,6 @@ pub(super) async fn binding_input(
         text,
         context,
         edit_notice,
-        channel,
         accepted_ms: found.accepted_ms,
     }))
 }

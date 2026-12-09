@@ -92,16 +92,29 @@ class NeedsYouTests(unittest.TestCase):
         self.assertEqual(self.ledger.messages()[-1]["text"], "deep result")
         self.assertEqual(self.reads, ["deep result"])
 
-    def export(self, key, number):
+    def export(self, key, number=None):
         data = self.enqueue(key)
         reply = dict(id=key + "-reply", text="Final", parentMessageId=data["remote_id"],
                      role="assistant", state="completed", phase="final_answer")
-        needs_you.append(reply, dict(text=FOOTER, items=[dict(number=number, revision=1)]))
+        if number is not None:
+            needs_you.append(reply, dict(text=FOOTER, items=[dict(number=number, revision=1)]))
         self.ledger.complete(data, reply)
 
     def ack(self, key, at, outcome="delivered", **extra):
         self.ledger.acknowledge(key + "-reply", dict(outcome=outcome, deliveredAt=at,
             parentPublicMessageId=key, outboxJobId=key + "-outbox", **extra))
+
+    def test_latest_final_without_a_footer_blocks_unquoted_numbers_but_preserves_exact_quotes(self):
+        self.export("older", 2)
+        self.ack("older", "2026-01-02T03:04:01Z",
+                 connectorMessageIds=["footer-id"], footerMessageIds=["footer-id"])
+        self.export("latest")
+        self.assertEqual(self.enqueue("pending", "2 yes")["whatsapp_ledger_reply"]["items"], [])
+        self.ack("latest", "2026-01-02T03:04:02Z", connectorMessageIds=["final-id"])
+        self.assertEqual(self.enqueue("unquoted", "2 yes")["whatsapp_ledger_reply"]["items"], [])
+        quoted = self.enqueue("quoted", "2 yes", replyTo=dict(messageId="footer-id", isOwnReply=True))
+        self.assertEqual(quoted["whatsapp_ledger_reply"],
+                         dict(text="2 yes", items=[dict(number=2, revision=1)], quoted=True))
 
     def test_only_delivery_in_this_chat_supplies_evidence_and_intake_freezes_it(self):
         for key, number in (("earlier", 2), ("later", 7), ("suppressed", 8)):
