@@ -106,8 +106,13 @@ fn render(requests: &[LedgerRequest], final_text: &str) -> Option<WhatsappLedger
             }
             _ => continue,
         };
+        let attribution = if request.asked_by_coordinator {
+            " · asked by coordinator"
+        } else {
+            ""
+        };
         lines.push(format!(
-            "{number} · {} {hint}",
+            "{number}{attribution} · {} {hint}",
             short_line(&request.question, QUESTION_MAX)
         ));
         items.push(WhatsappLedgerItem {

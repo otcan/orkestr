@@ -33,9 +33,11 @@ mod bind;
 mod binding;
 mod binding_pass;
 mod binding_text;
+mod caller;
 mod command;
 mod continue_web;
 mod control;
+mod coordinator;
 pub(crate) mod cut_pass;
 pub(crate) mod fence;
 mod observe;
@@ -118,6 +120,7 @@ mod whatsapp_binding;
 pub(crate) mod whatsapp_turn;
 pub use whatsapp::WhatsappLedgerFooter;
 
+pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
@@ -144,65 +147,6 @@ pub struct LedgerTaskFilter {
     pub limit: u32,
 }
 
-/// The authenticated actor of one command; never built from request fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Caller {
-    /// A verified owner session. `source_message`: the owner's own message
-    /// this command comes from (it carries any continuation).
-    Owner {
-        owner: OwnerId,
-        channel: LedgerChannel,
-        source_message: Option<Uuid>,
-        binding: Option<MessageBinding>,
-    },
-    /// The conversation's agent grant with its running Deep run and the
-    /// input message that run was admitted for.
-    Agent {
-        owner: OwnerId,
-        conversation: ConversationId,
-        run_id: Uuid,
-        input: Uuid,
-    },
-}
-impl Caller {
-    pub(crate) fn owner(&self) -> &OwnerId {
-        match self {
-            Self::Owner { owner, .. } | Self::Agent { owner, .. } => owner,
-        }
-    }
-    fn actor(&self) -> LedgerActor {
-        match self {
-            Self::Owner { .. } => LedgerActor::Owner,
-            Self::Agent { .. } => LedgerActor::Agent,
-        }
-    }
-    fn channel(&self) -> LedgerChannel {
-        match self {
-            Self::Owner { channel, .. } => *channel,
-            Self::Agent { .. } => LedgerChannel::Agent,
-        }
-    }
-    fn scope(&self) -> String {
-        match self {
-            Self::Owner {
-                source_message: Some(message),
-                ..
-            } => format!("message:{message}"),
-            Self::Owner { .. } => "owner".into(),
-            Self::Agent { conversation, .. } => format!("agent:{conversation}"),
-        }
-    }
-    fn run(&self) -> Option<Uuid> {
-        match self {
-            Self::Agent { run_id, .. } => Some(*run_id),
-            Self::Owner { .. } => None,
-        }
-    }
-    fn is_owner(&self) -> bool {
-        matches!(self, Self::Owner { .. })
-    }
-}
-
 /// Who an appended event names, and for which command.
 #[derive(Clone, Copy)]
 struct Log<'a> {
@@ -222,9 +166,15 @@ impl Log<'_> {
         revision: i64,
         event: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        let coordinator = (self.actor == LedgerActor::Coordinator).then_some(true);
+        let (actor, channel) = if coordinator.is_some() {
+            (LedgerActor::System, LedgerChannel::System)
+        } else {
+            (self.actor, self.channel)
+        };
+        sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms,coordinator_actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
             .bind(self.owner).bind(conversation).bind(entity).bind(id).bind(revision).bind(event)
-            .bind(self.actor.as_str()).bind(self.channel.as_str()).bind(self.command_id).bind(self.now)
+            .bind(actor.as_str()).bind(channel.as_str()).bind(self.command_id).bind(self.now).bind(coordinator)
             .execute(c).await.map_err(unavailable)?;
         Ok(())
     }

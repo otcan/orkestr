@@ -97,12 +97,12 @@ str_enum!(
 
 str_enum!(
     /// Who performed a command (from authentication, never from the body).
-    LedgerActor { Owner = "owner", Agent = "agent", System = "system" }
+    LedgerActor { Owner = "owner", Agent = "agent", System = "system", Coordinator = "coordinator" }
 );
 
 str_enum!(
     /// Through which surface a command arrived.
-    LedgerChannel { Web = "web", Whatsapp = "whatsapp", Agent = "agent", System = "system" }
+    LedgerChannel { Web = "web", Whatsapp = "whatsapp", Agent = "agent", System = "system", Coordinator = "coordinator" }
 );
 
 str_enum!(

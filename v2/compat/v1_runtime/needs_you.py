@@ -40,6 +40,19 @@ def append(reply, footer):
         reply[KEY] = footer
 
 
+def post_fields(record):
+    """Export a pending coordinator post through the same footer format as a final."""
+    if record.get("author") != "coordinator" or record.get("include_needs_you_footer") is not True:
+        return {}
+    footer = record.get("needs_you_footer")
+    if not (isinstance(footer, dict) and isinstance(footer.get("text"), str)
+            and isinstance(footer.get("items"), list)):
+        return {}
+    reply = {"text": record["text"]}
+    append(reply, footer)
+    return reply
+
+
 def _owner_words(text):
     """Past the scoped relay's header and its optional own quote marker."""
     while True:

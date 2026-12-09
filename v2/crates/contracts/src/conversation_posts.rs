@@ -58,6 +58,8 @@ pub struct ConversationPostRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_needs_you_footer: bool,
 }
 
 /// A bounded token for the WhatsApp debug footer (`[A-Za-z0-9._:-]{1,64}`).
@@ -114,6 +116,8 @@ pub struct ConversationPost {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_needs_you_footer: bool,
     pub text: String,
     /// The conversation's latest event sequence when the post was written:
     /// the post is shown after that event.
@@ -134,6 +138,8 @@ impl ConversationPost {
                 self.model.as_deref(),
                 self.reasoning_effort.as_deref(),
             )
+            && (!self.include_needs_you_footer
+                || self.author == ConversationPostAuthor::Coordinator)
             && self.after_sequence >= 0
             && self.created_ms > 0
     }

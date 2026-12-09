@@ -46,14 +46,19 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                 span { class: "ledger-meta", "{request.short_ref}" }
             }
             h4 { class: "ledger-question", "{request.question}" }
-            p { class: "ledger-meta", "{heading} · {age}" }
+            p { class: "ledger-meta",
+                if request.asked_by_coordinator { "Asked by coordinator · " }
+                "{heading} · {age}"
+            }
             if let Some(context) = request.context.as_deref() {
                 p { class: "ledger-context", "{context}" }
             }
             if let Some(recommended) = request.recommended.as_deref() {
                 p { class: "ledger-recommended", strong { "Recommended: " } "{recommended}" }
             }
-            p { class: "ledger-after", "After your answer: {request.after_answer}" }
+            if !request.asked_by_coordinator {
+                p { class: "ledger-after", "After your answer: {request.after_answer}" }
+            }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
             } else if request.kind == RequestKind::Choice {
