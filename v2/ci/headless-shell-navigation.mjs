@@ -10,6 +10,7 @@ import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 import { taskCenter } from './headless-task-center.mjs';
+import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
 assert.ok(process.env.UI_BUNDLE_DIR, 'UI_BUNDLE_DIR is required');
@@ -17,6 +18,7 @@ const { server, state, origin } = await startMock(process.env.UI_BUNDLE_DIR);
 const errors = [];
 let browser, page, stage = 'startup';
 const failing = new Set();
+let historyUnavailable = false;
 
 const MORE = ['History', 'Projects', 'Timers', 'Job tracker', 'Memory', 'Live map', 'Chat settings'];
 const SLUGS = { Chat: '', Work: '/work', Files: '/files', History: '/history', Projects: '/projects', Timers: '/timers',
@@ -78,7 +80,6 @@ const pickMore = async label => {
   await target.asElement().click();
   await page.waitForFunction(() => document.getElementById('more-tabs-toggle')?.getAttribute('aria-expanded') === 'false');
 };
-const sidebarWidth = () => page.$eval('.conversation-sidebar', n => Math.round(n.getBoundingClientRect().width));
 
 async function headerAndBadge(label, phone) {
   const view = await page.evaluate(() => {
@@ -332,79 +333,6 @@ async function settingsFromLinkedChat(phone) {
   await page.waitForFunction(() => document.querySelector('.heading-meta')?.textContent === 'On V1 · coordinator attached', { timeout: 15000 });
 }
 
-async function sidebarDesktop(label) {
-  // Bounded, keyboard-resizable list, remembered per viewer.
-  const handle = await page.$eval('.sidebar-resize', n => ({ role: n.getAttribute('role'), now: Number(n.getAttribute('aria-valuenow')),
-    min: Number(n.getAttribute('aria-valuemin')), max: Number(n.getAttribute('aria-valuemax')), label: n.getAttribute('aria-label') }));
-  assert.equal(handle.role, 'separator');
-  assert.equal(handle.label, 'Resize conversation list');
-  const start = await sidebarWidth();
-  assert.ok(Math.abs(handle.now - start) <= 1, `valuenow ${handle.now} matches ${start}`);
-  await page.focus('.sidebar-resize');
-  await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight');
-  await page.waitForFunction(w => Math.round(document.querySelector('.conversation-sidebar').getBoundingClientRect().width) === w, { timeout: 5000 }, start + 32);
-  await page.keyboard.press('End');
-  const widest = Math.min(480, Math.floor((await page.evaluate(() => innerWidth)) * 0.45));
-  await page.waitForFunction(w => Math.round(document.querySelector('.conversation-sidebar').getBoundingClientRect().width) === w, { timeout: 5000 }, widest);
-  // Dragging past the bound stops at it.
-  const box = await (await page.$('.sidebar-resize')).boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + 200);
-  await page.mouse.down();
-  await page.mouse.move(5, box.y + 200, { steps: 4 });
-  await page.mouse.up();
-  await page.waitForFunction(() => Math.round(document.querySelector('.conversation-sidebar').getBoundingClientRect().width) === 240, { timeout: 5000 });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.conversation-row', { timeout: 15000 });
-  await page.waitForFunction(() => Math.round(document.querySelector('.conversation-sidebar').getBoundingClientRect().width) === 240, { timeout: 10000 });
-  await page.focus('.sidebar-resize');
-  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight');
-  // Collapse and restore; the choice survives a reload.
-  await page.click('.sidebar-collapse');
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('.conversation-sidebar')).display === 'none');
-  assert.equal(await page.$eval('.sidebar-collapse', n => [n.getAttribute('aria-expanded'), n.getAttribute('aria-label')].join()), 'false,Show conversation list');
-  assert.equal(await page.$('.sidebar-resize'), null, 'no resize handle while collapsed');
-  await screenshot(label, 'sidebar-collapsed');
-  await noHorizontalScroll();
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#composer');
-  await page.waitForFunction(() => document.querySelector('.workspace')?.dataset.sidebarCollapsed === 'true', { timeout: 10000 });
-  await page.click('.sidebar-collapse');
-  await page.waitForFunction(() => getComputedStyle(document.querySelector('.conversation-sidebar')).display !== 'none');
-  await page.waitForSelector('.sidebar-resize');
-}
-
-async function sidebarRows(label, phone) {
-  if (phone) {
-    assert.equal(await page.$eval('.sidebar-resize', n => getComputedStyle(n).display), 'none', 'no resize handle on a drawer');
-    await page.click('.threads-toggle');
-    await page.waitForFunction(() => document.querySelector('.workspace')?.dataset.sidebarOpen === 'true');
-  }
-  await page.waitForFunction(() => document.querySelectorAll('.conversation-row').length >= 4, { timeout: 20000 });
-  await page.waitForFunction(() => [...document.querySelectorAll('.conversation-row')].some(r => r.querySelector('.work-state')?.textContent === 'Queued #2'), { timeout: 20000 });
-  const rows = await page.$$eval('.conversation-row', rows => rows.map(r => ({
-    name: r.querySelector('.conversation-name').textContent, states: r.querySelectorAll('.work-state').length,
-    previews: r.querySelectorAll('.choice-preview').length, badges: r.querySelectorAll('.source-badge, .choice-badges').length,
-    channel: r.querySelector('.channel-icon')?.getAttribute('aria-label') ?? null,
-    selected: r.querySelector('.conversation-choice').getAttribute('aria-current') === 'page',
-    background: getComputedStyle(r.querySelector('.conversation-choice')).backgroundColor,
-    height: r.querySelector('.conversation-choice').getBoundingClientRect().height })));
-  for (const row of rows) {
-    assert.ok(row.states <= 1 && row.previews <= 1 && row.badges === 0, `${row.name}: one state, one preview, no badge pills`);
-    assert.ok(row.height >= 44, `${row.name}: row is a full touch target (${row.height}px)`);
-  }
-  assert.equal(rows.find(r => r.name === 'Synthetic group').channel, 'On V1 · coordinator attached');
-  const selected = rows.filter(r => r.selected);
-  assert.deepEqual(selected.map(r => r.name), ['Assistant']);
-  assert.ok(rows.filter(r => !r.selected).every(r => r.background !== selected[0].background), 'the selected row stands out');
-  await screenshot(label, 'sidebar');
-  if (phone) {
-    // Close by tapping the scrim beside the drawer (its centre can lie under the drawer).
-    const { w, h } = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
-    await page.mouse.click(w - 8, Math.round(h / 2));
-    await page.waitForFunction(() => document.querySelector('.workspace')?.dataset.sidebarOpen === 'false');
-  }
-}
-
 async function compactLayout(label, phone) {
   await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#composer');
@@ -436,6 +364,24 @@ async function compactLayout(label, phone) {
   await screenshot(label, 'chat');
 }
 
+async function unavailableHistory() {
+  const alert = '.conversation-scroll [role="alert"].empty-conversation';
+  historyUnavailable = true;
+  let retry;
+  try {
+    await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.global-needs-you', { visible: true });
+    const message = await page.waitForSelector(alert, { visible: true });
+    assert.equal(await message.evaluate(node => node.textContent), 'Conversation history is unavailable.');
+    retry = await page.waitForSelector('.connection-bar button', { visible: true });
+  } finally {
+    historyUnavailable = false;
+  }
+  await retry.evaluate(button => button.click());
+  await page.waitForSelector(alert, { hidden: true });
+  await page.waitForSelector('.chat-messages > li', { visible: true });
+}
+
 async function noNewPolling() {
   const reads = () => ({ quotas: count('GET /api/v2/provider-quotas'), host: count('GET /api/v2/host-metrics'), sidebar: count('GET /api/v2/sidebar') });
   const started = Date.now(), before = reads();
@@ -461,6 +407,10 @@ try {
     await page.setRequestInterception(true);
     page.on('request', request => {
       const path = new URL(request.url()).pathname;
+      if (historyUnavailable && request.method() === 'GET'
+          && /^\/api\/v2\/conversations\/[0-9a-f-]{36}(?:\/(?:accepted-results|archived-history|posts|updates))?$/.test(path)) {
+        return request.respond({ status: 404, body: '' });
+      }
       if (failing.has(path)) return request.respond({ status: 503, contentType: 'application/json', body: '{"code":"synthetic_outage","message":"Synthetic outage"}' });
       return request.continue();
     });
@@ -475,10 +425,10 @@ try {
     stage = `${label}:layout`; await compactLayout(label, phone);
     stage = `${label}:navigation`; await conversationNavigation(label, phone);
     stage = `${label}:global`; await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' }); await page.waitForSelector('#composer'); await globalViews(label);
-    stage = `${label}:rows`; await sidebarRows(label, phone);
+    stage = `${label}:rows`; await sidebarRows({ page, label, phone, screenshot });
     stage = `${label}:polling`; await noNewPolling();
     if (label === '1280' || label === '390') { stage = `${label}:quotas`; await quotasAndHost(label); }
-    if (!phone) { stage = `${label}:resize`; await sidebarDesktop(label); }
+    if (!phone) { stage = `${label}:resize`; await sidebarDesktop({ page, label, screenshot, noHorizontalScroll }); }
     if (label === '1280' || label === '390') { stage = `${label}:routes`; await everyRouteBookmarkable(); }
     if (label === '1280' || label === '390') {
       stage = `${label}:linked-settings`;
@@ -494,6 +444,7 @@ try {
     await screenshot(label, 'chat-dark');
     await page.emulateMediaFeatures([]);
     if (label === '1280' || label === '390') {
+      stage = `${label}:unavailable-history`; await unavailableHistory();
       stage = `${label}:needs-you`;
       await needsYou({ page, state, origin, phone });
       stage = `${label}:task-center`;

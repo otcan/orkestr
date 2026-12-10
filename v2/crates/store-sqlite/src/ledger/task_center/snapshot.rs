@@ -34,24 +34,16 @@ pub(super) struct Task {
     pub priority: i64,
     pub deadline_ms: Option<i64>,
     pub updated_ms: i64,
-    pub last_progress_ms: Option<i64>,
     #[sqlx(flatten)]
     pub facts: state::TaskFacts,
 }
 
 #[derive(sqlx::FromRow)]
 struct Request {
-    conversation_id: String,
     number: i64,
     revision: i64,
     state: String,
     expired: bool,
-}
-
-pub(super) enum Entry<'a> {
-    Conversation(&'a Directory),
-    Task(&'a Task, state::Status),
-    Card(&'a str),
 }
 
 pub(super) fn exact_counters() -> Counters {
@@ -74,41 +66,35 @@ pub(super) fn count_task(counters: &mut Counters, state: TaskCenterState) {
     }
 }
 
-/// One snapshot for exact totals, cursor validation and live watch. Walk
-/// compact rows through existing owner/number indexes. Full task text and
-/// evidence are fetched only for rows that can appear in the response.
-pub(super) async fn scan(
-    c: &mut Conn,
-    owner: &str,
-    now: i64,
-    mut visit: impl FnMut(Entry<'_>),
-) -> Result<(Counters, String)> {
+/// Live counters include projection changes from runtime and expiry as well as
+/// append-only ledger events. List cursors are independent of this revision.
+pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counters, String)> {
     let mut hash = Sha256::new();
     hash.update(owner.as_bytes());
-    directory(c, owner, &mut hash, &mut visit).await?;
+    directory(c, owner, &mut hash).await?;
     let mut counters = exact_counters();
-    tasks(c, owner, now, &mut hash, &mut counters, &mut visit).await?;
-    requests(c, owner, now, &mut hash, &mut counters, &mut visit).await?;
-    // Revisions of supporting records (answers, dependencies, continuations)
-    // can change the view while the task state and visible card totals agree.
-    let last_event: i64 = sqlx::query_scalar(&sql::visible(
-        "SELECT coalesce(max(sequence),0) FROM ledger_events
-         WHERE owner_id=?1 AND conversation_id IN (SELECT conversation_id FROM visible)",
-    ))
-    .bind(owner)
-    .fetch_one(c)
-    .await
-    .map_err(unavailable)?;
+    walk_tasks(c, owner, now, None, |row, status| {
+        count_task(&mut counters, status.state);
+        hash.update(row.id.as_bytes());
+        hash.update(row.revision.to_le_bytes());
+        hash.update([status.state as u8]);
+        if let Some(reason) = status.reason {
+            hash.update(reason.as_bytes());
+        }
+        hash.update([0]);
+    })
+    .await?;
+    requests(c, owner, now, &mut hash, &mut counters).await?;
+    let last_event: i64 = sqlx::query_scalar(sql::OWNER_EVENT)
+        .bind(owner)
+        .fetch_one(c)
+        .await
+        .map_err(unavailable)?;
     hash.update(last_event.to_le_bytes());
     Ok((counters, format!("{:x}", hash.finalize())))
 }
 
-async fn directory(
-    c: &mut Conn,
-    owner: &str,
-    hash: &mut Sha256,
-    visit: &mut impl FnMut(Entry<'_>),
-) -> Result<()> {
+async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
     let statement = sql::visible(sql::DIRECTORY);
     let mut after = 0;
     loop {
@@ -125,7 +111,6 @@ async fn directory(
             hash.update((row.name.len() as u64).to_le_bytes());
             hash.update(row.name.as_bytes());
             hash.update([u8::from(row.enrolled)]);
-            visit(Entry::Conversation(&row));
             after = row.row_sequence;
         }
         if done {
@@ -134,38 +119,31 @@ async fn directory(
     }
 }
 
-async fn tasks(
+pub(super) async fn walk_tasks(
     c: &mut Conn,
     owner: &str,
     now: i64,
-    hash: &mut Sha256,
-    counters: &mut Counters,
-    visit: &mut impl FnMut(Entry<'_>),
+    conversation: Option<&str>,
+    mut visit: impl FnMut(Task, state::Status),
 ) -> Result<()> {
-    let statement = sql::task_scan();
+    let statement = sql::task_scan(conversation.is_some());
     let mut after = 0;
     loop {
-        let rows: Vec<Task> = sqlx::query_as(&statement)
+        let query = sqlx::query_as(&statement)
             .bind(owner)
             .bind(now)
             .bind(after)
-            .bind(BATCH)
-            .fetch_all(&mut *c)
-            .await
-            .map_err(unavailable)?;
+            .bind(BATCH);
+        let query = match conversation {
+            Some(conversation) => query.bind(conversation),
+            None => query,
+        };
+        let rows: Vec<Task> = query.fetch_all(&mut *c).await.map_err(unavailable)?;
         let done = rows.len() < BATCH as usize;
         for row in rows {
             let status = state::derive_status(state::Subject::Task(&row.facts));
-            count_task(counters, status.state);
-            hash.update(row.id.as_bytes());
-            hash.update(row.revision.to_le_bytes());
-            hash.update([status.state as u8]);
-            if let Some(reason) = status.reason {
-                hash.update(reason.as_bytes());
-            }
-            hash.update([0]);
             after = row.number;
-            visit(Entry::Task(&row, status));
+            visit(row, status);
         }
         if done {
             return Ok(());
@@ -179,7 +157,6 @@ async fn requests(
     now: i64,
     hash: &mut Sha256,
     counters: &mut Counters,
-    visit: &mut impl FnMut(Entry<'_>),
 ) -> Result<()> {
     let statement = sql::request_scan();
     let mut after = 0;
@@ -200,7 +177,6 @@ async fn requests(
             });
             if status.state == TaskCenterState::NeedsYou {
                 counters.needs_you += 1;
-                visit(Entry::Card(&row.conversation_id));
             }
             hash.update(row.number.to_le_bytes());
             hash.update(row.revision.to_le_bytes());

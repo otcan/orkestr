@@ -11,7 +11,7 @@ use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
-    task_center::{counts, state_label, state_slug, TaskFilters},
+    task_center::{counter_unit, counts, state_label, state_slug, TaskFilters},
 };
 
 #[component]
@@ -70,7 +70,7 @@ fn CountersBar(route: Route, totals: TaskCenterTotals) -> Element {
                                 "aria-current": if selected == Some(state) && (state != TaskCenterState::NeedsYou || conversation.is_none()) { "true" },
                                 span { "{state_label(state)}" }
                                 strong { "{count}" }
-                                small { if state == TaskCenterState::NeedsYou { "cards" } else { "tasks" } }
+                                small { "{counter_unit(state, count)}" }
                             }
                         }
                     }

@@ -1,4 +1,9 @@
-use super::{page::Page, snapshot, sql, state::Status, unavailable, Conn, ResourceError, Result};
+use super::{
+    page::Page,
+    snapshot, sql,
+    state::{derive_status, Status, Subject},
+    unavailable, Conn, ResourceError, Result,
+};
 use orkestr_v2_contracts::{
     ledger::{Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
     task_center::{TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow},
@@ -83,37 +88,71 @@ pub(super) async fn list(
     let mut page = Page::<Key>::new(
         query.limit,
         query.cursor.as_deref(),
-        format!("tasks:{:?}:{conversation:?}", query.status),
+        owner,
+        &format!(
+            "tasks:priority-deadline-update-number:v1:{:?}:{conversation:?}",
+            query.status
+        ),
     )?;
-    let mut matches = BTreeMap::new();
-    let mut total = 0;
-    let mut visible_conversation = conversation.is_none();
-    let (_, revision) = snapshot::scan(c, owner, now, |entry| match entry {
-        snapshot::Entry::Conversation(row) => {
-            visible_conversation |= Some(&row.conversation_id) == conversation.as_ref();
+    if let Some(conversation) = &conversation {
+        let visible: bool = sqlx::query_scalar(&sql::visible(
+            "SELECT EXISTS(SELECT 1 FROM visible WHERE conversation_id=?2)",
+        ))
+        .bind(owner)
+        .bind(conversation)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        if !visible {
+            return Err(ResourceError::NotFound);
         }
-        snapshot::Entry::Task(task, status)
-            if query.status.is_none_or(|filter| filter == status.state)
-                && conversation
-                    .as_ref()
-                    .is_none_or(|filter| filter == &task.conversation_id) =>
-        {
-            total += 1;
-            let key = Key::from(task);
-            if page.after.is_none_or(|after| key > after) {
-                matches.insert(key, (task.clone(), status));
-                if matches.len() > page.candidates() {
-                    matches.pop_last();
+    }
+    let (total, matches) = if let Some(filter) = query.status {
+        let mut matches = BTreeMap::new();
+        let mut total = 0;
+        snapshot::walk_tasks(c, owner, now, conversation.as_deref(), |task, status| {
+            if status.state == filter {
+                total += 1;
+                let key = Key::from(&task);
+                if page.after.is_none_or(|after| key > after) {
+                    matches.insert(key, (task, status));
+                    if matches.len() > page.candidates() {
+                        matches.pop_last();
+                    }
                 }
             }
-        }
-        _ => {}
-    })
-    .await?;
-    if !visible_conversation {
-        return Err(ResourceError::NotFound);
-    }
-    let marker = page.marker(&revision)?;
+        })
+        .await?;
+        (total, matches.into_iter().collect::<Vec<_>>())
+    } else {
+        let total: i64 = sqlx::query_scalar(&sql::task_count())
+            .bind(owner)
+            .bind(&conversation)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let candidates: Vec<snapshot::Task> = sqlx::query_as(&sql::task_page())
+            .bind(owner)
+            .bind(now)
+            .bind(&conversation)
+            .bind(page.after.map(|key| key.priority.0))
+            .bind(page.after.map(|key| key.deadline.0))
+            .bind(page.after.map(|key| key.deadline.1))
+            .bind(page.after.map(|key| key.updated.0))
+            .bind(page.after.map(|key| key.number.0))
+            .bind(page.candidates() as i64)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let rows = candidates
+            .into_iter()
+            .map(|task| {
+                let status = derive_status(Subject::Task(&task.facts));
+                (Key::from(&task), (task, status))
+            })
+            .collect();
+        (total as u64, rows)
+    };
     let mut rows = Vec::new();
     let mut last = None;
     let mut next_cursor = None;
@@ -121,7 +160,7 @@ pub(super) async fn list(
     for (key, (task, status)) in matches {
         let (row, requests_truncated) = project(c, owner, now, task, status).await?;
         if !page.fits(rows.len(), &row)? {
-            next_cursor = last.map(|last| page.next(&marker, last));
+            next_cursor = last.map(|last| page.next(last));
             break;
         }
         truncated |= requests_truncated;
@@ -147,6 +186,7 @@ struct Details {
     next_check_ms: Option<i64>,
     dependency_evidence: Option<String>,
     conversation_title: String,
+    last_progress_ms: Option<i64>,
 }
 
 async fn project(
@@ -156,7 +196,7 @@ async fn project(
     task: snapshot::Task,
     status: Status,
 ) -> Result<(TaskRow, bool)> {
-    let details: Details = sqlx::query_as(sql::TASK_DETAILS)
+    let details: Details = sqlx::query_as(&sql::task_details())
         .bind(owner)
         .bind(&task.id)
         .fetch_one(&mut *c)
@@ -224,7 +264,7 @@ async fn project(
             next_action: primary_request
                 .map(|(_, _, step)| step.clone())
                 .or(details.next_step),
-            last_progress_ms: task.last_progress_ms,
+            last_progress_ms: details.last_progress_ms,
             next_check_ms: details.next_check_ms,
             evidence,
             completion_criteria: Some(details.acceptance),

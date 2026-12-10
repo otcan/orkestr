@@ -50,16 +50,21 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
         }
     }
 
-    for suffix in [
-        "tasks?limit=0",
-        "tasks?limit=201",
-        "tasks?status=wrong",
-        "threads?cursor=bad",
-    ] {
+    for suffix in ["tasks?limit=0", "tasks?limit=201", "tasks?status=wrong"] {
         let path = format!("/api/v2/task-center/{suffix}");
         let (status, body) = send(&case.state, "GET", &path, &[&cookie], "").await;
         assert_eq!(status, 400, "{path}: {body}");
     }
+    let (status, body) = send(
+        &case.state,
+        "GET",
+        "/api/v2/task-center/threads?cursor=bad",
+        &[&cookie],
+        "",
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "task_center_cursor_stale");
     for path in [
         "/api/v2/task-center/commands".into(),
         case.path("/task-center/tasks"),
