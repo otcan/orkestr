@@ -146,6 +146,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_dependencies",
         "ledger_system_continuations",
         "ledger_system_limits",
+        "cut_timer_retry_dispositions",
         "operator_alerts",
         "operator_alert_receipts",
     ] {

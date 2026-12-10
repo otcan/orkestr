@@ -1,6 +1,8 @@
-# Operator alerts on Needs you
+# Operator alerts in Task Center
 
-Needs you shows operator alerts below open Task Ledger requests. The page groups firing and resolved alerts separately by source. Each source and alert name has one card. Resolved alerts are collapsed by default. The header badge adds the exact count of firing warn or crit alerts marked as action items to the open ledger request count. Chat badges continue to show their own open ledger request counts.
+Open **Alerts** at `#ledger/alerts` from the Task Center. Firing alerts appear first. Each source and alert name has one card, with the most recently seen alerts shown first within each source. **Resolved (n)** starts collapsed. The Alerts view shows exact firing action-item, firing and resolved totals. Its snapshot updates through the live channel.
+
+The **Needs you** tab at `#ledger` lists unresolved Task Ledger requests. Its Task Center counter and the global header badge add the exact count of firing warn or crit alerts marked as action items to the exact unresolved request count. Chat badges show their own unresolved request counts. The Task Center task total still counts tasks.
 
 ## API
 
@@ -46,4 +48,11 @@ Repeats increment the group's count. Severity can rise while the alert is firing
 
 The notify integration places its own best-effort handoff on a root-owned spool after delivery and retry bookkeeping. The systemd path and service in `v2/tools/operator-alerts` drain new jobs. The companion timer checks due retries every minute. A transport failure, HTTP 429 or a server error keeps the same payload and event IDs for retry with backoff from one to 30 minutes. Jobs expire after 24 hours or 64 attempts. Success, other 4xx responses and invalid jobs are terminal. Each failed attempt logs one line. Core has no authority over notify's delivery retry queue. The import CLI `v2/tools/orkestr-alerts-import-notify` reads currently firing warn and crit records from local notify state. It uses the event log to recover the first available sighting of each current incident and reuses stable event IDs between import and retry. Its `--dry-run` prints only the number of eligible alerts.
 
-The alert storage migration creates two new tables and indexes. A separate credential migration preserves the coordinator checks from migration 0112 and resolves the effective `purpose` from the existing coordinator discriminator or the new conversation-free alerts discriminator. The adapter exchange still requires `purpose IS NULL`. The guarded inverse SQL lives in `v2/crates/store-sqlite/src/operator_alerts/rollback.rs`. Credential rollback requires zero alert-purpose credentials, including revoked ones. Storage rollback requires both alert tables to be empty. Roll out the checksums, guarded inverses and matching Core and UI through the release train.
+`0116_operator_alerts.sql` creates two new tables and indexes. `0117_operator_alert_credential.sql` preserves the coordinator checks from migration 0112 and resolves the effective `purpose` from the existing coordinator discriminator or the new conversation-free alerts discriminator. The adapter exchange still requires `purpose IS NULL`. The guarded inverse SQL lives in `v2/crates/store-sqlite/src/operator_alerts/rollback.rs`. Credential rollback requires zero alert-purpose credentials, including revoked ones. Storage rollback requires both alert tables to be empty. Roll out the checksums, guarded inverses and matching Core and UI through the release train.
+
+The alert migrations follow cut retries (0113), Task Center enrollment (0114) and ledger goals (0115). The release candidate must contain that prefix.
+
+| Migration | SQLx SHA-384 |
+| --- | --- |
+| `0116_operator_alerts.sql` | `14f64c657893d48cfe1059bedf88f52af5e6915a4cb39382c8b78c662805c70142f1a8ec61d0a4e5ffe264cfbbccfd0d` |
+| `0117_operator_alert_credential.sql` | `756f057651450677047adfb50e72c67f581fdc57eda8e6dec19af94330b9e0e4a6792469fd47c7df4314db352018ae2f` |

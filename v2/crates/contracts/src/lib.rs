@@ -446,3 +446,6 @@ pub mod build_times;
 /// Task Ledger (docs/v2/task-ledger-architecture.md).
 pub mod ledger;
 pub mod operator_alerts;
+
+/// Task Center read models and enrollment controls.
+pub mod task_center;

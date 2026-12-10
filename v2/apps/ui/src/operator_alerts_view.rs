@@ -1,20 +1,30 @@
-//! Needs you uses the page's existing live channel to follow alert snapshots.
-use crate::{ledger_controller::LedgerRequests, transport};
+//! Operator alerts and the owner-wide live snapshot used by both counters.
+use crate::{
+    ledger_controller::{LedgerRequests, LedgerState},
+    live, transport,
+};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::operator_alerts::{AlertSnapshot, AlertState, OperatorAlert, PATH};
 use orkestr_v2_ui::{ledger, session_scope::SessionScope};
 use serde_json::Value;
 use std::{cmp::Reverse, collections::BTreeMap};
 
-const FALLBACK_MS: u32 = 60_000;
+const WATCH_RETRY_MS: u32 = 60_000;
 
 pub fn use_alerts(
     mut requests: LedgerRequests,
     scope: Signal<SessionScope>,
     onexpired: EventHandler<()>,
-) {
+) -> Callback<()> {
     let generation = scope.peek().generation();
+    let mut waiting = use_signal(|| None::<document::Eval>);
+    let stop_wait = move || {
+        if let Some(wait) = waiting.peek().as_ref() {
+            let _ = wait.send(Value::Null);
+        }
+    };
     use_drop(move || {
+        stop_wait();
         requests.alerts.set(None);
         requests.alerts_error.set(String::new());
     });
@@ -39,23 +49,28 @@ pub fn use_alerts(
                     .alerts_error
                     .set("Alert updates are unavailable.".into()),
             }
-            if requests.alerts_error.peek().is_empty() {
-                since = Some(crate::live::wait(PATH, since, FALLBACK_MS).await.version);
-            } else {
-                since = crate::live::waiting_with_retry(PATH, since, FALLBACK_MS)
-                    .join::<crate::live::Wake>()
-                    .await
-                    .ok()
-                    .map(|wake| wake.version);
-                if since.is_none() {
-                    transport::sleep(FALLBACK_MS).await;
+            loop {
+                let wait = live::watch_only(PATH, since);
+                waiting.set(Some(wait));
+                let wake = wait.join::<live::Wake>().await;
+                waiting.set(None);
+                let Ok(wake) = wake else {
+                    transport::sleep(WATCH_RETRY_MS).await;
+                    continue;
+                };
+                since = Some(wake.version);
+                if matches!(wake.reason.as_str(), "changed" | "aborted" | "retry")
+                    || (wake.reason == "recovered" && !requests.alerts_error.peek().is_empty())
+                {
+                    break;
                 }
             }
         }
     });
+    use_callback(move |()| stop_wait())
 }
 
-pub fn header_count(requests: u64, alerts: Option<&AlertSnapshot>) -> u64 {
+pub fn needs_you_count(requests: u64, alerts: Option<&AlertSnapshot>) -> u64 {
     requests.saturating_add(alerts.map_or(0, |snapshot| u64::from(snapshot.totals.firing_action)))
 }
 
@@ -74,7 +89,8 @@ fn groups(alerts: &[OperatorAlert], state: AlertState) -> Vec<(&str, Vec<&Operat
 
 #[component]
 pub fn Alerts(now_ms: i64) -> Element {
-    let requests = use_context::<LedgerRequests>();
+    let ledger = use_context::<LedgerState>();
+    let requests = ledger.requests;
     let snapshot = requests.alerts.read();
     let error = requests.alerts_error.read();
     rsx! {
@@ -82,8 +98,15 @@ pub fn Alerts(now_ms: i64) -> Element {
             h2 { id: "operator-alerts-title", "Alerts" }
             if !error.is_empty() {
                 p { class: "ledger-error", role: "alert", "{error}" }
+                button { r#type: "button", class: "task-center-more",
+                    onclick: move |_| ledger.retry_alerts.call(()), "Retry alerts" }
             }
             if let Some(snapshot) = snapshot.as_ref() {
+                ul { class: "operator-alert-totals task-center-thread-counts", "aria-label": "Alert totals",
+                    li { "{snapshot.totals.firing_action} firing action items" }
+                    li { "{snapshot.totals.firing} firing" }
+                    li { "{snapshot.totals.resolved} resolved" }
+                }
                 if snapshot.totals.firing == 0 {
                     p { class: "ledger-status", "No firing alerts." }
                 }
@@ -157,7 +180,7 @@ mod tests {
     use orkestr_v2_contracts::operator_alerts::AlertTotals;
 
     #[test]
-    fn header_uses_exact_firing_action_total_even_with_a_truncated_list() {
+    fn needs_you_uses_exact_firing_action_total_even_with_a_truncated_list() {
         let snapshot = AlertSnapshot {
             alerts: Vec::new(),
             totals: AlertTotals {
@@ -167,7 +190,7 @@ mod tests {
             },
             truncated: true,
         };
-        assert_eq!(header_count(3, Some(&snapshot)), 7);
-        assert_eq!(header_count(3, None), 3);
+        assert_eq!(needs_you_count(3, Some(&snapshot)), 7);
+        assert_eq!(needs_you_count(3, None), 3);
     }
 }

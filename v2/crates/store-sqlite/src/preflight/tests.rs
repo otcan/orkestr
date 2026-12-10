@@ -419,5 +419,5 @@ async fn populated_observation_prefix_upgrade_preserves_rows_and_issued_history(
     Store::open(&dir.db()).await.unwrap().close().await;
 }
 
-mod later_prefixes;
 mod schema36_edges;
+mod upgrade;

@@ -1,7 +1,11 @@
 use super::{tests_binding::link, tests_fixture::*, *};
 use orkestr_v2_contracts::{InputDisposition, MessageRequest};
 use serde_json::json;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[tokio::test]
 async fn coordinator_binds_whatsapp_answers_before_retiring_their_inputs() {
@@ -14,28 +18,33 @@ async fn coordinator_binds_whatsapp_answers_before_retiring_their_inputs() {
     let card = lab.open("card", ask("format", Some(task))).await;
     let web = lab.open("web", ask("language", Some(task))).await;
     let config = lab.case.database().with_file_name("coordinator-pin.json");
+    let heartbeat = config.with_file_name("coordinator-attached.json");
+    let uid = fs::metadata(config.parent().unwrap()).unwrap().uid();
     let session = Uuid::new_v4();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    std::fs::write(
+    fs::write(
         &config,
         json!({
-            "conversation_id": lab.c, "session": session, "display": "Coordinator · Example"
+            "conversation_id": lab.c, "session": session, "display": "Coordinator · Example",
+            "heartbeat_uid": uid
         })
         .to_string(),
     )
     .unwrap();
-    std::fs::write(
-        config.with_file_name("coordinator-attached.json"),
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(
+        &heartbeat,
         json!({
             "session": session, "refreshed_at": now, "live_until": now + 120
         })
         .to_string(),
     )
     .unwrap();
-    let store = lab.store().clone().with_coordinator_config(Some(config));
+    fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o644)).unwrap();
+    let store = lab.store().clone().with_coordinator_fixture(config, uid);
     sqlx::query(
         "CREATE TRIGGER require_answer_before_retirement BEFORE INSERT ON owner_input_retirements
          WHEN NEW.reason='coordinator_attached' AND NOT EXISTS (

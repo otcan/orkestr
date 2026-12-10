@@ -45,6 +45,9 @@
 //!   released (a joined-window message without an intent, an adapter intent
 //!   the dispatcher withdrew, a refused restore) ends the pass, so a released
 //!   input never overtakes an earlier one that stays held.
+//! - Once the blocker deadline passes, a timer with a dispatched intent
+//!   can go back in line once if its failed-open history proves it unstarted
+//!   (ORK-906). Other dispatched inputs stay held.
 //!
 //! A released hold is deleted in the same savepoint as the intent restore, so
 //! each input is released exactly once. Nothing here launches anything: the
@@ -54,10 +57,13 @@
 //! an accepted cut still holds such inputs ([`holds_pending`]), the timer
 //! supervisor admits no task ledger system continuation of its conversation
 //! (`ledger_system.rs`): it would overtake them and count as the resume.
+mod held;
 use super::retired_inputs::InputRetirement;
 use super::*;
 use crate::change_feed::CutReleaseMark;
 use crate::ledger::cut_pass::passed_over_at_cut;
+pub(super) use held::holds_pending;
+use held::{plan, read_held, Held};
 use orkestr_v2_contracts::ConversationId;
 use std::collections::HashSet;
 
@@ -110,12 +116,15 @@ pub struct ReleasedHold {
     pub boundary_event_id: String,
     /// Its withdrawn Core-owned intent went back in line (else it was queued).
     pub restored_intent: bool,
+    /// Specific reason given when a hold was passed over.
+    pub disposition: Option<&'static str>,
 }
 
 /// What one pass over an accepted cut did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CutReleasePass {
     pub released: Vec<ReleasedHold>,
+    pub retry_queued: Vec<ReleasedHold>,
     /// Kept held for the cut turn's resume (event ids): the dispatcher leaves
     /// their intents queued instead of withdrawing them.
     pub parked: Vec<String>,
@@ -134,42 +143,6 @@ pub struct CutReleasePass {
     pub remaining: usize,
 }
 
-struct Held {
-    hold: ReleasedHold,
-    owner: String,
-    through: i64,
-    timer: bool,
-    ours: bool,
-    retired: bool,
-    covered: bool,
-    waiting: bool,
-    intent: Option<String>,
-    restorable: bool,
-}
-
-impl Held {
-    fn releasable(&self) -> bool {
-        self.waiting
-            && match self.intent.as_deref() {
-                Some("queued") => true,
-                Some("withdrawn") => self.restorable,
-                _ => false,
-            }
-    }
-
-    /// A person's or timer input a later pass may still release or pass
-    /// over: not retired, and no later explicit Stop covers it.
-    fn pending(&self) -> bool {
-        self.ours && !self.retired && !self.covered
-    }
-}
-
-/// Whether the cut `boundary` still holds an input a later pass may release
-/// or pass over (what [`CutReleasePass::remaining`] counts). Read only.
-pub(super) async fn holds_pending(conn: &mut SqliteConnection, boundary: &str) -> Result<bool> {
-    Ok(read_held(conn, boundary).await?.iter().any(Held::pending))
-}
-
 fn candidates_sql() -> String {
     let cut = occurred_ms("cut");
     format!(
@@ -184,73 +157,11 @@ fn candidates_sql() -> String {
     )
 }
 
-fn held_sql() -> String {
-    format!(
-        "SELECT h.event_id,h.message_id,b.owner_id,b.conversation_id,b.through_scope_sequence AS through,i.sequence,
-  EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=h.event_id) AS retired,
-  EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=h.event_id) AS timer,
-  {PERSON_INPUT} AS person,
-  (i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL) AS waiting,
-  q.state AS intent,
-  EXISTS(SELECT 1 FROM ledger_system_continuations ls WHERE ls.message_id=m.id AND ls.owner_id=b.owner_id AND ls.state='admitted')
-   AND substr(m.request_key,1,14)='ledger-system:' AND a.message_id IS NULL AS ledger_system,
-  (q.state='withdrawn' AND (substr(q.request_key,1,length(?2))=?2 OR substr(q.request_key,1,length(?3))=?3 OR substr(q.request_key,1,length(?4))=?4)) AS restorable,
-  EXISTS(SELECT 1 FROM production_stop_boundaries ob JOIN production_cancellations oc ON oc.event_id=ob.event_id
-   WHERE ob.owner_id=b.owner_id AND ob.conversation_id=b.conversation_id AND ob.event_id<>b.event_id
-    AND ob.through_scope_sequence>b.through_scope_sequence AND ob.through_scope_sequence>=i.sequence AND {}) AS covered
- FROM production_stop_boundaries b
- JOIN production_held_inputs h ON h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id
- JOIN reasoning_inbox i ON i.event_id=h.event_id AND i.conversation_id=h.conversation_id
- JOIN messages m ON m.id=i.message_id AND m.conversation_id=i.conversation_id AND m.owner_id=b.owner_id
- LEFT JOIN message_authors a ON a.message_id=m.id
- LEFT JOIN message_request_sources s ON s.message_id=m.id
- LEFT JOIN execution_window_queue q ON q.event_id=h.event_id
- WHERE b.event_id=?1 AND h.reason='stop_boundary'
- ORDER BY i.sequence",
-        explicit_stop("oc")
-    )
-}
-
 /// A canonical Deep turn of the cut's conversation was admitted after the
 /// cut: the cut turn's resume or a newer input (never a held one, which
 /// cannot run before its release).
 const RESUMED: &str = "SELECT EXISTS(SELECT 1 FROM production_stop_boundaries b JOIN production_runs n ON n.owner_id=b.owner_id AND n.conversation_id=b.conversation_id
  WHERE b.event_id=?1 AND n.role='deep' AND n.deep_slot=0 AND n.id<>b.run_id AND n.scope_sequence>b.through_scope_sequence)";
-
-async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Result<Vec<Held>> {
-    let rows = sqlx::query(&held_sql())
-        .bind(boundary)
-        .bind(RESTORABLE_KEYS[0])
-        .bind(RESTORABLE_KEYS[1])
-        .bind(RESTORABLE_KEYS[2])
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db)?;
-    Ok(rows
-        .iter()
-        .map(|row| Held {
-            hold: ReleasedHold {
-                conversation_id: row.get("conversation_id"),
-                message_id: row.get("message_id"),
-                event_id: row.get("event_id"),
-                boundary_event_id: boundary.to_owned(),
-                restored_intent: false,
-            },
-            owner: row.get("owner_id"),
-            through: row.get("through"),
-            // A system continuation reads like a scheduled task in the note.
-            timer: row.get::<bool, _>("timer") || row.get::<bool, _>("ledger_system"),
-            ours: row.get::<bool, _>("person")
-                || row.get::<bool, _>("timer")
-                || row.get::<bool, _>("ledger_system"),
-            retired: row.get("retired"),
-            covered: row.get("covered"),
-            waiting: row.get("waiting"),
-            intent: row.get("intent"),
-            restorable: row.get::<Option<bool>, _>("restorable").unwrap_or(false),
-        })
-        .collect())
-}
 
 /// The retirement reason of an input passed over (review of ORK-902).
 const PASSED_OVER: &str = "held by a release cut and passed over; not replayed";
@@ -264,49 +175,6 @@ pub struct CutPassRule {
     /// The wait for a blocker is over: an input that cannot be released is
     /// passed over (it stays held and never runs), and the later ones follow.
     pub pass_blockers: bool,
-}
-
-/// Which of `rows` this pass releases, in order (see the module notes). An
-/// input that must wait, and every later one, is parked: the dispatcher
-/// leaves its queued intent alone instead of withdrawing it.
-fn plan(
-    rows: &[Held],
-    rule: CutPassRule,
-    resumed: bool,
-    skip: &HashSet<String>,
-    limit: usize,
-) -> (Vec<usize>, CutReleasePass) {
-    let mut pass = CutReleasePass {
-        resumed,
-        ..CutReleasePass::default()
-    };
-    let mut release = Vec::new();
-    for (index, held) in rows.iter().enumerate() {
-        if held.retired || !held.ours {
-            continue;
-        }
-        if held.covered {
-            // A later explicit Stop holds it, and every later input too.
-            pass.blocked.get_or_insert_with(|| held.hold.clone());
-            break;
-        }
-        let event = &held.hold.event_id;
-        if (rule.wait_for_resume && !resumed) || pass.blocked.is_some() || release.len() >= limit {
-            pass.parked.push(event.clone());
-            continue;
-        }
-        if skip.contains(event) || !held.releasable() {
-            if rule.pass_blockers {
-                pass.skipped.push(held.hold.clone());
-            } else {
-                pass.blocked = Some(held.hold.clone());
-                pass.parked.push(event.clone());
-            }
-            continue;
-        }
-        release.push(index);
-    }
-    (release, pass)
 }
 
 impl Store {
@@ -370,8 +238,23 @@ impl Store {
         let rows = read_held(&mut tx, boundary).await?;
         let (release, mut pass) = plan(&rows, rule, resumed, skip, limit);
         let mut released = Vec::new();
+        let mut retry_marks = Vec::new();
         for (at, index) in release.iter().enumerate() {
             let held = &rows[*index];
+            if held.cut_retry_candidate() {
+                let mut hold = held.hold.clone();
+                match super::cut_timer_retry::queue(&mut tx, &held.owner, &hold).await? {
+                    super::cut_timer_retry::Decision::Queued => {
+                        retry_marks.push(held);
+                        pass.retry_queued.push(hold);
+                    }
+                    super::cut_timer_retry::Decision::PassedOver(reason) => {
+                        hold.disposition = Some(reason);
+                        pass.skipped.push(hold);
+                    }
+                }
+                continue;
+            }
             if let Some(hold) = release_one(&mut tx, held).await? {
                 released.push((hold, held));
                 continue;
@@ -388,12 +271,18 @@ impl Store {
             pass.parked.splice(0..0, later);
             break;
         }
-        // A passed-over input is retired, so that it can never run later
-        // (after a restart that accepts the cut again) and stays visible. The
-        // owner of a task ledger input is asked once (`ledger::cut_pass`).
+        // Retire passed-over inputs and ask the owner of a ledger input once.
+        // A retry error already has a durable disposition and its hold stays
+        // in place, even when the input identity cannot form a retirement.
         if let Some(first) = rows.first() {
-            let owner = OwnerId(first.owner.parse().map_err(db)?);
             for hold in &pass.skipped {
+                if hold
+                    .disposition
+                    .is_some_and(|reason| reason.starts_with(super::cut_timer_retry::ERROR_PREFIX))
+                {
+                    continue;
+                }
+                let owner = OwnerId(first.owner.parse().map_err(db)?);
                 let conversation = ConversationId(hold.conversation_id.parse().map_err(db)?);
                 let message = orkestr_v2_contracts::MessageId(hold.message_id.parse().map_err(db)?);
                 let retired = super::retired_inputs::retire_if_unstarted(
@@ -402,7 +291,7 @@ impl Store {
                     &conversation,
                     &message,
                     &format!("cut-pass:{boundary}:{}", hold.message_id),
-                    PASSED_OVER,
+                    hold.disposition.unwrap_or(PASSED_OVER),
                 )
                 .await?;
                 if retired == InputRetirement::Retired {
@@ -411,16 +300,20 @@ impl Store {
             }
         }
         tx.commit().await.map_err(db)?;
-        for (hold, held) in &released {
+        for held in released.iter().map(|(_, held)| *held).chain(retry_marks) {
             self.changes.mark_cut_released(
-                &hold.event_id,
+                &held.hold.event_id,
                 CutReleaseMark {
                     through: held.through,
                     timer: held.timer,
                 },
             );
         }
-        if let Some((hold, _)) = released.first() {
+        if let Some(hold) = released
+            .first()
+            .map(|(hold, _)| hold)
+            .or(pass.retry_queued.first())
+        {
             if let Ok(id) = Uuid::parse_str(&hold.conversation_id) {
                 self.changes.wake_inbox(&ConversationId(id));
             }
@@ -441,7 +334,7 @@ impl Store {
 
 fn with_remaining(mut pass: CutReleasePass, rows: &[Held], released: usize) -> CutReleasePass {
     let held = rows.iter().filter(|h| h.pending()).count();
-    pass.remaining = held.saturating_sub(released + pass.skipped.len());
+    pass.remaining = held.saturating_sub(released + pass.retry_queued.len() + pass.skipped.len());
     pass
 }
 

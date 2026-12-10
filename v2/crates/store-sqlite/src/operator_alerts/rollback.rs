@@ -3,25 +3,25 @@
 
 /// A scoped credential must never downgrade into adapter authority, even
 /// when it was previously revoked.
-pub const ROLLBACK_0114_CHECK: &str =
+pub const ROLLBACK_0117_CHECK: &str =
     "SELECT count(*) FROM service_credentials WHERE alerts_purpose IS NOT NULL";
-pub const ROLLBACK_0114_DDL: &str = "ALTER TABLE service_credentials DROP COLUMN purpose;
+pub const ROLLBACK_0117_DDL: &str = "ALTER TABLE service_credentials DROP COLUMN purpose;
 ALTER TABLE service_credentials DROP COLUMN alerts_purpose;
 ALTER TABLE service_credentials RENAME COLUMN coordinator_purpose TO purpose;
-DELETE FROM _sqlx_migrations WHERE version=114;";
+DELETE FROM _sqlx_migrations WHERE version=117;";
 
 /// Keep both displayed rows and idempotency receipts after the feature is used.
-pub const ROLLBACK_0113_CHECK: &str =
+pub const ROLLBACK_0116_CHECK: &str =
     "SELECT (SELECT count(*) FROM operator_alerts)+(SELECT count(*) FROM operator_alert_receipts)";
-pub const ROLLBACK_0113_DDL: &str = "DROP TABLE operator_alert_receipts;
+pub const ROLLBACK_0116_DDL: &str = "DROP TABLE operator_alert_receipts;
 DROP TABLE operator_alerts;
-DELETE FROM _sqlx_migrations WHERE version=113;";
+DELETE FROM _sqlx_migrations WHERE version=116;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
     for (check, ddl) in [
-        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL),
-        (ROLLBACK_0113_CHECK, ROLLBACK_0113_DDL),
+        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
+        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
     ] {
         let found: i64 = sqlx::query_scalar(check)
             .fetch_one(&mut **tx)

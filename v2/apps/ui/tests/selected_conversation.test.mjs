@@ -43,3 +43,11 @@ test('the Apps page is global: kept when the default conversation is selected on
  for(const selected of [null,id]) assert.equal(keepsFragment('#apps',selected),true);
  for(const hash of ['#apps/x','#appsx',`#conversation/${id}/apps`]) assert.equal(keepsFragment(hash,id),false,hash);
 });
+
+test('Task Center bookmarks survive discovery of the default conversation',()=>{
+ for(const hash of ['#ledger','#ledger/all','#ledger/threads',`#ledger/all?status=waiting&conversation=${id}`]) {
+  assert.equal(keepsFragment(hash,id),true,hash);
+  assert.equal(selectedConversation(hash),null,hash);
+ }
+ for(const hash of ['#ledger-other','#ledger/all/other','#ledger/other']) assert.equal(keepsFragment(hash,id),false,hash);
+});

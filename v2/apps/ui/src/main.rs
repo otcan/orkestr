@@ -81,6 +81,10 @@ mod sidebar_resize;
 mod sites_view;
 mod steering_view;
 mod stop_button;
+mod task_center_client;
+mod task_center_controller;
+mod task_center_rows;
+mod task_center_threads;
 mod timer_bridge;
 mod timer_card_view;
 mod timer_detail_view;
@@ -108,6 +112,7 @@ mod worker_tasks_view;
 mod workers_view;
 mod workspace;
 mod workspace_files_view;
+mod workspace_navigation;
 use dioxus::prelude::*;
 use orkestr_v2_ui::{session_scope::SessionScope, Draft};
 use serde_json::Value;
@@ -298,6 +303,7 @@ fn App() -> Element {
         style { "{include_str!(\"message_marks.css\")}" }
         style { "{include_str!(\"ledger.css\")}" }
         style { "{include_str!(\"operator_alerts.css\")}" }
+        style { "{include_str!(\"task_center.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }
@@ -318,8 +324,7 @@ fn App() -> Element {
                             "Apps"
                         }
                         {
-                            let requests = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
-                            let count = operator_alerts_view::header_count(requests, ledger_requests.alerts.read().as_ref());
+                            let count = ledger_requests.needs_you_count();
                             let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",

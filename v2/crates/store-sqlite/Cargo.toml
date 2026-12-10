@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 # Explicit offline harness only; never enabled by server bootstrap.
 fixture-test-controls = []
+# Allows unprivileged coordinator fixtures in dependent crates' tests.
+coordinator-test-fixtures = []
 
 [dependencies]
 orkestr-v2-contracts = { path = "../contracts" }

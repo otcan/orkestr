@@ -54,6 +54,7 @@ pub(crate) mod system_admit;
 mod system_gate;
 mod system_inputs;
 mod system_limits;
+mod task_center;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]
@@ -78,7 +79,7 @@ mod tests_continue_control;
 mod tests_continue_recovery;
 #[cfg(test)]
 mod tests_control;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests_coordinator;
 #[cfg(test)]
 mod tests_cut_pass;
@@ -108,6 +109,8 @@ mod tests_system_cut;
 mod tests_system_cut_order;
 #[cfg(test)]
 mod tests_system_rules;
+#[cfg(test)]
+mod tests_task_center;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
@@ -271,6 +274,17 @@ impl Store {
         owner: &OwnerId,
         write: bool,
     ) -> Result<Transaction<'_, Sqlite>> {
+        self.ledger_session_scope(credential, owner, write, write)
+            .await
+    }
+
+    async fn ledger_session_scope(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        write: bool,
+        browser_only: bool,
+    ) -> Result<Transaction<'_, Sqlite>> {
         if self.authority.is_some() || credential.is_empty() || credential.len() > 1024 {
             return Err(ResourceError::Unauthorized);
         }
@@ -280,7 +294,7 @@ impl Store {
             .await
             .map_err(unavailable)?;
         let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch() AND (NOT ? OR (kind='browser' AND service_credential_id IS NULL))")
-            .bind(crate::digest(credential)).bind(owner.to_string()).bind(write)
+            .bind(crate::digest(credential)).bind(owner.to_string()).bind(browser_only)
             .fetch_one(&mut *tx).await.map_err(unavailable)?;
         if sessions != 1 {
             return Err(ResourceError::Unauthorized);

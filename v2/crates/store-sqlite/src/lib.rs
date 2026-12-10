@@ -35,6 +35,7 @@ pub use restricted::{
     SESSION_GRANT_TTL_MS,
 };
 mod sidebar;
+mod sidebar_visibility;
 pub use sidebar::{EventTime, SidebarConversation, SidebarConversations};
 mod whatsapp_chats;
 pub use whatsapp_chats::WhatsAppChatIdentity;
@@ -133,7 +134,7 @@ pub use production_runtime::{
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
-    coordinator_config: Option<std::path::PathBuf>,
+    coordinator_config: Option<std::sync::Arc<coordinator_attachment::CoordinatorConfig>>,
     authority: Option<production_runtime::Context>,
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     workspace_handles: std::sync::Arc<production_runtime::WorkspaceRegistry>,

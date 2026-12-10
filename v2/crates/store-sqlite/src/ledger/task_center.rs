@@ -1,0 +1,77 @@
+//! Read-only Task Center projection over canonical ledger and runtime facts.
+use super::{now_ms, unavailable, Conn, ResourceError, Result, Store};
+use orkestr_v2_contracts::task_center::{
+    TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
+};
+use orkestr_v2_contracts::OwnerId;
+
+#[path = "task_center/page.rs"]
+mod page;
+#[path = "task_center/snapshot.rs"]
+mod snapshot;
+#[path = "task_center/sql.rs"]
+mod sql;
+#[path = "task_center/state.rs"]
+mod state;
+#[path = "task_center/tasks.rs"]
+mod tasks;
+#[path = "task_center/threads.rs"]
+mod threads;
+
+impl Store {
+    pub async fn task_center_counters(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+    ) -> Result<TaskCenterSnapshot> {
+        let mut tx = self
+            .ledger_session_scope(credential, owner, false, true)
+            .await?;
+        let (counters, snapshot_revision) =
+            snapshot::scan(&mut tx, &owner.to_string(), now_ms()).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(TaskCenterSnapshot {
+            counters,
+            snapshot_revision,
+        })
+    }
+
+    pub async fn task_center_tasks(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &TaskListQuery,
+    ) -> Result<TaskListPage> {
+        let mut tx = self
+            .ledger_session_scope(credential, owner, false, true)
+            .await?;
+        let value = tasks::list(&mut tx, &owner.to_string(), now_ms(), query).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(value)
+    }
+
+    pub async fn task_center_threads(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &ThreadListQuery,
+    ) -> Result<ThreadListPage> {
+        let mut tx = self
+            .ledger_session_scope(credential, owner, false, true)
+            .await?;
+        let value = threads::list(&mut tx, &owner.to_string(), now_ms(), query).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn counters_at(
+    c: &mut Conn,
+    owner: &OwnerId,
+    now: i64,
+) -> Result<orkestr_v2_contracts::task_center::Counters> {
+    snapshot::scan(c, &owner.to_string(), now)
+        .await
+        .map(|(counters, _)| counters)
+}

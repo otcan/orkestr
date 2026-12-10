@@ -1,8 +1,15 @@
 .operator-alerts, .operator-alert-group { min-width: 0; overflow-wrap: anywhere; }
+.operator-alert-totals { list-style: none; padding: 0; }
+.operator-alert-totals li {
+    padding: .15rem .45rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+}
 .operator-alert {
     padding: .65rem .75rem;
     border: 1px solid var(--border);
-    border-radius: .6rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
 }
 .operator-alert h4, .operator-alert p { margin: 0 0 .4rem; }
 .operator-alert-title { font-weight: 600; }

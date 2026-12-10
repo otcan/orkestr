@@ -23,6 +23,7 @@ export function conversationFragment(id) {
 export function keepsFragment(hash, id) {
  if (typeof hash !== 'string') return false;
  if (hash === '#settings' || hash === '#virtual-desks' || hash === '#sites' || hash === '#apps') return true;
+ if (/^#ledger(?:\/(?:all|threads))?(?:\?.*)?$/.test(hash)) return true;
  if (/^#host(?:[/?]|$)/.test(hash) || /^#v1\//.test(hash)) return true;
  return id !== null && selectedConversation(hash) === selectedConversation(`#conversation/${id}`) && hash.length > `#conversation/${id}`.length;
 }

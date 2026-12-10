@@ -1,4 +1,4 @@
-use super::{later_prefixes::populated_payload_prefix, *};
+use super::{upgrade::populated_payload_prefix, *};
 
 async fn capture(conn: &mut SqliteConnection) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
     let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")

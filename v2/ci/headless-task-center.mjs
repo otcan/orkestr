@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { A, B } from './headless-workspace-mock.mjs';
+import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
+import { request } from './headless-needs-you.mjs';
+
+const WATCH = '/api/v2/ledger/needs-you';
+const COUNTERS = '/api/v2/task-center/counters';
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const assistant = { id: A, title: 'Assistant' };
+const research = { id: B, title: 'Research notes' };
+const row = (n, conversation, state, current_task, extra = {}) => ({
+  conversation, task_id: id(2000 + n), task_number: n, state, current_task, request_ids: [],
+  revision: 1, objective: null, status: null, waiting_for: null, responsible: null, next_action: null,
+  last_progress_ms: null, next_check_ms: null, evidence: null, completion_criteria: null, ...extra,
+});
+const thread = (conversation, extra = {}) => ({
+  conversation, objective: null, blockers: [], latest_progress: null,
+  enrolled: false, enrollment_source: null, excluded_reason: null, ...extra,
+});
+
+export async function taskCenter({ page, state, origin, phone }) {
+  const ask = request(10, A, 'Assistant', 'information', 'What is the synthetic title?');
+  const review = request(11, B, 'Research notes', 'review', 'Review the synthetic result?', {
+    task_id: id(2001),
+  });
+  const unlinked = request(12, B, 'Research notes', 'information', 'Which sample should we keep?');
+  state.ledgerItems = [ask, review, unlinked];
+  state.taskCenterContinuation = { id: id(3050), state: 'held', hold: 'paused' };
+  const reviewedTask = row(1, research, 'ready_for_review', 'Review the report', { request_ids: [review.request.id] });
+  state.taskCenter = {
+    pageSize: 2,
+    checkpoints: { [`/api/v2/ledger/tasks/${id(2001)}`]: 'The sample checks passed.' },
+    rows: [
+      reviewedTask,
+      row(2, assistant, 'working', 'First working task', { next_action: 'Prepare a sample' }),
+      row(3, research, 'working', 'Second working task'),
+      row(4, assistant, 'working', 'Third working task'),
+      row(5, assistant, 'waiting', 'Waiting for an input', { waiting_for: 'A sample receipt', responsible: 'Example agent' }),
+      row(6, assistant, 'unknown', null),
+      row(7, assistant, 'needs_you', 'Name a sample', { request_ids: [ask.request.id] }),
+    ],
+    threads: [
+      thread(assistant, { enrolled: true, enrollment_source: 'fixture', objective: 'Build a sample',
+        blockers: ['A sample receipt'], latest_progress: { task_id: id(2002), occurred_ms: Date.now() - 300000 } }),
+      thread(research),
+      ...Array.from({ length: 50 }, (_, index) => thread({ id: id(3000 + index), title: `Example thread ${index + 1}` })),
+    ],
+  };
+  state.liveChannel = createLive();
+  await page.evaluateOnNewDocument(() => {
+    globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30, maxWaitMs: 250 };
+  });
+
+  const text = (selector, value) => page.waitForFunction(
+    (target, expected) => document.querySelector(target)?.textContent.includes(expected),
+    { timeout: 10000 }, selector, value);
+  const card = '.task-center-row [data-request="R-11"]';
+  const counter = status => `.task-center-counter-grid a[href*="status=${status}"]`;
+  const visibleRows = count => page.waitForFunction(n => document.querySelectorAll('.task-center-row').length === n, {}, count);
+  const view = hash => page.waitForFunction(h => location.hash === h, {}, hash);
+  const noOverflow = async () => {
+    const sizes = await page.evaluate(() => {
+      const area = document.querySelector('.workspace-page');
+      return { viewport: innerWidth, root: document.documentElement.scrollWidth,
+        pane: area.clientWidth, content: area.scrollWidth };
+    });
+    assert.ok(sizes.root <= sizes.viewport && sizes.content <= sizes.pane, JSON.stringify(sizes));
+  };
+
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text('.heading-title h2', 'Task Center');
+  await view('#ledger');
+  await text('.task-center-counters', '7 total tasks');
+  await text('.task-center-counter-grid a[href="#ledger"]', '3');
+  await text('.task-center-counter-grid a[href="#ledger"] small', 'items');
+  await text(counter('working'), '3');
+  await text(`${counter('working')} small`, 'tasks');
+  await text('.global-needs-you .ledger-count', '3');
+  await text('.ledger-thread [data-request="R-12"]', 'Which sample');
+  await text('.ledger-thread [data-request="R-11"] .ledger-context', 'The sample checks passed');
+  await page.waitForSelector('.task-center-views a[href="#ledger"][aria-current="page"]');
+
+  await page.focus(counter('working'));
+  await page.keyboard.press('Enter');
+  await view('#ledger/all?status=working');
+  await visibleRows(2);
+  await text('[aria-label="All tasks"]', '3 matching tasks');
+  assert.equal(await page.$eval('.task-center-filters select', node => node.value), 'working');
+  await page.click('[aria-label="All tasks"] > button.task-center-more');
+  await visibleRows(3);
+  assert.equal(state.taskCenterQueries.at(-1).cursor, 'page+2&fixture');
+  assert.deepEqual(await page.$$eval('.task-center-row', nodes => nodes.map(n => n.dataset.state)),
+    ['working', 'working', 'working']);
+  await noOverflow();
+
+  await page.select('.task-center-filters label:first-child select', 'waiting');
+  await view('#ledger/all?status=waiting');
+  await visibleRows(1);
+  await text('.task-center-row', 'A sample receipt');
+  await page.waitForSelector(`.task-center-row a[href="#conversation/${A}"]`);
+  await page.select('.task-center-filters label:nth-child(2) select', B);
+  await view(`#ledger/all?status=waiting&conversation=${B}`);
+  await text('[aria-label="All tasks"]', 'No tasks match these filters.');
+  assert.deepEqual(state.taskCenterQueries.at(-1), { status: 'waiting', conversation: B, limit: '50' });
+  await page.goBack();
+  await view('#ledger/all?status=waiting');
+  await visibleRows(1);
+
+  await page.click('.task-center-views a[href="#ledger/threads"]');
+  await view('#ledger/threads');
+  await text('[aria-label="By thread"]', '52 threads');
+  assert.equal(await page.$$('.task-center-thread').then(nodes => nodes.length), 50);
+  await text('.task-center-thread', 'A sample receipt');
+  await text('.task-center-thread .task-center-thread-counts', '1 card');
+  await text('.task-center-thread .task-center-thread-counts', '2 tasks');
+  await text('.task-center-thread .task-center-fields', 'Last activity');
+  await text('.task-center-enrolled', 'Enrolled');
+  await page.click('[aria-label="By thread"] > button.task-center-more');
+  await text('.task-center-thread:last-child', 'Example thread 50');
+  await page.click(`.task-center-thread a[href="#ledger/all?conversation=${B}"]`);
+  await view(`#ledger/all?conversation=${B}`);
+  await visibleRows(2);
+
+  await page.click(counter('unknown'));
+  await text('[aria-label="All tasks"]', 'No tasks match these filters.');
+  await page.select('.task-center-filters label:nth-child(2) select', '');
+  await view('#ledger/all?status=unknown');
+  await text('.task-center-row .task-center-unknown', 'unknown');
+  assert.equal(await page.$$eval('.task-center-fields .task-center-unknown', fields => fields.length), 4);
+  await noOverflow();
+  if (phone) {
+    await page.setViewport({ width: 320, height: 720, isMobile: true, hasTouch: true });
+    await noOverflow();
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  } else {
+    // Match the shell suite's CSS viewport at 200% desktop zoom.
+    await page.setViewport({ width: 640, height: 430 });
+    await noOverflow();
+    await page.setViewport({ width: 1280, height: 860 });
+  }
+
+  await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(`${card} textarea`);
+  await view('#ledger/all');
+  await text(card, 'The sample checks passed');
+  await page.type(`${card} textarea`, 'Sample review answer');
+  await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
+    globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);
+  const readCount = () => state.requests.filter(call => call === `GET ${COUNTERS}` || call === 'GET /api/v2/task-center/tasks').length;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const quietReads = readCount();
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(readCount(), quietReads, 'quiet Task Center watches do not poll');
+
+  state.taskCenter.rows[1].next_action = 'Check the synthetic result';
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, COUNTERS) > 0);
+  await text(`[data-task="${id(2002)}"]`, 'Check the synthetic result');
+  state.taskCenter.rows[5].state = 'working';
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, COUNTERS) > 0);
+  await page.waitForSelector(counter('unknown'), { hidden: true });
+  review.request.revision = 2;
+  review.request.question = 'Review the revised synthetic result?';
+  assert.ok(pushChanged(state, WATCH) > 0);
+  await text(card, 'This request changed');
+  assert.equal(await page.$eval(`${card} textarea`, node => node.value), 'Sample review answer');
+  assert.equal(await page.$eval(`${card} textarea`, node => document.activeElement === node), true);
+  assert.equal(await page.$eval(`${card} [type=submit]`, node => node.disabled), true);
+  await page.click(`${card} .ledger-error button`);
+  await page.click(`${card} [type=submit]`);
+  await text('.ledger-page .ledger-receipts', 'The answer is saved. The task is paused.');
+  assert.equal(state.ledgerPosts.at(-1).command.kind, 'request.respond');
+  assert.equal(state.ledgerPosts.at(-1).command.expected_request_revision, 2);
+  await text('.global-needs-you .ledger-count', '2');
+
+  // A synthetic WhatsApp answer wins the race after the browser owner begins typing.
+  await page.select('.task-center-filters label:first-child select', 'needs_you');
+  const ordinary = '.task-center-row [data-request="R-10"]';
+  await page.waitForSelector(`${ordinary} textarea`);
+  await page.type(`${ordinary} textarea`, 'Sample title');
+  state.taskCenter.whatsappAnswers = { [ask.request.id]: 'Sample title' };
+  state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== ask.request.id);
+  await page.click(`${ordinary} [type=submit]`);
+  await text('.ledger-page .ledger-receipts', 'Already recorded; nothing new was started.');
+  await text('.global-needs-you .ledger-count', '1');
+
+  state.ledgerItems = [];
+  state.taskCenter.rows = [];
+  state.taskCenter.threads = [];
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, WATCH) > 0);
+  assert.ok(pushChanged(state, COUNTERS) > 0);
+  await text('[aria-label="All tasks"]', 'No tasks match these filters.');
+  await page.click('.task-center-views a[href="#ledger"]');
+  await text('[aria-label="Open requests"]', 'Nothing needs you right now.');
+  await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text('[aria-label="By thread"]', 'No threads to show.');
+  await view('#ledger/threads');
+}

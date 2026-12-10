@@ -220,6 +220,34 @@ async fn operator_alerts_down_steps_preserve_coordinator_and_refuse_alert_use() 
     tx.commit().await.unwrap();
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
+    let pins: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT version, lower(hex(checksum)) FROM _sqlx_migrations
+         WHERE version BETWEEN 116 AND 117 ORDER BY version",
+    )
+    .fetch_all(&reopened.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pins,
+        [
+            (
+                116,
+                concat!(
+                    "14f64c657893d48cfe1059bedf88f52af5e6915a4cb39382c8",
+                    "b78c662805c70142f1a8ec61d0a4e5ffe264cfbbccfd0d",
+                )
+                .into()
+            ),
+            (
+                117,
+                concat!(
+                    "756f057651450677047adfb50e72c67f581fdc57eda8e6dec",
+                    "19af94330b9e0e4a6792469fd47c7df4314db352018ae2f",
+                )
+                .into()
+            ),
+        ]
+    );
     let id = reopened
         .create_alerts_service_credential(case.browser(), "synthetic-hash", "alerts", TOKEN)
         .await
@@ -233,7 +261,7 @@ async fn operator_alerts_down_steps_preserve_coordinator_and_refuse_alert_use() 
         .revoke_service_credential(case.browser(), &id)
         .await
         .unwrap();
-    for check in [rollback::ROLLBACK_0114_CHECK, rollback::ROLLBACK_0113_CHECK] {
+    for check in [rollback::ROLLBACK_0117_CHECK, rollback::ROLLBACK_0116_CHECK] {
         let found: i64 = sqlx::query_scalar(check)
             .fetch_one(&reopened.pool)
             .await

@@ -17,14 +17,35 @@ CREDENTIAL = "/etc/orkestr-services/ledger-coordinator/credential.json"
 PAGE = 100
 RESPONSE_MAX = 2 * 1024 * 1024
 ERROR_CODE = re.compile(r"(?:unauthorized|ledger_[a-z_]{1,60})")
+CONFIG_FIELDS = (service_client.FIELDS - {"cache_path"}) | {"conversation_id"}
+
+
+def read_config(path):
+    path = service_client.protected(path, 0o600)
+    service_client.require(path.stat().st_size <= 16384, "service_config_size_refused")
+
+    def unique_pairs(items):
+        value = {}
+        for key, item in items:
+            service_client.require(key not in value, "service_config_shape_refused")
+            value[key] = item
+        return value
+
+    value = json.loads(path.read_text(), object_pairs_hook=unique_pairs)
+    service_client.require(type(value) is dict and set(value) == CONFIG_FIELDS, "service_config_shape_refused")
+    service_client.require(
+        type(value["runtime_directory"]) is str and type(value["runtime_files"]) is dict
+        and set(value["runtime_files"]) == service_client.RUNTIME_FILES,
+        "service_runtime_shape_refused",
+    )
+    return value
 
 
 class CoordinatorClient:
     def __init__(self):
         if os.geteuid() != 0:
             raise service_client.ServiceError("root_service_required")
-        fields = (service_client.FIELDS - {"cache_path"}) | {"conversation_id"}
-        config = service_client.read_config(CONFIG, fields=fields)
+        config = read_config(CONFIG)
         service_client.require(config["credentials_path"] == CREDENTIAL, "credential_path_refused")
         service_client.protected(CREDENTIAL, 0o600)
         client, _ = service_client.runtime(config)
