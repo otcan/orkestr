@@ -73,10 +73,10 @@ async fn goal_thread_facets_are_search_scoped_and_decisions_page_first() {
     use orkestr_v2_contracts::task_center::{GoalThreadCounts, GoalThreadFilter};
 
     let case = LedgerCase::new().await;
-    let ordinary = case.conversation("Synthetic ordinary").await;
-    let urgent = case.conversation("Synthetic urgent").await;
-    let empty = case.conversation("Synthetic empty").await;
-    let hidden = case.conversation("Synthetic hidden").await;
+    let ordinary = case.conversation("Synthetic-ordinary").await;
+    let urgent = case.conversation("Synthetic-urgent").await;
+    let empty = case.conversation("Synthetic-empty").await;
+    let hidden = case.conversation("Synthetic-hidden").await;
     for conversation in [&ordinary, &urgent, &hidden] {
         seed(&case, conversation).await;
     }
