@@ -33,11 +33,11 @@ pub fn Ledger(
             CountersBar { route: route.clone(), totals }
             nav { class: "task-center-views", "aria-label": "Task Center views",
                 a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
+                a { href: Route::LedgerGoals.hash(), "aria-current": if route == Route::LedgerGoals { "page" }, "Goals" }
+                a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
+                a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
                     "aria-current": if matches!(route, Route::LedgerAll(_)) { "page" }, "All tasks" }
-                a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
-                a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
-                a { href: Route::LedgerGoals.hash(), "aria-current": if route == Route::LedgerGoals { "page" }, "Goals" }
                 a { href: Route::LedgerCoverage.hash(), "aria-current": if route == Route::LedgerCoverage { "page" }, "Coverage" }
             }
             LedgerFeedback { thread: None }

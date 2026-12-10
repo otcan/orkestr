@@ -15,7 +15,9 @@ pub(super) const LATEST_PROPOSAL: &str =
 pub(super) fn columns() -> String {
     format!(
         "g.id,g.state,g.source_failure,g.revision,g.last_actor,g.last_agent_run_id,
-        {LINKED_PAUSE} AS linked_paused,{LATEST_PROPOSAL} AS request_id"
+        {LINKED_PAUSE} AS linked_paused,{LATEST_PROPOSAL} AS request_id,
+        (SELECT occurred_ms FROM ledger_goal_events e WHERE e.owner_id=g.owner_id AND e.goal_id=g.id
+         ORDER BY e.sequence DESC LIMIT 1) AS updated_ms"
     )
 }
 
@@ -25,6 +27,7 @@ pub(super) struct GoalRead {
     goal: StoredGoal,
     linked_paused: bool,
     request_id: Option<String>,
+    updated_ms: Option<i64>,
 }
 
 impl GoalRead {
@@ -67,6 +70,7 @@ impl GoalRead {
             id,
             state,
             revision: row.revision,
+            updated_ms: self.updated_ms,
             source_failure,
             last_actor: LedgerActor::parse(&row.last_actor).ok_or(ResourceError::Unavailable)?,
             last_agent_run_id: row
@@ -103,8 +107,9 @@ pub(in crate::ledger) async fn list(
     let goals_enabled = enabled(c, owner, conversation).await?;
     let rows: Vec<GoalRead> = sqlx::query_as(&format!(
         "SELECT {} FROM ledger_goals g
-         WHERE g.owner_id=? AND g.conversation_id=? ORDER BY g.id LIMIT ?",
+         WHERE g.owner_id=? AND g.conversation_id=? ORDER BY {} LIMIT ?",
         columns(),
+        super::order::ORDER,
     ))
     .bind(owner)
     .bind(conversation)
@@ -117,8 +122,10 @@ pub(in crate::ledger) async fn list(
     }
     let total = rows.len() as u64;
     let mut goals = Vec::with_capacity(rows.len());
-    for row in rows {
-        goals.push(row.project(c, owner, now).await?);
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut goal = row.project(c, owner, now).await?;
+        goal.state.priority = Some(index as u32 + 1);
+        goals.push(goal);
     }
     Ok(GoalPage {
         goals_enabled,

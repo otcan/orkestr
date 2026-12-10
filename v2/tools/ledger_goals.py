@@ -61,8 +61,8 @@ def snapshot_lines(snapshot):
     out = [f'Goals: {snapshot.get("goals_total", len(goals))} ({status})']
     if run_id := snapshot.get('run_id'):
         out.append(f'Current run: {run_id}')
-    for goal in goals:
-        out.append(f'{goal["title"]} [{goal["status"]}] (goal id {goal["id"]})')
+    for priority, goal in enumerate(goals, 1):
+        out.append(f'{goal.get("priority", priority)}. {goal["title"]} [{goal["status"]}] (goal id {goal["id"]})')
         out.append(f'    objective: {goal.get("objective") or "unknown"}')
         out.append(f'    owner: {goal["owner"]} | as_of_ms: {goal.get("as_of_ms") or "unknown"}')
         for field in ('progress', 'blockers', 'evidence', 'linked_task_ids', 'source_failure', 'next_recommendation'):

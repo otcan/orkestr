@@ -775,35 +775,34 @@ the opt-in and retains goals, proposals and audit events. An open decision card
 remains answerable while goals are off. Re-enrolling leaves goals off until the
 owner opts in again. The owner-only `GET` at the same path returns the complete bounded
 list and its exact total. By thread includes the same goals and shows linked
-task pauses. The Goals tab at `#ledger/goals` lists individual goals across all
-visible threads, including retained goals after opt-out. It shows the thread,
-status, progress, next step and as-of time. An open proposal moves its goal to
-the top and can be answered in the row. Active goals follow, then paused and
-failed goals, then done goals and goals with unknown status. Goal IDs break
-ties. The browser-only `GET /api/v2/task-center/goals/all` returns the exact
-total, bounded rows and a cursor when results are truncated. Hidden and
-archived conversations follow the same exclusion rule as the sidebar.
-The existing Task Center live watch includes the goal audit sequence. Goal
-proposals count once as Needs you cards.
+task pauses. The Goals tab at `#ledger/goals` shows one card per visible thread and lists
+each thread's goals in priority order. Goal 1 is its main goal. New goals
+append, including goals created by the agent. Older goals keep their previous
+stable order until a new position is recorded in the existing JSON state.
+The tab supports title and thread-name search, and filters for threads with
+goals, decisions, or no goals yet. The earlier bounded flat read at
+`GET /api/v2/task-center/goals/all` remains available to owner browsers.
 
-On enrolled threads an interactive owner can use **Set goal** in By thread or
-in Goals, then **Edit goal** on its row. Owner edits work while agent goal
-updates are off. They leave the opt-in setting unchanged. Create with
+On enrolled threads an interactive owner can set, add or edit a goal while
+agent goal updates are off. Create with
 `POST /api/v2/task-center/goals?conversation=<uuid>` and edit with
 `PUT /api/v2/task-center/goals/<goal_id>`. Send `command_id`, `title`,
 `objective` (the done condition), `status` (active, paused or done), and
-optionally `progress` and `next_step`. The browser form also sends the
-revision it opened for edits. Blank optional fields clear those values.
-A successful edit records `goal.set` and returns the goal ID and revision.
-Removing a thread from enrollment disables authoring while retaining its
-goals. The list of enrolled threads without goals is paged through
-`GET /api/v2/task-center/threads?without_goals=true`.
+optionally `progress`, `next_step`, `position` and `tell_thread`. The
+browser displays progress and next step as thread-maintained fields and
+sends the revision it opened for edits. Position 1 makes the selected goal
+main and shifts its peers. Owner changes record `goal.set` and affected
+peers record `goal.reordered`. Goal history is on the editor and available
+at `GET /api/v2/task-center/goals/<goal_id>/history`.
 
 An Owner-set badge reflects durable authorship. Subsequent agent observations
-can update progress, blockers and next step. The owner retains control of
-the title, status and done condition. Agents can submit a new objective for
-owner approval. An owner edit to the title or done condition cancels a
-pending proposal based on the previous scope.
+can update progress, blockers, next step and evidence. The owner retains
+control of title, status, done condition and order. A proposal can change the
+objective with owner approval. Editing the title or done condition cancels a
+pending proposal based on the previous scope. **Tell the thread now** records
+a marker on the saved revision. The next eligible Deep turn asks the agent
+to re-read its ledger snapshot. Saving the marker leaves run admission and
+message delivery to their existing entry points.
 
 During an opted-in Deep turn, maintain the big-picture goal for the outcome
 the thread exists to achieve over the coming months. Use a title that

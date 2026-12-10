@@ -103,10 +103,22 @@ pub struct TaskListPage {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalThreadFilter {
+    #[default]
+    All,
+    WithGoals,
+    DecisionNeeded,
+    NoGoalYet,
+}
+
 /// Query for `GET /api/v2/task-center/threads`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadListQuery {
     pub without_goals: Option<bool>,
+    pub goals: Option<GoalThreadFilter>,
+    pub search: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
@@ -143,12 +155,30 @@ pub struct GoalListPage {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryEntry {
+    pub sequence: i64,
+    pub revision: i64,
+    pub event: String,
+    pub actor: crate::ledger::LedgerActor,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryPage {
+    pub events: Vec<GoalHistoryEntry>,
+    pub next_before: Option<i64>,
+}
+
 /// Owner browser write to the goal collection or a single goal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalWrite {
     pub command_id: String,
     pub expected_revision: Option<i64>,
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub tell_thread: bool,
     pub title: String,
     pub objective: String,
     pub status: crate::ledger::GoalStatus,
@@ -165,6 +195,8 @@ impl GoalWrite {
             command_id: self.command_id,
             command: crate::ledger::LedgerCommand::GoalSet(crate::ledger::GoalSet {
                 target,
+                position: self.position,
+                tell_thread: self.tell_thread,
                 fields: GoalFields {
                     title: self.title,
                     objective: self.objective,

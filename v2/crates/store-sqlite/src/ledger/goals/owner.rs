@@ -21,10 +21,6 @@ pub(super) fn check_agent_update(old: &GoalState, cmd: &GoalUpdate) -> Result<()
         || cmd.status.is_some_and(|status| status != old.status)
         || cmd.owner.is_some_and(|owner| owner != old.owner)
         || cmd
-            .evidence
-            .as_ref()
-            .is_some_and(|evidence| evidence != &old.evidence)
-        || cmd
             .linked_task_ids
             .as_ref()
             .is_some_and(|tasks| tasks != &old.linked_task_ids)
@@ -67,6 +63,7 @@ pub(in crate::ledger) async fn set(
     }
 
     let mut receipt = ctx.receipt("goal.set");
+    let order = order::normalize(c, &ctx.owner, &conversation).await?;
     let (id, revision) = if let Some((id, expected_revision)) = editing {
         let stored = goal(c, &ctx.owner, &conversation, id)
             .await?
@@ -74,7 +71,9 @@ pub(in crate::ledger) async fn set(
         super::super::command::check_revision(expected_revision, stored.revision)?;
         let old = stored.state()?;
         let mut state = authored(&cmd.fields, old.clone());
-        if state == old {
+        state.priority =
+            Some(order::arrange(c, ctx, &conversation, order, id, cmd.position).await?);
+        if state == old && !cmd.tell_thread {
             receipt.note = Some("unchanged".into());
             receipt.goal = Some(GoalRef {
                 id,
@@ -85,26 +84,24 @@ pub(in crate::ledger) async fn set(
         if state.title != old.title || state.objective != old.objective {
             cancel_previous_proposal(c, ctx, id).await?;
         }
+        if cmd.tell_thread {
+            state.notify_revision = Some(stored.revision + 1);
+        }
         state.as_of_ms = Some(ctx.now);
         let failure = stored.failure()?;
         (id, save(c, ctx, &stored, &state, failure.as_ref()).await?)
     } else {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM ledger_goals WHERE owner_id=? AND conversation_id=?)",
-        )
-        .bind(&ctx.owner)
-        .bind(&conversation)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?;
-        if exists {
-            return Err(ResourceError::Conflict("ledger_goal_exists"));
+        if order.len() >= GOALS_PER_CONVERSATION {
+            return Err(ResourceError::Conflict("ledger_goal_limit"));
         }
         let id = LedgerGoalId(Uuid::new_v4());
+        let priority = order::arrange(c, ctx, &conversation, order, id, cmd.position).await?;
         let state = authored(
             &cmd.fields,
             GoalState {
                 as_of_ms: Some(ctx.now),
+                priority: Some(priority),
+                notify_revision: cmd.tell_thread.then_some(1),
                 ..Default::default()
             },
         );
@@ -121,14 +118,17 @@ pub(in crate::ledger) async fn set(
         .map_err(unavailable)?;
         (id, 1)
     };
-
+    let notice_key = format!("owner_notice:{revision}");
+    let notice = cmd
+        .tell_thread
+        .then_some((notice_key.as_str(), r#"{"tell_thread":true}"#));
     append(
         c,
         ctx,
         &conversation,
         Some((id, revision)),
         "goal.set",
-        None,
+        notice,
     )
     .await?;
     receipt.applied = true;

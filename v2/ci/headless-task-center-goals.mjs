@@ -116,7 +116,7 @@ export async function allGoals({ page, state, origin, phone }) {
       goal(4107, { title: 'Another goal under review', status: 'active', pending_decision: decline.request }),
     ]),
   ];
-  state.taskCenter = { rows: [], threads, goalPageSize: 4 };
+  state.taskCenter = { rows: [], threads, goalPageSize: 1 };
   state.ledgerItems = [approve, decline];
   state.liveChannel = createLive();
   const tab = '.task-center-views a[href="#ledger/goals"]';
@@ -138,20 +138,21 @@ export async function allGoals({ page, state, origin, phone }) {
   await page.click(tab);
   await page.waitForSelector(`${tab}[aria-current="page"]`);
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
-  await expectText(list, '7 goals');
-  await ordered([4103, 4107, 4106, 4102]);
-  await page.click(`${list} .task-center-more`);
-  await ordered([4103, 4107, 4106, 4102, 4105, 4104, 4101]);
+  await expectText(list, '2 threads');
+  await ordered([4101, 4102, 4103]);
+  await page.click(`${list} button[aria-disabled=false]`);
+  await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '2');
   await expectText(`${row(4103)} [data-state=needs_you]`, 'Decision needed');
   await expectText(`${row(4107)} [data-state=needs_you]`, 'Decision needed');
   assert.equal(await page.$$eval(`${list} [data-state=needs_you]`, nodes => nodes.length), 2);
-  assert.equal(await page.$eval(`${row(4103)} a.ledger-open-thread`, a => a.hash), `#conversation/${A}`);
-  await expectText(`${row(4103)} a.ledger-open-thread`, 'Assistant');
+  assert.equal(await page.$eval(`[data-thread="${A}"] header a`, a => a.hash), `#conversation/${A}`);
+  await expectText(`[data-thread="${A}"] header a`, 'Assistant');
+  assert.equal(await page.$eval(`${row(4101)} [data-priority]`, n => n.textContent), '1');
   await expectText(`${row(4103)} dl`, 'Compare the synthetic evidence.');
   await expectText(`${row(4106)} dl`, 'Three samples verified');
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
-  await expectText(`${row(4106)} dl`, 'min ago');
+  await expectText(`${row(4106)} small`, 'min ago');
   assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 3);
   assert.ok(await page.evaluate(() => {
     const pane = document.querySelector('.workspace-page');
@@ -159,6 +160,7 @@ export async function allGoals({ page, state, origin, phone }) {
   }), 'goal rows and decision cards fit the viewport');
 
   const choose = async (n, item, option) => {
+    await page.click(`${row(n)} button[aria-expanded=false]`);
     const buttons = `${row(n)} .ledger-actions button`;
     await page.waitForSelector(buttons, { visible: true });
     const target = (await page.$$(buttons))[option === 'approve' ? 0 : 1];
@@ -171,9 +173,9 @@ export async function allGoals({ page, state, origin, phone }) {
     assert.deepEqual(command.response, { kind: 'choice', option });
   };
   await choose(4103, approve, 'approve');
-  await ordered([4107, 4106, 4102, 4105, 4103, 4104, 4101]);
+  await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await choose(4107, decline, 'decline');
-  await ordered([4106, 4107, 4102, 4105, 4103, 4104, 4101]);
+  await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '0');
 
   await page.waitForFunction(() => location.hash === '#ledger/goals');
@@ -185,8 +187,6 @@ export async function allGoals({ page, state, origin, phone }) {
   state.taskCenter = { rows: [], threads: [] };
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0);
-  await expectText(list, 'No goals yet');
-  await expectText(list, 'Agent goal updates are opt-in per thread');
-  assert.equal(await page.$eval(`${list} a`, a => a.hash), '#ledger/threads');
+  await expectText(list, 'No matching threads');
   assert.equal(await page.$(`${list} .task-center-row`), null);
 }

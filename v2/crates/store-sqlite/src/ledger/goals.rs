@@ -3,12 +3,15 @@ use sqlx::FromRow;
 
 mod all;
 mod decisions;
+mod history;
 mod observations;
+mod order;
 mod owner;
 mod read;
 
 pub(super) use decisions::{apply_answer, is_goal_request, propose, verify_answer_route};
 pub(super) use observations::record_event;
+pub(crate) use order::take_notice;
 pub(super) use owner::{authorize_set, set};
 pub(crate) use read::enabled;
 pub(super) use read::list;
@@ -168,17 +171,11 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         let failure = stored.failure()?;
         save(c, ctx, stored, &state, failure.as_ref()).await?
     } else {
-        let total: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM ledger_goals WHERE owner_id=? AND conversation_id=?",
-        )
-        .bind(&ctx.owner)
-        .bind(&conversation)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?;
-        if total >= GOALS_PER_CONVERSATION as i64 {
+        let order = order::normalize(c, &ctx.owner, &conversation).await?;
+        if order.len() >= GOALS_PER_CONVERSATION {
             return Err(ResourceError::Conflict("ledger_goal_limit"));
         }
+        state.priority = Some(order.len() as u32 + 1);
         let inserted = sqlx::query("INSERT INTO ledger_goals(id,owner_id,conversation_id,state,revision,last_actor,last_agent_run_id) VALUES(?,?,?,?,1,'agent',?) ON CONFLICT(id) DO NOTHING")
             .bind(cmd.goal_id.to_string()).bind(&ctx.owner).bind(&conversation)
             .bind(serde_json::to_string(&state).map_err(unavailable)?)

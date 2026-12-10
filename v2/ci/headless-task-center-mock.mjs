@@ -21,7 +21,7 @@ function projectedGoals(state, thread) {
     if (!request) return goal;
     const answer = state.ledgerPosts.find(({ command }) =>
       command.kind === 'request.respond' && command.request_id === request.id);
-    if (!answer) return goal;
+    if (!answer) return { ...goal, next_recommendation: request.recommended ?? goal.next_recommendation };
     const approved = answer.command.response.option === 'approve';
     return { ...goal,
       objective: approved ? request.context : goal.objective,
@@ -64,11 +64,16 @@ async function goalWrite(state, req, res, url, json, body) {
     title: write.title, objective: write.objective, status: write.status, owner: 'owner', owner_authored: true,
     progress: write.progress, next_recommendation: write.next_step, as_of_ms: Date.now(),
     evidence: old?.evidence ?? [], blockers: old?.blockers ?? [], linked_task_ids: old?.linked_task_ids ?? [],
-    revision: (old?.revision ?? 0) + 1, last_actor: 'owner',
+    revision: (old?.revision ?? 0) + 1, last_actor: 'owner', priority: old?.priority ?? (thread.goals?.length ?? 0) + 1,
   };
   (state.taskCenter.goalWrites ??= []).push({ ...write, id: goal.id });
   if (old) thread.goals = thread.goals.map(value => value.id === old.id ? goal : value);
   else (thread.goals ??= []).push(goal);
+  if (write.position) {
+    const ordered = thread.goals.filter(item => item.id !== goal.id);
+    ordered.splice(write.position - 1, 0, goal);
+    thread.goals = ordered.map((item, index) => ({ ...item, priority: index + 1 }));
+  }
   state.taskCenterSequence += 1;
   json(res, create ? 201 : 200, { command_id: write.command_id, kind: 'goal.set',
     applied: true, duplicate: false, event_sequence: state.taskCenterSequence,
@@ -145,11 +150,22 @@ export async function taskCenterApi(state, req, res, url, json, body) {
       return true;
     }
     case '/api/v2/task-center/threads': {
-      const shown = q.get('without_goals') === 'true'
-        ? threads.filter(thread => thread.enrolled && !thread.goals?.length) : threads;
-      json(res, 200, cursorPage(shown.map(thread => ({ ...thread, goals: projectedGoals(state, thread),
+      const search = (q.get('search') ?? '').toLowerCase();
+      const mode = q.get('goals');
+      const shown = threads.map(thread => ({ ...thread, goals: projectedGoals(state, thread)
+        .map((goal, index) => ({ ...goal, priority: goal.priority ?? index + 1 })),
         counters: counter(current.filter(row => row.conversation.id === thread.conversation.id),
-          open.filter(({ request }) => request.conversation_id === thread.conversation.id)) })), q, 50));
+          open.filter(({ request }) => request.conversation_id === thread.conversation.id)) }))
+        .filter(thread => !search || thread.conversation.title.toLowerCase().includes(search) ||
+          thread.goals.some(goal => goal.title.toLowerCase().includes(search)))
+        .filter(thread => {
+          if (q.get('without_goals') === 'true') return thread.enrolled && !thread.goals.length;
+          if (mode === 'with_goals') return thread.goals.length > 0;
+          if (mode === 'no_goal_yet') return !thread.goals.length;
+          if (mode === 'decision_needed') return thread.goals.some(goal => goal.pending_decision?.state === 'open');
+          return true;
+        });
+      json(res, 200, cursorPage(shown, q, mode ? state.taskCenter?.goalPageSize ?? 50 : 50));
       return true;
     }
     default:

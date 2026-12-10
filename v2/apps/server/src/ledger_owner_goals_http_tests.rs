@@ -199,5 +199,35 @@ async fn owner_goal_authoring_is_scoped_bounded_idempotent_and_authoritative() {
     assert_eq!(row["last_actor"], "agent");
     assert_eq!(row["progress"], "Two reports verified");
     assert_eq!(row["next_recommendation"], "Check receipts");
+    let history = format!("/api/v2/task-center/goals/{id}/history");
+    assert_eq!(
+        send(&case.state, "GET", &history, &[&grant], "").await.0,
+        401
+    );
+    let (status, timeline) = send(&case.state, "GET", &history, &owner, "").await;
+    assert_eq!(status, 200, "{timeline}");
+    assert_eq!(timeline["events"][0]["actor"], "agent");
+    assert_eq!(timeline["events"][1]["event"], "goal.set");
+    assert_eq!(timeline["events"][1]["actor"], "owner");
+    assert_eq!(timeline["events"][2]["revision"], 1);
+
+    let found = send(
+        &case.state,
+        "GET",
+        "/api/v2/task-center/threads?goals=with_goals&search=verified",
+        &owner,
+        "",
+    )
+    .await;
+    assert_eq!(found.0, 200, "{}", found.1);
+    assert_eq!(found.1["total"], 1);
+    assert_eq!(found.1["rows"][0]["goals"][0]["priority"], 1);
+    let rejected = update("agent-order", json!({"priority": 1}));
+    assert_eq!(
+        send(&case.state, "POST", &commands, &[&grant], &rejected)
+            .await
+            .0,
+        400
+    );
     case.finish().await;
 }

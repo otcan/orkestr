@@ -8,124 +8,185 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        GoalEvidence, GoalOwner, GoalStatus, LedgerGoal, LedgerRequest, NeedsYouRequest,
-        RequestState,
+        GoalEvidence, GoalOwner, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest,
+        NeedsYouRequest, RequestState,
     },
-    task_center::GoalRow,
+    task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary},
     ConversationId,
 };
 use orkestr_v2_ui::{ledger, route::Route};
 
 #[component]
 pub fn AllGoals() -> Element {
-    let goals = use_pages(
-        |cursor| async move { task_center_client::goals(&BrowserTaskCenter, cursor).await },
-        |row| row.goal.id,
-    );
-    let displayed = goals.displayed.read();
+    let mut filter = use_signal(GoalThreadFilter::default);
+    let mut search = use_signal(String::new);
+    let modes = [
+        (GoalThreadFilter::All, "All threads"),
+        (GoalThreadFilter::WithGoals, "With goals"),
+        (GoalThreadFilter::DecisionNeeded, "Decision needed"),
+        (GoalThreadFilter::NoGoalYet, "No goal yet"),
+    ];
+    let term = search.read().trim().to_owned();
     rsx! {
         section { class: "ledger-section task-center-results", "aria-label": "Goals",
-            if let Some(value) = displayed.as_ref() {
-                if value.page.rows.is_empty() {
-                    p { class: "ledger-status", "No goals yet" }
-                    p { class: "ledger-meta",
-                        "Agent goal updates are opt-in per thread. See "
-                        a { href: Route::LedgerThreads.hash(), "By thread" }
-                        "."
-                    }
-                } else {
-                    p { class: "ledger-meta", role: "status",
-                        if value.page.total == 1 { "1 goal" } else { "{value.page.total} goals" }
-                    }
-                    ul { class: "task-center-list",
-                        for row in &value.page.rows {
-                            GoalItem { key: "{row.goal.id}", row: row.clone() }
-                        }
+            input { class: "task-center-goal-search", r#type: "search",
+                "aria-label": "Search threads and goals", placeholder: "Search threads and goals",
+                maxlength: 200, value: search(), oninput: move |event| search.set(event.value())
+            }
+            div { class: "task-center-goal-filters", "aria-label": "Filter goal threads",
+                for (value, label) in modes {
+                    button { key: "{label}", class: "task-center-more", r#type: "button",
+                        "aria-pressed": filter() == value, onclick: move |_| filter.set(value), "{label}"
                     }
                 }
-            } else if (goals.loading)() {
-                p { class: "ledger-status", role: "status", "Loading goals…" }
             }
-            PageControls {
-                has_more: displayed.as_ref().is_some_and(|p| p.page.next_cursor.is_some()),
-                truncated: displayed.as_ref().is_some_and(|p| p.page.truncated),
-                loading: goals.loading, error: goals.error, more: goals.more, retry: goals.retry,
-                label: "Load more",
-            }
-            ThreadsWithoutGoals {}
+            GoalResults { key: "{filter():?}-{term}", filter: filter(), search: term }
         }
     }
 }
 
 #[component]
-fn ThreadsWithoutGoals() -> Element {
+fn GoalResults(filter: GoalThreadFilter, search: String) -> Element {
     let threads = use_pages(
-        |cursor| async move { task_center_client::threads(&BrowserTaskCenter, cursor, true).await },
+        move |cursor| {
+            let search = search.clone();
+            async move {
+                task_center_client::threads(
+                    &BrowserTaskCenter,
+                    ThreadListQuery {
+                        cursor,
+                        goals: Some(filter),
+                        search: Some(search),
+                        ..Default::default()
+                    },
+                )
+                .await
+            }
+        },
         |row| row.conversation.id.clone(),
     );
     let displayed = threads.displayed.read();
     rsx! {
-        if let Some(value) = displayed.as_ref().filter(|value| !value.page.rows.is_empty()) {
-            section { class: "task-center-goals", "aria-label": "Threads without goals",
-                h3 { "Threads without goals" }
+        if let Some(value) = displayed.as_ref() {
+            if value.page.rows.is_empty() {
+                p { class: "ledger-status", "No matching threads" }
+            } else {
+                p { class: "ledger-meta", role: "status",
+                    if value.page.total == 1 { "1 thread" } else { "{value.page.total} threads" }
+                }
                 ul { class: "task-center-list",
                     for row in &value.page.rows {
-                        li { class: "task-center-row", key: "{row.conversation.id}",
-                            a { href: thread_route(&row.conversation).hash(), "{conversation_title(&row.conversation)}" }
-                            GoalEditor { conversation: row.conversation.id.clone() }
-                        }
+                        GoalThreadCard { key: "{row.conversation.id}", row: row.clone() }
                     }
                 }
             }
+        } else if (threads.loading)() {
+            p { class: "ledger-status", role: "status", "Loading goals…" }
         }
         PageControls {
             has_more: displayed.as_ref().is_some_and(|p| p.page.next_cursor.is_some()),
             truncated: displayed.as_ref().is_some_and(|p| p.page.truncated),
             loading: threads.loading, error: threads.error, more: threads.more, retry: threads.retry,
-            label: "Load more threads without goals",
+            label: "Load more threads",
         }
     }
 }
 
 #[component]
-fn GoalItem(row: GoalRow) -> Element {
+fn GoalThreadCard(row: ThreadSummary) -> Element {
+    let total = row.goals.len();
+    let name = conversation_title(&row.conversation);
+    rsx! {
+        li { class: "task-center-goal-thread", "data-thread": "{row.conversation.id}",
+            header { class: "task-center-row-heading",
+                h3 { a { href: thread_route(&row.conversation).hash(), "{name}" } }
+                span { class: "ledger-meta",
+                    if total == 0 { "No goal yet" } else if total == 1 { "1 goal" } else { "{total} goals" }
+                }
+            }
+            if row.enrolled {
+                GoalEditor { conversation: row.conversation.id.clone(), total }
+            }
+            if total > 0 {
+                ol { class: "task-center-list",
+                    for (index, goal) in row.goals.into_iter().enumerate() {
+                        GoalItem { key: "{goal.id}", goal, priority: index + 1, total,
+                            enrolled: row.enrolled, conversation: row.conversation.id.clone() }
+                    }
+                }
+            } else {
+                p { class: "ledger-meta", "Agent goal updates are opt-in per thread." }
+            }
+        }
+    }
+}
+
+#[component]
+fn GoalItem(
+    goal: LedgerGoal,
+    priority: usize,
+    total: usize,
+    enrolled: bool,
+    conversation: ConversationId,
+) -> Element {
     let access = use_context::<TaskCenterAccess>();
-    let title = conversation_title(&row.conversation);
-    let unknown_thread = row
-        .conversation
-        .title
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty());
-    let editor = row.enrolled.then(|| row.goal.clone());
-    let state = row.goal.state;
-    let decision = row
-        .goal
+    let mut review = use_signal(|| false);
+    let author = change_label(&goal, (access.ledger.clock)());
+    let editor = enrolled.then(|| goal.clone());
+    let state = goal.state;
+    let decision = goal
         .pending_decision
         .filter(|request| request.state == RequestState::Open);
-    let known_at = state
-        .as_of_ms
-        .map(|ms| ledger::ago((access.ledger.clock)(), ms));
     rsx! {
-        li { class: "task-center-row", "data-goal": "{row.goal.id}",
+        li { class: "task-center-row", "data-goal": "{goal.id}",
             div { class: "task-center-row-heading",
+                GoalPriority { priority }
                 h4 { "{state.title}" }
                 GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: decision.is_some() }
             }
-            a { class: if unknown_thread { "ledger-open-thread task-center-unknown" } else { "ledger-open-thread" },
-                href: thread_route(&row.conversation).hash(), "{title}"
-            }
             dl { class: "task-center-fields",
-                Field { label: "Done condition", value: state.objective }
+                Field { label: "Done when", value: state.objective }
                 Field { label: "Progress", value: state.progress }
                 Field { label: "Next step", value: state.next_recommendation }
-                Field { label: "As of", value: known_at }
             }
-            if let Some(goal) = editor {
-                GoalEditor { conversation: row.conversation.id.clone(), goal }
+            small { class: "ledger-meta", "{author}" }
+            div { class: "task-center-row-heading",
+                if let Some(goal) = editor {
+                    GoalEditor { conversation, goal, total }
+                }
+                if decision.is_some() {
+                    button { r#type: "button", class: "task-center-more", "aria-expanded": review(),
+                        onclick: move |_| review.set(!review()), "Review" }
+                }
             }
-            if let Some(request) = decision {
-                GoalDecisionCard { key: "{request.id}", request }
+            if review() {
+                if let Some(request) = decision {
+                    GoalDecisionCard { key: "{request.id}", request }
+                }
             }
+        }
+    }
+}
+
+pub(crate) fn change_label(goal: &LedgerGoal, now: i64) -> String {
+    let by = if goal.last_actor == LedgerActor::Owner {
+        "owner"
+    } else {
+        "thread"
+    };
+    let time = goal.updated_ms.or(goal.state.as_of_ms);
+    match time {
+        Some(ms) => format!("Updated by {by} · {}", ledger::ago(now, ms)),
+        None => format!("Updated by {by}"),
+    }
+}
+
+#[component]
+pub(crate) fn GoalPriority(priority: usize) -> Element {
+    rsx! {
+        span { class: "task-center-chip", "data-priority": "{priority}",
+            "aria-label": if priority == 1 { "Goal 1, main goal".to_owned() } else { format!("Goal {priority}") },
+            "{priority}"
         }
     }
 }
@@ -140,27 +201,33 @@ pub fn GoalsBlock(
     if goals.is_empty() && !enabled && !enrolled {
         return rsx! {};
     }
+    let total = goals.len();
     rsx! {
         section { class: "task-center-goals", "aria-label": "Goals",
             h4 { "Goals" }
             if goals.is_empty() {
                 p { class: "ledger-meta", "No goals recorded." }
-                if enrolled {
-                    GoalEditor { conversation: conversation.clone() }
-                }
+            }
+            if enrolled {
+                GoalEditor { conversation: conversation.clone(), total }
             }
             if !enabled {
                 p { class: "ledger-meta", "Agent goal updates are off for this thread." }
             }
             for goal in goals {
-                GoalPanel { key: "{goal.id}", goal, conversation: conversation.clone(), enrolled }
+                GoalPanel { key: "{goal.id}", goal, conversation: conversation.clone(), enrolled, total }
             }
         }
     }
 }
 
 #[component]
-fn GoalPanel(goal: LedgerGoal, conversation: ConversationId, enrolled: bool) -> Element {
+fn GoalPanel(
+    goal: LedgerGoal,
+    conversation: ConversationId,
+    enrolled: bool,
+    total: usize,
+) -> Element {
     let access = use_context::<TaskCenterAccess>();
     let editor = enrolled.then(|| goal.clone());
     let state = goal.state;
@@ -185,6 +252,7 @@ fn GoalPanel(goal: LedgerGoal, conversation: ConversationId, enrolled: bool) -> 
     rsx! {
         details { class: "task-center-goal", "data-goal": "{goal.id}",
             summary {
+                GoalPriority { priority: state.priority.unwrap_or(1) as usize }
                 span { "{state.title}" }
                 GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: goal.pending_decision.is_some() }
             }
@@ -228,7 +296,7 @@ fn GoalPanel(goal: LedgerGoal, conversation: ConversationId, enrolled: bool) -> 
                     }
                 }
                 if let Some(goal) = editor {
-                    GoalEditor { conversation, goal }
+                    GoalEditor { conversation, goal, total }
                 }
                 if let Some(request) = goal.pending_decision {
                     GoalDecisionCard { key: "{request.id}", request }

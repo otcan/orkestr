@@ -31,9 +31,8 @@ export async function goalAuthoring({ page, state, origin, phone }) {
       await page.$eval(`${editor} ${selector}`, el => { el.focus(); el.select(); });
       await page.keyboard.type(value);
     };
-    await set('input', title);
+    await set('label:first-of-type textarea', title);
     await set('label:nth-of-type(2) textarea', objective);
-    await set('label:last-of-type textarea', next);
     await page.select(`${editor} select`, status);
   };
 
@@ -50,12 +49,12 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   assert.equal(await page.$(`${byThread} sample`), null, 'HTML-looking titles render as text');
 
   await page.click(tab('goals'));
-  const empty = '[aria-label="Threads without goals"]';
+  const empty = `[data-thread="${B}"]`;
   await text(empty, 'Research notes');
   await button(empty, 'Set goal');
   await draft('Set goal', 'Publish an independent catalog', 'Two independent reports are visible.', 'Review a sample');
   await button(form('Set goal'), 'Save goal');
-  await page.waitForSelector(`${empty}`, { hidden: true });
+  await text(empty, '1 goal');
   const row = `.task-center-row[data-goal="${b.goals[0].id}"]`;
   await text(`${row} [data-state=owner-set]`, 'Owner-set');
   await button(row, 'Edit goal');
@@ -70,15 +69,24 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   await button(form('Edit goal'), 'Save goal');
   await text(row, 'Publish the verified independent catalog');
   await text(row, 'Two report receipts are visible.');
-  await text(row, 'Check receipts');
+
   await text(`${row} [data-state=paused]`, 'Paused');
   assert.equal(state.taskCenter.goalWrites.length, 3);
   assert.equal(state.taskCenter.goalAttempts.at(-1).command_id, state.taskCenter.goalAttempts.at(-2).command_id);
 
+  await button(empty, 'Add goal');
+  await draft('Add goal', 'Publish independent test cases', 'The test cases are checked in.', '');
+  await page.click(`${form('Add goal')} input[type=checkbox]`);
+  await button(form('Add goal'), 'Save goal');
+  await text(empty, '2 goals');
+  const main = `${empty} .task-center-row:first-child`;
+  await text(main, 'Publish independent test cases');
+  assert.equal(await page.$eval(`${main} [data-priority]`, el => el.textContent), '1');
+
   const update = fields => fetch(`${origin}/api/v2/conversations/${B}/ledger/commands`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-orkestr-agent-timer-grant': 'synthetic-goal-grant' },
-    body: JSON.stringify({ command: { kind: 'goal.update', goal_id: b.goals[0].id, ...fields } }),
+    body: JSON.stringify({ command: { kind: 'goal.update', goal_id: b.goals.find(goal => goal.title === 'Publish the verified independent catalog').id, ...fields } }),
   });
   const rejected = await update({ title: 'Replace the goal', objective: 'Replace the done condition' });
   assert.equal(rejected.status, 409);

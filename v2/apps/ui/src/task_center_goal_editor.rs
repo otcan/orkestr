@@ -1,4 +1,7 @@
-use crate::{task_center_controller::TaskCenterAccess, transport};
+use crate::{
+    task_center_controller::TaskCenterAccess, task_center_goal_history::GoalHistory,
+    task_center_goals::change_label, task_center_rows::Field, transport,
+};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
@@ -15,6 +18,8 @@ use serde_json::Value;
 struct Draft {
     fields: GoalFields,
     revision: Option<i64>,
+    position: Option<u32>,
+    tell_thread: bool,
 }
 
 impl Draft {
@@ -29,6 +34,8 @@ impl Draft {
                     next_step: None,
                 },
                 revision: None,
+                position: None,
+                tell_thread: false,
             };
         };
         let state = &goal.state;
@@ -48,6 +55,8 @@ impl Draft {
                 next_step,
             },
             revision: Some(goal.revision),
+            position: None,
+            tell_thread: false,
         }
     }
 
@@ -72,6 +81,8 @@ impl Draft {
         Ok(GoalWrite {
             command_id: String::new(),
             expected_revision: self.revision,
+            position: self.position,
+            tell_thread: self.tell_thread,
             title: title.into(),
             objective: objective.into(),
             status: self.fields.status,
@@ -87,18 +98,34 @@ fn nonblank(value: &str) -> Option<String> {
 }
 
 #[component]
-pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>) -> Element {
+pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>, total: usize) -> Element {
     let mut access = use_context::<TaskCenterAccess>();
     let mut draft = use_signal(|| None::<Draft>);
     let mut pending = use_signal(|| None::<(Value, String)>);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut saved = use_signal(|| false);
+    let mut history = use_signal(|| false);
+    let initial = goal
+        .as_ref()
+        .and_then(|goal| goal.state.priority)
+        .map_or(total + 1, |n| n as usize);
     let label = if goal.is_some() {
         "Edit goal"
-    } else {
+    } else if total == 0 {
         "Set goal"
+    } else {
+        "Add goal"
     };
+    let heading = if goal.is_some() {
+        format!("Edit goal {initial} of {total}")
+    } else {
+        label.into()
+    };
+    let marker = goal
+        .as_ref()
+        .map(|goal| change_label(goal, (access.ledger.clock)()));
+    let id = goal.as_ref().map(|goal| goal.id);
     let (method, path) = match &goal {
         Some(goal) => ("PUT", format!("/api/v2/task-center/goals/{}", goal.id)),
         None => (
@@ -172,67 +199,119 @@ pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>) -> Ele
     rsx! {
         div { class: "task-center-goal-editor",
             if let Some(entry) = draft() {
-                form { "aria-label": label,
-                    onsubmit: move |event| { event.prevent_default(); submit.call(()); },
-                    fieldset { disabled: saving(),
-                        label { "Title"
-                            input { required: true, maxlength: LEDGER_TITLE_MAX as i64,
-                                value: entry.fields.title,
-                                oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.title = event.value(); }
+                dialog { class: "task-center-goal-dialog", "aria-label": "{heading}",
+                    onmounted: move |_| {
+                        let _ = document::eval(
+                            "const d=document.querySelector('dialog.task-center-goal-dialog:not([open])'); if(d) d.showModal();"
+                        );
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            if !saving() { draft.set(None); error.set(None); }
+                        }
+                    },
+                    h3 { "{heading}" }
+                    form { "aria-label": label,
+                        onsubmit: move |event| { event.prevent_default(); submit.call(()); },
+                        fieldset { disabled: saving(),
+                            label { "Goal"
+                                textarea { required: true, maxlength: LEDGER_TITLE_MAX as i64,
+                                    value: entry.fields.title,
+                                    oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.title = event.value(); }
+                                }
+                            }
+                            label { "Done when"
+                                textarea { required: true, maxlength: GOAL_OBJECTIVE_MAX as i64,
+                                    value: entry.fields.objective,
+                                    oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.objective = event.value(); }
+                                }
+                            }
+                            label { "Status"
+                                select {
+                                    value: match entry.fields.status { GoalStatus::Paused => "paused", GoalStatus::Done => "done", _ => "active" },
+                                    onchange: move |event| if let Some(d) = draft.write().as_mut() {
+                                        d.fields.status = match event.value().as_str() {
+                                            "paused" => GoalStatus::Paused,
+                                            "done" => GoalStatus::Done,
+                                            _ => GoalStatus::Active,
+                                        };
+                                    },
+                                    option { value: "active", "Active" }
+                                    option { value: "paused", "Paused" }
+                                    option { value: "done", "Done" }
+                                }
+                            }
+                            if id.is_some() {
+                                dl { class: "task-center-fields", "aria-label": "Kept by the thread",
+                                    Field { label: "Progress", value: entry.fields.progress }
+                                    Field { label: "Next step", value: entry.fields.next_step }
+                                }
+                            }
+                            label { class: "task-center-goal-check",
+                                input { r#type: "checkbox",
+                                    checked: entry.position.map_or(initial == 1, |n| n == 1),
+                                    disabled: total + usize::from(id.is_none()) <= 1,
+                                    onchange: move |event| if let Some(d) = draft.write().as_mut() {
+                                        d.position = if event.checked() { Some(1) } else if id.is_some() { Some(2) } else { None };
+                                    }
+                                }
+                                "Main goal of this thread (shown first)"
+                            }
+                            if id.is_some() && total > 1 {
+                                GoalMoves { position: entry.position.map_or(initial, |n| n as usize), total,
+                                    onmove: move |position| if let Some(d) = draft.write().as_mut() { d.position = Some(position as u32); } }
+                            }
+                            label { class: "task-center-goal-check",
+                                input { r#type: "checkbox", checked: entry.tell_thread,
+                                    onchange: move |event| if let Some(d) = draft.write().as_mut() { d.tell_thread = event.checked(); }
+                                }
+                                "Tell the thread now"
+                            }
+                            if let Some(marker) = marker {
+                                div { class: "task-center-row-heading",
+                                    small { class: "ledger-meta", "Last change · {marker}" }
+                                    button { r#type: "button", "aria-expanded": history(),
+                                        onclick: move |_| history.set(!history()), "History" }
+                                }
+                            }
+                            div { class: "ledger-actions",
+                                button { r#type: "submit", "Save goal" }
+                                button { r#type: "button", onclick: move |_| { draft.set(None); error.set(None); }, "Cancel" }
                             }
                         }
-                        label { "Done condition"
-                            textarea { required: true, maxlength: GOAL_OBJECTIVE_MAX as i64,
-                                value: entry.fields.objective,
-                                oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.objective = event.value(); }
-                            }
-                        }
-                        label { "Status"
-                            select {
-                                value: match entry.fields.status { GoalStatus::Paused => "paused", GoalStatus::Done => "done", _ => "active" },
-                                onchange: move |event| if let Some(d) = draft.write().as_mut() {
-                                    d.fields.status = match event.value().as_str() {
-                                        "paused" => GoalStatus::Paused,
-                                        "done" => GoalStatus::Done,
-                                        _ => GoalStatus::Active,
-                                    };
-                                },
-                                option { value: "active", "Active" }
-                                option { value: "paused", "Paused" }
-                                option { value: "done", "Done" }
-                            }
-                        }
-                        label { "Progress (optional)"
-                            textarea { maxlength: LEDGER_LINE_MAX as i64, value: entry.fields.progress.unwrap_or_default(),
-                                oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.progress = Some(event.value()); }
-                            }
-                        }
-                        label { "Next step (optional)"
-                            textarea { maxlength: LEDGER_LINE_MAX as i64, value: entry.fields.next_step.unwrap_or_default(),
-                                oninput: move |event| if let Some(d) = draft.write().as_mut() { d.fields.next_step = Some(event.value()); }
-                            }
-                        }
-                        div { class: "ledger-actions",
-                            button { r#type: "submit", "Save goal" }
-                            button { r#type: "button", onclick: move |_| { draft.set(None); error.set(None); }, "Cancel" }
-                        }
+                    }
+                    if let Some(id) = id.filter(|_| history()) {
+                        GoalHistory { id }
+                    }
+                    if saving() {
+                        p { class: "ledger-status", role: "status", "Saving goal…" }
+                    }
+                    if let Some(message) = error() {
+                        p { class: "ledger-error", role: "alert", "{message}" }
                     }
                 }
             } else {
                 button { class: "task-center-more", r#type: "button",
-                    onclick: move |_| { saved.set(false); draft.set(Some(Draft::new(goal.as_ref()))); },
+                    onclick: move |_| { saved.set(false); history.set(false); draft.set(Some(Draft::new(goal.as_ref()))); },
                     "{label}"
                 }
-            }
-            if saving() {
-                p { class: "ledger-status", role: "status", "Saving goal…" }
             }
             if saved() {
                 p { class: "ledger-status", role: "status", "Goal saved." }
             }
-            if let Some(message) = error() {
-                p { class: "ledger-error", role: "alert", "{message}" }
-            }
+        }
+    }
+}
+
+#[component]
+fn GoalMoves(position: usize, total: usize, onmove: EventHandler<usize>) -> Element {
+    rsx! {
+        div { class: "ledger-actions",
+            button { r#type: "button", disabled: position <= 1,
+                onclick: move |_| onmove.call(position.saturating_sub(1)), "Move up" }
+            button { r#type: "button", disabled: position >= total,
+                onclick: move |_| onmove.call(position + 1), "Move down" }
         }
     }
 }

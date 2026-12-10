@@ -3,6 +3,7 @@
 use super::*;
 
 pub const GOALS_PER_CONVERSATION: usize = 32;
+pub const GOAL_CHANGE_NOTE: &str = "[The owner changed your goals. Re-read your ledger snapshot.]";
 pub const GOAL_OBJECTIVE_MAX: usize = 2_000;
 pub const GOAL_BLOCKERS_MAX: usize = 8;
 pub const GOAL_EVIDENCE_MAX: usize = 8;
@@ -59,6 +60,10 @@ pub struct GoalState {
     /// Durable provenance of an explicit owner edit, independent of last actor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owner_authored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_revision: Option<i64>,
     pub as_of_ms: Option<i64>,
     pub progress: Option<String>,
     pub evidence: Vec<GoalEvidence>,
@@ -73,6 +78,8 @@ pub struct LedgerGoal {
     #[serde(flatten)]
     pub state: GoalState,
     pub revision: i64,
+    #[serde(default)]
+    pub updated_ms: Option<i64>,
     pub source_failure: Option<GoalFailure>,
     pub last_actor: LedgerActor,
     pub last_agent_run_id: Option<uuid::Uuid>,
@@ -133,6 +140,10 @@ pub enum GoalSetTarget {
 pub struct GoalSet {
     pub target: GoalSetTarget,
     pub fields: GoalFields,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tell_thread: bool,
 }
 
 impl GoalSet {
@@ -144,7 +155,11 @@ impl GoalSet {
                 expected_revision,
             } => !goal_id.0.is_nil() && expected_revision.is_none_or(|revision| revision > 0),
         };
-        target && self.fields.is_valid()
+        target
+            && self.fields.is_valid()
+            && self
+                .position
+                .is_none_or(|position| (1..=GOALS_PER_CONVERSATION as u32).contains(&position))
     }
 }
 

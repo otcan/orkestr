@@ -20,6 +20,10 @@ pub(crate) fn router() -> Router<AppState> {
             get(goals).put(set_goals).post(create_goal),
         )
         .route(
+            "/api/v2/task-center/goals/{goal}/history",
+            get(goal_history),
+        )
+        .route(
             "/api/v2/task-center/goals/{goal}",
             axum::routing::put(edit_goal),
         )
@@ -50,10 +54,10 @@ fn failure(error: ResourceError) -> Error {
             "ledger_not_enrolled",
             "The conversation must be enrolled before changing goals",
         ),
-        ResourceError::Conflict("ledger_goal_exists") => Error(
+        ResourceError::Conflict("ledger_goal_limit") => Error(
             StatusCode::CONFLICT,
-            "ledger_goal_exists",
-            "This thread already has a goal. Open it to edit.",
+            "ledger_goal_limit",
+            "This thread has reached the 32-goal limit.",
         ),
         ResourceError::Conflict("ledger_revision_conflict") => Error(
             StatusCode::CONFLICT,
@@ -240,4 +244,26 @@ async fn write_goal(
         success
     };
     Ok((status, output(receipt)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalHistoryQuery {
+    before: Option<i64>,
+}
+
+async fn goal_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(goal): Path<LedgerGoalId>,
+    query: Result<Query<GoalHistoryQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_goal_history(&credential, &owner, goal, query.before)
+        .await
+        .map(output)
+        .map_err(failure)
 }
