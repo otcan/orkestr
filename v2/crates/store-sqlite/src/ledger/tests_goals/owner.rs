@@ -1,6 +1,6 @@
 use super::*;
 
-fn owner_set(target: GoalSetTarget, objective: &str) -> LedgerCommand {
+pub(super) fn owner_set(target: GoalSetTarget, objective: &str) -> LedgerCommand {
     LedgerCommand::GoalSet(GoalSet {
         target,
         position: None,

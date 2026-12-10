@@ -1,5 +1,5 @@
 use super::{
-    read::{self, GoalRead, LATEST_PROPOSAL, LINKED_PAUSE},
+    read::{self, GoalRead, LATEST_PROPOSAL},
     *,
 };
 use crate::ledger::task_center::{goal_enrollment, visible, Page, STALE};
@@ -23,13 +23,14 @@ struct Candidate {
 
 fn candidates_sql() -> String {
     let columns = read::columns();
+    let pause = read::linked_pause();
     let enrolled = goal_enrollment("g");
     let priority = super::order::read_position();
     visible(&format!(
         ", candidates AS MATERIALIZED (
             SELECT g.id,v.name,printf('%d:%s', CASE
                 WHEN r.state='open' AND (r.expires_ms IS NULL OR r.expires_ms>?2) THEN 0
-                WHEN {LINKED_PAUSE} THEN 2
+                WHEN {pause} THEN 2
                 ELSE CASE json_extract(g.state,'$.status')
                     WHEN 'active' THEN 1 WHEN 'paused' THEN 2 WHEN 'failed' THEN 2
                     WHEN 'done' THEN 3 ELSE 4 END
@@ -65,7 +66,7 @@ async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Res
         query.limit,
         query.cursor.as_deref(),
         owner,
-        "goals:priority:v1",
+        "goals:priority:v2",
     )?;
     if let Some(key) = &page.after {
         let (rank, id) = key.split_once(':').ok_or(STALE)?;

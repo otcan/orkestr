@@ -1,5 +1,5 @@
 //! Task Center conversation groups and per-message task chips.
-use super::super::task_links::NUMBERED_GOALS;
+use super::super::task_links::{LINKED_TASKS, LINKED_TASK_GOAL, NUMBERED_GOALS};
 use super::*;
 use orkestr_v2_contracts::ledger::{task_ref, LedgerGoalId, LedgerTaskId, LEDGER_PAGE_MAX};
 use orkestr_v2_contracts::task_center::{
@@ -31,12 +31,11 @@ pub(super) async fn page_links(
         return Ok(links);
     }
     let ids = serde_json::to_string(task_ids).map_err(unavailable)?;
-    let goals: Vec<(String, String)> = sqlx::query_as(
+    let goals: Vec<(String, String)> = sqlx::query_as(&format!(
         "SELECT l.task_id,l.goal_id FROM json_each(?1) ids
-         CROSS JOIN ledger_task_goal_links l ON l.task_id=ids.value AND l.owner_id=?2
-         JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
-         JOIN ledger_goals g ON g.id=l.goal_id AND g.owner_id=t.owner_id AND g.conversation_id=t.conversation_id",
-    )
+         CROSS JOIN {LINKED_TASKS} JOIN ledger_goals g ON {LINKED_TASK_GOAL}
+         WHERE l.task_id=ids.value AND l.owner_id=?2"
+    ))
     .bind(&ids)
     .bind(owner)
     .fetch_all(&mut *c)

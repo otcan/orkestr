@@ -1,3 +1,5 @@
+#[path = "tests_goals/links.rs"]
+mod links;
 #[path = "tests_goals/owner.rs"]
 mod owner;
 

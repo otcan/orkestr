@@ -817,11 +817,21 @@ Use progress for where things stand today and `goal-update --next-step` for
 the current concrete milestone. Before the final reply, use `ledger.py snapshot`
 to get goal IDs and the authenticated run ID, then record only changed facts
 with `goal-update GOAL_ID`. A first update also needs a title. Explicit lists
-replace their prior values. An unchanged update, including an as-of-only
+of evidence or blockers replace their prior values. Goal task membership
+comes from the Tasks link table. Use the revision-checked `task.set_goal`
+command to change it. `goal.update` accepts legacy `linked_task_ids` payloads
+without applying them, so a goal observation cannot overwrite newer task edits.
+An agent attempting to change an owner-authored goal's membership receives
+`ledger_goal_owner_authored`. An unchanged update, including an as-of-only
 refresh, returns a quiet receipt. Changed facts default to Core's clock and
 can include an explicit observation time. Goal writes reuse the agent grant
 and command receipt. Without `--command-id`, each `goal-update` is a fresh
 command. Save the command ID for retries.
+
+At startup Core imports legacy goal membership from JSON before serving reads.
+Existing task assignments take precedence. Core retains the original JSON for
+rollback and records which goals were imported so a later restart preserves
+explicit task unlinks. New goals carry an empty legacy list for older readers.
 
 Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
 a change of objective or to propose a new direction under the same objective.

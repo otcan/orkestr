@@ -221,6 +221,7 @@ impl Store {
             .map_err(db)?;
         if migrate {
             migrate_without_temp_files(options).await?;
+            ledger::task_links_backfill::run(&pool).await.map_err(db)?;
         }
         Ok(Self {
             pool,

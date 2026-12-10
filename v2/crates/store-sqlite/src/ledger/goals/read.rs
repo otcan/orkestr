@@ -1,21 +1,24 @@
 use super::*;
+use crate::ledger::task_links::{LINKED_TASKS, LINKED_TASK_GOAL};
 
 // Keep the facts used to rank the global list and populate both read models
 // in sync. A linked task pause overrides the recorded status.
-pub(super) const LINKED_PAUSE: &str =
-    "EXISTS(SELECT 1 FROM ledger_tasks t WHERE t.owner_id=g.owner_id
-        AND t.conversation_id=g.conversation_id AND t.control='paused'
-        AND t.lifecycle IN ('active','planned')
-        AND t.id IN (SELECT value FROM json_each(g.state,'$.linked_task_ids')))";
+pub(super) fn linked_pause() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM {LINKED_TASKS} WHERE {LINKED_TASK_GOAL}
+            AND t.control='paused' AND t.lifecycle IN ('active','planned'))"
+    )
+}
 
 pub(super) const LATEST_PROPOSAL: &str =
     "(SELECT r.id FROM ledger_goal_proposals p JOIN ledger_requests r ON r.id=p.request_id
       WHERE p.goal_id=g.id AND r.owner_id=g.owner_id ORDER BY r.number DESC LIMIT 1)";
 
 pub(super) fn columns() -> String {
+    let pause = linked_pause();
     format!(
         "g.id,g.state,g.source_failure,g.revision,g.last_actor,g.last_agent_run_id,
-        {LINKED_PAUSE} AS linked_paused,{LATEST_PROPOSAL} AS request_id,
+        {pause} AS linked_paused,{LATEST_PROPOSAL} AS request_id,
         (SELECT occurred_ms FROM ledger_goal_events e WHERE e.owner_id=g.owner_id AND e.goal_id=g.id
          ORDER BY e.sequence DESC LIMIT 1) AS updated_ms"
     )
@@ -35,6 +38,7 @@ impl GoalRead {
         let row = self.goal;
         let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
         let mut state = row.state()?;
+        state.linked_task_ids = task_ids_for_goal(c, owner, id).await?;
         // Delivery is internal bookkeeping. Goal readers follow the original goal.set event.
         state.notify_revision = None;
         let source_failure = row.failure()?;

@@ -59,6 +59,7 @@ mod system_limits;
 mod task_center;
 pub(crate) mod task_intake;
 mod task_links;
+pub(crate) mod task_links_backfill;
 mod task_owner;
 mod task_rollback;
 mod task_whatsapp;

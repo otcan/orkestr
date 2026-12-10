@@ -117,7 +117,7 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         },
     };
     if old.owner_authored {
-        owner::check_agent_update(&old, cmd)?;
+        owner::check_agent_update(c, &ctx.owner, &old, cmd).await?;
     }
     if cmd.title.as_ref().is_some_and(|title| *title != old.title) {
         return Err(ResourceError::Conflict("ledger_goal_title_fixed"));
@@ -145,15 +145,8 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         state.evidence = canonical(evidence);
         verify_evidence(c, &ctx.owner, &conversation, &state.evidence).await?;
     }
-    if let Some(tasks) = &cmd.linked_task_ids {
-        state.linked_task_ids = canonical(tasks);
-        for id in &state.linked_task_ids {
-            let task = super::rows::load_task(c, &ctx.owner, id.0).await?;
-            if task.conversation_id.to_string() != conversation {
-                return Err(ResourceError::NotFound);
-            }
-        }
-    }
+    // Older clients may send a whole list. Link changes require the task's
+    // revision so a stale goal update cannot move or unlink tasks.
     let mut receipt = ctx.receipt("goal.update");
     if stored.is_some() && state == old {
         receipt.note = Some("unchanged".into());
@@ -210,11 +203,24 @@ async fn save(
         .map(serde_json::to_string)
         .transpose()
         .map_err(unavailable)?;
-    sqlx::query_scalar("UPDATE ledger_goals SET state=?,source_failure=?,revision=revision+1,last_actor=?,last_agent_run_id=? WHERE id=? AND owner_id=? RETURNING revision")
-        .bind(serde_json::to_string(state).map_err(unavailable)?).bind(failure)
-        .bind(ctx.caller.actor().as_str()).bind(ctx.caller.run().map(|id| id.to_string()))
-        .bind(&goal.id).bind(&ctx.owner)
-        .fetch_one(c).await.map_err(unavailable)
+    // Older readers require the array. Only persist its frozen pre-cutover
+    // contents (empty for new goals), along with the backfill marker.
+    sqlx::query_scalar(
+        "UPDATE ledger_goals SET state=json_patch(json_remove(?,'$.linked_task_ids'),json_object(
+             'linked_task_ids',json_extract(state,'$.linked_task_ids'),
+             'task_links_backfilled',json_extract(state,'$.task_links_backfilled'))),
+         source_failure=?,revision=revision+1,last_actor=?,last_agent_run_id=?
+         WHERE id=? AND owner_id=? RETURNING revision",
+    )
+    .bind(serde_json::to_string(state).map_err(unavailable)?)
+    .bind(failure)
+    .bind(ctx.caller.actor().as_str())
+    .bind(ctx.caller.run().map(|id| id.to_string()))
+    .bind(&goal.id)
+    .bind(&ctx.owner)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 async fn append(
