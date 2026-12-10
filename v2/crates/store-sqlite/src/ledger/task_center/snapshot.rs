@@ -51,9 +51,6 @@ struct Request {
     expired: bool,
 }
 
-// The synchronous visitor can carry the scanned row inline without allocating
-// for every task traversed by counters or a paged read.
-#[allow(clippy::large_enum_variant)]
 pub(super) enum Entry<'a> {
     Conversation(&'a Directory),
     Task(&'a Task, state::Status),
