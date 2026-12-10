@@ -7,6 +7,7 @@ from claude_telemetry import PROGRESS_LIMIT, progress_notice, validate_telemetry
 from claude_quota import project
 from claude_control import ClaudeControl, canonical, text_blocks
 from claude_policy import refusal, reported_model
+from plan_projection import claude_plan
 
 
 # Full-access tool traffic that never becomes Orkestr progress.
@@ -322,12 +323,15 @@ class ClaudeChannel:
             require(isinstance(content, list) and 0 < len(content) <= 128)
             self.joined = True
             blocks = text_blocks(content, self.tools)
-            if not blocks and "error" not in frame:
+            plan = claude_plan(content) if self.tools and "error" not in frame else None
+            if not blocks and plan is None and "error" not in frame:
                 # Reasoning-only blocks are never forwarded or persisted.
                 return None
             clean = {"type": kind, "session_id": self.native,
                      "message": {"role": kind, "content": blocks}}
-            model = reported_model(message.get("model"))
+            if plan is not None:
+                clean["plan"] = plan
+            model = reported_model(message.get("model")) if blocks or "error" in frame else None
             if model is not None:
                 self.current_model = model
                 clean["message"]["model"] = model

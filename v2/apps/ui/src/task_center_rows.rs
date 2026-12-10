@@ -193,7 +193,8 @@ fn TaskItem(row: TaskRow) -> Element {
     ));
     let task_path = format!("/api/v2/ledger/tasks/{}", row.task_id);
     let _load = use_resource(move || {
-        let fetch = needs_fetch() || show_detail();
+        let open = show_detail();
+        let fetch = needs_fetch() || open;
         let _ = retry();
         if fetch {
             let _ = (access.revision)();
@@ -204,8 +205,11 @@ fn TaskItem(row: TaskRow) -> Element {
             if !fetch {
                 return;
             }
-            let result = task_center_client::get(&task_path).await;
-            if access.current(session) {
+            loop {
+                let result = task_center_client::get(&task_path).await;
+                if !access.current(session) {
+                    return;
+                }
                 match result {
                     Ok(value) => {
                         fallback.set(Some(value));
@@ -216,6 +220,11 @@ fn TaskItem(row: TaskRow) -> Element {
                         detail_error.set(access.read_error(error));
                     }
                 }
+                if !open {
+                    return;
+                }
+                // Plan updates do not advance the Task Center counters revision.
+                crate::transport::sleep(5_000).await;
             }
         }
     });

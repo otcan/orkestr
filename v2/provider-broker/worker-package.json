@@ -10,11 +10,12 @@
     "worker_server.py": "4e72364ed920739f614dbed2f986c9bd069941f74bc8c87fa5a6ae62c3682694",
     "server.py": "59959b39da32284feea310e4595870a2e5aa9f47dd09382c3accb2386e3e1abe",
     "configuration.py": "1fba545e87e0834d2b3ba36a2c1249ca825631dfa5d6b29cd1b7fa573a8d22ec",
-    "protocol.py": "254a56ac7367c476a21990b7552320c43cf29cc401a057102b9148368991efb5",
+    "protocol.py": "fe076ea90197c743f19d52cd41cbe54290702b4b477454e8cf2a4305c8adf820",
     "transport.py": "dd6fad5ae56c07b8c8d1d679adb44a515b029fed09f6432de9647106e119e7fa",
     "reaping.py": "4632be4e94cef92a0b8a2970bad0a55a1925d07d7926eb05a6af32ef512954d7",
     "offline_tool.py": "b12c0461b520e657aab4c681aa45d43de92ee84232eff37edc7354ebbc2a0075",
-    "offline_route.py": "07369c78a2a35c1dc21ff7c44eaf0fb0f227edc6a986ad0212488dcc50715d0c"
+    "offline_route.py": "07369c78a2a35c1dc21ff7c44eaf0fb0f227edc6a986ad0212488dcc50715d0c",
+    "plan_projection.py": "03bb240e03a7010f2f9a63514e9788e516bafcf8a525b0babe452257be8b76c3"
   },
   "activation": "held-core-result-fence-runtime-composition-and-private-config-review"
 }

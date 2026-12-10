@@ -124,6 +124,7 @@ mod payload_migration_tests;
 #[cfg(test)]
 mod payload_tests;
 mod payloads;
+mod plan_evidence;
 pub use metadata::{BoundSessionMetadata, ReadySessionTransition};
 #[cfg(all(test, unix))]
 mod process_tests;

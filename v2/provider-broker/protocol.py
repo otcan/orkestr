@@ -8,6 +8,7 @@ import stat
 import uuid
 from enum import IntEnum
 from pathlib import Path
+from plan_projection import project as project_plan
 
 PROTOCOL = "orkestr-v2-provider-broker-v1"
 # One frame from the parent (Runtime), and from a contained provider.
@@ -628,6 +629,19 @@ class Channel:
         return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": {
             "method": "model/observed", "params": observation}}}
 
+    def plan_snapshot(self, params):
+        if (not self.committed or self.terminal or self.cancelled or self.withheld
+                or self.turn is None or self.turn in self.retired_turns
+                or not isinstance(params, dict) or params.get("threadId") != self.native
+                or params.get("turnId") != self.turn):
+            return None
+        items = project_plan(params.get("plan"), "step")
+        if items is None:
+            return None
+        return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": {
+            "method": "turn/plan/updated", "params": {
+                "threadId": self.native, "turnId": self.turn, "items": items}}}}
+
     def activity_marker(self, params):
         """One `turn/activity` per turn: the model produced its first item."""
         if (self.activity or not self.committed or self.terminal or self.cancelled
@@ -672,6 +686,10 @@ class Channel:
             return {"method": "BrokerOutput", "params": {"owned_handle": self.handle, "frame": clean}}
         if "id" not in frame:
             # Never pass server tool/approval requests through as notifications.
+            if frame.get("method") == "turn/plan/updated":
+                params = frame.get("params")
+                self.observe_effects("turn/plan/updated", params)
+                return self.plan_snapshot(params)
             require(isinstance(frame.get("method"), str) and "params" in frame,
                     Failure.PROVIDER_OUTER)
             self.observe_effects(frame["method"], frame["params"])

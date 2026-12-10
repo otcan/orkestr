@@ -167,6 +167,48 @@ def tool_turn(tools):
 
 
 class FullAccessCodecTests(unittest.TestCase):
+    def test_todo_write_uses_the_same_input_join_and_preserves_a_mixed_reply(self):
+        channel, native, (tool_use, _, answer) = tool_turn(True)
+        todo = {"type": "tool_use", "id": "toolu_1", "name": "TodoWrite", "input": {
+            "todos": [{"content": "Review\x85 sample", "status": "in_progress",
+                       "activeForm": "discard this text"}]}}
+        tool_use["message"]["content"] = [todo]
+        tool_use["message"]["model"] = "synthetic-todo-model"
+        clean = channel.provider(tool_use)["params"]["frame"]
+        self.assertEqual(clean["message"]["content"], [])
+        self.assertNotIn("model", clean["message"])
+        self.assertIsNone(channel.current_model)
+        self.assertEqual(clean["plan"], [{"text": "Review sample", "status": "in_progress"}])
+        self.assertEqual(clean["user_message_uuid"], INPUT)
+        self.assertNotIn("discard this text", str(clean))
+
+        mixed = dict(answer, message={"role": "assistant", "content": [
+            {"type": "text", "text": "done"}, dict(todo, input={"todos": []})]})
+        clean = channel.provider(mixed)["params"]["frame"]
+        self.assertEqual(clean["plan"], [])
+        self.assertEqual(clean["message"]["content"], [{"type": "text", "text": "done"}])
+        subagent = dict(mixed, parent_tool_use_id="toolu_1")
+        self.assertIsNone(channel.provider(subagent))
+        for invalid in ({"todos": None}, {"todos": [{"content": "é" * 129, "status": "pending"}]},
+                        {"todos": [{"content": "x", "status": {}}]}):
+            mixed["message"]["content"][1]["input"] = invalid
+            clean = channel.provider(mixed)["params"]["frame"]
+            self.assertNotIn("plan", clean)
+            self.assertEqual(clean["message"]["content"], [{"type": "text", "text": "done"}])
+        result = {"type": "result", "session_id": native, "uuid": str(uuid.uuid4()),
+                  "user_message_uuid": INPUT, "subtype": "success", "is_error": False,
+                  "result": "done"}
+        self.assertEqual(channel.provider(result)["params"]["frame"]["result"], "done")
+
+    def test_todo_write_cannot_bypass_input_identity_or_toolless_policy(self):
+        for tools, change in [(False, {}), (True, {"user_message_uuid": str(uuid.uuid4())}),
+                              (True, {"session_id": str(uuid.uuid4())})]:
+            channel, _, (frame, _, _) = tool_turn(tools)
+            frame["message"]["content"] = [
+                {"type": "tool_use", "id": "toolu_1", "name": "TodoWrite", "input": {"todos": []}}]
+            with self.assertRaises(Refused):
+                channel.provider(dict(frame, **change))
+
     def test_tool_traffic_drains_and_only_text_is_forwarded(self):
         channel, native, frames = tool_turn(True)
         outputs = [channel.provider(frame) for frame in frames]

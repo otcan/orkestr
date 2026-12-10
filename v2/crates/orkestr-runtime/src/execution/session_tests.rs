@@ -58,6 +58,14 @@ for line in sys.stdin:
             .replace(" emit({'id':r['id'],'result':{'owned_handle':handle,'frame':reply}})"," if reply is not None: emit(reply)")
             .replace("emit({'method':'BrokerOutput','params':{'owned_handle':handle,'frame':frame}})","emit(frame)");
         let source = source.replace(" r=json.loads(line)", " r=json.loads(line)\n with open('native-methods.log','a') as log: log.write(r['method']+'\\n')");
+        let source = if stop_mode == 0 {
+            source.replace(
+                "   {'method':'item/agentMessage/delta'",
+                "   {'method':'turn/plan/updated','params':{'threadId':'synthetic-native','turnId':'t1','plan':[{'step':'Review sample','status':'inProgress'}]}},\n   {'method':'item/agentMessage/delta'",
+            )
+        } else {
+            source
+        };
         let source = source.replace(
             "for line in sys.stdin:",
             r#"def frames():
@@ -594,6 +602,12 @@ for line in frames():"#,
             .as_deref(),
         Some("synthetic durable progress")
     );
+    if stop_mode == 0 {
+        assert_eq!(
+            bound.run_plan_high_water(&result.provider).await.unwrap(),
+            i64::from(real_broker)
+        );
+    }
     authority.revoke().unwrap();
     drop(pump);
     drop(authority);

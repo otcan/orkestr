@@ -229,6 +229,9 @@ pub struct LedgerTaskDetail {
     /// System-originated continuations: cause, chain hop and admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_continuations: Vec<LedgerSystemContinuation>,
+    /// Latest complete snapshot from the newest linked run, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_plan: Option<LedgerAgentPlan>,
 }
 
 /// Compact snapshot for an agent run (its own conversation only).

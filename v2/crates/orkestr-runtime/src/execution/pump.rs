@@ -27,6 +27,7 @@ pub(super) struct CodexOutput {
     pub(super) writing: Option<super::provider_write::PendingWrite>,
     pub(super) native_model: Option<String>,
     pub(super) models: super::model_evidence::ModelEvidence,
+    plans: super::plan_evidence::PlanEvidence,
     pub(super) capacity: super::capacity::CapacityRetry,
 }
 impl Provider for CodexOutput {
@@ -155,6 +156,11 @@ impl Provider for CodexOutput {
             self.failed = Some(error.clone());
             return Err(error);
         }
+        if let Some(items) = self.stream.take_plan() {
+            if self.broker.is_some() {
+                self.plans.observe(items);
+            }
+        }
         while let Some(model) = self.stream.take_model_observation() {
             self.models.observe(model)?;
         }
@@ -222,6 +228,7 @@ impl CodexPump {
                 steering: None,
                 native_model: None,
                 models: Default::default(),
+                plans: Default::default(),
                 capacity: Default::default(),
             },
             #[cfg(all(test, feature = "fixture-test-controls"))]
@@ -332,7 +339,15 @@ impl CodexPump {
                 return Err(supervisor::Error::Store(error));
             }
         }
-        supervisor::step(store, &mut self.source, &self.admission, &mut self.cursor).await
+        let admission = &self.admission;
+        supervisor::step_before_append(
+            store,
+            &mut self.source,
+            admission,
+            &mut self.cursor,
+            async |source, event| source.plans.flush(store, admission, event).await,
+        )
+        .await
     }
     #[cfg(test)]
     pub(super) fn prepared_for_provider_write(&self) -> bool {

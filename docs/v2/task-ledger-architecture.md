@@ -812,6 +812,29 @@ and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
 forward recovery or an authorized checkpoint.
 
+## Read-only agent plan
+
+`GET /api/v2/ledger/tasks/{task}` may include an owner-only `agent_plan` field.
+Its shape is
+`{"provider":"codex","items":[{"text":"Review sample","status":"in_progress"}],"updated_ms":1767225600000}`.
+Provider values are `codex` and `claude`. Item statuses are `pending`,
+`in_progress`, and `completed`. `updated_ms` is the snapshot's SQLite write
+time in Unix milliseconds. An empty `items` list clears the provider's plan.
+The field is omitted if the latest run linked to the task has no snapshot.
+Links are ordered by link time, with insertion order breaking ties.
+
+Codex structured plan updates and Claude TodoWrite calls carry whole
+snapshots. The latest stored snapshot describes the provider's stated plan
+and does not change run state, task state, reply delivery, or Task Center
+counters. Open task details refresh periodically to pick up plan-only
+changes. Clients display labels as plain text in the owner's task detail.
+
+For the provisional `0122_ledger_run_plans.sql` down-step, verify the pinned
+migration and schema. In one `BEGIN IMMEDIATE` transaction, run
+`ROLLBACK_0122_CHECK` and apply `ROLLBACK_0122_DDL` only if the check returns
+zero. A populated table requires compatible forward recovery or an authorized
+checkpoint.
+
 ## Source register
 
 Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.

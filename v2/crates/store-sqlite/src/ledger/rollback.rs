@@ -75,3 +75,9 @@ DROP TABLE ledger_goal_proposals;
 DROP TABLE ledger_goals;
 DROP TABLE ledger_goal_settings;
 DELETE FROM _sqlx_migrations WHERE version=115;";
+
+/// Check in the same `BEGIN IMMEDIATE` transaction as the inverse.
+pub const ROLLBACK_0122_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
+/// Refuse the DDL-only down-step unless the check returned zero.
+pub const ROLLBACK_0122_DDL: &str = "DROP TABLE ledger_run_plans;
+DELETE FROM _sqlx_migrations WHERE version=122;";

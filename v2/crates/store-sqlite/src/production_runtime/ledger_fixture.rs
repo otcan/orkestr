@@ -169,6 +169,19 @@ impl LedgerCase {
             Uuid::parse_str(&input).unwrap(),
         )
     }
+    pub(crate) async fn observe_plan(
+        &self,
+        c: &ConversationId,
+        sequence: i64,
+        items: &[orkestr_v2_contracts::ledger::LedgerAgentPlanItem],
+    ) {
+        let turn = self.turns.lock().unwrap().get(c).unwrap().clone();
+        self.case
+            .handle
+            .observe_run_plan(&turn, sequence, items)
+            .await
+            .unwrap();
+    }
     /// Admit one message with this author; `authenticated` records the owner
     /// service session as its request source (like the WhatsApp adapter).
     pub(crate) async fn message(
