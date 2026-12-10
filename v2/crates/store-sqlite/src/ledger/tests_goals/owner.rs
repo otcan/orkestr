@@ -279,7 +279,7 @@ fn goal_set_rejects_coordinator_and_whatsapp_callers() {
         owner,
         channel: LedgerChannel::Whatsapp,
         source_message: Some(Uuid::new_v4()),
-        binding: None,
+        binding: Some(MessageBinding::ReplyQuote),
     });
     assert!(matches!(result, Err(ResourceError::Unauthorized)));
 }

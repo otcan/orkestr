@@ -62,7 +62,7 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::Conflict("ledger_revision_conflict") => Error(
             StatusCode::CONFLICT,
             "ledger_revision_conflict",
-            "This goal changed while you were editing. Reopen the form to review its latest values.",
+            "This goal changed while you were editing. Reload it to review its latest values.",
         ),
         ResourceError::Conflict("ledger_command_conflict") => Error(
             StatusCode::CONFLICT,
