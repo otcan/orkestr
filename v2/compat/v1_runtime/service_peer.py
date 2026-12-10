@@ -108,12 +108,11 @@ def _diag_tcp_row(diag, port_id, seq, deadline, local, remote):
     require(kind == _SOCK_DIAG_BY_FAMILY and len(reply) >= _DIAG_MSG.size, 'peer_kernel_proof_unavailable')
     family, state, actual, interface, uid, inode = _DIAG_MSG.unpack_from(reply)
     require(family == socket.AF_INET, 'peer_kernel_proof_unavailable')
-    # The kernel's exact handler can return a listener or a closing socket
-    # despite idiag_states. Only an established row can prove ownership.
-    if state != _TCP_ESTABLISHED:
-        return None
-    require(actual == endpoints and interface == 0, 'peer_kernel_proof_unavailable')
-    return uid, inode
+    # Keep a returned row distinct from ENOENT. The exact handler can return
+    # a listener or a closing socket despite idiag_states.
+    if state == _TCP_ESTABLISHED:
+        require(actual == endpoints and interface == 0, 'peer_kernel_proof_unavailable')
+    return state, uid, inode
 
 
 def _diag_tcp_supported(diag, port_id, deadline):
@@ -153,10 +152,14 @@ def _tcp_peer_inode(local, remote, client_inode, core_uid, deadline):
             port_id, _ = diag.getsockname()
             client = _diag_tcp_row(diag, port_id, 1, deadline, local, remote)
             if client is not None:
-                if not client_inode or client[1] != client_inode:
+                state, _, inode = client
+                if state != _TCP_ESTABLISHED or not client_inode or inode != client_inode:
                     return None
                 peer = _diag_tcp_row(diag, port_id, 2, deadline, remote, local)
-                return peer[1] if peer is not None and peer[0] == core_uid and peer[1] else None
+                if peer is None:
+                    return None
+                state, uid, inode = peer
+                return inode if state == _TCP_ESTABLISHED and uid == core_uid and inode else None
             if _diag_tcp_supported(diag, port_id, deadline):
                 return None
     _proof_time_left(deadline)
