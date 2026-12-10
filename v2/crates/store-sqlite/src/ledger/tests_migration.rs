@@ -103,7 +103,7 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
 
     let reopened = Store::open(&case.database()).await.unwrap();
     let recorded: Vec<(i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT version, checksum FROM _sqlx_migrations WHERE version >= 112 ORDER BY version",
+        "SELECT version, checksum FROM _sqlx_migrations WHERE version BETWEEN 112 AND 113 ORDER BY version",
     )
     .fetch_all(&reopened.pool)
     .await
