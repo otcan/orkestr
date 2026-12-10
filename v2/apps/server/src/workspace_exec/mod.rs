@@ -1,17 +1,16 @@
 //! A separate project command sandbox; native provider policy stays read-only.
 //! The optional trusted profile adds host toolchains, optional network,
 //! explicit credential allowlists and detached jobs, all operator-configured.
+mod command;
 mod jobs;
 mod managed;
 mod operation;
 mod render;
 
+use crate::delegated_process::RESULT_MARGIN_MS;
 use jobs::{Jobs, Started};
 use operation::{Control, Operation};
-use orkestr_runtime::{
-    worker_sandbox::{WorkerCancellation, WorkerLimits, WorkerSandboxError},
-    workspace_exec::{profile::TrustedProfile, CommandKind, WorkspaceExecSandbox},
-};
+use orkestr_runtime::workspace_exec::{profile::TrustedProfile, CommandKind, WorkspaceExecSandbox};
 use orkestr_v2_store_sqlite::{
     ConsumedWorkspaceExec, Store, WorkspaceExecConsumption, WorkspaceExecDelegation,
     WorkspaceExecOutput, WorkspaceExecProfile, WorkspaceExecResultPreparation,
@@ -25,8 +24,6 @@ use std::{
 use tokio::sync::Semaphore;
 
 const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
-/// Result preparation must still find the consumed delegation unexpired.
-const RESULT_MARGIN_MS: i64 = 2_000;
 const MAX_JOB_WAIT: Duration = Duration::from_secs(20);
 static GATES: OnceLock<(Arc<Semaphore>, Arc<Semaphore>)> = OnceLock::new();
 
@@ -38,13 +35,6 @@ pub(crate) struct WorkspaceExecDispatcher {
     managed: Option<managed::Managed>,
     jobs: Option<Arc<Jobs>>,
     worker_run_ms: Option<u32>,
-}
-
-struct CancelOnDrop(WorkerCancellation);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
 }
 
 impl WorkspaceExecDispatcher {
@@ -122,6 +112,11 @@ impl WorkspaceExecDispatcher {
             .await
             .map_err(|_| "workspace command queue expired")?
             .map_err(|_| "workspace command queue unavailable")?;
+        command::check_admission(
+            delegation.expires_at_ms(),
+            self.managed.is_some(),
+            self.trusted(),
+        )?;
         let launch = match self
             .store
             .consume_workspace_exec(&self.credential, delegation)
@@ -188,92 +183,6 @@ impl WorkspaceExecDispatcher {
                 Err("workspace command result uncertain")
             }
         }
-    }
-
-    async fn command(
-        &self,
-        launch: &Arc<ConsumedWorkspaceExec>,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        retained: Box<dyn Send + 'static>,
-    ) -> Result<WorkspaceExecOutput, &'static str> {
-        let cancellation = WorkerCancellation::default();
-        let _cleanup = CancelOnDrop(cancellation.clone());
-        let child_cancel = cancellation.clone();
-        let trusted = self.trusted();
-        let maximum = self
-            .sandbox
-            .as_ref()
-            .ok_or("legacy workspace sandbox absent")?
-            .limits(CommandKind::Command)
-            .ok_or("workspace command limits unavailable")?;
-        let (store, credential, sandbox, cap) = (
-            self.store.clone(),
-            self.credential.clone(),
-            self.sandbox
-                .clone()
-                .ok_or("legacy workspace sandbox absent")?,
-            launch.clone(),
-        );
-        let deadline = Instant::now() + QUEUE_DEADLINE;
-        let mut job = tokio::task::spawn_blocking(move || {
-            let limits = if trusted {
-                trusted_limits(cap.expires_at_ms(), now_ms()?, maximum)?
-            } else {
-                command_limits(cap.expires_at_ms(), now_ms()?)?
-            };
-            let child = store
-                .with_workspace_exec_fence(&credential, &cap, |workspace| {
-                    if Instant::now() >= deadline {
-                        return Err("workspace command spawn deadline");
-                    }
-                    sandbox
-                        .start(
-                            cap.source(),
-                            workspace,
-                            limits,
-                            &child_cancel,
-                            Box::new((permit, retained, cap.clone())),
-                        )
-                        .map_err(|_| "workspace command spawn refused")
-                })
-                .map_err(|_| "workspace command spawn fence refused")??;
-            // The actual reaper owns the accounting and grant even when this
-            // bounded wait refuses cleanup. Never block SQLite on that wait.
-            if !trusted {
-                return child
-                    .wait(&child_cancel)
-                    .map_err(|_| "workspace command wait refused");
-            }
-            match child.wait_truncated(&child_cancel) {
-                // Dropping the process already killed and reaped its cgroup.
-                Err(WorkerSandboxError::Timeout) => Ok(render::timed_out(limits.timeout)),
-                result => result.map_err(|_| "workspace command wait refused"),
-            }
-        });
-        let mut interval = tokio::time::interval(Duration::from_millis(25));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut refused = false;
-        let joined = loop {
-            tokio::select! {
-                result = &mut job => break result,
-                _ = interval.tick(), if !refused => {
-                    if !self.authorized(launch).await {
-                        refused = true;
-                        cancellation.cancel();
-                    }
-                }
-            }
-        };
-        let output = joined.map_err(|_| "workspace command join refused")??;
-        if refused {
-            return Err("workspace command authority changed");
-        }
-        Ok(WorkspaceExecOutput {
-            stdout: output.stdout,
-            stderr: output.stderr,
-            exit_code: output.exit_code,
-            signal: output.signal,
-        })
     }
 
     async fn authorized(&self, launch: &ConsumedWorkspaceExec) -> bool {
@@ -392,80 +301,4 @@ fn now_ms() -> Result<i64, &'static str> {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .ok_or("workspace command clock refused")
-}
-
-fn command_limits(expires_at_ms: i64, now_ms: i64) -> Result<WorkerLimits, &'static str> {
-    let remaining = expires_at_ms
-        .checked_sub(now_ms)
-        .filter(|remaining| *remaining > 0)
-        .ok_or("workspace command expired")?;
-    Ok(WorkerLimits {
-        timeout: Duration::from_millis(remaining.min(30_000) as u64),
-        max_output_bytes: 128 * 1024,
-    })
-}
-
-/// Trusted short commands keep a margin so a timed-out command still returns
-/// its bounded result inside the consumed delegation lifetime.
-fn trusted_limits(
-    expires_at_ms: i64,
-    now_ms: i64,
-    maximum: WorkerLimits,
-) -> Result<WorkerLimits, &'static str> {
-    let remaining = expires_at_ms
-        .checked_sub(now_ms)
-        .and_then(|remaining| remaining.checked_sub(RESULT_MARGIN_MS))
-        .filter(|remaining| *remaining >= 1_000)
-        .ok_or("workspace command expired")?;
-    Ok(WorkerLimits {
-        timeout: Duration::from_millis(remaining as u64).min(maximum.timeout),
-        max_output_bytes: maximum.max_output_bytes,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn command_timeout_never_extends_consumed_lease_or_thirty_second_limit() {
-        assert_eq!(
-            command_limits(90_000, 10_000).unwrap().timeout,
-            Duration::from_secs(30)
-        );
-        assert_eq!(
-            command_limits(12_345, 10_000).unwrap().timeout,
-            Duration::from_millis(2345)
-        );
-        assert_eq!(
-            command_limits(12_345, 10_000).unwrap().max_output_bytes,
-            128 * 1024
-        );
-        assert!(command_limits(10_000, 10_000).is_err());
-        assert!(command_limits(9_999, 10_000).is_err());
-        assert!(command_limits(i64::MAX, -1).is_err());
-    }
-
-    #[test]
-    fn trusted_timeout_keeps_result_margin_and_profile_ceiling() {
-        let maximum = WorkerLimits {
-            timeout: Duration::from_secs(20),
-            max_output_bytes: 4096,
-        };
-        assert_eq!(
-            trusted_limits(90_000, 10_000, maximum).unwrap().timeout,
-            Duration::from_secs(20)
-        );
-        assert_eq!(
-            trusted_limits(15_000, 10_000, maximum).unwrap().timeout,
-            Duration::from_secs(3)
-        );
-        assert_eq!(
-            trusted_limits(15_000, 10_000, maximum)
-                .unwrap()
-                .max_output_bytes,
-            4096
-        );
-        assert!(trusted_limits(12_999, 10_000, maximum).is_err());
-        assert!(trusted_limits(i64::MAX, -1, maximum).is_err());
-    }
 }

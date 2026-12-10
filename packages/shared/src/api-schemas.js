@@ -431,6 +431,7 @@ export const threadBindingUpdateSchema = {
       authorizedContactIds: arrayValue,
       authorizedContactAliases: arrayValue,
       mirrorToWhatsApp: { type: "boolean" },
+      read_receipts: { type: "boolean" },
       suppressWhatsAppUpdates: { type: "boolean" },
       suppressWhatsAppDebugFooter: { type: "boolean" },
       remoteBackend: stringValue,

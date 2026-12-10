@@ -53,8 +53,28 @@ pub(crate) fn real_migrations() -> RealMigrations {
     RealMigrations(())
 }
 
-/// Restore schema 112 in a historical fixture, inside its write transaction.
-pub(crate) async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
+/// Restore schema 112 in an empty historical fixture, from newest to oldest.
+pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    use crate::ledger::{
+        ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
+    };
+
+    crate::operator_alerts::rollback::downgrade(tx).await;
+    for (check, ddl, data) in [
+        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL, "goal records"),
+        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, "enrollment policy"),
+    ] {
+        let used: i64 = sqlx::query_scalar(check)
+            .fetch_one(&mut **tx)
+            .await
+            .unwrap();
+        assert_eq!(used, 0, "historical fixture must not erase {data}");
+        sqlx::raw_sql(ddl).execute(&mut **tx).await.unwrap();
+    }
+    downgrade_cut_retry(tx).await;
+}
+
+async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
         .fetch_one(&mut *connection)
         .await
@@ -65,6 +85,16 @@ pub(crate) async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
         .await
         .unwrap();
     let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=113")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+
+    sqlx::query("DROP INDEX restricted_approvals_pending_scan")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=119")
         .execute(connection)
         .await
         .unwrap();

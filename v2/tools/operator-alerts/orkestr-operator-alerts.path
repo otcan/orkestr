@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the operator alert handoff spool
+
+[Path]
+PathExistsGlob=/var/lib/orkestr-operator-alerts/spool/*.json
+Unit=orkestr-operator-alerts.service
+
+[Install]
+WantedBy=multi-user.target
