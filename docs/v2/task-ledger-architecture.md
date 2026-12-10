@@ -901,3 +901,43 @@ markers, and the post flag. A reviewed reverse migration must check for zero
 rows with these fields set and drop the coordinator rate index and columns in
 the same immediate transaction. Use a migration-aware release to preserve any
 recorded coordinator cards, credentials or opted-in posts.
+
+### Optional Task Center fields
+
+`work.fields.update`, `work.evidence.record` and `work.progress.record`
+use the existing owner and agent ledger command routes. Each takes a
+`subject` such as `{"kind":"task","id":"<task UUID>"}` and an
+`expected_revision`. The receipt's `work` object gives the resulting
+revision and, when applicable, the evidence ID. A fields patch omits keys to
+keep them and uses `{"kind":"unknown"}` to clear them. Task-to-goal links
+refer to existing goals in the same conversation. An advisory date and its
+IANA timezone have no effect on existing task waits or execution.
+
+Evidence references carry a source identifier, source time, reason and
+verification. Agent submissions are reported. The owner browser may attest
+to verified evidence with an exact persisted receipt from the subject's
+conversation. Use a `ledger_event` receipt with its `event_sequence` for
+a task command or a `goal_event` receipt with its `goal_event_sequence`
+for a goal change. Verified checkpoint marks require the corresponding
+subject's latest checkpoint receipt. Verified deliverables use a
+completion receipt. Pull request references are external assertions
+recorded in the subject's scope. Core does not fetch external references.
+A thread-ask edge requires an exact owner-scoped ask ID or returned message
+receipt and appears as inferred for review.
+
+The owner browser can read a subject with
+`GET /api/v2/task-center/work?task=<uuid>` or `?goal=<uuid>`. The work
+detail includes bounded evidence and dependency lists. Dependency traversal
+follows waiting task-outcome edges and reports a lower bound when the graph
+exceeds its node budget. Thread summaries include direct dependencies,
+the latest verified progress mark and the earliest open subject's recorded
+advisory date. Explicit no-check and no-blocker assertions are projected
+separately from unknowns.
+
+Migration `0116_task_center_fields.sql` is provisional. For its reviewed
+inverse, verify the pinned migration version and SQLx checksum, confirm the
+expected schema, and run `ROLLBACK_0116_CHECK` inside the same
+`BEGIN IMMEDIATE` transaction. Run `ROLLBACK_0116_DDL` and commit only
+when the guard returns zero. The guard counts new rows and immutable command
+receipts, including no-op receipts. Use forward recovery or an authorized
+checkpoint if the migration has been used.

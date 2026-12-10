@@ -1,6 +1,7 @@
 //! Task Center owner-browser reads. Task Ledger keeps its existing authority.
 use super::*;
 use axum::extract::{rejection::QueryRejection, Query};
+use orkestr_v2_contracts::ledger::{LedgerGoalId, LedgerTaskId, WorkSubject};
 use orkestr_v2_contracts::task_center::{TaskListQuery, ThreadListQuery};
 use orkestr_v2_store_sqlite::ResourceError;
 
@@ -10,6 +11,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/task-center/tasks", get(tasks))
         .route("/api/v2/task-center/threads", get(threads))
         .route("/api/v2/task-center/goals", get(goals).put(set_goals))
+        .route("/api/v2/task-center/work", get(work))
 }
 
 pub(super) async fn session(
@@ -142,4 +144,31 @@ async fn set_goals(
     Ok(output(
         serde_json::json!({"goals_enabled": setting.goals_enabled, "changed": changed}),
     ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkQuery {
+    task: Option<LedgerTaskId>,
+    goal: Option<LedgerGoalId>,
+}
+
+async fn work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<WorkQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let subject = match (query.task, query.goal) {
+        (Some(id), None) => WorkSubject::Task { id },
+        (None, Some(id)) => WorkSubject::Goal { id },
+        _ => return Err(failure(ResourceError::Invalid)),
+    };
+    state
+        .store
+        .task_center_work(&credential, &owner, subject)
+        .await
+        .map(output)
+        .map_err(failure)
 }
