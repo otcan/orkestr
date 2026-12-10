@@ -7,6 +7,11 @@ use crate::Store;
 use orkestr_v2_application::runtime::{ProviderEvent, RuntimeStore};
 use orkestr_v2_contracts::{ConversationId, ExecutionControlRequest};
 
+use crate::history_import::timers::{
+    authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
+    TimerTarget,
+};
+
 /// Who stops the running turn.
 pub(crate) enum Cut {
     /// The release train's Stop route (`release_train/<key>`).
@@ -101,10 +106,16 @@ impl LedgerCase {
     /// One due occurrence of a fresh interval timer of `c`, admitted by the
     /// timer scheduler with its queued `timer-window:` intent. Its message.
     pub(crate) async fn timer_input(&self, c: &ConversationId, name: &str) -> uuid::Uuid {
-        use crate::history_import::timers::{
-            authority::DurableTimerEnable, TimerEnableRequest, TimerImportRequest, TimerSchedule,
-            TimerTarget,
-        };
+        self.timer_input_with_schedule(c, name, TimerSchedule::Interval { every_ms: 60_000 })
+            .await
+    }
+
+    pub(in crate::production_runtime) async fn timer_input_with_schedule(
+        &self,
+        c: &ConversationId,
+        name: &str,
+        schedule: TimerSchedule,
+    ) -> uuid::Uuid {
         let namespace = uuid::Uuid::new_v4();
         let store = &self.case.store;
         store
@@ -116,7 +127,7 @@ impl LedgerCase {
                     source_namespace: "synthetic-v1".into(),
                     source_timer_id: format!("timer-{name}"),
                     source_enabled: true,
-                    schedule: TimerSchedule::Interval { every_ms: 60_000 },
+                    schedule,
                 },
                 &TimerTarget {
                     conversation_id: c.clone(),

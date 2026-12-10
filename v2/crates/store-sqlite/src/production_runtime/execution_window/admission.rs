@@ -195,6 +195,9 @@ pub(super) async fn release_unstarted(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    if super::cut_retry::finish_unrun(tx, window, event).await? {
+        return Ok(true);
+    }
     sqlx::query("UPDATE execution_window_queue SET state='queued',window_id=NULL WHERE event_id=? AND window_id=? AND state='dispatched'")
         .bind(event).bind(window.to_string()).execute(&mut *tx).await.map_err(db)?;
     Ok(true)
@@ -207,6 +210,7 @@ pub(super) async fn source_in(
     input: &ExecutionWindowRequest,
 ) -> Result<()> {
     queued_input_in(tx, owner, conversation, input).await?;
+    super::cut_retry::validate_intent(tx, owner, conversation, input).await?;
     crate::source_continuation::validate(tx, owner, conversation, &input.input_message_id)
         .await
         .map_err(crate::source_continuation::runtime_error)?;

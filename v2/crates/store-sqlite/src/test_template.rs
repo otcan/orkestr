@@ -19,7 +19,7 @@
 //! spawn, copy it too instead of each migrating once more.
 use crate::Store;
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Row, SqliteConnection};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -51,6 +51,24 @@ impl Drop for RealMigrations {
 pub(crate) fn real_migrations() -> RealMigrations {
     REAL.with(|real| real.set(Some(0)));
     RealMigrations(())
+}
+
+/// Restore schema 112 in a historical fixture, inside its write transaction.
+pub(crate) async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase retry decisions");
+    sqlx::query("DROP TABLE cut_timer_retry_dispositions")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=113")
+        .execute(connection)
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {

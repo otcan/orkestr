@@ -19,7 +19,7 @@ impl Suppression {
 }
 
 pub(super) async fn conversation_until(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut sqlx::SqliteConnection,
     owner: &OwnerId,
     conversation: &str,
 ) -> Result<Option<i64>> {
@@ -28,13 +28,13 @@ pub(super) async fn conversation_until(
     )
     .bind(owner.to_string())
     .bind(conversation)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(tx)
     .await
     .map_err(unavailable)
 }
 
 pub(super) async fn load(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut sqlx::SqliteConnection,
     owner: &OwnerId,
     namespace: Uuid,
     schedule: &TimerSchedule,

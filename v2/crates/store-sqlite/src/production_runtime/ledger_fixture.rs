@@ -93,6 +93,21 @@ impl LedgerCase {
         let turn = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), turn);
     }
+    pub(super) async fn propose_turn(&self, c: &ConversationId) {
+        let turn = self.turns.lock().unwrap().get(c).unwrap().clone();
+        for (sequence, event) in [
+            (1, ProviderEvent::Started),
+            (2, ProviderEvent::Progress("Synthetic final".into())),
+            (3, ProviderEvent::CompletedProposal { synthetic: false }),
+        ] {
+            self.case
+                .handle
+                .append_provider_event(&self.case.owner, &turn, &input(&turn, sequence, event))
+                .await
+                .unwrap();
+        }
+    }
+
     /// Finish the running turn of `c`, then start the next one, which takes
     /// the next queued input(s).
     pub(crate) async fn next_turn(&self, c: &ConversationId, key: &str) {
