@@ -66,10 +66,14 @@ pub fn AllGoals() -> Element {
                     }
                 }
             }
-            GoalResults { key: "{filter():?}-{term}", filter: filter(), search: term,
-                oncounts: move |next: (String, GoalThreadCounts)| {
-                    if facets.peek().as_ref() != Some(&next) { facets.set(Some(next)); }
-                },
+            // Remount the paging hooks when the filters change. Dioxus
+            // reconciles keys within a fragment of siblings.
+            for (mode, term) in [(filter(), term)] {
+                GoalResults { key: "{mode:?}-{term}", filter: mode, search: term,
+                    oncounts: move |next: (String, GoalThreadCounts)| {
+                        if facets.peek().as_ref() != Some(&next) { facets.set(Some(next)); }
+                    },
+                }
             }
         }
     }
