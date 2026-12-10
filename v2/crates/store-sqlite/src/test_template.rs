@@ -55,6 +55,7 @@ pub(crate) fn real_migrations() -> RealMigrations {
 
 /// Drop the scheduling indexes before any historical fixture rolls back alerts.
 pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    crate::ledger::downgrade_task_links(tx).await;
     for (version, ddl) in [
         (119_i64, "DROP INDEX restricted_approvals_pending_scan;"),
         (

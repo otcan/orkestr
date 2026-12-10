@@ -6,6 +6,8 @@ mod coordinator;
 mod goals;
 #[path = "ledger_owner_goals_http_tests.rs"]
 mod owner_goals;
+#[path = "ledger_task_http_tests.rs"]
+mod task_registration;
 
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;

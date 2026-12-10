@@ -126,10 +126,23 @@ pub(in crate::production_runtime) async fn finish(
     text: &str,
     key: &str,
 ) {
-    for (sequence, event) in [
-        (1, ProviderEvent::Started),
-        (2, ProviderEvent::Progress(text.into())),
-    ] {
+    finish_parts(f, c, p, &[text], key).await;
+}
+
+pub(in crate::production_runtime) async fn finish_parts(
+    f: &Case,
+    c: &ConversationId,
+    p: &ProviderAdmission,
+    parts: &[&str],
+    key: &str,
+) {
+    let events = std::iter::once(ProviderEvent::Started).chain(
+        parts
+            .iter()
+            .map(|text| ProviderEvent::Progress((*text).into())),
+    );
+    for (index, event) in events.enumerate() {
+        let sequence = index as u64 + 1;
         f.handle
             .append_provider_event(&f.owner, p, &input(p, sequence, event))
             .await
@@ -140,7 +153,11 @@ pub(in crate::production_runtime) async fn finish(
         .append_provider_event(
             &f.owner,
             p,
-            &input(p, 3, ProviderEvent::CompletedProposal { synthetic: false }),
+            &input(
+                p,
+                parts.len() as u64 + 2,
+                ProviderEvent::CompletedProposal { synthetic: false },
+            ),
         )
         .await
         .unwrap();

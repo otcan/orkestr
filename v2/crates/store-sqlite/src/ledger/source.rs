@@ -12,6 +12,7 @@ pub(super) struct OwnerMessage {
     /// Acceptance time (UTC ms) of its `message_accepted` event.
     pub(super) accepted_ms: Option<i64>,
     adapter_session: bool,
+    web_composer: bool,
     adapter_input: bool,
     /// The input a web answer admitted (`continue_web.rs`, key `ledger:`).
     ledger_input: bool,
@@ -35,6 +36,9 @@ pub(super) async fn owner_message(
         accepted_ms: row.get("accepted_ms"),
         ledger_input: row.get("ledger_input"),
         adapter_session,
+        web_composer: row.get::<Option<&str>, _>("owner_input_source") == Some("web_composer")
+            && row.get::<Option<&str>, _>("session_kind") == Some("browser")
+            && !row.get::<bool, _>("has_service_credential"),
         adapter_input,
     })
 }
@@ -149,6 +153,19 @@ pub(super) async fn relayed_message(
     message: Uuid,
 ) -> Result<OwnerInput> {
     let owner = caller.owner().to_string();
+    let found = served_owner_message(c, caller, conversation, message).await?;
+    binding_input(c, &owner, conversation, message, found)
+        .await?
+        .ok_or(NOT_OWNER)
+}
+
+pub(super) async fn served_owner_message(
+    c: &mut Conn,
+    caller: &Caller,
+    conversation: &str,
+    message: Uuid,
+) -> Result<OwnerMessage> {
+    let owner = caller.owner().to_string();
     let found = owner_message(c, &owner, conversation, message).await?;
     if found.ledger_input {
         return Err(ResourceError::Conflict("ledger_source_is_answer"));
@@ -165,7 +182,60 @@ pub(super) async fn relayed_message(
             return Err(ResourceError::Conflict("ledger_source_not_current"));
         }
     }
-    binding_input(c, &owner, conversation, message, found)
-        .await?
-        .ok_or(NOT_OWNER)
+    Ok(found)
+}
+
+/// Genuine composer or adapter words and the intact reply context of the
+/// original message. Imported text and edit notices never register tasks.
+pub(super) async fn task_input(
+    c: &mut Conn,
+    message: Uuid,
+    found: &OwnerMessage,
+) -> Result<Option<OwnerInput>> {
+    if found.ledger_input
+        || (!found.web_composer && !found.adapter_input)
+        || note_header(&found.text, found.adapter_input)
+    {
+        return Ok(None);
+    }
+    let id = message.to_string();
+    let revised: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM message_revisions WHERE target_message_id=?1 OR notice_message_id=?1)",
+    ).bind(&id).fetch_one(&mut *c).await.map_err(unavailable)?;
+    if revised {
+        return Ok(None);
+    }
+    let reply: Option<String> =
+        sqlx::query_scalar("SELECT reply_to FROM message_reply_to WHERE message_id=?")
+            .bind(id)
+            .fetch_optional(c)
+            .await
+            .map_err(unavailable)?;
+    let context: Option<ReplyContext> = reply.and_then(|json| serde_json::from_str(&json).ok());
+    let visible_web_quote = found.web_composer
+        && context.as_ref().and_then(ReplyContext::quote_ref).is_some()
+        && found.text.trim_start().starts_with("[Replying to ");
+    let text = if found.adapter_input || visible_web_quote {
+        body(&found.text)
+    } else {
+        &found.text
+    };
+    Ok(Some(OwnerInput {
+        text: text.to_owned(),
+        context,
+        edit_notice: None,
+        accepted_ms: found.accepted_ms,
+    }))
+}
+
+pub(super) fn task_channel(found: &OwnerMessage) -> LedgerChannel {
+    if found.adapter_input {
+        LedgerChannel::Whatsapp
+    } else {
+        LedgerChannel::Web
+    }
+}
+
+pub(super) fn require_adapter_input(found: &OwnerMessage) -> Result<()> {
+    check_adapter_input(found)
 }

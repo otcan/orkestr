@@ -44,6 +44,8 @@ use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 mod coordinator;
 #[path = "operator_alerts_http.rs"]
 mod operator_alerts;
+#[path = "ledger_task_http.rs"]
+mod task_registration;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -77,6 +79,7 @@ pub(crate) fn router() -> Router<AppState> {
             post(whatsapp_footer).layer(DefaultBodyLimit::max(512 * 1024)),
         )
         .merge(coordinator::router())
+        .merge(task_registration::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }

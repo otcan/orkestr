@@ -171,7 +171,8 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
     let tables: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'
+          AND name NOT IN ('ledger_task_goal_links','ledger_task_message_links')",
     )
     .fetch_one(&reopened.pool)
     .await

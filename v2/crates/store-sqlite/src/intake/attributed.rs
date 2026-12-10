@@ -201,6 +201,16 @@ pub(crate) async fn admit_with_request_source_in(
             .await
             .map_err(db)?;
     }
+    if !admission.duplicate && owner_input_source.is_some() {
+        crate::ledger::task_intake::on_admission(
+            tx,
+            owner,
+            conversation,
+            admission.receipt.message_id.0,
+            &input.text,
+        )
+        .await?;
+    }
     if !admission.duplicate && credential.is_some() && continuation_source_run_id.is_some() {
         crate::source_continuation::enqueue(
             &mut *tx,

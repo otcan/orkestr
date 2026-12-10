@@ -332,6 +332,10 @@ impl Store {
             goals_enabled: goals.goals_enabled,
             goals: goals.goals,
             goals_total: goals.total,
+            input_message_id: match &caller {
+                Caller::Agent { input, .. } => Some(*input),
+                _ => None,
+            },
             tasks,
             requests,
             snapshot_sequence,

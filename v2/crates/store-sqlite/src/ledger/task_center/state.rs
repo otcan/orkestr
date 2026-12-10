@@ -1,5 +1,5 @@
 //! Task Center status precedence. A successful turn only proves execution.
-use orkestr_v2_contracts::ledger::RequestState;
+use orkestr_v2_contracts::ledger::{OwnerTaskStatus, RequestState};
 use orkestr_v2_contracts::task_center::TaskCenterState::{self, *};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,16 @@ pub(super) struct TaskFacts {
 pub(super) enum Subject<'a> {
     Task(&'a TaskFacts),
     Request { state: RequestState, expired: bool },
+}
+
+pub(super) fn owner_status(facts: &TaskFacts, status: Status) -> OwnerTaskStatus {
+    match facts.lifecycle.as_str() {
+        "completed" => OwnerTaskStatus::Done,
+        "cancelled" => OwnerTaskStatus::Dropped,
+        _ if status.state == Waiting => OwnerTaskStatus::Waiting,
+        "planned" => OwnerTaskStatus::Planned,
+        _ => OwnerTaskStatus::Active,
+    }
 }
 
 /// Terminal lifecycle wins, followed by pause, ordinary asks, review, recovery,

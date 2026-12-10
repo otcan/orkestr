@@ -128,6 +128,13 @@ pub(super) async fn consider(
         Err(ResourceError::Conflict(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
+    // The adapter's task command route consumes these sources. The binder
+    // can reach the message first, including when it quotes a request.
+    if input.as_ref().is_some_and(|input| {
+        super::whatsapp_binding::task_command(binding_text::body(&input.text)).is_some()
+    }) {
+        return Ok(false);
+    }
     let link = decide(tx, candidate, input.as_ref(), accepted).await?;
     sqlx::query("INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,request_id,response_id,considered_ms) VALUES(?,?,?,?,?,?,?)")
         .bind(owner).bind(message.to_string()).bind(conversation).bind(link.binding.as_str())
