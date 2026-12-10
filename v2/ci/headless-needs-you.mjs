@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
-import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
+import { createLive, pushChangedAndWait } from './headless-live-channel-mock.mjs';
 
 const APPROVAL_DIGEST = 'd'.repeat(64);
 const requestId = n => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
@@ -171,8 +171,7 @@ export async function needsYouTablet({ page, state, origin }) {
   await page.waitForSelector('#composer');
   assert.equal(await page.$('#needs-you-here'), null, 'the generic storage key restores Hide');
   state.ledgerItems.push(request(4, A, 'Assistant', 'information', 'What is the fourth title?'));
-  assert.ok(pushChanged(state, path) > 0);
-  await badge(4);
+  await pushChangedAndWait(state, path, 'Needs you badge update', () => badge(4));
   await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
   assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
 
@@ -186,12 +185,10 @@ export async function needsYouTablet({ page, state, origin }) {
   assert.equal(await page.$('#needs-you-here .ledger-card'), null);
   assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
 
-  await watch();
+  const outage = '.global-needs-you .ledger-update-error';
   state.ledgerOffline = true;
-  assert.ok(pushChanged(state, path) > 0);
-  await page.waitForSelector('.global-needs-you .ledger-update-error', { visible: true });
+  await pushChangedAndWait(state, path, 'Needs you outage', () => page.waitForSelector(outage, { visible: true }));
   await badge(4);
   state.ledgerOffline = false;
-  assert.ok(pushChanged(state, path) > 0);
-  await page.waitForSelector('.global-needs-you .ledger-update-error', { hidden: true });
+  await pushChangedAndWait(state, path, 'Needs you recovery', () => page.waitForSelector(outage, { hidden: true }));
 }
