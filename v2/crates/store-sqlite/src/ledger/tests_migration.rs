@@ -96,6 +96,7 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    downgrade_task_center_fields(&mut tx).await;
     let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
@@ -169,6 +170,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    downgrade_task_center_fields(&mut tx).await;
     let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
@@ -218,7 +220,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 19);
+    assert_eq!(tables, 22);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -253,6 +255,7 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    downgrade_task_center_fields(&mut tx).await;
     let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
