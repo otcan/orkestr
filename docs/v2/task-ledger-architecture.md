@@ -775,11 +775,22 @@ the opt-in and retains goals, proposals and audit events. An open decision card
 remains answerable while goals are off. Re-enrolling leaves goals off until the
 owner opts in again. The owner-only `GET` at the same path returns the complete bounded
 list and its exact total. By thread includes the same goals and shows linked
-task pauses. The existing Task Center watch includes the goal audit sequence.
+task pauses. The Goals tab at `#ledger/goals` lists individual goals across all
+visible threads, including retained goals after opt-out. It shows the thread,
+status, progress, next step and as-of time. An open proposal moves its goal to
+the top and can be answered in the row. Active goals follow, then paused and
+failed goals, then done goals and goals with unknown status. Goal IDs break
+ties. The browser-only `GET /api/v2/task-center/goals/all` returns the exact
+total, bounded rows and a cursor when results are truncated. Hidden and
+archived conversations follow the same exclusion rule as the sidebar.
+The existing Task Center live watch includes the goal audit sequence. Goal
+proposals count once as Needs you cards.
 
-During an opted-in Deep turn, use `ledger.py snapshot` to get goal IDs and
-the authenticated run ID. Before the final reply, use `goal-update GOAL_ID`
-with only changed facts. A first update also needs a title. Explicit lists
+During an opted-in Deep turn, maintain one outcome-level goal for the next
+result the thread exists to achieve. Specify a clear done condition and track
+status, progress, blockers and the next step. Before the final reply, use
+`ledger.py snapshot` to get goal IDs and the authenticated run ID, then record
+only changed facts with `goal-update GOAL_ID`. A first update also needs a title. Explicit lists
 replace their prior values. An unchanged update, including an as-of-only
 refresh, returns a quiet receipt. Changed facts default to Core's clock and
 can include an explicit observation time. Goal writes reuse the agent grant
@@ -788,8 +799,9 @@ command. Save the command ID for retries.
 
 Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
 a change of objective or to propose a new direction under the same objective.
-One pending choice per goal appears in Needs you and
-in its By thread detail panel. Only an interactive owner's revision-checked
+The runtime note asks agents to reserve proposals for changes to the objective.
+An open choice appears in Needs you, in the Goals row and in its By thread
+detail panel. Only an interactive owner's revision-checked
 `request.respond` can apply the objective. Approval and decline are
 recorded in the existing request and response ledger without scheduling a
 continuation. Approval of a goal is a scope record. Any external action

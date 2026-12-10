@@ -18,25 +18,6 @@ pub(in crate::ledger) async fn is_goal_request(
         .map_err(unavailable)
 }
 
-pub(super) async fn latest(
-    c: &mut Conn,
-    owner: &str,
-    id: LedgerGoalId,
-) -> Result<Option<LedgerRequest>> {
-    sqlx::query(
-        "SELECT r.* FROM ledger_goal_proposals p JOIN ledger_requests r ON r.id=p.request_id
-         WHERE p.goal_id=? AND r.owner_id=? ORDER BY r.number DESC LIMIT 1",
-    )
-    .bind(id.to_string())
-    .bind(owner)
-    .fetch_optional(c)
-    .await
-    .map_err(unavailable)?
-    .as_ref()
-    .map(rows::request)
-    .transpose()
-}
-
 pub(in crate::ledger) async fn propose(
     c: &mut Conn,
     ctx: &Ctx<'_>,

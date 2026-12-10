@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
-import { createLive } from './headless-live-channel-mock.mjs';
+import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { request } from './headless-needs-you.mjs';
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -97,4 +97,96 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   assert.equal(state.ledgerPosts.length, posts);
   await content('.task-center-counters', '0 total tasks');
   if (phone) await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+}
+
+export async function allGoals({ page, state, origin, phone }) {
+  const approve = decision(23, A, 'Assistant', 'Check the sample reports');
+  const decline = decision(24, B, 'Research notes', 'Switch to an unverified sample');
+  const threads = [
+    thread(A, 'Assistant', [
+      goal(4101, { title: 'Unknown result', as_of_ms: null }),
+      goal(4102, { title: 'Paused result', status: 'paused' }),
+      goal(4103, { title: 'Goal under review', status: 'done', pending_decision: approve.request }),
+    ]),
+    thread(B, 'Research notes', [
+      goal(4104, { title: 'Completed result', status: 'done' }),
+      goal(4105, { title: 'Failed result', status: 'failed' }),
+      goal(4106, { title: 'Active result', status: 'active', progress: 'Three samples verified',
+        next_recommendation: 'Compare the final sample.' }),
+      goal(4107, { title: 'Another goal under review', status: 'active', pending_decision: decline.request }),
+    ]),
+  ];
+  state.taskCenter = { rows: [], threads, goalPageSize: 4 };
+  state.ledgerItems = [approve, decline];
+  state.liveChannel = createLive();
+  const tab = '.task-center-views a[href="#ledger/goals"]';
+  const list = '[aria-label="Goals"]';
+  const row = n => `${list} .task-center-row[data-goal="${id(n)}"]`;
+  const counters = '/api/v2/task-center/counters';
+  const expectText = (selector, value) => page.waitForFunction(
+    (selector, value) => document.querySelector(selector)?.textContent.includes(value),
+    { timeout: 10000 }, selector, value);
+  const ordered = async numbers => {
+    await page.waitForFunction(
+      (list, ids) => [...document.querySelectorAll(`${list} .task-center-row`)]
+        .map(n => n.dataset.goal).join(',') === ids.join(','),
+      { timeout: 10000 }, list, numbers.map(id));
+  };
+
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.click(tab);
+  await page.waitForSelector(`${tab}[aria-current="page"]`);
+  assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
+  await expectText(list, '7 goals');
+  await ordered([4103, 4107, 4106, 4102]);
+  await page.click(`${list} .task-center-more`);
+  await ordered([4103, 4107, 4106, 4102, 4105, 4104, 4101]);
+  await expectText('.global-needs-you .ledger-count', '2');
+  await expectText(`${row(4103)} [data-state=needs_you]`, 'Decision needed');
+  await expectText(`${row(4107)} [data-state=needs_you]`, 'Decision needed');
+  assert.equal(await page.$$eval(`${list} [data-state=needs_you]`, nodes => nodes.length), 2);
+  assert.equal(await page.$eval(`${row(4103)} a.ledger-open-thread`, a => a.hash), `#conversation/${A}`);
+  await expectText(`${row(4103)} a.ledger-open-thread`, 'Assistant');
+  await expectText(`${row(4103)} dl`, 'Compare the synthetic evidence.');
+  await expectText(`${row(4106)} dl`, 'Three samples verified');
+  await expectText(`${row(4106)} dl`, 'Compare the final sample.');
+  await expectText(`${row(4106)} dl`, 'min ago');
+  assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 3);
+  assert.ok(await page.evaluate(() => {
+    const pane = document.querySelector('.workspace-page');
+    return document.documentElement.scrollWidth <= innerWidth && pane.scrollWidth <= pane.clientWidth;
+  }), 'goal rows and decision cards fit the viewport');
+
+  const choose = async (n, item, option) => {
+    const buttons = `${row(n)} .ledger-actions button`;
+    await page.waitForSelector(buttons, { visible: true });
+    const target = (await page.$$(buttons))[option === 'approve' ? 0 : 1];
+    await target.click();
+    await page.waitForSelector(`${row(n)} [data-state=needs_you]`, { hidden: true });
+    const { command } = state.ledgerPosts.at(-1);
+    assert.equal(command.kind, 'request.respond');
+    assert.equal(command.request_id, item.request.id);
+    assert.equal(command.expected_request_revision, item.request.revision);
+    assert.deepEqual(command.response, { kind: 'choice', option });
+  };
+  await choose(4103, approve, 'approve');
+  await ordered([4107, 4106, 4102, 4105, 4103, 4104, 4101]);
+  await choose(4107, decline, 'decline');
+  await ordered([4106, 4107, 4102, 4105, 4103, 4104, 4101]);
+  await expectText('.global-needs-you .ledger-count', '0');
+
+  await page.waitForFunction(() => location.hash === '#ledger/goals');
+  threads[1].goals[2].progress = 'Four samples verified';
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, counters) > 0, 'Goals uses the Task Center live watch');
+  await expectText(`${row(4106)} dl`, 'Four samples verified');
+
+  state.taskCenter = { rows: [], threads: [] };
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, counters) > 0);
+  await expectText(list, 'No goals yet');
+  await expectText(list, 'Goals are opt-in per thread');
+  assert.equal(await page.$eval(`${list} a`, a => a.hash), '#ledger/threads');
+  assert.equal(await page.$(`${list} .task-center-row`), null);
 }

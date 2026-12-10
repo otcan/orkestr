@@ -1,7 +1,7 @@
 //! Task Center owner-browser reads. Task Ledger keeps its existing authority.
 use super::*;
 use axum::extract::{rejection::QueryRejection, Query};
-use orkestr_v2_contracts::task_center::{TaskListQuery, ThreadListQuery};
+use orkestr_v2_contracts::task_center::{GoalListQuery, TaskListQuery, ThreadListQuery};
 use orkestr_v2_store_sqlite::ResourceError;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -10,6 +10,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/task-center/tasks", get(tasks))
         .route("/api/v2/task-center/threads", get(threads))
         .route("/api/v2/task-center/goals", get(goals).put(set_goals))
+        .route("/api/v2/task-center/goals/all", get(all_goals))
 }
 
 pub(super) async fn session(
@@ -88,6 +89,21 @@ async fn threads(
     state
         .store
         .task_center_threads(&credential, &owner, &query)
+        .await
+        .map(output)
+        .map_err(failure)
+}
+
+async fn all_goals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GoalListQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_goals_all(&credential, &owner, &query)
         .await
         .map(output)
         .map_err(failure)

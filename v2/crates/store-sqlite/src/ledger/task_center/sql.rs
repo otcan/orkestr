@@ -1,7 +1,7 @@
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 
 /// All owner-global reads begin with the very same native sidebar exclusion.
-pub(super) fn visible(select: &str) -> String {
+pub(in crate::ledger) fn visible(select: &str) -> String {
     format!(
         "{UNLISTED_CONVERSATIONS},
          visible AS (

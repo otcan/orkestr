@@ -1,6 +1,7 @@
 use super::{command::Ctx, *};
 use sqlx::FromRow;
 
+mod all;
 mod decisions;
 mod observations;
 mod read;
