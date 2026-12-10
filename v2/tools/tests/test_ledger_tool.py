@@ -105,7 +105,8 @@ class LedgerCli(unittest.TestCase):
 
     def test_goal_commands_forward_only_sparse_fields_and_reuse_explicit_ids(self):
         for argv, kind, expected in (
-            (['goal-update', TASK, '--blockers', '[]'], 'goal.update', {'blockers': []}),
+            (['goal-update', TASK, '--blockers', '[]', '--next-step', 'Verify the sample'],
+             'goal.update', {'blockers': [], 'next_step': 'Verify the sample'}),
             (['goal-propose', TASK, '--objective', 'Sample scope', '--next-recommendation', 'Review'],
              'goal.propose', {'objective': 'Sample scope', 'next_recommendation': 'Review'}),
             (['goal-event', TASK, '--event-kind', 'failed', '--run-id', MESSAGE,

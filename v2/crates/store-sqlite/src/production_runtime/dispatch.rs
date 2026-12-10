@@ -235,12 +235,13 @@ impl Store {
             )
             .await
             .unwrap_or(false);
-        let capability = ConsumedProviderDispatch {
+        let mut capability = ConsumedProviderDispatch {
             launch,
             work_deadline_ms,
             extension_ceiling_ms: None,
             ledger_enrolled,
             goals_enabled,
+            goal_notice: false,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),
@@ -257,6 +258,20 @@ impl Store {
             &claim.provider.run.run_id.to_string(),
         )
         .await?;
+        let notice = orkestr_v2_contracts::ledger::GOAL_CHANGE_NOTE;
+        capability.goal_notice = won
+            && goals_enabled
+            && !capability
+                .text()
+                .starts_with(super::parallel_deep_turns::SLOT_NOTE)
+            && capability.text().len() + notice.len() + 2 <= super::capability::PROVIDER_INPUT_MAX
+            && crate::ledger::take_goal_notice(
+                &mut tx,
+                row.get("owner_id"),
+                row.get("conversation_id"),
+            )
+            .await
+            .unwrap_or(false);
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("consume-before-commit");
         #[cfg(feature = "fixture-test-controls")]

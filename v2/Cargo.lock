@@ -4184,6 +4184,7 @@ dependencies = [
  "age",
  "hmac",
  "jiff",
+ "libsqlite3-sys",
  "orkestr-v2-application",
  "orkestr-v2-contracts",
  "orkestr-v2-domain",

@@ -31,6 +31,7 @@ impl Ctx<'_> {
             duplicate: false,
             event_sequence: 0,
             task: None,
+            goal: None,
             request: None,
             response: None,
             continuation: None,
@@ -86,6 +87,7 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
@@ -237,6 +239,7 @@ pub(super) async fn apply_unstored(
             super::task_links::link_message(c, &ctx, command, false).await
         }
         C::TaskNotATask(command) => super::task_intake::undo(c, &ctx, command).await,
+        C::GoalSet(command) => super::goals::set(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,

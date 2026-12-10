@@ -17,7 +17,7 @@ export function bootstrap(manifest,id){
   validateManifest(manifest);
   if(!/^[0-9a-f]{64}$/.test(id))throw Error('invalid UI release identity');
   const base=`/_ui/${id}/`,module=manifest.entrypoints.module,wasm=manifest.entrypoints.wasm;
-  return Buffer.from(`<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="orkestr-ui-assets" content="${base}"><title>Orkestr</title></head>\n<body><div id="main"></div><script type="module">import init from '${base}${module}?v=${manifest.assets[module].sha256.slice(0,16)}'; await init({module_or_path: '${base}${wasm}?v=${manifest.assets[wasm].sha256.slice(0,16)}'});</script></body></html>\n`);
+  return Buffer.from(`<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="orkestr-ui-assets" content="${base}"><meta name="orkestr-ui-build" content="${id}"><title>Orkestr</title></head>\n<body><div id="main"></div><script type="module">import init from '${base}${module}?v=${manifest.assets[module].sha256.slice(0,16)}'; await init({module_or_path: '${base}${wasm}?v=${manifest.assets[wasm].sha256.slice(0,16)}'});</script></body></html>\n`);
 }
 export async function prepareSnapshot({bundle,manifest,approvedBackend,observedBackend,output}){
   validateManifest(manifest);backendProfile(approvedBackend);backendProfile(observedBackend);

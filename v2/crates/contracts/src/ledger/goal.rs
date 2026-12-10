@@ -3,6 +3,7 @@
 use super::*;
 
 pub const GOALS_PER_CONVERSATION: usize = 32;
+pub const GOAL_CHANGE_NOTE: &str = "[The owner changed your goals. Re-read your ledger snapshot.]";
 pub const GOAL_OBJECTIVE_MAX: usize = 2_000;
 pub const GOAL_BLOCKERS_MAX: usize = 8;
 pub const GOAL_EVIDENCE_MAX: usize = 8;
@@ -56,6 +57,13 @@ pub struct GoalState {
     pub objective: Option<String>,
     pub status: GoalStatus,
     pub owner: GoalOwner,
+    /// Durable provenance of an explicit owner edit, independent of last actor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_authored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_revision: Option<i64>,
     pub as_of_ms: Option<i64>,
     pub progress: Option<String>,
     pub evidence: Vec<GoalEvidence>,
@@ -70,11 +78,95 @@ pub struct LedgerGoal {
     #[serde(flatten)]
     pub state: GoalState,
     pub revision: i64,
+    #[serde(default)]
+    pub updated_ms: Option<i64>,
     pub source_failure: Option<GoalFailure>,
     pub last_actor: LedgerActor,
     pub last_agent_run_id: Option<uuid::Uuid>,
     pub pending_decision: Option<LedgerRequest>,
     pub latest_decision: Option<RequestRef>,
+    /// Original fields when the read model overlays a proposal or task pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<GoalRecordedFields>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalRecordedFields {
+    pub status: GoalStatus,
+    pub next_step: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalFields {
+    pub title: String,
+    pub objective: String,
+    pub status: GoalStatus,
+    pub progress: Option<String>,
+    pub next_step: Option<String>,
+}
+
+impl GoalFields {
+    pub fn is_valid(&self) -> bool {
+        matches!(
+            self.status,
+            GoalStatus::Active | GoalStatus::Paused | GoalStatus::Done
+        ) && valid_ledger_text(&self.title, LEDGER_TITLE_MAX)
+            && valid_ledger_text(&self.objective, GOAL_OBJECTIVE_MAX)
+            && self
+                .progress
+                .as_deref()
+                .is_none_or(|v| valid_ledger_text(v, LEDGER_LINE_MAX))
+            && self
+                .next_step
+                .as_deref()
+                .is_none_or(|v| valid_ledger_text(v, LEDGER_LINE_MAX))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GoalSetTarget {
+    Create {
+        conversation_id: crate::ConversationId,
+    },
+    Edit {
+        goal_id: LedgerGoalId,
+        expected_revision: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalSet {
+    pub target: GoalSetTarget,
+    pub fields: GoalFields,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tell_thread: bool,
+}
+
+impl GoalSet {
+    pub(super) fn is_valid(&self) -> bool {
+        let target = match &self.target {
+            GoalSetTarget::Create { conversation_id } => !conversation_id.0.is_nil(),
+            GoalSetTarget::Edit {
+                goal_id,
+                expected_revision,
+            } => !goal_id.0.is_nil() && *expected_revision > 0,
+        };
+        target
+            && self.fields.is_valid()
+            && self
+                .position
+                .is_none_or(|position| (1..=GOALS_PER_CONVERSATION as u32).contains(&position))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalRef {
+    pub id: LedgerGoalId,
+    pub revision: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +199,8 @@ pub struct GoalUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Vec<GoalEvidence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blockers: Option<Vec<String>>,
@@ -122,6 +216,10 @@ impl GoalUpdate {
                 .is_none_or(|v| valid_ledger_text(v, LEDGER_TITLE_MAX))
             && self
                 .progress
+                .as_deref()
+                .is_none_or(|v| valid_ledger_text(v, LEDGER_LINE_MAX))
+            && self
+                .next_step
                 .as_deref()
                 .is_none_or(|v| valid_ledger_text(v, LEDGER_LINE_MAX))
             && self.as_of_ms.is_none_or(|v| v > 0)

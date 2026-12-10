@@ -96,6 +96,20 @@ pub(crate) async fn admit_with_request_source_in(
                     quote.is_own_reply && !quote.unavailable && quote.message_id.is_some()
                 }))
     });
+    // Transport quotes can name WhatsApp-only messages. Other HTTP callers
+    // can quote only a message Core can resolve in this conversation.
+    let adapter_session = source
+        .as_ref()
+        .is_some_and(|(_, kind, service)| kind == "service_browser" && service.is_some());
+    let resolved = match reply_to {
+        Some(quote) if route != IntakeRoute::Internal && !adapter_session => {
+            Some(super::web_quote::resolve(tx, owner, conversation, input, quote).await?)
+        }
+        _ => None,
+    };
+    let (input, reply_to) = resolved
+        .as_ref()
+        .map_or((input, reply_to), |(input, quote)| (input, quote.as_ref()));
     let admission = admit_in_transaction(&mut *tx, owner, conversation, input).await?;
     if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
         sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id,owner_input_source) VALUES(?,?,?,?,?,?)")
@@ -314,6 +328,8 @@ impl Store {
         )
         .await?;
         if route != IntakeRoute::Internal {
+            // Retirement checks the submitted body for reserved note headers.
+            // The canonical quote and any adapter evidence are already stored.
             admission.receipt.disposition = coordinator::disposition(
                 &mut tx,
                 owner,

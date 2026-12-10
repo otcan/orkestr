@@ -21,6 +21,9 @@ mod tasks;
 #[path = "task_center/threads.rs"]
 mod threads;
 
+pub(super) use page::{Page, STALE};
+pub(super) use sql::{goal_enrollment, visible};
+
 impl Store {
     pub async fn task_center_counters(
         &self,

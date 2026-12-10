@@ -55,11 +55,11 @@ pub fn submit(
     if text.trim().is_empty() {
         return false;
     }
-    // A reply carries the visible `[Replying to …]` line the model reads
-    // (as a WhatsApp reply does) and, for V2, the structured quote.
-    let text = match &quote {
-        Some(quote) => chat_timeline::with_reply_line(&text, quote),
-        None => text,
+    // Core writes the native reply line from the stored original. The V1
+    // composer still carries its quote as text on the older surface.
+    let text = match (&target, &quote) {
+        (Target::V1(_), Some(quote)) => chat_timeline::with_reply_line(&text, quote),
+        _ => text,
     };
     let legacy = legacy.filter(|_| quote.is_none());
     let local = format!(
@@ -152,7 +152,11 @@ pub fn DeliveryState(item: Item) -> Element {
 /// Outbox items of `target` the timeline does not show yet (`shown` holds
 /// the server message ids on screen), newest last.
 #[component]
-pub fn OutboxBubbles(target: Target, shown: Vec<String>) -> Element {
+pub fn OutboxBubbles(
+    target: Target,
+    shown: Vec<String>,
+    #[props(default)] quote_targets: BTreeMap<String, String>,
+) -> Element {
     let outbox = use_context::<Signal<Outbox>>();
     let items: Vec<Item> = outbox
         .read()
@@ -169,7 +173,15 @@ pub fn OutboxBubbles(target: Target, shown: Vec<String>) -> Element {
                 li { key: "{item.view_key()}", class: "user-message outbox-message", "data-outbox-key": "{item.key}",
                     article {
                         strong { "You" }
-                        if let Some(quote) = &item.reply_to { Quote { label: chat_timeline::quote_label(quote).to_string(), text: quote.text.clone() } }
+                        if let Some(quote) = &item.reply_to {
+                            match &target {
+                                Target::Native(_) => rsx! { crate::reply_quote_view::TranscriptQuote {
+                                    quote: quote.clone(),
+                                    target: chat_timeline::loaded_quote_target(quote, &quote_targets).map(str::to_owned),
+                                } },
+                                Target::V1(_) => rsx! { Quote { label: chat_timeline::quote_label(quote).to_string(), text: quote.text.clone() } },
+                            }
+                        }
                         crate::rich_text_view::RichText { text: item.display_text() }
                     }
                     DeliveryState { item: item.clone() }
@@ -230,15 +242,29 @@ pub fn ReplyButton(
 
 /// The quoted message above the composer, with a way to cancel the reply.
 #[component]
-pub fn ReplyPreview(draft_key: String) -> Element {
+pub fn ReplyPreview(draft_key: String, composer: String) -> Element {
     let mut drafts = use_context::<Signal<BTreeMap<String, Draft>>>();
     let quote: Option<ReplyTo> = drafts.read().get(&draft_key).and_then(|d| d.quote.clone());
     let Some(quote) = quote else { return rsx! {} };
+    let cancel = move || {
+        if let Some(draft) = drafts.write().get_mut(&draft_key) {
+            draft.quote = None;
+        }
+        let _ = document::eval(&format!(
+            "document.getElementById({})?.focus(); return null;",
+            serde_json::json!(composer)
+        ));
+    };
+    let mut escape = cancel.clone();
+    let mut click = cancel;
     rsx! {
         div { class: "composer-quote", role: "group", "aria-label": "Replying to",
-            Quote { label: chat_timeline::quote_label(&quote).to_string(), text: quote.text.clone() }
+            onkeydown: move |event| {
+                if event.key() == Key::Escape { event.stop_propagation(); escape(); }
+            },
+            Quote { label: chat_timeline::quote_label(&quote).to_string(), text: chat_timeline::clip(&quote.text, chat_timeline::REPLY_SNIPPET_MAX) }
             button { r#type: "button", class: "composer-quote-cancel", "aria-label": "Cancel reply",
-                onclick: move |_| { if let Some(draft) = drafts.write().get_mut(&draft_key) { draft.quote = None; } }, "×" }
+                onclick: move |_| click(), "×" }
         }
     }
 }

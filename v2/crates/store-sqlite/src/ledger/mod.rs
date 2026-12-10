@@ -125,6 +125,8 @@ mod tests_task_registration;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
+mod tests_visibility;
+#[cfg(test)]
 mod tests_wait;
 #[cfg(test)]
 mod tests_whatsapp;
@@ -136,7 +138,7 @@ pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
-pub(crate) use goals::enabled as goals_enabled;
+pub(crate) use goals::{enabled as goals_enabled, take_notice as take_goal_notice};
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
