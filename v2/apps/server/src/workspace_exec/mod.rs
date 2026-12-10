@@ -6,6 +6,7 @@ mod managed;
 mod operation;
 mod render;
 
+use crate::delegated_process::{self, GrantDeadline, RESULT_MARGIN_MS};
 use jobs::{Jobs, Started};
 use operation::{Control, Operation};
 use orkestr_runtime::{
@@ -22,11 +23,10 @@ use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, Semaphore};
 
 const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
-/// Result preparation must still find the consumed delegation unexpired.
-const RESULT_MARGIN_MS: i64 = 2_000;
+const SPAWN_DEADLINE: &str = "workspace command spawn deadline";
 const MAX_JOB_WAIT: Duration = Duration::from_secs(20);
 static GATES: OnceLock<(Arc<Semaphore>, Arc<Semaphore>)> = OnceLock::new();
 
@@ -214,18 +214,24 @@ impl WorkspaceExecDispatcher {
                 .ok_or("legacy workspace sandbox absent")?,
             launch.clone(),
         );
-        let deadline = Instant::now() + QUEUE_DEADLINE;
-        let mut job = tokio::task::spawn_blocking(move || {
-            let limits = if trusted {
-                trusted_limits(cap.expires_at_ms(), now_ms()?, maximum)?
-            } else {
-                command_limits(cap.expires_at_ms(), now_ms()?)?
-            };
-            let child = store
+        let deadline =
+            GrantDeadline::new(launch.expires_at_ms()).ok_or_else(|| spawn_deadline(launch))?;
+        let (started, spawned_child) = oneshot::channel();
+        let job = tokio::task::spawn_blocking(move || {
+            if !deadline.can_spawn() {
+                return Err(SPAWN_DEADLINE);
+            }
+            let (child, limits) = store
                 .with_workspace_exec_fence(&credential, &cap, |workspace| {
-                    if Instant::now() >= deadline {
-                        return Err("workspace command spawn deadline");
+                    if !deadline.can_spawn() {
+                        return Err(SPAWN_DEADLINE);
                     }
+                    let now = now_ms()?;
+                    let limits = if trusted {
+                        trusted_limits(cap.expires_at_ms(), now, maximum)?
+                    } else {
+                        command_limits(cap.expires_at_ms(), now)?
+                    };
                     sandbox
                         .start(
                             cap.source(),
@@ -234,9 +240,14 @@ impl WorkspaceExecDispatcher {
                             &child_cancel,
                             Box::new((permit, retained, cap.clone())),
                         )
+                        .map(|child| (child, limits))
                         .map_err(|_| "workspace command spawn refused")
                 })
-                .map_err(|_| "workspace command spawn fence refused")??;
+                .map_err(|error| {
+                    log_unknown(&cap, format_args!("Authority({error:?})"));
+                    "workspace command spawn fence refused"
+                })??;
+            let _ = started.send(());
             // The actual reaper owns the accounting and grant even when this
             // bounded wait refuses cleanup. Never block SQLite on that wait.
             if !trusted {
@@ -250,22 +261,20 @@ impl WorkspaceExecDispatcher {
                 result => result.map_err(|_| "workspace command wait refused"),
             }
         });
-        let mut interval = tokio::time::interval(Duration::from_millis(25));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut refused = false;
-        let joined = loop {
-            tokio::select! {
-                result = &mut job => break result,
-                _ = interval.tick(), if !refused => {
-                    if !self.authorized(launch).await {
-                        refused = true;
-                        cancellation.cancel();
-                    }
-                }
-            }
-        };
-        let output = joined.map_err(|_| "workspace command join refused")??;
-        if refused {
+        let (joined, refusal) =
+            delegated_process::wait(job, spawned_child, &cancellation, deadline, || {
+                self.store.check_workspace_exec(&self.credential, launch)
+            })
+            .await;
+        if let Some(error) = refusal {
+            log_unknown(launch, format_args!("Authority({error:?})"));
+        }
+        let output = joined.map_err(|_| "workspace command join refused")?;
+        if matches!(output, Err(SPAWN_DEADLINE)) {
+            return Err(spawn_deadline(launch));
+        }
+        let output = output?;
+        if refusal.is_some() {
             return Err("workspace command authority changed");
         }
         Ok(WorkspaceExecOutput {
@@ -384,6 +393,18 @@ impl WorkspaceExecDispatcher {
         }
         Ok(())
     }
+}
+
+fn log_unknown(launch: &ConsumedWorkspaceExec, reason: std::fmt::Arguments<'_>) {
+    eprintln!(
+        "workspace_exec delivery unknown: delegation_id={} reason={reason}",
+        launch.id()
+    );
+}
+
+fn spawn_deadline(launch: &ConsumedWorkspaceExec) -> &'static str {
+    log_unknown(launch, format_args!("SpawnDeadline"));
+    SPAWN_DEADLINE
 }
 
 fn now_ms() -> Result<i64, &'static str> {
