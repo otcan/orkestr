@@ -84,7 +84,7 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   await choose(4004, decline, 'decline');
   await content(`${panel(4004)} .task-center-fields`, 'Retain the verified sample');
   await content(`${panel(4004)} .task-center-fields`, 'Declined (R-22)');
-  await page.waitForSelector('.global-needs-you .ledger-count', { hidden: true });
+  await page.waitForFunction(() => document.querySelector('.global-needs-you .ledger-count')?.textContent === '0');
   await content(`${panel(4004)} summary [data-state=paused]`, 'Paused');
 
   // A sparse unchanged-turn receipt leaves Core's projected goals and the
