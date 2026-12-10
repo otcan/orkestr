@@ -75,6 +75,10 @@ pub struct LedgerGoal {
     pub last_agent_run_id: Option<uuid::Uuid>,
     pub pending_decision: Option<LedgerRequest>,
     pub latest_decision: Option<RequestRef>,
+    #[serde(default)]
+    pub work_fields: WorkFields,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

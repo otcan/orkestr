@@ -1,6 +1,9 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
-    ledger::{Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId},
+    ledger::{
+        AdvisoryCheck, Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId, ProgressMark,
+        WorkDependencies, WorkFields,
+    },
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +64,10 @@ pub struct TaskRow {
     pub next_check_ms: Option<i64>,
     pub evidence: Option<Vec<Evidence>>,
     pub completion_criteria: Option<String>,
+    #[serde(default)]
+    pub work_fields: WorkFields,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +90,12 @@ pub struct ThreadSummary {
     pub goals_enabled: bool,
     #[serde(default)]
     pub goals: Vec<LedgerGoal>,
+    #[serde(default)]
+    pub dependencies: WorkDependencies,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default)]
+    pub next_check: AdvisoryCheck,
 }
 
 /// Query for `GET /api/v2/task-center/tasks`.

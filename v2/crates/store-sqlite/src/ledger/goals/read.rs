@@ -68,6 +68,9 @@ pub(in crate::ledger) async fn list(
         if let Some(request) = &pending_decision {
             state.next_recommendation.clone_from(&request.recommended);
         }
+        let subject = WorkSubject::Goal { id };
+        let work_fields = work::load_fields(c, owner, subject).await?;
+        let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
         goals.push(LedgerGoal {
             id,
             state,
@@ -82,6 +85,8 @@ pub(in crate::ledger) async fn list(
                 .map_err(unavailable)?,
             pending_decision,
             latest_decision,
+            work_fields,
+            last_verified_progress,
         });
     }
     Ok(GoalPage {

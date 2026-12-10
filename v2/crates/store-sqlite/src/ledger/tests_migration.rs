@@ -340,3 +340,60 @@ async fn the_0112_down_step_preserves_scoped_credentials() {
     );
     case.finish().await;
 }
+
+#[tokio::test]
+async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state() {
+    let lab = Lab::new().await;
+    let id = lab.task("legacy").await;
+    let before = lab.detail(id).await.task;
+    let mut tx = lab
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    downgrade_task_center_fields(&mut tx).await;
+    tx.commit().await.unwrap();
+
+    let migrated = Store::open(&lab.case.database()).await.unwrap();
+    let subject = WorkSubject::Task { id };
+    let detail = migrated
+        .task_center_work(lab.case.browser(), lab.case.owner(), subject)
+        .await
+        .unwrap();
+    assert_eq!(detail.fields, WorkFields::default());
+    assert_eq!(detail.dependencies.blockers, BlockerKnowledge::Unknown);
+    assert_eq!(
+        migrated
+            .ledger_task_detail(lab.case.browser(), lab.case.owner(), &id)
+            .await
+            .unwrap()
+            .task,
+        before
+    );
+    migrated.close().await;
+
+    let command = LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+        subject,
+        expected_revision: 1,
+        responsible: None,
+        next_check: None,
+        goal: None,
+        wait: Some(RecordedWait::Unknown),
+    });
+    // Even a no-op receipt is durable and must survive an inverse attempt.
+    assert!(!lab.owner("new-noop", command).await.unwrap().applied);
+    let mut tx = lab
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0116_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    tx.rollback().await.unwrap();
+    lab.finish().await;
+}

@@ -86,6 +86,9 @@ async fn project(
             excluded_reason: row.excluded_reason.clone(),
             goals_enabled: false,
             goals: Vec::new(),
+            dependencies: Default::default(),
+            last_verified_progress: None,
+            next_check: Default::default(),
         },
         objective: None,
         blockers: BTreeSet::new(),
@@ -162,5 +165,9 @@ async fn project(
         super::super::goals::list(c, owner, &summary.conversation.id.to_string(), now).await?;
     summary.goals_enabled = goals.goals_enabled;
     summary.goals = goals.goals;
+    let work = super::super::work::thread_summary(c, owner, &row.conversation_id, now).await?;
+    summary.dependencies = work.dependencies;
+    summary.last_verified_progress = work.last_verified_progress;
+    summary.next_check = work.next_check;
     Ok(summary)
 }
