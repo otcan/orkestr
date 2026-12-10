@@ -775,7 +775,8 @@ can include an explicit observation time. Goal writes reuse the agent grant
 and command receipt. Save the command ID for retries.
 
 Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
-a change of objective. One pending choice per goal appears in Needs you and
+a change of objective or to propose a new direction under the same objective.
+One pending choice per goal appears in Needs you and
 in its By thread detail panel. Only an interactive owner's revision-checked
 `request.respond` can apply the objective. Approval and decline are
 recorded in the existing request and response ledger without scheduling a

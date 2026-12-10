@@ -25,7 +25,7 @@ def add_parsers(mutation):
     for field in ('blockers', 'evidence', 'linked-task-ids'):
         update.add_argument(f'--{field}', type=json.loads, metavar='JSON_ARRAY',
                             help='replace this list, use [] to clear it')
-    propose = mutation('goal-propose', 'Ask the owner to approve a different objective.')
+    propose = mutation('goal-propose', 'Ask the owner to approve a new objective or direction.')
     propose.add_argument('goal_id')
     propose.add_argument('--objective', required=True)
     propose.add_argument('--next-recommendation', required=True)

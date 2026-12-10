@@ -71,7 +71,8 @@ pub(in crate::ledger) async fn propose(
             return Err(ResourceError::Conflict("ledger_goal_decision_pending"));
         }
     }
-    if state.objective.as_deref() == Some(&cmd.objective) {
+    let objective_unchanged = state.objective.as_deref() == Some(&cmd.objective);
+    if objective_unchanged && state.next_recommendation.as_deref() == Some(&cmd.next_recommendation) {
         receipt.note = Some("unchanged".into());
         return Ok(receipt);
     }
@@ -79,7 +80,11 @@ pub(in crate::ledger) async fn propose(
         request_key: format!("{REQUEST_PREFIX}{}", Uuid::new_v4()),
         task_id: None,
         request_kind: RequestKind::Choice,
-        question: format!("Change the objective for {}?", state.title),
+        question: if objective_unchanged {
+            format!("Approve a new direction for {}?", state.title)
+        } else {
+            format!("Change the objective for {}?", state.title)
+        },
         context: Some(cmd.objective.clone()),
         options: vec![
             RequestOption {
@@ -92,7 +97,7 @@ pub(in crate::ledger) async fn propose(
             },
         ],
         recommended: Some(cmd.next_recommendation.clone()),
-        after_answer: "Approval records this objective in the ledger.".into(),
+        after_answer: "Approval records this direction in the ledger.".into(),
         blocking: false,
         action: None,
         expires_ms: None,

@@ -363,7 +363,11 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
     let new = lab
         .agent(
             "second-proposal",
-            proposal(goal_id, "Focus on one synthetic feed"),
+            LedgerCommand::GoalPropose(GoalPropose {
+                goal_id,
+                objective: "Compare two synthetic capture feeds".into(),
+                next_recommendation: "Review one synthetic feed first.".into(),
+            }),
         )
         .await
         .unwrap()
