@@ -84,6 +84,8 @@ async fn project(
             enrolled: row.enrolled,
             enrollment_source: row.enrollment_source.clone(),
             excluded_reason: row.excluded_reason.clone(),
+            goals_enabled: false,
+            goals: Vec::new(),
         },
         objective: None,
         blockers: BTreeSet::new(),
@@ -144,7 +146,7 @@ async fn project(
             .bind(now)
             .bind(summary.conversation.id.to_string())
             .bind(BLOCKER_LIMIT as i64)
-            .fetch_all(c)
+            .fetch_all(&mut *c)
             .await
             .map_err(unavailable)?;
         for blocker in thread.blockers {
@@ -156,5 +158,9 @@ async fn project(
             }
         }
     }
+    let goals =
+        super::super::goals::list(c, owner, &summary.conversation.id.to_string(), now).await?;
+    summary.goals_enabled = goals.goals_enabled;
+    summary.goals = goals.goals;
     Ok(summary)
 }

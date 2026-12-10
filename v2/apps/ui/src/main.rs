@@ -83,6 +83,7 @@ mod steering_view;
 mod stop_button;
 mod task_center_client;
 mod task_center_controller;
+mod task_center_goals;
 mod task_center_rows;
 mod task_center_threads;
 mod timer_bridge;

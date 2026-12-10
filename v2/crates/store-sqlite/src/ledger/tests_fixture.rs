@@ -171,8 +171,11 @@ pub(super) fn satisfy(task: LedgerTaskId, key: &str) -> LedgerCommand {
 impl Lab {
     /// An enrolled conversation with a running Deep turn and its grant.
     pub async fn new() -> Self {
+        Self::named("Ledger").await
+    }
+    pub async fn named(title: &str) -> Self {
         let case = LedgerCase::new().await;
-        let c = case.conversation("Ledger").await;
+        let c = case.conversation(title).await;
         let grant = case.grant(&c).await;
         case.running_turn(&c, "turn-1").await;
         let (run, input) = case.running_run(&c).await;

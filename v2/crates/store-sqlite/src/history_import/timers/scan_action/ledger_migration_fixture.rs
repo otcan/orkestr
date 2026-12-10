@@ -6,8 +6,18 @@ pub(crate) async fn downgrade_ledger_system(store: &Store) {
     use crate::ledger::{
         ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL, ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL,
         ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL, ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL,
+        ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase goal records");
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
         .fetch_one(&mut *tx)
         .await

@@ -3,7 +3,7 @@ use super::{now_ms, unavailable, Conn, ResourceError, Result, Store};
 use orkestr_v2_contracts::task_center::{
     TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
 };
-use orkestr_v2_contracts::OwnerId;
+use orkestr_v2_contracts::{ConversationId, OwnerId};
 
 #[path = "task_center/page.rs"]
 mod page;
@@ -63,6 +63,25 @@ impl Store {
         tx.commit().await.map_err(unavailable)?;
         Ok(value)
     }
+}
+
+pub(super) async fn visible_conversation(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &ConversationId,
+) -> Result<()> {
+    let visible: bool = sqlx::query_scalar(&sql::visible(
+        "SELECT EXISTS(SELECT 1 FROM visible WHERE conversation_id=?2)",
+    ))
+    .bind(owner)
+    .bind(conversation.to_string())
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
+    if !visible {
+        return Err(ResourceError::NotFound);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,6 +2,9 @@
 mod binding;
 #[path = "ledger_coordinator_http_tests.rs"]
 mod coordinator;
+#[path = "ledger_goals_http_tests.rs"]
+mod goals;
+
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;
 
