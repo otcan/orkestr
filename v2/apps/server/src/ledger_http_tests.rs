@@ -5,6 +5,9 @@ mod coordinator;
 #[path = "ledger_goals_http_tests.rs"]
 mod goals;
 
+#[path = "task_center_enrollment_http_tests.rs"]
+mod enrollment;
+
 use crate::conversation_resources_http::tests::{send, Case};
 use crate::timer_capabilities_http::tests::fixture;
 use serde_json::{json, Value};

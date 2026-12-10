@@ -53,16 +53,25 @@ ALTER TABLE service_credentials DROP COLUMN conversation_scope;
 ALTER TABLE service_credentials DROP COLUMN purpose;
 DELETE FROM _sqlx_migrations WHERE version=112;";
 
-/// Test within the same BEGIN IMMEDIATE transaction as the 0118 down-step.
-pub const ROLLBACK_0118_CHECK: &str = "SELECT
+/// Test in the same BEGIN IMMEDIATE transaction as the inverse.
+pub const ROLLBACK_0116_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_enrollment_policy)
+ +(SELECT count(*) FROM ledger_enrollment_batches)";
+/// Refuse the down-step unless the check returned zero.
+pub const ROLLBACK_0116_DDL: &str = "DROP TABLE ledger_enrollment_batches;
+DROP TABLE ledger_enrollment_policy;
+DELETE FROM _sqlx_migrations WHERE version=116;";
+
+/// Test within the same BEGIN IMMEDIATE transaction as the 0117 down-step.
+pub const ROLLBACK_0117_CHECK: &str = "SELECT
  (SELECT count(*) FROM ledger_goal_settings)
  +(SELECT count(*) FROM ledger_goals)
  +(SELECT count(*) FROM ledger_goal_proposals)
  +(SELECT count(*) FROM ledger_goal_events)
  +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN ('goal.update','goal.propose','goal.event'))";
 /// Refuse the DDL-only down-step unless the check returned zero.
-pub const ROLLBACK_0118_DDL: &str = "DROP TABLE ledger_goal_events;
+pub const ROLLBACK_0117_DDL: &str = "DROP TABLE ledger_goal_events;
 DROP TABLE ledger_goal_proposals;
 DROP TABLE ledger_goals;
 DROP TABLE ledger_goal_settings;
-DELETE FROM _sqlx_migrations WHERE version=118;";
+DELETE FROM _sqlx_migrations WHERE version=117;";

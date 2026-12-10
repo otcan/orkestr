@@ -442,7 +442,7 @@ test('the owner\'s tools and apps list is one fixed same-origin read', async () 
         await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
-test('Task Center and the task ledger allow fixed reads and one CSRF-protected POST', async () => {
+test('Task Center and the task ledger allow scoped paths and retain mutation CSRF', async () => {
     const id = '00000000-0000-4000-8000-000000000001';
     for (const [method, path] of [
         ['GET', '/api/v2/ledger'],
@@ -456,12 +456,15 @@ test('Task Center and the task ledger allow fixed reads and one CSRF-protected P
         ['GET', '/api/v2/task-center/counters'],
         ['GET', `/api/v2/task-center/tasks?status=ready_for_review&conversation=${id}&cursor=opaque%2Bfixture%26more&limit=50`],
         ['GET', '/api/v2/task-center/threads?cursor=more&limit=50'],
+        ['POST', '/api/v2/task-center/enrollment-plan'],
+        ['GET', `/api/v2/task-center/enrollment-policy?conversation=${id}`],
+        ['PUT', `/api/v2/task-center/enrollment-policy?conversation=${id}`],
     ]) {
-        await execute({recv: async () => ({...base, method, path, csrf: 'synthetic-csrf', body: method === 'POST' ? {command_id: 'web-1'} : null})}, async (actual, options) => {
+        await execute({recv: async () => ({...base, method, path, csrf: 'synthetic-csrf', body: method === 'GET' ? null : {}})}, async (actual, options) => {
             assert.equal(actual, path);
             assert.equal(options.credentials, 'same-origin');
             assert.equal(options.headers.Authorization, undefined);
-            assert.equal(options.headers['x-orkestr-csrf'], method === 'POST' ? 'synthetic-csrf' : undefined);
+            assert.equal(options.headers['x-orkestr-csrf'], method === 'GET' ? undefined : 'synthetic-csrf');
             return Response.json({ok: true});
         });
     }
@@ -489,6 +492,8 @@ test('Task Center and the task ledger allow fixed reads and one CSRF-protected P
         ['PUT', '/api/v2/task-center/counters'],
         ['PUT', '/api/v2/task-center/tasks'],
         ['POST', '/api/v2/task-center/threads'],
+        ['POST', '/api/v2/task-center/enrollment-apply'],
+        ['POST', '/api/v2/task-center/enrollment-undo'],
     ]) {
         await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
     }

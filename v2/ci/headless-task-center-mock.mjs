@@ -32,7 +32,18 @@ function projectedGoals(state, thread) {
   });
 }
 
-export function taskCenterApi(state, req, res, url, json) {
+export async function taskCenterApi(state, req, res, url, json, body) {
+  if (req.method === 'POST' && url.pathname === '/api/v2/task-center/enrollment-plan') {
+    const { wave } = JSON.parse(await body(req));
+    const reason = wave === null ? 'Eligible for preview' : `Eligible for wave ${wave}`;
+    json(res, 200, {
+      coverage: { enrolled: 0, pending: 1, excluded: 0 },
+      items: [{ conversation: { id: '00000000-0000-4000-8000-00000000000a', title: 'Assistant' },
+        wave: wave ?? 1, action: 'enroll', reason }],
+      total: 1, truncated: false,
+    });
+    return true;
+  }
   if (req.method !== 'GET') return false;
   const checkpoint = state.taskCenter?.checkpoints?.[url.pathname];
   if (checkpoint) {

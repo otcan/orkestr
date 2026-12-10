@@ -155,6 +155,7 @@ pub struct EnrollmentPolicyQuery {
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentPolicyUpdate {
     pub conversation: ConversationId,
+    /// False opts out. True clears opt-out without inserting an enrollment.
     pub enrolled: Option<bool>,
     pub footer_mode: Option<FooterMode>,
 }
@@ -167,6 +168,7 @@ pub enum EnrollmentPlanAction {
     Enroll,
     Keep,
     Exclude,
+    Skip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,7 +190,42 @@ pub struct EnrollmentPlanRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentPlanResponse {
+    #[serde(default)]
+    pub coverage: EnrollmentCoverage,
+    #[serde(default)]
+    pub plan_token: Option<String>,
+    #[serde(default)]
+    pub expires_ms: Option<i64>,
     pub items: Vec<EnrollmentPlanItem>,
     pub total: u64,
     pub truncated: bool,
+}
+
+/// Exact coverage within the requested conversation and wave scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentCoverage {
+    pub enrolled: u64,
+    pub pending: u64,
+    pub excluded: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentApplyRequest {
+    pub plan: EnrollmentPlanRequest,
+    pub plan_token: String,
+    pub conversations: Vec<ConversationId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentBatch {
+    pub batch_id: uuid::Uuid,
+    pub conversations: Vec<ConversationId>,
+    pub undone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentUndoRequest {
+    pub batch_id: uuid::Uuid,
 }

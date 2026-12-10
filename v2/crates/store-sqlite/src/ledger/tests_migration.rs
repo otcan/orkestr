@@ -109,7 +109,8 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .await
         .unwrap();
     for (check, ddl) in [
-        (ROLLBACK_0118_CHECK, ROLLBACK_0118_DDL),
+        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
+        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
@@ -136,7 +137,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 17);
+    assert_eq!(tables, 19);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -172,7 +173,8 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .unwrap();
     assert_eq!(found, 0);
     for (check, ddl) in [
-        (ROLLBACK_0118_CHECK, ROLLBACK_0118_DDL),
+        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
+        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
     ] {

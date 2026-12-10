@@ -254,6 +254,8 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "desktop_reservations",
         "browser_devices",
         "browser_device_sessions",
+        "ledger_enrollment_batches",
+        "ledger_enrollment_policy",
         "ledger_enrollments",
         "ledger_tasks",
         "ledger_requests",

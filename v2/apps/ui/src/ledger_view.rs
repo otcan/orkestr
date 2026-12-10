@@ -11,6 +11,7 @@ use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
+    session_scope::SessionScope,
     task_center::{counts, state_label, state_slug, TaskFilters},
 };
 
@@ -18,6 +19,8 @@ use orkestr_v2_ui::{
 pub fn Ledger(
     route: Route,
     sidebar: Signal<Vec<SidebarEntry>>,
+    csrf: String,
+    session_scope: Signal<SessionScope>,
     onroute: EventHandler<Route>,
     onexpired: EventHandler<()>,
 ) -> Element {
@@ -31,6 +34,7 @@ pub fn Ledger(
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
                     "aria-current": if matches!(route, Route::LedgerAll(_)) { "page" }, "All tasks" }
                 a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
+                a { href: Route::LedgerCoverage.hash(), "aria-current": if route == Route::LedgerCoverage { "page" }, "Coverage" }
             }
             LedgerFeedback { thread: None }
             if let Route::LedgerAll(filters) = &route {
@@ -39,6 +43,11 @@ pub fn Ledger(
             match &route {
                 Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
                 Route::LedgerThreads => rsx! { ByThread {} },
+                Route::LedgerCoverage => rsx! {
+                    crate::enrollment_view::Coverage {
+                        key: "coverage-{session_scope.read().generation()}", csrf, session_scope, onexpired,
+                    }
+                },
                 _ => rsx! { NeedsYou {} },
             }
         }

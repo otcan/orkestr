@@ -77,7 +77,13 @@ fn counters_keep_card_counts_distinct_and_hide_zero_unknowns() {
 fn task_center_bookmarks_round_trip_status_and_thread_filters() {
     let filtered =
         "#ledger/all?status=ready_for_review&conversation=00000000-0000-4000-8000-00000000000a";
-    for hash in ["#ledger", "#ledger/all", "#ledger/threads", filtered] {
+    for hash in [
+        "#ledger",
+        "#ledger/all",
+        "#ledger/threads",
+        "#ledger/coverage",
+        filtered,
+    ] {
         let route = Route::parse(hash).unwrap();
         assert!(route.is_task_center());
         assert_eq!(route.hash(), hash);
