@@ -98,10 +98,11 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
         "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1",
     )
     .bind(owner)
-    .fetch_one(c)
+    .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
     hash.update(last_goal_event.to_le_bytes());
+    super::super::work::hash_ask_receipts(c, owner, &mut hash).await?;
     Ok((counters, format!("{:x}", hash.finalize())))
 }
 

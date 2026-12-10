@@ -68,6 +68,9 @@ impl GoalRead {
                 next_step: original_next_step,
             },
         );
+        let subject = WorkSubject::Goal { id };
+        let work_fields = work::load_fields(c, owner, subject).await?;
+        let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
         Ok(LedgerGoal {
             id,
             state,
@@ -84,6 +87,8 @@ impl GoalRead {
             pending_decision,
             latest_decision,
             recorded,
+            work_fields,
+            last_verified_progress,
         })
     }
 }

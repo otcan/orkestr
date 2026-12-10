@@ -5,7 +5,7 @@ use axum::extract::{
     Path, Query,
 };
 use orkestr_v2_contracts::{
-    ledger::{GoalSetTarget, LedgerCommandEnvelope, LedgerGoalId},
+    ledger::{GoalSetTarget, LedgerCommandEnvelope, LedgerGoalId, LedgerTaskId, WorkSubject},
     task_center::{GoalListQuery, GoalWrite, TaskListQuery, ThreadListQuery},
 };
 use orkestr_v2_store_sqlite::ResourceError;
@@ -28,6 +28,7 @@ pub(crate) fn router() -> Router<AppState> {
             axum::routing::put(edit_goal),
         )
         .route("/api/v2/task-center/goals/all", get(all_goals))
+        .route("/api/v2/task-center/work", get(work))
 }
 
 pub(super) async fn session(
@@ -267,6 +268,33 @@ async fn goal_history(
     state
         .store
         .task_center_goal_history(&credential, &owner, goal, query.before)
+        .await
+        .map(output)
+        .map_err(failure)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkQuery {
+    task: Option<LedgerTaskId>,
+    goal: Option<LedgerGoalId>,
+}
+
+async fn work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<WorkQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let subject = match (query.task, query.goal) {
+        (Some(id), None) => WorkSubject::Task { id },
+        (None, Some(id)) => WorkSubject::Goal { id },
+        _ => return Err(failure(ResourceError::Invalid)),
+    };
+    state
+        .store
+        .task_center_work(&credential, &owner, subject)
         .await
         .map(output)
         .map_err(failure)

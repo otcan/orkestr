@@ -82,3 +82,23 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
     }
     case.finish().await;
 }
+
+#[tokio::test]
+async fn task_center_work_requires_an_owner_browser_and_one_subject() {
+    let case = case().await;
+    let cookie = format!("Cookie: orkestr_v2_session={}", case.cookie);
+    let id = "32ef4fa3-d560-4952-838c-5f94d20e9e9d";
+    for (query, expected) in [
+        ("".to_owned(), 400),
+        (format!("?task={id}&goal={id}"), 400),
+        ("?goal=wrong".to_owned(), 400),
+        (format!("?goal={id}"), 404),
+    ] {
+        let path = format!("/api/v2/task-center/work{query}");
+        let (status, body) = send(&case.state, "GET", &path, &[&cookie], "").await;
+        assert_eq!(status, expected, "{path}: {body}");
+        let (status, _) = send(&case.state, "GET", &path, &[&case.auth()], "").await;
+        assert_eq!(status, 401, "{path}");
+    }
+    case.finish().await;
+}

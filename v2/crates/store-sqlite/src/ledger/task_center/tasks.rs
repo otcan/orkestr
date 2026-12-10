@@ -208,7 +208,7 @@ async fn project(
         .bind(&task.id)
         .bind(&task.conversation_id)
         .bind(i64::from(LEDGER_PAGE_MAX) + 1)
-        .fetch_all(c)
+        .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
     let request_ids = requests
@@ -245,13 +245,18 @@ async fn project(
             .then(|| status.reason.map(str::to_owned))
             .flatten()
         });
+    let task_id = LedgerTaskId(Uuid::parse_str(&task.id).map_err(unavailable)?);
+    let subject = orkestr_v2_contracts::ledger::WorkSubject::Task { id: task_id };
+    let work_fields = super::super::work::load_fields(c, owner, subject).await?;
+    let last_verified_progress =
+        super::super::work::progress_on_subject(c, owner, subject, true).await?;
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
                 id: ConversationId(Uuid::parse_str(&task.conversation_id).map_err(unavailable)?),
                 title: Some(details.conversation_title),
             },
-            task_id: LedgerTaskId(Uuid::parse_str(&task.id).map_err(unavailable)?),
+            task_id,
             task_number: task.number,
             state: status.state,
             request_ids,
@@ -268,6 +273,8 @@ async fn project(
             next_check_ms: details.next_check_ms,
             evidence,
             completion_criteria: Some(details.acceptance),
+            work_fields,
+            last_verified_progress,
         },
         requests.len() > LEDGER_PAGE_MAX as usize,
     ))
