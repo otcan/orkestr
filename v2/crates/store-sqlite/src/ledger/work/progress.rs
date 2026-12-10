@@ -91,14 +91,14 @@ async fn fingerprint(
             let allowed = matches!(
                 source.kind,
                 WorkEvidenceKind::Message | WorkEvidenceKind::PullRequest
-            ) || settled(c, ctx, &row.conversation_id, source, true).await?;
+            ) || completed_source(c, ctx, &row.conversation_id, source).await?;
             if !allowed {
                 return Err(invalid);
             }
             Ok(source_fingerprint(source))
         }
         ProgressKind::BlockerResolution => {
-            if !settled(c, ctx, &row.conversation_id, source, false).await? {
+            if !resolved_blocker(c, ctx, row, command).await? {
                 return Err(invalid);
             }
             Ok(source_fingerprint(source))
@@ -110,45 +110,82 @@ fn source_fingerprint(source: &EvidenceInput) -> String {
     crate::digest(&format!("{}:{}", source.kind.as_str(), source.source_id))
 }
 
-async fn settled(
+async fn completed_source(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     conversation: &str,
     source: &EvidenceInput,
-    deliverable: bool,
 ) -> Result<bool> {
-    let query = match (deliverable, source.kind) {
-        (true, WorkEvidenceKind::Task) => {
-            "SELECT lifecycle='completed' FROM ledger_tasks WHERE owner_id=? AND id=?"
+    match source.kind {
+        WorkEvidenceKind::Task => {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_tasks WHERE owner_id=? AND id=? AND lifecycle='completed')",
+            )
+            .bind(&ctx.owner)
+            .bind(&source.source_id)
+            .fetch_one(c)
+            .await
+            .map_err(unavailable)
         }
-        (false, WorkEvidenceKind::Dependency) => {
-            "SELECT state='satisfied' FROM ledger_dependencies WHERE owner_id=? AND id=?"
-        }
-        (false, WorkEvidenceKind::Request) => {
-            "SELECT state='satisfied' FROM ledger_requests WHERE owner_id=? AND id=?"
-        }
-        (_, WorkEvidenceKind::Receipt) => {
-            let receipt =
-                EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
+        WorkEvidenceKind::Receipt => {
+            let receipt = EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
             let fact = evidence::receipt_event(c, &ctx.owner, conversation, receipt).await?;
-            return Ok(if deliverable {
-                matches!(
-                    fact.event.as_str(),
-                    "task.completed" | "goal.completed_event"
-                )
-            } else {
-                fact.event == "request.satisfied"
-            });
+            Ok(matches!(fact.event.as_str(), "task.completed" | "goal.completed_event"))
+        }
+        _ => Ok(false),
+    }
+}
+
+async fn resolved_blocker(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    row: &Target,
+    command: &WorkProgressRecord,
+) -> Result<bool> {
+    let source = &command.evidence;
+    let (kind, id) = if source.kind == WorkEvidenceKind::Receipt {
+        let receipt =
+            EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
+        let fact = evidence::receipt_event(c, &ctx.owner, &row.conversation_id, receipt).await?;
+        if fact.event != "request.satisfied" {
+            return Ok(false);
+        }
+        (WorkEvidenceKind::Request, fact.entity_id)
+    } else {
+        (source.kind, source.source_id.clone())
+    };
+    let origins = match kind {
+        WorkEvidenceKind::Dependency => {
+            "SELECT task_id,NULL AS goal_id FROM ledger_dependencies
+             WHERE owner_id=?1 AND id=?2 AND conversation_id=?3 AND state='satisfied'"
+        }
+        WorkEvidenceKind::Request => {
+            "SELECT r.task_id,p.goal_id FROM ledger_requests r
+             LEFT JOIN ledger_goal_proposals p ON p.request_id=r.id
+             WHERE r.owner_id=?1 AND r.id=?2 AND r.conversation_id=?3 AND r.state='satisfied'"
         }
         _ => return Ok(false),
     };
-    Ok(sqlx::query_scalar(query)
+    let query = format!(
+        "WITH origins AS ({origins})
+         SELECT EXISTS(SELECT 1 FROM origins o WHERE
+           (?4='task' AND o.task_id=?5)
+           OR (?4='goal' AND (
+                o.goal_id=?5 OR EXISTS(SELECT 1 FROM ledger_work_fields f
+                  WHERE f.owner_id=?1 AND f.task_id=o.task_id AND f.linked_goal_id=?5)
+                OR EXISTS(SELECT 1 FROM ledger_goals g JOIN json_each(g.state,'$.linked_task_ids') t
+                  WHERE g.owner_id=?1 AND g.id=?5 AND t.value=o.task_id)
+           )))"
+    );
+    sqlx::query_scalar(&query)
         .bind(&ctx.owner)
-        .bind(&source.source_id)
-        .fetch_optional(c)
+        .bind(id)
+        .bind(&row.conversation_id)
+        .bind(command.subject.kind())
+        .bind(command.subject.id().to_string())
+        .fetch_one(c)
         .await
-        .map_err(unavailable)?
-        .unwrap_or(false))
+        .map_err(unavailable)
 }
 
 async fn checkpoint_receipt(

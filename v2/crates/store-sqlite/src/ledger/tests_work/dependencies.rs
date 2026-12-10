@@ -222,3 +222,30 @@ async fn scoped_reads_and_evidence_refuse_existing_foreign_rows() {
     );
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn a_large_dependency_graph_returns_a_bounded_lower_bound() {
+    let lab = Lab::new().await;
+    super::super::tests_task_center::seed_tasks(&lab.case, &lab.c, 1, 140).await;
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<139)
+         INSERT INTO ledger_dependencies(id,owner_id,conversation_id,task_id,dependency_key,
+             kind,description,upstream_task_id,state,created_ms,updated_ms)
+         SELECT printf('20000000-0000-4000-8000-%012d',i),?1,?2,
+             printf('10000000-0000-4000-8000-%012d',i),'next','task_outcome','Next result',
+             printf('10000000-0000-4000-8000-%012d',i+1),'waiting',1,1 FROM n",
+    )
+    .bind(lab.case.owner().to_string())
+    .bind(lab.c.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let first = LedgerTaskId(Uuid::parse_str("10000000-0000-4000-8000-000000000001").unwrap());
+    let projection = inspect(&lab, task_subject(first)).await.dependencies;
+    assert!(projection.traversal_truncated);
+    assert!(projection.rows_truncated);
+    assert!(!projection.cycle_detected);
+    assert_eq!(projection.total, 128);
+    assert_eq!(projection.rows.len(), 50);
+    lab.finish().await;
+}
