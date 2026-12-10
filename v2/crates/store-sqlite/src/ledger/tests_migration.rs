@@ -100,6 +100,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
     let latest = migrator.iter().map(|m| m.version).max().unwrap();
+    let pre_ledger = migrator.iter().filter(|m| m.version <= 108).count() as i64;
     assert_eq!(versions(case.store()).await, (known, 1, latest));
     let mut tx = case
         .store()
@@ -125,7 +126,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 4, 1, 108));
+    assert_eq!(versions(case.store()).await, (pre_ledger, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
@@ -135,7 +136,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 13);
+    assert_eq!(tables, 17);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
