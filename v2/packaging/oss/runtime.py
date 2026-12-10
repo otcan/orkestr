@@ -284,6 +284,7 @@ def prepare(owner):
             'ledger_directory': str(STATE / 'ledger'), 'endpoint_directory': str(STATE / 'ipc'),
             **owner, 'namespace': 'oss-beta', 'supervisor_key': 'oss-beta-manager',
             'origin': browser_origin(), 'port': PORT, 'preserve_state': True,
+            'trusted_loopback_proxy': True,
             # The proxy listens on PORT + 1 (19823), the server's default metrics port.
             'metrics_port': METRICS_PORT,
             'roles': {'fast': roles['fast'], 'workers': [roles[f'worker-{i}'] for i in range(4)]},
@@ -377,6 +378,7 @@ def serve_unconfigured(owner_file):
         children.append(subprocess.Popen(SETPRIV + [str(ROOT / 'server')], cwd='/', env={
             **dropped_environment(), 'ORKESTR_V2_HOME': str(STATE / 'home/data'),
             'ORKESTR_V2_BIND': '127.0.0.1:19822', 'ORKESTR_V2_ORIGIN': browser_origin(),
+            'ORKESTR_TRUST_PROXY_HEADERS': '1', 'ORKESTR_TRUSTED_PROXY_IPS': '127.0.0.1',
             'ORKESTR_V2_UI_DIST': str(ROOT / 'ui'),
             'ORKESTR_V2_BOOTSTRAP_TOKEN': (STATE / 'bootstrap.token').read_text()}))
         children.append(subprocess.Popen(SETPRIV + ['/usr/bin/python3', '-I', '-S', '-B',
