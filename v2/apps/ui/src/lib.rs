@@ -336,3 +336,5 @@ pub mod deployment_times;
 pub mod desk_presentation;
 pub mod message_file_refs;
 pub mod oversized_message;
+
+pub mod task_center;

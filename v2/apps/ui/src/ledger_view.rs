@@ -1,118 +1,146 @@
-//! The global Needs you page and its open task list.
+//! Task Center navigation and the existing owner request list.
 use crate::{
     ledger_card::NeedsYouCard,
     ledger_controller::{LedgerFeedback, LedgerState},
-    ledger_detail::TaskDetail,
+    task_center_controller::{use_task_center, TaskCenterTotals},
+    task_center_rows::{AllTasks, TaskFiltersView},
+    task_center_threads::ByThread,
 };
 use dioxus::prelude::*;
+use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
+    task_center::{counter_unit, counts, state_label, state_slug, TaskFilters},
 };
 
 #[component]
-pub fn Ledger() -> Element {
-    let LedgerState {
-        requests,
-        tasks,
-        mut selected,
-        mut detail,
-        task_error,
-        clock,
-        busy,
-        send,
-        mut refresh,
-        ..
-    } = use_context();
-    let snapshot = requests.snapshot.read();
-    let read_error = requests.read_error;
-    let now_ms = clock();
-    let tasks = tasks.read();
-    let task_groups = tasks
-        .as_ref()
-        .map(|list| ledger::group_by_conversation(&list.tasks));
+pub fn Ledger(
+    route: Route,
+    sidebar: Signal<Vec<SidebarEntry>>,
+    onroute: EventHandler<Route>,
+    onexpired: EventHandler<()>,
+) -> Element {
+    let ledger = use_context::<LedgerState>();
+    let totals = use_task_center(ledger, onexpired);
     rsx! {
-        section { class: "ledger-page", "aria-label": "Needs you",
+        section { class: "ledger-page task-center", "aria-label": "Task Center",
+            CountersBar { route: route.clone(), totals }
+            nav { class: "task-center-views", "aria-label": "Task Center views",
+                a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
+                a { href: Route::LedgerAll(TaskFilters::default()).hash(),
+                    "aria-current": if matches!(route, Route::LedgerAll(_)) { "page" }, "All tasks" }
+                a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
+            }
             LedgerFeedback { thread: None }
-            section { class: "ledger-section", "aria-label": "Open requests",
-                if !read_error().is_empty() {
-                    p { class: "ledger-error", role: "alert", "{read_error}" }
-                }
-                match snapshot.as_ref() {
-                    None if read_error.read().is_empty() => rsx! {
-                        p { class: "ledger-status", role: "status", "Loading requests…" }
-                    },
-                    None => rsx! {},
-                    Some(list) if list.total() == 0 => rsx! {
-                        p { class: "ledger-status", role: "status", "Nothing needs you right now." }
-                    },
-                    Some(list) => rsx! {
-                        if list.omitted() > 0 {
-                            p { class: "ledger-status",
-                                "{list.total()} open · "
-                                span { class: "ledger-omitted", "{list.omitted()} more not shown" }
-                            }
-                        }
-                        for (id, items) in list.threads() {
-                            section { key: "{id}", class: "ledger-group ledger-thread",
-                                div { class: "ledger-group-heading",
-                                    h3 { "{ledger::conversation_label(items, id)} · {list.count(id)} open" }
-                                    a { class: "ledger-open-thread",
-                                        href: Route::Conversation { id: id.into(), tab: Tab::Chat }.hash(), "Open thread" }
-                                }
-                                ul { class: "ledger-cards",
-                                    for item in items {
-                                        NeedsYouCard { key: "{item.request.id}", item: item.clone() }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                }
+            if let Route::LedgerAll(filters) = &route {
+                TaskFiltersView { filters: filters.clone(), sidebar, onroute }
             }
-            section { class: "ledger-section", "aria-label": "Tasks",
-                h2 { "Tasks" }
-                if !task_error().is_empty() {
-                    p { class: "ledger-error", role: "alert", "{task_error}" }
-                }
-                if let (Some(list), Some(groups)) = (tasks.as_ref(), task_groups) {
-                    if list.tasks.is_empty() {
-                        p { class: "ledger-status", "No open tasks." }
-                    } else {
-                        p { class: "ledger-meta", "{ledger::tasks_summary(ledger::open_task_total(&list.overview.tasks_by_state), list.tasks.len(), groups.len())}" }
-                    }
-                    for (id, rows) in groups {
-                        section { key: "{id}", class: "ledger-group",
-                            h3 { "{ledger::conversation_label(snapshot.as_ref().map_or(&[], |list| list.items(&id)), &id)}" }
-                            ul { class: "ledger-tasks",
-                                for t in rows {
-                                    li { key: "{t.id}",
-                                        button { r#type: "button", class: "ledger-task",
-                                            "aria-pressed": if selected().as_deref() == Some(&t.id.to_string()) { "true" } else { "false" },
-                                            onclick: { let id = t.id.to_string(); move |_| { selected.set(Some(id.clone())); detail.set(None); refresh += 1; } },
-                                            span { class: "ledger-task-title", "{t.short_ref} {t.title}" }
-                                            span { class: "ledger-task-state", "{ledger::state_label(t.display)}" }
-                                            span { class: "ledger-task-next", "{t.next_step.clone().unwrap_or_else(|| \"No next step recorded\".into())}" }
-                                            span { class: "ledger-task-meta", "{ledger::open_requests_text(t.open_requests)} · updated {ledger::ago(now_ms, t.updated_ms)}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if task_error.read().is_empty() {
-                    p { class: "ledger-status", role: "status", "Loading tasks…" }
-                }
-            }
-            if let Some(d) = detail() {
-                TaskDetail {
-                    key: "{d.task.id}",
-                    busy: busy.read().contains(&d.task.id.to_string()),
-                    detail: d, now_ms,
-                    onsend: move |command| send.call((None, command)),
-                    onclose: move |_| { selected.set(None); detail.set(None); },
-                }
+            match &route {
+                Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
+                Route::LedgerThreads => rsx! { ByThread {} },
+                _ => rsx! { NeedsYou {} },
             }
         }
+    }
+}
+
+#[component]
+fn CountersBar(route: Route, totals: TaskCenterTotals) -> Element {
+    let selected = match &route {
+        Route::Ledger => Some(TaskCenterState::NeedsYou),
+        Route::LedgerAll(filters) => filters.status,
+        _ => None,
+    };
+    let conversation = match route {
+        Route::LedgerAll(filters) => filters.conversation,
+        _ => None,
+    };
+    rsx! {
+        section { class: "task-center-counters", "aria-label": "Task Center totals",
+            if let Some(message) = (totals.error)() {
+                p { class: "ledger-error", role: "alert", "{message}" }
+                button { r#type: "button", onclick: move |_| totals.retry.call(()), "Retry totals" }
+            }
+            if let Some(snapshot) = totals.snapshot.read().as_ref() {
+                ul { class: "task-center-counter-grid",
+                    for (state, count) in counts(&snapshot.counters) {
+                        li { key: "{state_slug(state)}",
+                            a { href: counter_route(state, conversation.clone()).hash(),
+                                "aria-current": if selected == Some(state) && (state != TaskCenterState::NeedsYou || conversation.is_none()) { "true" },
+                                span { "{state_label(state)}" }
+                                strong { "{count}" }
+                                small { "{counter_unit(state, count)}" }
+                            }
+                        }
+                    }
+                }
+                p { class: "ledger-meta",
+                    if snapshot.counters.exact { "{snapshot.counters.total} total tasks" } else { "{snapshot.counters.total} total tasks reported" }
+                }
+            } else if totals.error.read().is_none() {
+                p { class: "ledger-status", role: "status", "Loading totals…" }
+            }
+        }
+    }
+}
+
+fn counter_route(
+    state: TaskCenterState,
+    conversation: Option<orkestr_v2_contracts::ConversationId>,
+) -> Route {
+    if state == TaskCenterState::NeedsYou {
+        Route::Ledger
+    } else {
+        Route::LedgerAll(TaskFilters {
+            status: Some(state),
+            conversation,
+        })
+    }
+}
+
+#[component]
+fn NeedsYou() -> Element {
+    let requests = use_context::<LedgerState>().requests;
+    let snapshot = requests.snapshot.read();
+    let read_error = requests.read_error;
+    rsx! {
+    section { class: "ledger-section", "aria-label": "Open requests",
+        if !read_error().is_empty() {
+            p { class: "ledger-error", role: "alert", "{read_error}" }
+        }
+        match snapshot.as_ref() {
+            None if read_error.read().is_empty() => rsx! {
+                p { class: "ledger-status", role: "status", "Loading requests…" }
+            },
+            None => rsx! {},
+            Some(list) if list.total() == 0 => rsx! {
+                p { class: "ledger-status", role: "status", "Nothing needs you right now." }
+            },
+            Some(list) => rsx! {
+                if list.omitted() > 0 {
+                    p { class: "ledger-status",
+                        "{list.total()} open · "
+                        span { class: "ledger-omitted", "{list.omitted()} more not shown" }
+                    }
+                }
+                for (id, items) in list.threads() {
+                    section { key: "{id}", class: "ledger-group ledger-thread",
+                        div { class: "ledger-group-heading",
+                            h3 { "{ledger::conversation_label(items, id)} · {list.count(id)} open" }
+                            a { class: "ledger-open-thread",
+                                href: Route::Conversation { id: id.into(), tab: Tab::Chat }.hash(), "Open thread" }
+                        }
+                        ul { class: "ledger-cards",
+                            for item in items {
+                                NeedsYouCard { key: "{item.request.id}", item: item.clone() }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+        // Alerts from PR #796 are composed here alongside the request list.
     }
 }
