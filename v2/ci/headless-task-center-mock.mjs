@@ -16,7 +16,13 @@ function cursorPage(rows, query, max) {
 }
 
 export function taskCenterApi(state, req, res, url, json) {
-  if (req.method !== 'GET' || !url.pathname.startsWith('/api/v2/task-center/')) return false;
+  if (req.method !== 'GET') return false;
+  const checkpoint = state.taskCenter?.checkpoints?.[url.pathname];
+  if (checkpoint) {
+    json(res, 200, { task: { checkpoint } });
+    return true;
+  }
+  if (!url.pathname.startsWith('/api/v2/task-center/')) return false;
   const { rows = [], threads = [], pageSize = 50 } = state.taskCenter ?? {};
   const open = state.ledgerItems.filter(({ request }) => request.state === 'open');
   const current = rows.map(row => {

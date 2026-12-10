@@ -21,7 +21,7 @@ const thread = (conversation, extra = {}) => ({
 export async function taskCenter({ page, state, origin, phone }) {
   const ask = request(10, A, 'Assistant', 'information', 'What is the synthetic title?');
   const review = request(11, B, 'Research notes', 'review', 'Review the synthetic result?', {
-    context: 'Result: the sample checks passed.',
+    task_id: id(2001),
   });
   const unlinked = request(12, B, 'Research notes', 'information', 'Which sample should we keep?');
   state.ledgerItems = [ask, review, unlinked];
@@ -29,6 +29,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   const reviewedTask = row(1, research, 'ready_for_review', 'Review the report', { request_ids: [review.request.id] });
   state.taskCenter = {
     pageSize: 2,
+    checkpoints: { [`/api/v2/ledger/tasks/${id(2001)}`]: 'The sample checks passed.' },
     rows: [
       reviewedTask,
       row(2, assistant, 'working', 'First working task', { next_action: 'Prepare a sample' }),
@@ -75,6 +76,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text(counter('working'), '3');
   await text('.global-needs-you .ledger-count', '3');
   await text('.ledger-thread [data-request="R-12"]', 'Which sample');
+  await text('.ledger-thread [data-request="R-11"] .ledger-context', 'The sample checks passed');
   await page.waitForSelector('.task-center-views a[href="#ledger"][aria-current="page"]');
 
   await page.focus(counter('working'));
@@ -94,6 +96,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await view('#ledger/all?status=waiting');
   await visibleRows(1);
   await text('.task-center-row', 'A sample receipt');
+  await page.waitForSelector(`.task-center-row a[href="#conversation/${A}"]`);
   await page.select('.task-center-filters label:nth-child(2) select', B);
   await view(`#ledger/all?status=waiting&conversation=${B}`);
   await text('[aria-label="All tasks"]', 'No tasks match these filters.');
@@ -136,7 +139,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector(`${card} textarea`);
   await view('#ledger/all');
-  await text(card, 'the sample checks passed');
+  await text(card, 'The sample checks passed');
   await page.type(`${card} textarea`, 'Sample review answer');
   await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
     globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);

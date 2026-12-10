@@ -26,6 +26,12 @@ pub fn TaskFiltersView(
     onroute: EventHandler<Route>,
 ) -> Element {
     let by_status = filters.clone();
+    let selected_status = filters.status;
+    let selected_thread = filters
+        .conversation
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
     let mut conversations: BTreeMap<_, _> = sidebar
         .read()
         .iter()
@@ -48,28 +54,28 @@ pub fn TaskFiltersView(
     rsx! {
         div { class: "task-center-filters",
             label { "Status"
-                select { value: filters.status.map_or("", state_slug),
+                select { value: selected_status.map_or("", state_slug),
                     onchange: move |event| onroute.call(Route::LedgerAll(TaskFilters {
                         status: state_from_slug(&event.value()),
                         ..by_status.clone()
                     })),
-                    option { value: "", "All statuses" }
+                    option { value: "", selected: selected_status.is_none(), "All statuses" }
                     for state in STATES {
-                        option { key: "{state_slug(state)}", value: state_slug(state),
+                        option { key: "{state_slug(state)}", value: state_slug(state), selected: selected_status == Some(state),
                             "{state_label(state)}"
                         }
                     }
                 }
             }
             label { "Thread"
-                select { value: filters.conversation.as_ref().map(ToString::to_string).unwrap_or_default(),
+                select { value: selected_thread.clone(),
                     onchange: move |event| onroute.call(Route::LedgerAll(TaskFilters {
                         status: filters.status,
                         conversation: conversation_id(&event.value()),
                     })),
-                    option { value: "", "All threads" }
+                    option { value: "", selected: selected_thread.is_empty(), "All threads" }
                     for (id, title) in options {
-                        option { key: "{id}", value: "{id}", "{title}" }
+                        option { key: "{id}", value: "{id}", selected: id == selected_thread, "{title}" }
                     }
                 }
             }

@@ -482,6 +482,13 @@ test('Task Center and the task ledger allow fixed reads and one CSRF-protected P
         ['POST', '/api/v2/ledger/commands?x=1'],
         ['POST', '/api/v2/ledger/commands/'],
         ['GET', '//example.invalid/api/v2/ledger'],
+        ['GET', '/api/v2/task-center/unknown-route'],
+        ['GET', '/api/v2/task-center/tasks?status=typo&limit=50'],
+        ['GET', '/api/v2/task-center/threads?cursor=more&unsupported=1&limit=50'],
+        ['GET', '/api/v2/task-center/tasks/../counters'],
+        ['PUT', '/api/v2/task-center/counters'],
+        ['PUT', '/api/v2/task-center/tasks'],
+        ['POST', '/api/v2/task-center/threads'],
     ]) {
         await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
     }
