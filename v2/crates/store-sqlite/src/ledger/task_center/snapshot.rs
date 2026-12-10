@@ -71,7 +71,12 @@ pub(super) fn count_task(counters: &mut Counters, state: TaskCenterState) {
 
 /// Live counters include projection changes from runtime and expiry as well as
 /// append-only ledger events. List cursors are independent of this revision.
-pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counters, String)> {
+pub(super) async fn scan(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    cuts: &str,
+) -> Result<(Counters, String)> {
     let mut hash = Sha256::new();
     hash.update(owner.as_bytes());
     directory(c, owner, &mut hash).await?;
@@ -103,6 +108,7 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
     .map_err(unavailable)?;
     hash.update(last_goal_event.to_le_bytes());
     super::super::work::hash_ask_receipts(c, owner, &mut hash).await?;
+    super::signals::hash_raised(c, owner, now, cuts, &mut hash).await?;
     Ok((counters, format!("{:x}", hash.finalize())))
 }
 

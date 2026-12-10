@@ -21,6 +21,7 @@ pub(super) async fn list(
     owner: &str,
     now: i64,
     query: &ThreadListQuery,
+    cuts: &str,
 ) -> Result<ThreadListPage> {
     let mut page = Page::<i64>::new(
         query.limit,
@@ -52,7 +53,7 @@ pub(super) async fn list(
             break;
         }
         let ordinal = directory.row_sequence;
-        let row = project(c, owner, now, directory).await?;
+        let row = project(c, owner, now, directory, cuts).await?;
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -73,6 +74,7 @@ async fn project(
     owner: &str,
     now: i64,
     row: snapshot::Directory,
+    cuts: &str,
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
@@ -89,6 +91,7 @@ async fn project(
             dependencies: Default::default(),
             last_verified_progress: None,
             next_check: Default::default(),
+            signals: Default::default(),
         },
         objective: None,
         blockers: BTreeSet::new(),
@@ -169,5 +172,9 @@ async fn project(
     summary.dependencies = work.dependencies;
     summary.last_verified_progress = work.last_verified_progress;
     summary.next_check = work.next_check;
+    if row.enrolled && row.excluded_reason.is_none() {
+        summary.signals =
+            super::signals::preview(c, owner, now, &row.conversation_id, None, cuts).await?;
+    }
     Ok(summary)
 }

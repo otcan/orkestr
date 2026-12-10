@@ -8,6 +8,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod signals;
+pub use signals::*;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskCenterState {
@@ -68,6 +71,8 @@ pub struct TaskRow {
     pub work_fields: WorkFields,
     #[serde(default)]
     pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +101,8 @@ pub struct ThreadSummary {
     pub last_verified_progress: Option<ProgressMark>,
     #[serde(default)]
     pub next_check: AdvisoryCheck,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 /// Query for `GET /api/v2/task-center/tasks`.

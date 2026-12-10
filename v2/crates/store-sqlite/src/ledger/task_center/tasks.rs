@@ -80,6 +80,7 @@ pub(super) async fn list(
     owner: &str,
     now: i64,
     query: &TaskListQuery,
+    cuts: &str,
 ) -> Result<TaskListPage> {
     if query.conversation.as_ref().is_some_and(|id| id.0.is_nil()) {
         return Err(ResourceError::Invalid);
@@ -158,7 +159,7 @@ pub(super) async fn list(
     let mut next_cursor = None;
     let mut truncated = false;
     for (key, (task, status)) in matches {
-        let (row, requests_truncated) = project(c, owner, now, task, status).await?;
+        let (row, requests_truncated) = project(c, owner, now, task, status, cuts).await?;
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -195,6 +196,7 @@ async fn project(
     now: i64,
     task: snapshot::Task,
     status: Status,
+    cuts: &str,
 ) -> Result<(TaskRow, bool)> {
     let details: Details = sqlx::query_as(&sql::task_details())
         .bind(owner)
@@ -250,6 +252,8 @@ async fn project(
     let work_fields = super::super::work::load_fields(c, owner, subject).await?;
     let last_verified_progress =
         super::super::work::progress_on_subject(c, owner, subject, true).await?;
+    let signals =
+        super::signals::preview(c, owner, now, &task.conversation_id, Some(&task.id), cuts).await?;
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
@@ -275,6 +279,7 @@ async fn project(
             completion_criteria: Some(details.acceptance),
             work_fields,
             last_verified_progress,
+            signals,
         },
         requests.len() > LEDGER_PAGE_MAX as usize,
     ))
