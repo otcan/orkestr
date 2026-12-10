@@ -151,6 +151,7 @@
  flex-wrap: wrap;
  gap: .4rem .65rem;
  align-items: center;
+ min-block-size: 2.8rem;
  min-width: 0;
  padding: .45rem .7rem;
  background: var(--info-soft);
@@ -160,6 +161,10 @@
 .chat-goal-bar-label, .chat-goal-group-heading { color: var(--info-text); font-weight: 700; }
 .chat-goal-bar-title { min-width: 0; flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-goal-bar .task-center-goal-editor { width: auto; }
+.chat-goal-bar [data-task-slot]:empty, .chat-goal-panel [data-task-slot]:empty { display: none; }
+@container conversation-pane (max-width: 809px) {
+ .chat-goal-bar-title { flex-basis: 8rem; }
+}
 .chat-goal-panel {
  grid-area: goal-strip;
  display: grid;
@@ -167,7 +172,7 @@
  gap: .65rem;
  min-width: 0;
  min-height: 0;
- max-height: 36dvh;
+ max-height: min(24dvh, 12rem);
  overflow: auto;
  padding: .6rem .7rem;
  background: var(--surface);

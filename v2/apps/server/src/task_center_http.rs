@@ -1,7 +1,7 @@
 //! Task Center owner-browser reads. Task Ledger keeps its existing authority.
 use super::*;
 use axum::extract::{
-    rejection::{JsonRejection, QueryRejection},
+    rejection::{JsonRejection, PathRejection, QueryRejection},
     Path, Query,
 };
 use orkestr_v2_contracts::{
@@ -62,7 +62,7 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::Conflict("ledger_revision_conflict") => Error(
             StatusCode::CONFLICT,
             "ledger_revision_conflict",
-            "This goal changed while you were editing. Reopen the form to review its latest values.",
+            "This goal changed while you were editing. Reload it to review its latest values.",
         ),
         ResourceError::Conflict("ledger_command_conflict") => Error(
             StatusCode::CONFLICT,
@@ -213,12 +213,15 @@ async fn create_goal(
 async fn edit_goal(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(goal_id): Path<LedgerGoalId>,
+    goal_id: Result<Path<LedgerGoalId>, PathRejection>,
     body: Result<Json<GoalWrite>, JsonRejection>,
 ) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let Json(body) = body.map_err(|_| failure(ResourceError::Invalid))?;
-    let expected_revision = body.expected_revision;
+    let Path(goal_id) = goal_id.map_err(|_| failure(ResourceError::Invalid))?;
+    let expected_revision = body
+        .expected_revision
+        .ok_or_else(|| failure(ResourceError::Invalid))?;
     let envelope = body.into_command(GoalSetTarget::Edit {
         goal_id,
         expected_revision,
@@ -255,11 +258,12 @@ struct GoalHistoryQuery {
 async fn goal_history(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(goal): Path<LedgerGoalId>,
+    goal: Result<Path<LedgerGoalId>, PathRejection>,
     query: Result<Query<GoalHistoryQuery>, QueryRejection>,
 ) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let Path(goal) = goal.map_err(|_| failure(ResourceError::Invalid))?;
     state
         .store
         .task_center_goal_history(&credential, &owner, goal, query.before)

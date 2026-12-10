@@ -123,8 +123,19 @@ pub struct ThreadListQuery {
     pub limit: Option<u32>,
 }
 
+/// Facet totals for visible threads matching the search, before applying the goal filter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalThreadCounts {
+    pub all: u64,
+    pub with_goals: u64,
+    pub decision_needed: u64,
+    pub no_goal_yet: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadListPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_counts: Option<GoalThreadCounts>,
     pub rows: Vec<ThreadSummary>,
     pub next_cursor: Option<String>,
     pub total: u64,
@@ -182,7 +193,9 @@ pub struct GoalWrite {
     pub title: String,
     pub objective: String,
     pub status: crate::ledger::GoalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
 }
 

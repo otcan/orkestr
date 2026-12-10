@@ -19,19 +19,22 @@ const SHOW_GOALS: &str = "orkestr.sidebar.show-goals";
 #[derive(Clone, Copy)]
 pub struct SidebarGoals(pub Signal<BTreeMap<String, SidebarGoalPreview>>);
 
-pub fn use_show_sidebar_goals() -> (Signal<bool>, Callback<bool>) {
-    let mut shown = use_signal(|| true);
+fn initial_show_goals(stored: Option<bool>, chosen: bool) -> Option<bool> {
+    (!chosen).then(|| stored.unwrap_or(true))
+}
+
+pub fn use_show_sidebar_goals() -> (Signal<Option<bool>>, Callback<bool>) {
+    let mut shown = use_signal(|| None);
     let mut chosen = use_signal(|| false);
     use_future(move || async move {
-        if let Some(value) = transport::stored_flag(SHOW_GOALS).await {
-            if !chosen() {
-                shown.set(value);
-            }
+        let stored = transport::stored_flag(SHOW_GOALS).await;
+        if let Some(value) = initial_show_goals(stored, *chosen.peek()) {
+            shown.set(Some(value));
         }
     });
     let toggle = use_callback(move |active| {
         chosen.set(true);
-        shown.set(active);
+        shown.set(Some(active));
         transport::store_flag(SHOW_GOALS, active);
     });
     (shown, toggle)
@@ -45,7 +48,7 @@ pub fn ChatGoals(conversation: String) -> Element {
     let tasks_available = (tasks.available)();
     let mut dialog = tasks.dialog;
     let open_task = use_callback(move |task| dialog.set(Some(Dialog::for_task(&task))));
-    let mut expanded = use_signal(|| true);
+    let mut expanded = use_signal(|| false);
     let mut revision = use_signal(|| 0u64);
     let mut waiting = use_signal(|| None::<document::Eval>);
     use_drop(move || {
@@ -74,13 +77,19 @@ pub fn ChatGoals(conversation: String) -> Element {
     let Ok(conversation_id) = serde_json::from_value::<ConversationId>(conversation.into()) else {
         return rsx! {};
     };
-    let goals = read.as_ref().and_then(|result| result.as_ref().ok());
+    let goals = read
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(Option::as_ref);
     let total = goals.map_or_else(
         || preview.as_ref().map_or(0, |row| row.total),
         |page| page.total as usize,
     );
-    let enrolled = preview.as_ref().is_some_and(|row| row.enrolled);
-    if !enrolled && total == 0 && !tasks_available {
+    let enrolled = preview.as_ref().is_some_and(|row| row.enrolled)
+        || goals.is_some_and(|page| page.goals_enabled);
+    let failed = read.as_ref().is_some_and(Result::is_err);
+    let (show_bar, show_panel) = goal_visibility(total, enrolled, failed, tasks_available);
+    if !show_bar {
         return rsx! {};
     }
     let main = goals.and_then(|page| page.goals.first());
@@ -88,6 +97,7 @@ pub fn ChatGoals(conversation: String) -> Element {
         .map(|goal| goal.state.title.as_str())
         .or_else(|| preview.as_ref().and_then(|row| row.title.as_deref()));
     let list = goals.map(|page| page.goals.clone()).unwrap_or_default();
+    let pane_expanded = expanded();
     rsx! {
         section { class: "chat-goal-bar", "aria-label": "Thread goals",
             if let Some(title) = title {
@@ -116,7 +126,7 @@ pub fn ChatGoals(conversation: String) -> Element {
                 p { class: "ledger-error", role: "alert", "{message}" }
                 button { r#type: "button", onclick: move |_| revision += 1, "Retry goals" }
             }
-            if total > 0 || tasks_available {
+            if show_panel {
                 button { class: "chat-goal-collapse", r#type: "button", "aria-expanded": expanded(),
                     "aria-label": if expanded() { "Collapse goals" } else { "Expand goals" },
                     onclick: move |_| expanded.set(!expanded()),
@@ -124,8 +134,9 @@ pub fn ChatGoals(conversation: String) -> Element {
                 }
             }
         }
+        if show_panel {
         aside { class: "chat-goal-panel", "aria-label": "Goals and tasks",
-            "data-expanded": expanded(),
+            "data-expanded": "{pane_expanded}", "aria-busy": read.is_none(),
             header {
                 h3 { "Goals and tasks" }
                 if snapshot.is_some() {
@@ -136,6 +147,9 @@ pub fn ChatGoals(conversation: String) -> Element {
                 }
             }
             TaskReadError { state: tasks }
+            if read.is_none() {
+                p { class: "ledger-status", role: "status", "Loading goals…" }
+            }
             for (index, goal) in list.into_iter().enumerate() {
                 section { class: "chat-goal", key: "{goal.id}", "data-goal": "{goal.id}",
                     h4 { class: "chat-goal-group-heading",
@@ -174,55 +188,63 @@ pub fn ChatGoals(conversation: String) -> Element {
                 }
             }
         }
+        }
     }
 }
 
-fn use_goal_page(conversation: String, refresh: Signal<u64>) -> Resource<Result<GoalPage, String>> {
+fn use_goal_page(
+    conversation: String,
+    refresh: Signal<u64>,
+) -> Resource<Result<Option<GoalPage>, String>> {
     let access = use_context::<TaskCenterAccess>();
     use_resource(move || {
         let _ = refresh();
         let _ = (access.revision)();
         let path = format!("/api/v2/task-center/goals?conversation={conversation}");
         async move {
-            task_center_client::get(&path).await.map_err(|error| {
-                access
+            match task_center_client::get(&path).await {
+                Ok(goals) => Ok(Some(goals)),
+                Err(error) if error.status == 404 => Ok(None),
+                Err(error) => Err(access
                     .read_error(error)
-                    .unwrap_or_else(|| "Sign in again to view goals.".into())
-            })
+                    .unwrap_or_else(|| "Sign in again to view goals.".into())),
+            }
         }
     })
 }
 
-#[component]
-pub fn SidebarGoalEditor(conversation: ConversationId, total: usize) -> Element {
-    let mut open = use_signal(|| false);
-    rsx! {
-        div { class: "sidebar-goal-editor",
-            if open() {
-                SidebarGoalForm { conversation, total }
-            } else {
-                button { r#type: "button", onclick: move |_| open.set(true), "Edit main goal" }
-            }
-        }
-    }
+fn goal_visibility(
+    total: usize,
+    enrolled: bool,
+    failed: bool,
+    tasks_available: bool,
+) -> (bool, bool) {
+    let show_panel = total > 0 || tasks_available;
+    (show_panel || enrolled || failed, show_panel)
 }
 
-#[component]
-fn SidebarGoalForm(conversation: ConversationId, total: usize) -> Element {
-    let mut refresh = use_signal(|| 0u64);
-    let page = use_goal_page(conversation.to_string(), refresh);
-    rsx! {
-        match page.read().as_ref() {
-            Some(Ok(page)) => rsx! {
-                if let Some(goal) = page.goals.first() {
-                    GoalEditor { key: "{goal.id}", conversation, goal: goal.clone(), total, initially_open: true }
-                }
-            },
-            Some(Err(message)) => rsx! {
-                p { class: "ledger-error", role: "alert", "{message}" }
-                button { r#type: "button", onclick: move |_| refresh += 1, "Retry main goal" }
-            },
-            None => rsx! { p { role: "status", "Loading goal…" } },
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_preference_uses_storage_or_default_unless_owner_already_toggled() {
+        assert_eq!(initial_show_goals(None, false), Some(true));
+        assert_eq!(initial_show_goals(Some(false), false), Some(false));
+        assert_eq!(initial_show_goals(Some(true), false), Some(true));
+        assert_eq!(initial_show_goals(Some(true), true), None);
+    }
+
+    #[test]
+    fn empty_threads_keep_only_the_bar_if_they_can_set_goals_or_retry() {
+        assert_eq!(goal_visibility(0, false, false, false), (false, false));
+        assert_eq!(goal_visibility(0, true, false, false), (true, false));
+        assert_eq!(goal_visibility(0, false, true, false), (true, false));
+        assert_eq!(goal_visibility(2, false, false, false), (true, true));
+    }
+
+    #[test]
+    fn tasks_keep_the_panel_accessible_without_goals_or_enrollment() {
+        assert_eq!(goal_visibility(0, false, false, true), (true, true));
     }
 }

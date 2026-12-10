@@ -87,6 +87,12 @@ export async function ownerTasks({ page, state, origin, phone }) {
   try {
     await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
+    if (phone) {
+      await page.waitForSelector(panel, { hidden: true });
+      const expand = `${bar} [aria-label="Expand goals"]`;
+      await page.waitForSelector(expand, { visible: true });
+      await page.click(expand);
+    }
     await page.waitForSelector(panel, { visible: true });
     await text(page, `${panel} [data-goal="${firstGoal}"] .chat-goal-group-heading`, 'Goal 1 · main');
     await text(page, `${panel} [data-goal="${secondGoal}"] .chat-goal-group-heading`, 'Goal 2');
