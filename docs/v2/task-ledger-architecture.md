@@ -725,8 +725,8 @@ The existing Task Ledger routes retain their contracts and behavior.
 
 Pages default to 50 rows, accept up to 200 and have a 3 MiB row budget. Totals
 include all matching rows in the snapshot. An opaque cursor carries a snapshot
-and filter fence. A stale cursor returns `409 task_center_cursor_stale`; restart
-at page one. The live channel watches the exact counters path. Its
+and filter fence. Restart at page one after a `409 task_center_cursor_stale`
+response. The live channel watches the exact counters path. Its
 `snapshot_revision` changes on visible projection changes even when totals agree.
 It uses the same commit signals, coalescing and 60-second periodic expiry check
 as the Needs you watch.
@@ -734,7 +734,7 @@ as the Needs you watch.
 Core assigns one Task Center state per task. Recorded completion with evidence
 wins. Cancellation or an unverifiable completion is unknown. A pause is a
 recorded wait. Ordinary actionable requests take precedence over a review with
-a recorded result (request context or a checkpoint). Reviews without a result
+a result in the request context or task checkpoint. Reviews without a result
 remain actionable in Needs you. Blocking review and explicit ledger completion
 use the existing owner response and task completion commands. A durable
 continuation hold or unresolved run failure can indicate a stall. A concurrent
@@ -744,10 +744,10 @@ answer validation are known waits. Planned work and active tasks without
 supporting evidence are unknown. Runtime success alone proves execution.
 
 Progress timestamps use checkpoint and completion records. Historical
-checkpoint events do not retain their prior text, so repeated checkpoints cannot
-be identified from this read projection. Responsibility is exposed only when an
-actionable request identifies the owner as addressee. P0.1 adds no migrations,
-enrollment writes, or agent authority.
+checkpoint events have timestamps but lack prior checkpoint text, so a repeated
+checkpoint is indistinguishable from a new checkpoint. Responsibility is
+exposed only when an actionable request identifies the owner as addressee.
+P0.1 uses existing indexes and exposes owner-browser reads.
 
 ## Source register
 
