@@ -48,6 +48,22 @@ async fn periodic_reads_fast_source_seeks_the_current_windows_inputs() {
     assert_indexed(&source_sql(true), 4, &searches).await;
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn periodic_reads_fast_source_seeks_the_conversation_cursor_without_a_window() {
+    use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
+    let searches = [
+        &[
+            "sqlite_autoindex_events_2 (conversation_id=? AND sequence>?)",
+            "sqlite_autoindex_messages_1 (id=?)",
+            "production_fast_source (owner_id=? AND event_id=?)",
+        ][..],
+        HOLD_LOOKUPS,
+    ]
+    .concat();
+    assert_indexed(&source_sql(false), 3, &searches).await;
+}
+
 impl Store {
     /// Exclusive journal-sequence cursor. Select the earliest immutable owner
     /// input not already scheduled as Fast and not held by Stop/timer authority.
