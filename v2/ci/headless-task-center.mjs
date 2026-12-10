@@ -85,7 +85,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await visibleRows(2);
   await text('[aria-label="All tasks"]', '3 matching tasks');
   assert.equal(await page.$eval('.task-center-filters select', node => node.value), 'working');
-  await page.click('[aria-label="All tasks"] button.task-center-more');
+  await page.click('[aria-label="All tasks"] > button.task-center-more');
   await visibleRows(3);
   assert.equal(state.taskCenterQueries.at(-1).cursor, 'page+2&fixture');
   assert.deepEqual(await page.$$eval('.task-center-row', nodes => nodes.map(n => n.dataset.state)),
@@ -111,7 +111,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(await page.$$('.task-center-thread').then(nodes => nodes.length), 50);
   await text('.task-center-thread', 'A sample receipt');
   await text('.task-center-enrolled', 'Enrolled');
-  await page.click('[aria-label="By thread"] button.task-center-more');
+  await page.click('[aria-label="By thread"] > button.task-center-more');
   await text('.task-center-thread:last-child', 'Example thread 50');
   await page.click(`.task-center-thread a[href="#ledger/all?conversation=${B}"]`);
   await view(`#ledger/all?conversation=${B}`);
