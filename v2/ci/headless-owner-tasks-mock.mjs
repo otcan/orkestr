@@ -6,6 +6,7 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
   const { conversation, tasks, goals } = mock;
   const ledger = `/api/v2/ledger/conversations/${conversation}`;
   if (req.method === 'GET' && url.pathname === `${ledger}/tasks`) {
+    mock.threadReads += 1;
     const groups = [...goals, { goal_id: null, goal_n: null, title: 'No goal' }].map(goal => ({
       ...goal, tasks: tasks.filter(task => task.goal_id === goal.goal_id),
     }));
@@ -29,6 +30,7 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
   if (req.method === 'GET' && url.pathname.startsWith('/api/v2/ledger/tasks/')) {
     const task = tasks.find(task => url.pathname.endsWith(task.task_id));
     if (!task) return false;
+    mock.metaReads.set(task.task_id, (mock.metaReads.get(task.task_id) ?? 0) + 1);
     json(res, 200, { task: { created_ms: Date.now() - 300000 }, agent_plan: mock.plans[task.task_id] ?? null });
     return true;
   }
@@ -63,6 +65,12 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     if (command.kind === 'task.set_goal' && mock.loseGoalOnce) {
       mock.loseGoalOnce = false;
       json(res, 503, { message: 'Synthetic interruption' });
+      return true;
+    }
+    if (command.kind === 'task.set_goal' && mock.conflictGoalOnce) {
+      mock.conflictGoalOnce = false;
+      task.revision += 1;
+      json(res, 409, { message: 'Synthetic revision changed' });
       return true;
     }
     if (command.kind === 'task.owner_edit') {

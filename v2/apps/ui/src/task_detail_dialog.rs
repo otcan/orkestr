@@ -1,86 +1,22 @@
 use crate::{
-    task_api::{Command, Goal, Status, Task},
-    task_controller::{TaskAccess, TaskMessage},
-    task_dialogs::{optional, GoalSelect, TaskDialogFrame},
+    task_api::{Goal, Status, Task},
+    task_controller::{TaskAccess, TaskMessage, ThreadTaskState},
+    task_dialogs::{GoalSelect, TaskDialogFrame},
     task_panel::MirroredPlan,
     task_plan_view::use_task_meta,
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{valid_ledger_text, LEDGER_TEXT_MAX, LEDGER_TITLE_MAX};
-use std::collections::BTreeSet;
+#[path = "task_edit_batch.rs"]
+mod batch;
+#[path = "task_edit_draft.rs"]
+mod draft;
+use self::{batch::SaveBatch, draft::Draft};
 
-#[derive(Clone, PartialEq, Eq)]
-struct Draft {
-    title: String,
-    status: Status,
-    goal: String,
-    due: String,
-    done_when: String,
-    linked: BTreeSet<String>,
-}
-
-impl Draft {
-    fn from_task(task: &Task) -> Self {
-        Self {
-            title: task.title.clone(),
-            status: task.status,
-            goal: task.goal_id.clone().unwrap_or_default(),
-            due: task
-                .due_ms
-                .map(orkestr_v2_ui::message_time::date_input)
-                .unwrap_or_default(),
-            done_when: task.done_when.clone(),
-            linked: task.linked_message_ids.iter().cloned().collect(),
-        }
-    }
-
-    fn changes(&self, task: &Task) -> Vec<Command> {
-        let saved = Self::from_task(task);
-        let id = || task.task_id.clone();
-        let mut commands = Vec::new();
-        if self.title != saved.title
-            || self.status != saved.status
-            || self.done_when != saved.done_when
-            || self.due != saved.due
-        {
-            commands.push(Command::Edit {
-                task_id: id(),
-                expected_revision: task.revision,
-                title: (self.title != saved.title).then(|| self.title.clone()),
-                status: (self.status != saved.status).then_some(self.status),
-                done_when: (self.done_when != saved.done_when).then(|| self.done_when.clone()),
-                due_ms: (self.due != saved.due)
-                    .then(|| orkestr_v2_ui::message_time::end_of_date(&self.due)),
-            });
-        }
-        if self.goal != saved.goal {
-            commands.push(Command::SetGoal {
-                task_id: id(),
-                expected_revision: task.revision,
-                goal_id: optional(&self.goal),
-            });
-        }
-        commands.extend(
-            saved
-                .linked
-                .difference(&self.linked)
-                .map(|message_id| Command::Unlink {
-                    task_id: id(),
-                    expected_revision: task.revision,
-                    message_id: message_id.clone(),
-                }),
-        );
-        commands.extend(
-            self.linked
-                .difference(&saved.linked)
-                .map(|message_id| Command::Link {
-                    task_id: id(),
-                    expected_revision: task.revision,
-                    message_id: message_id.clone(),
-                }),
-        );
-        commands
-    }
+#[derive(Clone, Copy)]
+struct Conflict {
+    discard_draft: bool,
+    reload_after: Option<u64>,
 }
 
 #[component]
@@ -89,35 +25,87 @@ pub fn EditTaskDialog(
     conversation: String,
     thread_name: String,
     goals: Vec<Goal>,
-    messages: Signal<Vec<TaskMessage>>,
-    has_transcript: bool,
-    clock: Signal<i64>,
+    state: ThreadTaskState,
     close: EventHandler<()>,
 ) -> Element {
     let access = use_context::<TaskAccess>();
-    crate::task_chips::use_linkable_history(conversation.clone(), has_transcript, messages);
+    crate::task_chips::use_linkable_history(
+        conversation.clone(),
+        state.has_transcript,
+        state.messages,
+    );
     let read_meta = use_signal(|| true);
-    let meta = use_task_meta(task.task_id.clone(), read_meta);
+    let meta = use_task_meta(&task.task_id, task.revision, read_meta);
+    let mut baseline = use_signal(|| task.clone());
     let mut draft = use_signal(|| Draft::from_task(&task));
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut retry = use_signal(|| None::<Vec<Command>>);
-    let mut outdated = use_signal(|| false);
+    let mut retry = use_signal(|| None::<SaveBatch>);
+    let mut conflict = use_signal(|| None::<Conflict>);
     let mut confirming = use_signal(|| false);
     let mut picking = use_signal(|| false);
-    let mut save = {
-        let task = task.clone();
-        move |drop_task: bool| {
-            if busy() || outdated() {
-                return;
+    let task_id = task.task_id.clone();
+    use_effect(move || {
+        if busy() || retry.read().is_some() {
+            return;
+        }
+        let pending = conflict();
+        let reloaded = pending
+            .and_then(|pending| pending.reload_after)
+            .is_some_and(|after| (state.reads_completed)() != after);
+        let snapshot = state.snapshot.read();
+        let Some(latest) = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.tasks().find(|task| task.task_id == task_id))
+        else {
+            return;
+        };
+        let saved = Draft::from_task(&baseline.peek());
+        let current = draft();
+        if reloaded {
+            let latest_draft = Draft::from_task(latest);
+            let rebased = if pending.is_some_and(|pending| pending.discard_draft) {
+                latest_draft
+            } else {
+                current.rebase(&saved, latest_draft)
+            };
+            draft.set(rebased);
+            baseline.set(latest.clone());
+            conflict.set(None);
+            error.set(None);
+        } else if pending.is_some_and(|pending| pending.discard_draft)
+            || (pending.is_none() && current == saved)
+        {
+            let next = Draft::from_task(latest);
+            if current != next {
+                draft.set(next);
             }
-            let mut next = draft();
-            next.title = next.title.trim().into();
-            next.done_when = next.done_when.trim().into();
-            if !drop_task && retry.peek().is_none() {
-                if !valid_ledger_text(&next.title, LEDGER_TITLE_MAX)
-                    || (next.done_when != task.done_when
-                        && !valid_ledger_text(&next.done_when, LEDGER_TEXT_MAX))
+            if *baseline.peek() != *latest {
+                baseline.set(latest.clone());
+            }
+        }
+    });
+    let mut save = move |drop_task: bool| {
+        if *busy.peek() || conflict.peek().is_some() {
+            return;
+        }
+        let resuming = retry.peek().is_some();
+        let mut batch = if let Some(batch) = retry.write().take() {
+            batch
+        } else {
+            let task = baseline.peek();
+            let mut next = if drop_task {
+                Draft::from_task(&task)
+            } else {
+                draft()
+            };
+            if drop_task {
+                next.status = Status::Dropped;
+            } else {
+                let done_when = next.done_when.trim();
+                if !valid_ledger_text(next.title.trim(), LEDGER_TITLE_MAX)
+                    || (done_when != task.done_when.trim()
+                        && !valid_ledger_text(done_when, LEDGER_TEXT_MAX))
                 {
                     error.set(Some(
                         "Enter a task and its expected result within the field limits.".into(),
@@ -131,66 +119,55 @@ pub fn EditTaskDialog(
                     return;
                 }
             }
-            let resuming = retry.peek().is_some();
-            let commands = if let Some(remaining) = retry() {
-                remaining
-            } else if drop_task {
-                let mut dropped = Draft::from_task(&task);
-                dropped.status = Status::Dropped;
-                dropped.changes(&task)
-            } else {
-                next.changes(&task)
-            };
-            busy.set(true);
-            error.set(None);
-            let conversation = conversation.clone();
-            spawn(async move {
-                // A failed follow-up cannot undo an accepted edit. Keep the
-                // exact unsent suffix so retry skips already saved changes.
-                let mut commands = commands.into_iter();
-                let mut revision = None;
-                while let Some(mut command) = commands.next() {
-                    if let Some(revision) = revision {
-                        command.set_revision(revision);
-                    }
-                    match access.send(&conversation, &command).await {
-                        Ok(next) => revision = Some(next),
-                        Err(failure) => {
-                            if failure.status == 409 {
-                                outdated.set(true);
-                                error.set(Some(format!(
-                                    "{} Reopen the task to edit its latest version.",
-                                    failure.message
-                                )));
-                            } else if resuming
-                                || revision.is_some()
-                                || orkestr_v2_ui::ledger::outcome_unknown(failure.status)
-                            {
-                                retry.set(Some(std::iter::once(command).chain(commands).collect()));
-                                error.set(Some(failure.message));
-                            } else {
-                                error.set(Some(failure.message));
-                            }
-                            busy.set(false);
-                            return;
-                        }
-                    }
-                }
+            SaveBatch::new(next.changes(&task))
+        };
+        busy.set(true);
+        error.set(None);
+        let conversation = conversation.clone();
+        spawn(async move {
+            let Err(failure) = batch
+                .run(async |command| access.send(&conversation, command).await)
+                .await
+            else {
                 close.call(());
-            });
-        }
+                return;
+            };
+            let mut message = failure.message;
+            if failure.status == 409 {
+                let discard_draft = batch.applied > 0;
+                let saved = match batch.applied {
+                        0 => " Reload the task to keep editing your draft.".into(),
+                        1 => " The first change was saved. The remaining edits were discarded.".into(),
+                        count => format!(" The first {count} changes were saved. The remaining edits were discarded."),
+                    };
+                message.push_str(&saved);
+                conflict.set(Some(Conflict {
+                    discard_draft,
+                    reload_after: None,
+                }));
+                confirming.set(false);
+            } else if resuming
+                || batch.applied > 0
+                || orkestr_v2_ui::ledger::outcome_unknown(failure.status)
+            {
+                retry.set(Some(batch));
+            }
+            error.set(Some(message));
+            busy.set(false);
+        });
     };
     let mut submit = save.clone();
-    let locked = busy() || outdated() || retry.read().is_some() || confirming();
+    let outdated = conflict().is_some();
+    let locked = busy() || outdated || retry.read().is_some() || confirming();
     let current = draft();
-    let available = messages.read();
+    let available = state.messages.read();
     let candidates: Vec<_> = available
         .iter()
         .rev()
         .filter(|message| !current.linked.contains(&message.id))
         .collect();
     let link_count = current.linked.len();
-    let now = clock();
+    let now = (state.clock)();
     let meta = meta.read();
     let plan = task
         .plan
@@ -276,6 +253,11 @@ pub fn EditTaskDialog(
                     {task.evidence.as_deref().unwrap_or("No evidence recorded.")}
                 }
                 if let Some(message) = error() { p { class: "ledger-error", role: "alert", "{message}" } }
+                if conflict().is_some_and(|pending| pending.reload_after.is_some()) {
+                    if let Some(message) = (state.read_error)() {
+                        p { class: "ledger-error", role: "alert", "{message}" }
+                    }
+                }
                 if confirming() {
                     p { class: "ledger-meta", "Drop {task.t_ref}?" }
                 }
@@ -285,16 +267,26 @@ pub fn EditTaskDialog(
                             onclick: move |_| confirming.set(true), "Drop task" }
                     }
                     button { r#type: "button", "data-task-cancel": "true", disabled: busy(),
-                        onclick: move |_| if confirming() && retry.read().is_none() && !outdated() { confirming.set(false); } else { close.call(()); },
+                        onclick: move |_| if confirming() && retry.read().is_none() { confirming.set(false); } else { close.call(()); },
                         "Cancel"
                     }
-                    if confirming() {
-                        button { class: "owner-task-drop", r#type: "button", disabled: busy() || outdated(),
+                    if outdated {
+                        button { class: "owner-task-primary", r#type: "button",
+                            onclick: move |_| {
+                                if let Some(pending) = conflict.write().as_mut() {
+                                    pending.reload_after = Some(*state.reads_completed.peek());
+                                }
+                                state.retry.call(());
+                            },
+                            "Reload"
+                        }
+                    } else if confirming() {
+                        button { class: "owner-task-drop", r#type: "button", disabled: busy(),
                             onclick: move |_| save(true),
                             if busy() { "Dropping…" } else if retry.read().is_some() { "Retry drop" } else { "Confirm drop" }
                         }
                     } else {
-                        button { class: "owner-task-primary", r#type: "submit", disabled: busy() || outdated(),
+                        button { class: "owner-task-primary", r#type: "submit", disabled: busy(),
                             if busy() { "Saving…" } else if retry.read().is_some() { "Retry save" } else { "Save" }
                         }
                     }

@@ -113,6 +113,29 @@ fn message_reads_batch_ids_and_keep_compact_chips() {
 }
 
 #[test]
+fn task_snapshot_stops_at_the_page_limit() {
+    let fixture = Fixture::replies((1..=MAX_THREAD_TASK_PAGES).map(|page| {
+        json!({ "groups": [], "total": 0, "truncated": true, "next_cursor": format!("page-{page}") })
+    }));
+    let error = ready(thread(&fixture, CONV)).unwrap_err();
+    assert!(error.message.contains("Too many task pages"));
+    assert_eq!(fixture.calls.borrow().len(), MAX_THREAD_TASK_PAGES);
+}
+
+#[test]
+fn a_rejected_receipt_with_a_task_and_no_note_is_a_failure() {
+    let receipt = decode(json!({
+        "command_id": "web-fixture", "kind": "task.owner_edit", "applied": false,
+        "duplicate": false, "event_sequence": 43,
+        "task": { "id": TASK, "short_ref": "T-31", "revision": 8, "lifecycle": "active", "control": "enabled" }
+    }))
+    .unwrap();
+    let error = applied_revision(receipt).unwrap_err();
+    assert_eq!(error.status, 422);
+    assert_eq!(error.message, "Task change was not applied.");
+}
+
+#[test]
 fn command_payloads_preserve_cas_nulls_and_source_messages() {
     let fixture = Fixture::replies((0..6).map(|_| json!({
         "command_id": "web-fixture", "kind": "task.owner_edit", "applied": true,

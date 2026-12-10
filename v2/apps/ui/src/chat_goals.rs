@@ -44,7 +44,7 @@ pub fn ChatGoals(conversation: String) -> Element {
     let snapshot = tasks.snapshot.read();
     let tasks_available = (tasks.available)();
     let mut dialog = tasks.dialog;
-    let open_task = use_callback(move |task| dialog.set(Some(Dialog::Detail(task))));
+    let open_task = use_callback(move |task| dialog.set(Some(Dialog::for_task(&task))));
     let mut expanded = use_signal(|| true);
     let mut revision = use_signal(|| 0u64);
     let mut waiting = use_signal(|| None::<document::Eval>);

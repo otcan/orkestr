@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod commands;
+pub use commands::{applied_revision, send, Command};
 #[cfg(test)]
 use commands::{post, COMMANDS};
-pub use commands::{send, Command};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -278,13 +278,15 @@ impl TaskClient for BrowserTasks<'_> {
     }
 }
 
+const MAX_THREAD_TASK_PAGES: usize = 20;
+
 pub async fn thread(client: &impl TaskClient, conversation: &str) -> Result<ThreadTasks, Failure> {
     let path = format!("/api/v2/ledger/conversations/{conversation}/tasks");
     let mut snapshot = ThreadTasks::default();
     let mut cursor: Option<String> = None;
     let mut visited = BTreeSet::new();
     let mut task_ids = BTreeSet::new();
-    loop {
+    for _ in 0..MAX_THREAD_TASK_PAGES {
         let page_path = cursor.as_deref().map_or_else(
             || path.clone(),
             |cursor| {
@@ -339,6 +341,9 @@ pub async fn thread(client: &impl TaskClient, conversation: &str) -> Result<Thre
         }
         cursor = Some(next);
     }
+    Err("Too many task pages to load for this conversation."
+        .to_string()
+        .into())
 }
 
 /// The plan-mirror lane currently publishes this on the owner task detail.

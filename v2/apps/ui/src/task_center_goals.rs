@@ -172,7 +172,7 @@ fn GoalItem(
             div { "data-task-slot": "goal-open-tasks",
                 if let Some(snapshot) = snapshot.as_ref() {
                     GoalOpenTasks { tasks: snapshot.for_goal(&goal.id.to_string()).to_vec(),
-                        onopen: move |task| dialog.set(Some(Dialog::Detail(task))) }
+                        onopen: move |task| dialog.set(Some(Dialog::for_task(&task))) }
                 }
             }
             if review() {

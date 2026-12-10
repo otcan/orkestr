@@ -66,7 +66,7 @@ pub fn TaskRows(
                         if let Some(plan) = task.plan.clone() {
                             MirroredPlan { plan, now_ms }
                         } else {
-                            ObservedPlan { task_id: task.task_id.clone(), now_ms }
+                            ObservedPlan { task_id: task.task_id.clone(), revision: task.revision, now_ms }
                         }
                     }
                 }

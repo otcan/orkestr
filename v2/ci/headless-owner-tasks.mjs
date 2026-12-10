@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { A, uuid } from './headless-workspace-fixtures.mjs';
 
 const panel = '.chat-goal-panel';
@@ -9,6 +11,10 @@ const text = (page, selector, expected) => page.waitForFunction(
   (css, value) => document.querySelector(css)?.textContent.includes(value),
   {}, selector, expected,
 );
+const value = (page, selector, expected) => page.waitForFunction(
+  (css, expectedValue) => document.querySelector(css)?.value === expectedValue,
+  {}, selector, expected,
+);
 async function clickLabel(page, scope, label) {
   const button = await page.waitForFunction((selector, value) =>
     Array.from(document.querySelectorAll(`${selector} button`))
@@ -16,6 +22,15 @@ async function clickLabel(page, scope, label) {
   {}, scope, label);
   await button.asElement().click();
   await button.dispose();
+}
+
+async function appendMessage(page, state, number, messageText) {
+  const sequence = state.messages[A].at(-1).sequence + 1;
+  const path = `/api/v2/conversations/${A}?after=${sequence - 1}&limit=100`;
+  await page.waitForFunction(p => globalThis.orkestrLive?.current(p), {}, path);
+  state.messages[A].push({ message_id: uuid(number), sequence, actor_kind: 'owner', text: messageText });
+  assert.ok(pushChanged(state, path) > 0, 'the current conversation history is watched');
+  await text(page, message(number), messageText);
 }
 
 export async function ownerTasks({ page, state, origin, phone }) {
@@ -37,7 +52,7 @@ export async function ownerTasks({ page, state, origin, phone }) {
   ];
   const oldLive = state.liveChannel;
   const oldTaskCenter = state.taskCenter;
-  state.liveChannel = null;
+  state.liveChannel = phone ? null : createLive();
   const goals = [
     { id: firstGoal, priority: 1, title: 'Complete sample review' },
     { id: secondGoal, priority: 2, title: 'Record sample results' },
@@ -66,7 +81,7 @@ export async function ownerTasks({ page, state, origin, phone }) {
       label: 'Coordinator', provider: null, model: null, text: 'Registered as T-32 → Goal 1.',
       after_sequence: 2, created_ms: Date.now() - 5000, delivered_ms: null,
     }],
-    commands: [], loseGoalOnce: true,
+    commands: [], loseGoalOnce: true, threadReads: 0, metaReads: new Map(),
   };
   if (phone) await page.setViewport({ width: 320, height: 720, isMobile: true, hasTouch: true });
   try {
@@ -81,6 +96,18 @@ export async function ownerTasks({ page, state, origin, phone }) {
     await text(page, '.conversation-choice[aria-current="page"] [data-task-slot="sidebar-open-task-count"]', '2 open tasks');
     await text(page, `#owner-task-row-${primary.task_id} + div`, 'Plan mirrored from Claude Code');
     assert.equal(await page.$eval(`#owner-task-row-${primary.task_id}`, node => node.offsetHeight >= 44), true);
+    if (!phone) {
+      await text(page, '.owner-task-registered', 'Not a task');
+      await sleep(1100); // Let the initial registration refresh settle.
+      const { threadReads } = fixture;
+      const planReads = fixture.metaReads.get(primary.task_id);
+      const tasksRead = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `/api/v2/ledger/conversations/${A}/tasks`);
+      await Promise.all([appendMessage(page, state, 4514, 'Synthetic transcript update'), tasksRead]);
+      await sleep(200);
+      assert.equal(fixture.threadReads, threadReads + 1, 'a transcript update refreshes the task list once');
+      assert.equal(fixture.metaReads.get(primary.task_id), planReads, 'an unchanged task skips its plan read');
+    }
 
     await clickLabel(page, `${panel} header`, 'New task');
     await page.waitForSelector(modal);
@@ -132,6 +159,50 @@ export async function ownerTasks({ page, state, origin, phone }) {
     await clickLabel(page, modal, 'Save');
     await page.waitForSelector(modal, { hidden: true });
     assert.equal(fixture.commands.at(-1).command.kind, 'task.unlink_message');
+
+    if (!phone) {
+      await clickLabel(page, message(4511), 'T-31 Review synthetic samples');
+      await value(page, `${modal} textarea`, 'Two samples reviewed');
+      primary.completion_criteria = 'Synthetic criteria from another tab';
+      primary.revision += 1;
+      await appendMessage(page, state, 4515, 'Synthetic external task update');
+      await value(page, `${modal} textarea`, primary.completion_criteria);
+      const latestRevision = primary.revision;
+
+      fixture.conflictGoalOnce = true;
+      await clickLabel(page, modal, 'Active');
+      await page.select(`${modal} select`, firstGoal);
+      const before = fixture.commands.length;
+      await clickLabel(page, modal, 'Save');
+      await text(page, modal, 'The first change was saved. The remaining edits were discarded.');
+      assert.deepEqual(fixture.commands.slice(before).map(call => [
+        call.command.kind, call.command.expected_revision,
+      ]), [['task.owner_edit', latestRevision], ['task.set_goal', latestRevision + 1]]);
+      await clickLabel(page, modal, 'Reload');
+      await value(page, `${modal} select`, secondGoal);
+      await text(page, `${modal} button[aria-pressed=true]`, 'Active');
+      await clickLabel(page, modal, 'Save');
+      await page.waitForSelector(modal, { hidden: true });
+      assert.equal(fixture.commands.length, before + 2, 'the discarded goal change stays discarded');
+
+      await clickLabel(page, message(4511), 'T-31 Review synthetic samples');
+      await value(page, `${modal} textarea`, primary.completion_criteria);
+      await page.focus(`${modal} textarea`);
+      await page.keyboard.press('End');
+      await page.keyboard.type(' (owner draft)');
+      primary.owner_status = 'waiting';
+      primary.revision += 1;
+      await clickLabel(page, modal, 'Save');
+      await text(page, modal, 'Reload the task to keep editing your draft.');
+      await clickLabel(page, modal, 'Reload');
+      await text(page, `${modal} button[aria-pressed=true]`, 'Waiting');
+      await value(page, `${modal} textarea`, 'Synthetic criteria from another tab (owner draft)');
+      const reloadedRevision = primary.revision;
+      await clickLabel(page, modal, 'Save');
+      await page.waitForSelector(modal, { hidden: true });
+      assert.equal(fixture.commands.at(-1).command.expected_revision, reloadedRevision);
+      assert.equal(primary.owner_status, 'waiting');
+    }
 
     await clickLabel(page, message(4512), 'Make task');
     await page.waitForSelector(modal);

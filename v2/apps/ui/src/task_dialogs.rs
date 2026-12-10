@@ -11,17 +11,7 @@ use orkestr_v2_contracts::ledger::{valid_ledger_text, LEDGER_TEXT_MAX, LEDGER_TI
 pub fn TaskDialogs(state: ThreadTaskState, conversation: String, thread_name: String) -> Element {
     let mut dialog = state.dialog;
     let snapshot = state.snapshot.read();
-    let active = dialog().map(|active| {
-        if let Dialog::Chip(chip) = &active {
-            if let Some(task) = snapshot
-                .as_ref()
-                .and_then(|data| data.tasks().find(|task| task.task_id == chip.task_id))
-            {
-                return Dialog::Detail(task.clone());
-            }
-        }
-        active
-    });
+    let active = dialog();
     // Closing a native modal restores focus to its opener, including when a
     // save finishes asynchronously. The transcript can refresh after this.
     let close = use_callback(move |()| {
@@ -41,12 +31,13 @@ pub fn TaskDialogs(state: ThreadTaskState, conversation: String, thread_name: St
     rsx! {
         match active {
             Some(Dialog::New(source)) => rsx! { NewTaskDialog { source, conversation, thread_name, goals, close } },
-            Some(Dialog::Detail(task)) => rsx! {
-                EditTaskDialog { key: "{task.task_id}", task, conversation, thread_name,
-                    goals, messages: state.messages, has_transcript: state.has_transcript, clock: state.clock, close }
-            },
-            Some(Dialog::Chip(chip)) => rsx! {
-                TaskDialogFrame { title: format!("{} · {thread_name}", chip.t_ref), busy: false,
+            Some(Dialog::Detail { task_id, t_ref }) => if let Some(task) = snapshot
+                .as_ref()
+                .and_then(|data| data.tasks().find(|task| task.task_id == task_id))
+            {
+                rsx! { EditTaskDialog { key: "{task_id}", task: task.clone(), conversation, thread_name, goals, state, close } }
+            } else {
+                rsx! { TaskDialogFrame { title: format!("{t_ref} · {thread_name}"), busy: false,
                     if let Some(message) = (state.read_error)() {
                         p { class: "ledger-error", role: "alert", "{message}" }
                     } else if snapshot.is_some() {
@@ -58,7 +49,7 @@ pub fn TaskDialogs(state: ThreadTaskState, conversation: String, thread_name: St
                         button { r#type: "button", "data-task-cancel": "true", onclick: move |_| close.call(()), "Cancel" }
                         button { r#type: "button", onclick: move |_| state.retry.call(()), "Retry tasks" }
                     }
-                }
+                } }
             },
             Some(Dialog::LinkTask(source)) => {
                 let tasks = snapshot.as_ref().into_iter()

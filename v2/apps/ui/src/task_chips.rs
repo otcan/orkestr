@@ -11,6 +11,7 @@ use orkestr_v2_ui::{
     message_file_refs::display_text,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineEntry {
@@ -75,6 +76,7 @@ pub fn timeline_entry(
         ),
         _ => return None,
     };
+    let linkable = linkable && Uuid::parse_str(&id).is_ok();
     Some(TimelineEntry {
         message: TaskMessage {
             id,
@@ -112,6 +114,7 @@ pub fn use_message_tasks(
     let access = try_use_context::<TaskAccess>();
     let ids = entries
         .iter()
+        .filter(|entry| Uuid::parse_str(&entry.message.id).is_ok())
         .map(|entry| entry.message.id.clone())
         .collect::<Vec<_>>();
     let candidates = entries
@@ -142,7 +145,7 @@ pub fn use_message_tasks(
                 drop(refs);
                 if new_registration {
                     seen_refs.write().extend(registered);
-                    state.retry.call(());
+                    state.transcript_changed.call(());
                 }
             }
         },
@@ -206,6 +209,7 @@ pub fn use_linkable_history(
                             .values()
                             .filter_map(|message| {
                                 timeline_entry(&Row::Input(Input::from(message)), None, &times)
+                                    .filter(|entry| entry.linkable)
                                     .map(|entry| entry.message)
                             })
                             .collect(),
@@ -261,8 +265,10 @@ pub fn MessageTaskActions(
     let source = entry.message.clone();
     let known_links =
         known.is_some_and(|snapshot| !snapshot.tasks().any(|task| task.linked_messages_truncated));
+    let can_link =
+        entry.owner && entry.linkable && known.is_some() && (read.is_some() || known_links);
     rsx! {
-        if !chips.is_empty() || (entry.owner && known.is_some() && (read.is_some() || known_links)) {
+        if !chips.is_empty() || can_link {
             div { class: "owner-task-message-actions",
                 if chips.is_empty() {
                     button { r#type: "button", "aria-haspopup": "dialog",
@@ -273,7 +279,9 @@ pub fn MessageTaskActions(
                     for task in chips {
                         button { key: "{task.task_id}", class: "owner-task-message-chip", r#type: "button",
                             "aria-haspopup": "dialog",
-                            onclick: move |_| dialog.set(Some(Dialog::Chip(task.clone()))),
+                            onclick: move |_| dialog.set(Some(Dialog::Detail {
+                                task_id: task.task_id.clone(), t_ref: task.t_ref.clone(),
+                            })),
                             "{task.t_ref} {task.title}"
                         }
                     }
@@ -322,7 +330,7 @@ fn RegisteredTaskCard(
                     button { r#type: "button", "aria-haspopup": "dialog",
                         onclick: {
                             let task = task.clone();
-                            move |_| dialog.set(Some(Dialog::Detail(task.clone())))
+                            move |_| dialog.set(Some(Dialog::for_task(&task)))
                         }, "{short_ref} {task.title}"
                     }
                     StatusPill { status: task.status }
@@ -362,7 +370,28 @@ fn RegisteredTaskCard(
 
 #[cfg(test)]
 mod tests {
-    use super::registered_ref;
+    use super::*;
+
+    #[test]
+    fn only_uuid_input_ids_are_linkable() {
+        for (id, linkable) in [
+            ("legacy-message-31", false),
+            ("00000000-0000-4000-8000-000000000031", true),
+        ] {
+            let row = Row::Input(Input {
+                id: id.into(),
+                sequence: 1,
+                actor: "owner".into(),
+                text: "Synthetic question".into(),
+                reply_to: None,
+                revisions: Default::default(),
+            });
+            let entry = timeline_entry(&row, None, &BTreeMap::new()).unwrap();
+            assert!(entry.owner);
+            assert_eq!(entry.message.id, id);
+            assert_eq!(entry.linkable, linkable);
+        }
+    }
 
     #[test]
     fn registration_uses_core_phrases_and_whole_positive_refs() {

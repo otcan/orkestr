@@ -83,6 +83,22 @@ impl Command {
     }
 }
 
+pub fn applied_revision(receipt: LedgerReceipt) -> Result<i64, Failure> {
+    if !receipt.applied {
+        return Err(Failure {
+            status: 422,
+            message: receipt.note.map_or_else(
+                || "Task change was not applied.".into(),
+                |note| note.replace('_', " "),
+            ),
+        });
+    }
+    receipt
+        .task
+        .map(|task| task.revision)
+        .ok_or_else(|| "Task receipt is missing its revision.".to_string().into())
+}
+
 pub(super) async fn post(
     client: &impl TaskClient,
     id: &str,

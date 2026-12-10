@@ -1,44 +1,43 @@
 use crate::{
     task_api::{self, BrowserTasks, TaskMeta},
-    task_controller::{TaskAccess, ThreadTaskState},
+    task_controller::TaskAccess,
     task_panel::MirroredPlan,
 };
 use dioxus::prelude::*;
 
-pub fn use_task_meta(task_id: String, enabled: Signal<bool>) -> Signal<Option<TaskMeta>> {
+pub fn use_task_meta(
+    task_id: &str,
+    revision: i64,
+    enabled: Signal<bool>,
+) -> Signal<Option<TaskMeta>> {
     let access = use_context::<TaskAccess>();
-    let thread = try_use_context::<ThreadTaskState>();
     let mut meta = use_signal(|| None);
-    use_resource(move || {
-        let load = enabled();
-        if load {
-            let _ = (access.revision)();
-            if let Some(thread) = thread {
-                let _ = thread.snapshot.read();
-            }
-        }
-        let task_id = task_id.clone();
-        let csrf = access.token();
-        async move {
-            if !load || !access.current() {
-                return;
-            }
-            let result = task_api::meta(&BrowserTasks(&csrf), &task_id).await;
-            if access.current() {
-                match result {
-                    Ok(value) => meta.set(Some(value)),
-                    Err(error) => {
-                        let _ = access.error(error);
+    use_resource(use_reactive(
+        (&task_id.to_owned(), &revision),
+        move |(task_id, _)| {
+            let load = enabled();
+            let csrf = access.token();
+            async move {
+                if !load || !access.current() {
+                    return;
+                }
+                let result = task_api::meta(&BrowserTasks(&csrf), &task_id).await;
+                if access.current() {
+                    match result {
+                        Ok(value) => meta.set(Some(value)),
+                        Err(error) => {
+                            let _ = access.error(error);
+                        }
                     }
                 }
             }
-        }
-    });
+        },
+    ));
     meta
 }
 
 #[component]
-pub fn ObservedPlan(task_id: String, now_ms: i64) -> Element {
+pub fn ObservedPlan(task_id: String, revision: i64, now_ms: i64) -> Element {
     let mut seen = use_signal(|| false);
     let mut wait = use_signal(|| None::<document::Eval>);
     use_drop(move || {
@@ -46,7 +45,7 @@ pub fn ObservedPlan(task_id: String, now_ms: i64) -> Element {
             let _ = eval.send(());
         }
     });
-    let meta = use_task_meta(task_id.clone(), seen);
+    let meta = use_task_meta(&task_id, revision, seen);
     let row_id = format!("owner-task-row-{task_id}");
     rsx! {
         div {
