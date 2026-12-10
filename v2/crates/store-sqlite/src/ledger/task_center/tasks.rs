@@ -1,0 +1,281 @@
+use super::{
+    page::Page,
+    snapshot, sql,
+    state::{derive_status, Status, Subject},
+    unavailable, Conn, ResourceError, Result,
+};
+use orkestr_v2_contracts::{
+    ledger::{Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
+    task_center::{TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow},
+    ConversationId,
+};
+use std::{cmp::Reverse, collections::BTreeMap, fmt, str::FromStr};
+use uuid::Uuid;
+
+/// Urgent first, then earliest deadline, then newest update and task number.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Key {
+    priority: Reverse<i64>,
+    deadline: (bool, i64),
+    updated: Reverse<i64>,
+    number: Reverse<i64>,
+}
+
+impl From<&snapshot::Task> for Key {
+    fn from(task: &snapshot::Task) -> Self {
+        Self {
+            priority: Reverse(task.priority),
+            deadline: (
+                task.deadline_ms.is_none(),
+                task.deadline_ms.unwrap_or_default(),
+            ),
+            updated: Reverse(task.updated_ms),
+            number: Reverse(task.number),
+        }
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let deadline = if self.deadline.0 {
+            "none".into()
+        } else {
+            self.deadline.1.to_string()
+        };
+        write!(
+            formatter,
+            "{}:{deadline}:{}:{}",
+            self.priority.0, self.updated.0, self.number.0
+        )
+    }
+}
+
+impl FromStr for Key {
+    type Err = ();
+
+    fn from_str(value: &str) -> std::result::Result<Self, ()> {
+        let mut parts = value.split(':');
+        let mut next = || parts.next().ok_or(());
+        let priority = next()?.parse().map_err(|_| ())?;
+        let deadline = match next()? {
+            "none" => (true, 0),
+            value => (false, value.parse().map_err(|_| ())?),
+        };
+        let updated = next()?.parse().map_err(|_| ())?;
+        let number = next()?.parse().map_err(|_| ())?;
+        if parts.next().is_some() || !(0..=3).contains(&priority) || number <= 0 {
+            return Err(());
+        }
+        Ok(Self {
+            priority: Reverse(priority),
+            deadline,
+            updated: Reverse(updated),
+            number: Reverse(number),
+        })
+    }
+}
+
+pub(super) async fn list(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    query: &TaskListQuery,
+) -> Result<TaskListPage> {
+    if query.conversation.as_ref().is_some_and(|id| id.0.is_nil()) {
+        return Err(ResourceError::Invalid);
+    }
+    let conversation = query.conversation.as_ref().map(ToString::to_string);
+    let mut page = Page::<Key>::new(
+        query.limit,
+        query.cursor.as_deref(),
+        owner,
+        &format!(
+            "tasks:priority-deadline-update-number:v1:{:?}:{conversation:?}",
+            query.status
+        ),
+    )?;
+    if let Some(conversation) = &conversation {
+        let visible: bool = sqlx::query_scalar(&sql::visible(
+            "SELECT EXISTS(SELECT 1 FROM visible WHERE conversation_id=?2)",
+        ))
+        .bind(owner)
+        .bind(conversation)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        if !visible {
+            return Err(ResourceError::NotFound);
+        }
+    }
+    let (total, matches) = if let Some(filter) = query.status {
+        let mut matches = BTreeMap::new();
+        let mut total = 0;
+        snapshot::walk_tasks(c, owner, now, conversation.as_deref(), |task, status| {
+            if status.state == filter {
+                total += 1;
+                let key = Key::from(&task);
+                if page.after.is_none_or(|after| key > after) {
+                    matches.insert(key, (task, status));
+                    if matches.len() > page.candidates() {
+                        matches.pop_last();
+                    }
+                }
+            }
+        })
+        .await?;
+        (total, matches.into_iter().collect::<Vec<_>>())
+    } else {
+        let total: i64 = sqlx::query_scalar(&sql::task_count())
+            .bind(owner)
+            .bind(&conversation)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let candidates: Vec<snapshot::Task> = sqlx::query_as(&sql::task_page())
+            .bind(owner)
+            .bind(now)
+            .bind(&conversation)
+            .bind(page.after.map(|key| key.priority.0))
+            .bind(page.after.map(|key| key.deadline.0))
+            .bind(page.after.map(|key| key.deadline.1))
+            .bind(page.after.map(|key| key.updated.0))
+            .bind(page.after.map(|key| key.number.0))
+            .bind(page.candidates() as i64)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let rows = candidates
+            .into_iter()
+            .map(|task| {
+                let status = derive_status(Subject::Task(&task.facts));
+                (Key::from(&task), (task, status))
+            })
+            .collect();
+        (total as u64, rows)
+    };
+    let mut rows = Vec::new();
+    let mut last = None;
+    let mut next_cursor = None;
+    let mut truncated = false;
+    for (key, (task, status)) in matches {
+        let (row, requests_truncated) = project(c, owner, now, task, status).await?;
+        if !page.fits(rows.len(), &row)? {
+            next_cursor = last.map(|last| page.next(last));
+            break;
+        }
+        truncated |= requests_truncated;
+        rows.push(row);
+        last = Some(key);
+    }
+    Ok(TaskListPage {
+        rows,
+        total,
+        truncated: truncated || next_cursor.is_some(),
+        next_cursor,
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct Details {
+    title: String,
+    outcome: String,
+    acceptance: String,
+    next_step: Option<String>,
+    completion: Option<String>,
+    dependency: Option<String>,
+    next_check_ms: Option<i64>,
+    dependency_evidence: Option<String>,
+    conversation_title: String,
+    last_progress_ms: Option<i64>,
+}
+
+async fn project(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    task: snapshot::Task,
+    status: Status,
+) -> Result<(TaskRow, bool)> {
+    let details: Details = sqlx::query_as(&sql::task_details())
+        .bind(owner)
+        .bind(&task.id)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+    let requests: Vec<(String, String, String)> = sqlx::query_as(&sql::task_requests())
+        .bind(owner)
+        .bind(now)
+        .bind(&task.id)
+        .bind(&task.conversation_id)
+        .bind(i64::from(LEDGER_PAGE_MAX) + 1)
+        .fetch_all(c)
+        .await
+        .map_err(unavailable)?;
+    let request_ids = requests
+        .iter()
+        .take(LEDGER_PAGE_MAX as usize)
+        .map(|(id, _, _)| {
+            Uuid::parse_str(id)
+                .map(LedgerRequestId)
+                .map_err(unavailable)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let completion: Option<TaskCompletion> = if task.facts.has_completion {
+        decode(details.completion.as_deref())?
+    } else {
+        None
+    };
+    let evidence: Option<Vec<Evidence>> = match completion {
+        Some(completion) => Some(completion.evidence),
+        None => decode(details.dependency_evidence.as_deref())?,
+    };
+    let asking_owner = matches!(
+        status.state,
+        TaskCenterState::NeedsYou | TaskCenterState::ReadyForReview
+    );
+    let primary_request = if asking_owner { requests.first() } else { None };
+    let waiting_for = primary_request
+        .map(|(_, question, _)| question.clone())
+        .or(details.dependency)
+        .or_else(|| {
+            matches!(
+                status.state,
+                TaskCenterState::Waiting | TaskCenterState::Stalled
+            )
+            .then(|| status.reason.map(str::to_owned))
+            .flatten()
+        });
+    Ok((
+        TaskRow {
+            conversation: TaskCenterConversation {
+                id: ConversationId(Uuid::parse_str(&task.conversation_id).map_err(unavailable)?),
+                title: Some(details.conversation_title),
+            },
+            task_id: LedgerTaskId(Uuid::parse_str(&task.id).map_err(unavailable)?),
+            task_number: task.number,
+            state: status.state,
+            request_ids,
+            revision: task.revision,
+            objective: Some(details.outcome),
+            current_task: Some(details.title),
+            status: status.reason.map(str::to_owned),
+            waiting_for,
+            responsible: primary_request.map(|_| "owner".to_owned()),
+            next_action: primary_request
+                .map(|(_, _, step)| step.clone())
+                .or(details.next_step),
+            last_progress_ms: details.last_progress_ms,
+            next_check_ms: details.next_check_ms,
+            evidence,
+            completion_criteria: Some(details.acceptance),
+        },
+        requests.len() > LEDGER_PAGE_MAX as usize,
+    ))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Option<&str>) -> Result<Option<T>> {
+    value
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(unavailable)
+}

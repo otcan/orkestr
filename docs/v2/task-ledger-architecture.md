@@ -698,6 +698,61 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
 
+## 16. Task Center P0 read projection
+
+The Task Center exposes three read-only routes to the interactive owner browser
+session. Each route reads one owner-scoped SQLite transaction using the durable
+native sidebar visibility predicate. Hidden native conversations, linked V1
+entries and their hidden descendants, and archived chat provisions are excluded.
+The existing Task Ledger routes retain their contracts and behavior.
+
+- `GET /api/v2/task-center/counters` returns exact counts for visible work. Needs
+  you counts actionable open cards, including unlinked cards and reviews. The
+  remaining counters and total count tasks. A card can coexist with a paused
+  or completed task, and several cards can belong to one task. The
+  `status=needs_you` page total counts only tasks in that derived state. An expiry equal to the read
+  clock removes a card from the actionable set. Answers under validation remain
+  available through the existing ledger reads.
+- `GET /api/v2/task-center/tasks?status=&conversation=&cursor=&limit=` lists
+  tasks by priority, earliest deadline, newest update, then descending task
+  number. A conversation filter must identify a visible conversation. Fields
+  without an existing ledger source are null. A task row carries up to 200
+  actionable request IDs, with lazy detail on the existing ledger endpoint.
+- `GET /api/v2/task-center/threads?cursor=&limit=` lists visible directory
+  conversations in directory order, including conversations with no tasks or
+  enrollment. Its summary includes the highest-ranked open outcome, up to four
+  blockers, and the most recent recorded checkpoint or completion activity. Enrollment
+  reflects existing ledger enrollment, labeled `legacy`.
+
+Pages default to 50 rows, accept up to 200 and have a 3 MiB row budget. Totals
+include all matching rows in each read. A cursor binds its ordering key to the
+owner, filters, and ordering mode. Unrelated ledger events do not invalidate it.
+Updates can move rows across the key while paging. A malformed or mismatched
+cursor returns `409 task_center_cursor_stale`. Restart at page one after that
+response. The live channel watches the exact counters path. Its
+`snapshot_revision` includes the owner-wide ledger event sequence and can
+change even when the displayed totals agree.
+It uses the same commit signals, coalescing and 60-second periodic expiry check
+as the Needs you watch.
+
+Core assigns one Task Center state per task. Recorded completion with evidence
+wins. Cancellation or an unverifiable completion is unknown. A pause is a
+recorded wait. Ordinary actionable requests take precedence over a review with
+a result in the request context or task checkpoint. Reviews without a result
+remain actionable in Needs you. Blocking review and explicit ledger completion
+use the existing owner response and task completion commands. A durable
+continuation hold or unresolved run failure can indicate a stall. A concurrent
+live run or queued recovery takes precedence over obsolete failure evidence.
+Starting or running tasks are working. Queued work, dependencies, deferrals and
+answer validation are known waits. Planned work and active tasks without
+supporting evidence are unknown. Runtime success alone proves execution.
+
+Progress timestamps use checkpoint and completion records. Historical
+checkpoint events have timestamps but lack prior checkpoint text, so a repeated
+checkpoint is indistinguishable from a new checkpoint. Responsibility is
+exposed only when an actionable request identifies the owner as addressee.
+P0.1 uses existing indexes and exposes owner-browser reads.
+
 ## Source register
 
 Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.

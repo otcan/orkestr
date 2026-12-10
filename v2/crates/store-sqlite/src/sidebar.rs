@@ -2,6 +2,7 @@
 //! counts, forward-only read marks and write-once V1 lineage. Reads never
 //! sweep, reconcile or admit anything.
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
+use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 use crate::Store;
 use orkestr_v2_contracts::{
     ConversationId, ConversationLineage, OwnerId, SidebarAuthor, SidebarKey, SIDEBAR_MAX_ENTRIES,
@@ -36,7 +37,8 @@ pub struct SidebarConversations {
     pub truncated: bool,
     /// `v1:<thread>` marks, keyed by thread id.
     pub v1_marks: std::collections::BTreeMap<String, i64>,
-    /// Entry keys (`v2:<uuid>`, `v1:<thread>`) the owner marked hidden.
+    /// Hidden entry keys (`v2:<uuid>`, `v1:<thread>`), including durable
+    /// native links, descendants and archived provisions.
     pub hidden: std::collections::BTreeSet<String>,
 }
 
@@ -184,15 +186,18 @@ impl Store {
             .iter()
             .map(|r| (r.get::<String, _>("thread"), r.get::<i64, _>("marker")))
             .collect();
-        let hidden = sqlx::query_scalar::<_, String>(
-            "SELECT entry_key FROM sidebar_hidden_entries WHERE owner_id=?",
-        )
-        .bind(&owner_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(unavailable)?
-        .into_iter()
-        .collect();
+        let hidden_sql = format!(
+            "{UNLISTED_CONVERSATIONS}
+             SELECT entry_key FROM sidebar_hidden_entries WHERE owner_id=?1
+             UNION SELECT 'v2:'||id FROM unlisted"
+        );
+        let hidden = sqlx::query_scalar::<_, String>(&hidden_sql)
+            .bind(&owner_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(unavailable)?
+            .into_iter()
+            .collect();
         tx.commit().await.map_err(unavailable)?;
         Ok(SidebarConversations {
             conversations,
