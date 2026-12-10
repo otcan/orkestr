@@ -1,9 +1,13 @@
 //! Interactive owner controls for a Task Center enrollment rollout.
 use super::*;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
+use crate::task_center_http::{output, session};
+use axum::extract::{
+    rejection::{JsonRejection, QueryRejection},
+    Query,
+};
 use orkestr_v2_contracts::task_center::*;
 use orkestr_v2_store_sqlite::ledger::enrollment::{EnrollmentClassification, EnrollmentRules};
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
@@ -13,7 +17,10 @@ const APPLY_ENABLED: &str = "ORKESTR_V2_TASK_CENTER_ENROLLMENT_APPLY";
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v2/task-center/enrollment-policy", get(policy).put(set_policy))
+        .route(
+            "/api/v2/task-center/enrollment-policy",
+            get(policy).put(set_policy),
+        )
         .route("/api/v2/task-center/enrollment-plan", post(plan))
         .route("/api/v2/task-center/enrollment-apply", post(apply))
         .route("/api/v2/task-center/enrollment-undo", post(undo))
@@ -51,12 +58,9 @@ async fn rules() -> EnrollmentRules {
     .unwrap_or_default()
 }
 
-async fn session(state: &AppState, headers: &HeaderMap) -> Result<(OwnerId, String), Error> {
-    let owner = browser::owner(state, headers).await?;
-    Ok((owner, browser::credential(headers)?))
-}
-
-fn query(value: Result<Query<EnrollmentPolicyQuery>, QueryRejection>) -> Result<ConversationId, Error> {
+fn query(
+    value: Result<Query<EnrollmentPolicyQuery>, QueryRejection>,
+) -> Result<ConversationId, Error> {
     let Query(query) = value.map_err(|_| ledger_http::invalid())?;
     if query.conversation.0.is_nil() {
         return Err(ledger_http::invalid());
@@ -68,10 +72,14 @@ async fn policy(
     State(state): State<AppState>,
     headers: HeaderMap,
     conversation: Result<Query<EnrollmentPolicyQuery>, QueryRejection>,
-) -> Result<Json<EnrollmentPolicy>, Error> {
+) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
-    state.store.task_center_enrollment_policy(&credential, &owner, &query(conversation)?)
-        .await.map(Json).map_err(ledger_http::failure)
+    state
+        .store
+        .task_center_enrollment_policy(&credential, &owner, &query(conversation)?)
+        .await
+        .map(output)
+        .map_err(ledger_http::failure)
 }
 
 async fn set_policy(
@@ -79,47 +87,67 @@ async fn set_policy(
     headers: HeaderMap,
     conversation: Result<Query<EnrollmentPolicyQuery>, QueryRejection>,
     body: Result<Json<EnrollmentPolicyUpdate>, JsonRejection>,
-) -> Result<Json<EnrollmentPolicy>, Error> {
+) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let request = ledger_http::body(body)?;
     if request.conversation != query(conversation)? {
         return Err(ledger_http::invalid());
     }
-    state.store.update_task_center_enrollment_policy(&credential, &owner, &request)
-        .await.map(Json).map_err(ledger_http::failure)
+    state
+        .store
+        .update_task_center_enrollment_policy(&credential, &owner, &request)
+        .await
+        .map(output)
+        .map_err(ledger_http::failure)
 }
 
 async fn plan(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<EnrollmentPlanRequest>, JsonRejection>,
-) -> Result<Json<EnrollmentPlanResponse>, Error> {
+) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let request = ledger_http::body(body)?;
-    state.store.task_center_enrollment_plan(&credential, &owner, &request, &rules().await)
-        .await.map(Json).map_err(ledger_http::failure)
+    state
+        .store
+        .task_center_enrollment_plan(&credential, &owner, &request, &rules().await)
+        .await
+        .map(output)
+        .map_err(ledger_http::failure)
 }
 
 async fn apply(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<EnrollmentApplyRequest>, JsonRejection>,
-) -> Result<Json<EnrollmentBatch>, Error> {
+) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let request = ledger_http::body(body)?;
     let enabled = std::env::var_os(APPLY_ENABLED).is_some_and(|value| value == "1");
-    let rules = if enabled { rules().await } else { EnrollmentRules::default() };
-    state.store.apply_task_center_enrollment(&credential, &owner, &request, &rules, enabled)
-        .await.map(Json).map_err(ledger_http::failure)
+    let rules = if enabled {
+        rules().await
+    } else {
+        EnrollmentRules::default()
+    };
+    state
+        .store
+        .apply_task_center_enrollment(&credential, &owner, &request, &rules, enabled)
+        .await
+        .map(output)
+        .map_err(ledger_http::failure)
 }
 
 async fn undo(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<EnrollmentUndoRequest>, JsonRejection>,
-) -> Result<Json<EnrollmentBatch>, Error> {
+) -> Result<Response, Error> {
     let (owner, credential) = session(&state, &headers).await?;
     let request = ledger_http::body(body)?;
-    state.store.undo_task_center_enrollment(&credential, &owner, request.batch_id)
-        .await.map(Json).map_err(ledger_http::failure)
+    state
+        .store
+        .undo_task_center_enrollment(&credential, &owner, request.batch_id)
+        .await
+        .map(output)
+        .map_err(ledger_http::failure)
 }

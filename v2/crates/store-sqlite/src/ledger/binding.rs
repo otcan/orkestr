@@ -112,16 +112,15 @@ pub(super) async fn consider(
     .fetch_optional(&mut **tx)
     .await
     .map_err(unavailable)?;
-    let Some(enrolled_ms) = enrolled_ms else { return Ok(false); };
+    let Some(enrolled_ms) = enrolled_ms else {
+        return Ok(false);
+    };
     let found = match owner_message(tx, owner, conversation, *message).await {
         Ok(found) => found,
         Err(ResourceError::Conflict(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let Some(accepted) = found
-        .accepted_ms
-        .filter(|accepted| *accepted > enrolled_ms)
-    else {
+    let Some(accepted) = found.accepted_ms.filter(|accepted| *accepted > enrolled_ms) else {
         return Ok(false);
     };
     let input = match binding_input(tx, owner, conversation, *message, found).await {

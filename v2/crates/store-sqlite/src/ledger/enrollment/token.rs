@@ -16,7 +16,10 @@ pub(super) struct PlanToken {
 
 impl PlanToken {
     pub(super) fn new(issued_ms: i64) -> Self {
-        Self { batch_id: Uuid::new_v4(), issued_ms }
+        Self {
+            batch_id: Uuid::new_v4(),
+            issued_ms,
+        }
     }
 
     pub(super) fn expires_ms(&self) -> i64 {
@@ -25,17 +28,29 @@ impl PlanToken {
 
     pub(super) fn parse(value: &str, now: i64) -> Result<(Self, [u8; 32])> {
         let mut parts = value.split('.');
-        let batch_id: Uuid = parts.next().and_then(|v| v.parse().ok()).ok_or(INVALID_TOKEN)?;
-        let issued_ms: i64 = parts.next().and_then(|v| v.parse().ok()).ok_or(INVALID_TOKEN)?;
+        let batch_id: Uuid = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or(INVALID_TOKEN)?;
+        let issued_ms: i64 = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or(INVALID_TOKEN)?;
         let mut digest = [0; 32];
-        let hex = parts.next().filter(|v| v.len() == 64 && v.is_ascii()).ok_or(INVALID_TOKEN)?;
+        let hex = parts
+            .next()
+            .filter(|v| v.len() == 64 && v.is_ascii())
+            .ok_or(INVALID_TOKEN)?;
         for (byte, offset) in digest.iter_mut().zip((0..hex.len()).step_by(2)) {
             *byte = u8::from_str_radix(&hex[offset..offset + 2], 16).map_err(|_| INVALID_TOKEN)?;
         }
         if parts.next().is_some() || batch_id.is_nil() || issued_ms > now {
             return Err(INVALID_TOKEN);
         }
-        let token = Self { batch_id, issued_ms };
+        let token = Self {
+            batch_id,
+            issued_ms,
+        };
         if now >= token.expires_ms() {
             return Err(EXPIRED_TOKEN);
         }
@@ -58,7 +73,12 @@ impl PlanToken {
         });
         let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(unavailable)?;
         let plan = serde_json::to_vec(&(
-            owner, credential, self.batch_id, self.issued_ms, request, items,
+            owner,
+            credential,
+            self.batch_id,
+            self.issued_ms,
+            request,
+            items,
         ))
         .map_err(unavailable)?;
         mac.update(&plan);
@@ -72,8 +92,14 @@ impl PlanToken {
         request: &EnrollmentPlanRequest,
         items: &[EnrollmentPlanItem],
     ) -> Result<String> {
-        let digest = self.mac(owner, credential, request, items)?.finalize().into_bytes();
-        Ok(format!("{}.{:}.{:x}", self.batch_id, self.issued_ms, digest))
+        let digest = self
+            .mac(owner, credential, request, items)?
+            .finalize()
+            .into_bytes();
+        Ok(format!(
+            "{}.{:}.{:x}",
+            self.batch_id, self.issued_ms, digest
+        ))
     }
 
     pub(super) fn verify(
@@ -97,21 +123,42 @@ fn plans_are_bound_to_the_owner_session_and_content_and_expire_at_fifteen_minute
     let token = PlanToken::new(0);
     let request = EnrollmentPlanRequest::default();
     let item = EnrollmentPlanItem {
-        conversation: TaskCenterConversation { id: ConversationId(Uuid::new_v4()), title: None },
+        conversation: TaskCenterConversation {
+            id: ConversationId(Uuid::new_v4()),
+            title: None,
+        },
         wave: Some(1),
         action: EnrollmentPlanAction::Enroll,
         reason: "eligible work chat".into(),
     };
-    let signed = token.sign(&owner, credential, &request, std::slice::from_ref(&item)).unwrap();
+    let signed = token
+        .sign(&owner, credential, &request, std::slice::from_ref(&item))
+        .unwrap();
     let (fresh, signature) = PlanToken::parse(&signed, TTL_MS - 1).unwrap();
-    assert!(fresh.verify(&owner, credential, &request, std::slice::from_ref(&item), &signature).is_ok());
+    assert!(fresh
+        .verify(
+            &owner,
+            credential,
+            &request,
+            std::slice::from_ref(&item),
+            &signature
+        )
+        .is_ok());
     for (session, action) in [
         ("other-session", EnrollmentPlanAction::Enroll),
         (credential, EnrollmentPlanAction::Skip),
     ] {
-        let changed = EnrollmentPlanItem { action, ..item.clone() };
-        assert!(matches!(fresh.verify(&owner, session, &request, &[changed], &signature),
-            Err(ResourceError::Conflict("enrollment_plan_invalid"))));
+        let changed = EnrollmentPlanItem {
+            action,
+            ..item.clone()
+        };
+        assert!(matches!(
+            fresh.verify(&owner, session, &request, &[changed], &signature),
+            Err(ResourceError::Conflict("enrollment_plan_invalid"))
+        ));
     }
-    assert!(matches!(PlanToken::parse(&signed, TTL_MS), Err(ResourceError::Conflict("enrollment_plan_expired"))));
+    assert!(matches!(
+        PlanToken::parse(&signed, TTL_MS),
+        Err(ResourceError::Conflict("enrollment_plan_expired"))
+    ));
 }

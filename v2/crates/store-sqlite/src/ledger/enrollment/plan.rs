@@ -135,7 +135,15 @@ WHERE c.owner_id=?1 ORDER BY c.id"
         if !requested.is_empty() && !requested.contains(&id) {
             continue;
         }
-        let fact = Fact { id, title, personal, unlisted, restricted, opted_out, enrolled };
+        let fact = Fact {
+            id,
+            title,
+            personal,
+            unlisted,
+            restricted,
+            opted_out,
+            enrolled,
+        };
         let reason = rules.exclude(&fact, request.wave);
         let action = match reason {
             "" => {
@@ -152,7 +160,8 @@ WHERE c.owner_id=?1 ORDER BY c.id"
             }
         };
         let can_show_title = action == EnrollmentPlanAction::Enroll
-            || matches!(reason, ALREADY_ENROLLED | "different wave" | "opted out") && !fact.unlisted;
+            || matches!(reason, ALREADY_ENROLLED | "different wave" | "opted out")
+                && !fact.unlisted;
         if items.len() < PLAN_MAX {
             items.push(EnrollmentPlanItem {
                 conversation: TaskCenterConversation {
@@ -164,7 +173,12 @@ WHERE c.owner_id=?1 ORDER BY c.id"
                     _ => None,
                 },
                 action,
-                reason: if reason.is_empty() { "eligible work chat" } else { reason }.into(),
+                reason: if reason.is_empty() {
+                    "eligible work chat"
+                } else {
+                    reason
+                }
+                .into(),
             });
         }
     }

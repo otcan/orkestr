@@ -151,6 +151,7 @@ pub struct EnrollmentPolicyQuery {
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentPolicyUpdate {
     pub conversation: ConversationId,
+    /// False opts out. True clears opt-out without inserting an enrollment.
     pub enrolled: Option<bool>,
     pub footer_mode: Option<FooterMode>,
 }
@@ -205,6 +206,7 @@ pub struct EnrollmentCoverage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnrollmentApplyRequest {
     pub plan: EnrollmentPlanRequest,
     pub plan_token: String,
@@ -219,6 +221,7 @@ pub struct EnrollmentBatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnrollmentUndoRequest {
     pub batch_id: uuid::Uuid,
 }

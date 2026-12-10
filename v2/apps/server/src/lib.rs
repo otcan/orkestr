@@ -68,7 +68,6 @@ pub mod host_metrics;
 mod intelligence_http;
 pub mod ledger_binding_task;
 mod ledger_http;
-mod task_center_enrollment_http;
 pub mod ledger_observer;
 mod live;
 pub mod live_map;
@@ -117,6 +116,7 @@ mod source_receipts_http;
 mod steering_http;
 mod steering_registry;
 pub mod stop_execution;
+mod task_center_enrollment_http;
 mod task_center_http;
 #[cfg(test)]
 mod task_center_http_tests;

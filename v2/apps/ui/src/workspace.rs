@@ -33,7 +33,10 @@ pub fn Workspace(
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
     let mut title = use_signal(|| "Assistant".to_string());
     let mut ledger_route = use_signal(|| {
-        initial.clone().filter(|route| matches!(route, Route::LedgerCoverage)).unwrap_or(Route::Ledger)
+        initial
+            .clone()
+            .filter(|route| matches!(route, Route::LedgerCoverage))
+            .unwrap_or(Route::Ledger)
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,

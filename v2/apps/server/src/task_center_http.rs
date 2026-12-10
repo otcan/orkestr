@@ -11,7 +11,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/task-center/threads", get(threads))
 }
 
-async fn session(state: &AppState, headers: &HeaderMap) -> Result<(OwnerId, String), Error> {
+pub(super) async fn session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(OwnerId, String), Error> {
     let owner = browser::owner(state, headers).await?;
     Ok((owner, browser::credential(headers)?))
 }
@@ -40,7 +43,7 @@ fn failure(error: ResourceError) -> Error {
     }
 }
 
-fn output(value: impl serde::Serialize) -> Response {
+pub(super) fn output(value: impl serde::Serialize) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 

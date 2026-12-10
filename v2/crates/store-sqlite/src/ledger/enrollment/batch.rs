@@ -2,6 +2,7 @@ use super::plan::{preview, requested_ids};
 use super::policy::{enrollment_time, Policy};
 use super::token::PlanToken;
 use super::*;
+use crate::ledger::system_limits::write_limits;
 use serde::{Deserialize, Serialize};
 
 const REFUSED: ResourceError = ResourceError::Conflict("enrollment_not_in_plan");
@@ -23,20 +24,20 @@ struct Snapshot {
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, sqlx::FromRow)]
 struct Caps {
-    per_hour: i64,
-    per_day: i64,
-    max_hops: i64,
+    per_hour: u32,
+    per_day: u32,
+    max_hops: u8,
     updated_ms: i64,
 }
 
 impl Caps {
     async fn write(&self, c: &mut Conn, owner: &str, conversation: &str) -> Result<()> {
-        sqlx::query("INSERT INTO ledger_system_limits(owner_id,conversation_id,per_hour,per_day,max_hops,updated_ms)
-            VALUES(?,?,?,?,?,?) ON CONFLICT(owner_id,conversation_id) DO UPDATE SET
-            per_hour=excluded.per_hour,per_day=excluded.per_day,max_hops=excluded.max_hops,updated_ms=excluded.updated_ms")
-            .bind(owner).bind(conversation).bind(self.per_hour).bind(self.per_day)
-            .bind(self.max_hops).bind(self.updated_ms).execute(c).await.map_err(unavailable)?;
-        Ok(())
+        let limits = LedgerSystemLimits {
+            per_hour: self.per_hour,
+            per_day: self.per_day,
+            max_hops: self.max_hops,
+        };
+        write_limits(c, owner, conversation, Some(&limits), self.updated_ms).await
     }
 }
 
@@ -52,20 +53,27 @@ impl Snapshot {
 
     async fn restore(self, c: &mut Conn, owner: &str, conversation: &str) -> Result<()> {
         sqlx::query("DELETE FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?")
-            .bind(owner).bind(conversation).execute(&mut *c).await.map_err(unavailable)?;
+            .bind(owner)
+            .bind(conversation)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
         if let Some(policy) = self.policy {
             policy.write(c, owner, conversation).await?;
         } else {
-            sqlx::query("DELETE FROM ledger_enrollment_policy WHERE owner_id=? AND conversation_id=?")
-                .bind(owner).bind(conversation).execute(&mut *c).await.map_err(unavailable)?;
+            sqlx::query(
+                "DELETE FROM ledger_enrollment_policy WHERE owner_id=? AND conversation_id=?",
+            )
+            .bind(owner)
+            .bind(conversation)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
         }
-        if let Some(caps) = self.caps {
-            caps.write(c, owner, conversation).await?;
-        } else {
-            sqlx::query("DELETE FROM ledger_system_limits WHERE owner_id=? AND conversation_id=?")
-                .bind(owner).bind(conversation).execute(&mut *c).await.map_err(unavailable)?;
+        match self.caps {
+            Some(caps) => caps.write(c, owner, conversation).await,
+            None => write_limits(c, owner, conversation, None, 0).await,
         }
-        Ok(())
     }
 }
 
@@ -78,7 +86,9 @@ impl Store {
         rules: &EnrollmentRules,
         enabled: bool,
     ) -> Result<EnrollmentBatch> {
-        let mut tx = self.ledger_session_scope(credential, owner, enabled, true).await?;
+        let mut tx = self
+            .ledger_session_scope(credential, owner, enabled, true)
+            .await?;
         if !enabled {
             return Err(ResourceError::Conflict("enrollment_apply_disabled"));
         }
@@ -92,31 +102,46 @@ impl Store {
             .map_err(unavailable)?;
         let token_hash = crate::digest(&replay_key);
         if let Some((stored_hash, snapshots, undone_ms)) =
-            sqlx::query_as::<_, (String, String, Option<i64>)>("SELECT token_hash,snapshots,undone_ms
-                FROM ledger_enrollment_batches WHERE owner_id=? AND batch_id=?")
-                .bind(owner.to_string()).bind(token.batch_id.to_string())
-                .fetch_optional(&mut *tx).await.map_err(unavailable)?
+            sqlx::query_as::<_, (String, String, Option<i64>)>(
+                "SELECT token_hash,snapshots,undone_ms
+                FROM ledger_enrollment_batches WHERE owner_id=? AND batch_id=?",
+            )
+            .bind(owner.to_string())
+            .bind(token.batch_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(unavailable)?
         {
             if stored_hash != token_hash || undone_ms.is_some() {
                 return Err(ResourceError::Conflict("enrollment_plan_used"));
             }
             let changes: Vec<Change> = serde_json::from_str(&snapshots).map_err(unavailable)?;
-            let conversations: Vec<_> = changes.into_iter().map(|change| change.conversation).collect();
+            let conversations: Vec<_> = changes
+                .into_iter()
+                .map(|change| change.conversation)
+                .collect();
             if requested_ids(&conversations)? != selected {
                 return Err(ResourceError::Conflict("enrollment_plan_used"));
             }
             tx.commit().await.map_err(unavailable)?;
-            return Ok(EnrollmentBatch { batch_id: token.batch_id, conversations, undone: false });
+            return Ok(EnrollmentBatch {
+                batch_id: token.batch_id,
+                conversations,
+                undone: false,
+            });
         }
         let plan = preview(&mut tx, owner, &request.plan, rules).await?;
         token.verify(owner, credential, &request.plan, &plan.items, &digest)?;
         let mut changes = Vec::new();
-        let source = request.plan.wave.map_or_else(|| "manual".into(), |wave| format!("wave:{wave}"));
+        let source = request
+            .plan
+            .wave
+            .map_or_else(|| "manual".into(), |wave| format!("wave:{wave}"));
         let owner = owner.to_string();
         for conversation in &request.conversations {
-            if !plan.items.iter().any(|item| item.action == EnrollmentPlanAction::Enroll
-                && item.conversation.id == *conversation)
-            {
+            if !plan.items.iter().any(|item| {
+                item.action == EnrollmentPlanAction::Enroll && item.conversation.id == *conversation
+            }) {
                 return Err(REFUSED);
             }
         }
@@ -128,7 +153,11 @@ impl Store {
             .bind(serde_json::to_string(&changes).map_err(unavailable)?).bind(now)
             .execute(&mut *tx).await.map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
-        Ok(EnrollmentBatch { batch_id: token.batch_id, conversations: request.conversations.clone(), undone: false })
+        Ok(EnrollmentBatch {
+            batch_id: token.batch_id,
+            conversations: request.conversations.clone(),
+            undone: false,
+        })
     }
 
     pub async fn undo_task_center_enrollment(
@@ -137,26 +166,45 @@ impl Store {
         owner: &OwnerId,
         batch_id: Uuid,
     ) -> Result<EnrollmentBatch> {
-        let mut tx = self.ledger_session_scope(credential, owner, true, true).await?;
+        let mut tx = self
+            .ledger_session_scope(credential, owner, true, true)
+            .await?;
         let owner = owner.to_string();
         let (snapshots, undone_ms): (String, Option<i64>) = sqlx::query_as("SELECT snapshots,undone_ms FROM ledger_enrollment_batches WHERE owner_id=? AND batch_id=?")
             .bind(&owner).bind(batch_id.to_string()).fetch_optional(&mut *tx).await
             .map_err(unavailable)?.ok_or(ResourceError::NotFound)?;
         let changes: Vec<Change> = serde_json::from_str(&snapshots).map_err(unavailable)?;
-        let conversations = changes.iter().map(|change| change.conversation.clone()).collect();
+        let conversations = changes
+            .iter()
+            .map(|change| change.conversation.clone())
+            .collect();
         if undone_ms.is_none() {
             for change in changes {
                 let conversation = change.conversation.to_string();
                 if Snapshot::read(&mut tx, &owner, &conversation).await? != change.after {
                     return Err(DRIFT);
                 }
-                change.before.restore(&mut tx, &owner, &conversation).await?;
+                change
+                    .before
+                    .restore(&mut tx, &owner, &conversation)
+                    .await?;
             }
-            sqlx::query("UPDATE ledger_enrollment_batches SET undone_ms=? WHERE owner_id=? AND batch_id=?")
-                .bind(now_ms()).bind(&owner).bind(batch_id.to_string()).execute(&mut *tx).await.map_err(unavailable)?;
+            sqlx::query(
+                "UPDATE ledger_enrollment_batches SET undone_ms=? WHERE owner_id=? AND batch_id=?",
+            )
+            .bind(now_ms())
+            .bind(&owner)
+            .bind(batch_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
-        Ok(EnrollmentBatch { batch_id, conversations, undone: true })
+        Ok(EnrollmentBatch {
+            batch_id,
+            conversations,
+            undone: true,
+        })
     }
 }
 
@@ -172,14 +220,31 @@ async fn enroll(
     if before.enrolled_ms.is_some() {
         return Err(REFUSED);
     }
-    sqlx::query("INSERT INTO ledger_enrollments(owner_id,conversation_id,enrolled_ms) VALUES(?,?,?)")
-        .bind(owner).bind(&id).bind(now).execute(&mut *c).await.map_err(unavailable)?;
-    let policy = Policy::begin_enrollment(before.policy.clone(), c, owner, &id, source, now).await?;
-    let caps = Caps { per_hour: 0, per_day: 0, max_hops: 0, updated_ms: now };
+    sqlx::query(
+        "INSERT INTO ledger_enrollments(owner_id,conversation_id,enrolled_ms) VALUES(?,?,?)",
+    )
+    .bind(owner)
+    .bind(&id)
+    .bind(now)
+    .execute(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let policy =
+        Policy::begin_enrollment(before.policy.clone(), c, owner, &id, source, now).await?;
+    let caps = Caps {
+        per_hour: 0,
+        per_day: 0,
+        max_hops: 0,
+        updated_ms: now,
+    };
     caps.write(c, owner, &id).await?;
     Ok(Change {
         conversation: conversation.clone(),
         before,
-        after: Snapshot { enrolled_ms: Some(now), policy: Some(policy), caps: Some(caps) },
+        after: Snapshot {
+            enrolled_ms: Some(now),
+            policy: Some(policy),
+            caps: Some(caps),
+        },
     })
 }

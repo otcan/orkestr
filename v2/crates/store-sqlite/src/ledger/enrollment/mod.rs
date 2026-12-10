@@ -5,9 +5,9 @@ use orkestr_v2_contracts::task_center::*;
 mod batch;
 mod plan;
 mod policy;
-mod token;
 #[cfg(test)]
 mod tests;
+mod token;
 
 pub use plan::{EnrollmentClassification, EnrollmentRules};
 

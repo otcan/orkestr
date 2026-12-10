@@ -19,20 +19,22 @@ pub(super) struct Policy {
 
 impl Policy {
     fn new() -> Self {
-        Self { footer_mode: "compact".into(), ..Self::default() }
+        Self {
+            footer_mode: "compact".into(),
+            ..Self::default()
+        }
     }
 
-    pub(super) async fn read(c: &mut Conn, owner: &str, conversation: &str) -> Result<Option<Self>> {
+    pub(super) async fn read(
+        c: &mut Conn,
+        owner: &str,
+        conversation: &str,
+    ) -> Result<Option<Self>> {
         sqlx::query_as("SELECT opted_out,source,footer_mode,caps_zero,binding_floor,updated_ms,revision FROM ledger_enrollment_policy WHERE owner_id=? AND conversation_id=?")
             .bind(owner).bind(conversation).fetch_optional(c).await.map_err(unavailable)
     }
 
-    pub(super) async fn write(
-        &self,
-        c: &mut Conn,
-        owner: &str,
-        conversation: &str,
-    ) -> Result<()> {
+    pub(super) async fn write(&self, c: &mut Conn, owner: &str, conversation: &str) -> Result<()> {
         sqlx::query("INSERT INTO ledger_enrollment_policy(owner_id,conversation_id,opted_out,source,footer_mode,caps_zero,binding_floor,updated_ms,revision)
             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id,conversation_id) DO UPDATE SET
             opted_out=excluded.opted_out,source=excluded.source,footer_mode=excluded.footer_mode,caps_zero=excluded.caps_zero,
@@ -78,7 +80,11 @@ impl Policy {
             enrolled: enrolled && !policy.opted_out,
             opted_out: policy.opted_out,
             source: policy.source.or_else(|| enrolled.then(|| "manual".into())),
-            footer_mode: if policy.footer_mode == "off" { FooterMode::Off } else { FooterMode::Compact },
+            footer_mode: if policy.footer_mode == "off" {
+                FooterMode::Off
+            } else {
+                FooterMode::Compact
+            },
             system_caps_zero_at_enrollment: policy.caps_zero,
             updated_ms,
         }
@@ -96,16 +102,22 @@ async fn watermark(c: &mut Conn, owner: &str, conversation: &str) -> Result<i64>
     .map_err(unavailable)
 }
 
-pub(in crate::ledger) async fn footer_enabled(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
-    sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM ledger_enrollments n
+pub(in crate::ledger) async fn footer_enabled(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM ledger_enrollments n
         WHERE owner_id=? AND conversation_id=? AND {PARTICIPATING}
         AND NOT EXISTS(SELECT 1 FROM ledger_enrollment_policy p WHERE p.owner_id=n.owner_id
-        AND p.conversation_id=n.conversation_id AND p.footer_mode='off'))"))
-        .bind(owner)
-        .bind(conversation)
-        .fetch_one(c)
-        .await
-        .map_err(unavailable)
+        AND p.conversation_id=n.conversation_id AND p.footer_mode='off'))"
+    ))
+    .bind(owner)
+    .bind(conversation)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 pub(in crate::ledger) async fn enrollment_time(
@@ -113,8 +125,14 @@ pub(in crate::ledger) async fn enrollment_time(
     owner: &str,
     conversation: &str,
 ) -> Result<Option<i64>> {
-    sqlx::query_scalar("SELECT enrolled_ms FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?")
-        .bind(owner).bind(conversation).fetch_optional(c).await.map_err(unavailable)
+    sqlx::query_scalar(
+        "SELECT enrolled_ms FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)
 }
 
 impl Store {
@@ -124,7 +142,9 @@ impl Store {
         owner: &OwnerId,
         conversation: &ConversationId,
     ) -> Result<EnrollmentPolicy> {
-        let mut tx = self.ledger_session_scope(credential, owner, false, true).await?;
+        let mut tx = self
+            .ledger_session_scope(credential, owner, false, true)
+            .await?;
         crate::conversation_resources::owned(&mut tx, owner, conversation).await?;
         let (owner, id) = (owner.to_string(), conversation.to_string());
         let policy = Policy::read(&mut tx, &owner, &id).await?;
@@ -141,7 +161,9 @@ impl Store {
         owner: &OwnerId,
         request: &EnrollmentPolicyUpdate,
     ) -> Result<EnrollmentPolicy> {
-        let mut tx = self.ledger_session_scope(credential, owner, true, true).await?;
+        let mut tx = self
+            .ledger_session_scope(credential, owner, true, true)
+            .await?;
         crate::conversation_resources::owned(&mut tx, owner, &request.conversation).await?;
         let (owner, id) = (owner.to_string(), request.conversation.to_string());
         let enrollment = enrollment_time(&mut tx, &owner, &id).await?;
@@ -153,7 +175,11 @@ impl Store {
             policy.binding_floor = watermark(&mut tx, &owner, &id).await?;
         }
         if let Some(mode) = request.footer_mode {
-            policy.footer_mode = match mode { FooterMode::Compact => "compact", FooterMode::Off => "off" }.into();
+            policy.footer_mode = match mode {
+                FooterMode::Compact => "compact",
+                FooterMode::Off => "off",
+            }
+            .into();
         }
         let mut view = previous.clone();
         if policy != previous.unwrap_or_else(Policy::new) {

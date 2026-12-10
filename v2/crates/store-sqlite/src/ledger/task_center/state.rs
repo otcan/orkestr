@@ -131,7 +131,7 @@ mod tests {
             system_wait: true,
             dependency: true,
         };
-        let state = |facts| derive_status(Subject::Task(facts)).state;
+        let state = |facts: &TaskFacts| derive_status(Subject::Task(facts)).state;
         assert_eq!(state(&facts), Completed);
         facts.has_completion = false;
         assert_eq!(state(&facts), Unknown);

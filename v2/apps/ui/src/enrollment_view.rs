@@ -26,10 +26,13 @@ pub fn Coverage(
         let (wave, _) = requested();
         let csrf = csrf.clone();
         async move {
-            let input = EnrollmentPlanRequest { wave, ..Default::default() };
-            let result = transport::request::<EnrollmentPlanResponse>(
-                "POST", PLAN, json!(input), &csrf, "",
-            ).await;
+            let input = EnrollmentPlanRequest {
+                wave,
+                ..Default::default()
+            };
+            let result =
+                transport::request::<EnrollmentPlanResponse>("POST", PLAN, json!(input), &csrf, "")
+                    .await;
             if !session_scope.peek().is_current(owner) {
                 return;
             }
@@ -83,7 +86,8 @@ pub fn Coverage(
                 if preview.truncated {
                     p { "Showing {preview.items.len()} of {preview.total} conversations." }
                 }
-                table {
+                div { style: "overflow-x:auto",
+                  table {
                     caption { "Enrollment plan preview" }
                     thead {
                         tr { th { "Conversation" } th { "Wave" } th { "Action" } th { "Reason" } }
@@ -91,13 +95,14 @@ pub fn Coverage(
                     tbody {
                         for row in &preview.items {
                             tr { key: "{row.conversation.id}",
-                                td { {row.conversation.title.as_deref().unwrap_or("Excluded conversation")} }
+                                td { {row.conversation.title.clone().unwrap_or_else(|| row.conversation.id.to_string())} }
                                 td { {row.wave.map_or_else(|| "—".into(), |wave| wave.to_string())} }
                                 td { if row.action == EnrollmentPlanAction::Enroll { "Enroll" } else { "Skip" } }
                                 td { "{row.reason}" }
                             }
                         }
                     }
+                  }
                 }
             }
         }
@@ -120,7 +125,8 @@ pub fn Participation(
     use_resource(move || {
         let path = read_path.clone();
         async move {
-            let result = transport::request::<EnrollmentPolicy>("GET", &path, Value::Null, "", "").await;
+            let result =
+                transport::request::<EnrollmentPolicy>("GET", &path, Value::Null, "", "").await;
             if !session_scope.peek().is_current(owner) {
                 return;
             }
@@ -139,7 +145,9 @@ pub fn Participation(
         busy.set(true);
         status.set(String::new());
         spawn(async move {
-            let result = transport::request::<EnrollmentPolicy>("PUT", &path, json!(update), &csrf, "").await;
+            let result =
+                transport::request::<EnrollmentPolicy>("PUT", &path, json!(update), &csrf, "")
+                    .await;
             if !session_scope.peek().is_current(owner) {
                 return;
             }
