@@ -124,7 +124,7 @@ def waits(worker, data, row):
                 "since": min(now, value["interrupted_at_ms"] / 1000), "expires": value["expires_at_ms"] / 1000,
                 "source": value["release_source"]}
         data["cut_hold"] = mark
-    if row.get("window") not in RELEASABLE:
+    if row.get("window") not in RELEASABLE and row.get("cut_retry_pending") is not True:
         recovery.log(worker, "timer_closed_release_hold", data, alert=True, reason="not_releasable",
                      run=run, window=row.get("window") or "none")
         return False
@@ -145,6 +145,19 @@ def keep(worker, data, mark, now, changed=False):
         if not logged:
             recovery.log(worker, "timer_waiting_for_cut_release", data, run=mark.get("run_id"))
     return True
+
+
+def retry_wait(worker, data):
+    """Observe Core's retry of an already-dispatched timer without opening a window."""
+    intake = data["intake"]
+    row = listed(worker, intake["sequence"], intake["message_id"])
+    if row is None or row["event_id"] != intake["event_id"]:
+        return False
+    if row.get("held") and row.get("cut_retry_pending") is True:
+        return waits(worker, data, row)
+    if not row.get("held"):
+        released(worker, data)
+    return row.get("window") == "queued"
 
 
 def released(worker, data):

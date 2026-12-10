@@ -123,7 +123,7 @@ impl Store {
         .await
         .map_err(crate::source_continuation::runtime_error)?;
         let window = self
-            .execution_window_input_in(&mut tx, &claim.conversation_id, Some(&claim.event_id))
+            .execution_window_run_input_in(&mut tx, &claim.conversation_id, &claim.event_id)
             .await?;
         let occupied: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM production_runs WHERE session_id=? AND state NOT IN ('cancelled','succeeded')",

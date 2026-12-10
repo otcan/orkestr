@@ -82,10 +82,10 @@ impl Store {
             return Err(RuntimeStoreError::Fenced);
         }
         c.validate(&mut tx).await?;
-        self.execution_window_input_in(
+        self.execution_window_run_input_in(
             &mut tx,
             &ConversationId(conversation.parse().map_err(db)?),
-            Some(&input.source_event_id),
+            &input.source_event_id,
         )
         .await?;
         let binding_row = sqlx::query("SELECT b.* FROM session_bindings b JOIN production_readiness r ON r.session_id=b.id WHERE b.id=? AND b.owner_id=? AND b.conversation_id=? AND r.context_id=? AND r.incarnation_id=? AND b.provider_kind=? AND b.provider_namespace=?")
