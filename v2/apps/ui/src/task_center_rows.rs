@@ -227,6 +227,9 @@ fn TaskItem(row: TaskRow) -> Element {
                 }
                 span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
             }
+            if let Some(signal) = row.signals.rows.first() {
+                p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
+            }
             a { class: "ledger-open-thread", href: thread_route(&row.conversation).hash(),
                 "{conversation_title(&row.conversation)}"
             }
