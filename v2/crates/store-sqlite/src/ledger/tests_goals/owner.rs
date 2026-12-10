@@ -171,6 +171,8 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
         unreachable!()
     };
     create.tell_thread = true;
+    let pending_notice =
+        "SELECT count(*) FROM ledger_goals WHERE json_extract(state, '$.notify_revision')=1";
     let inputs = lab.count("SELECT count(*) FROM messages").await;
     let runs = lab.count("SELECT count(*) FROM production_runs").await;
     lab.owner("mark", LedgerCommand::GoalSet(create))
@@ -181,7 +183,7 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
         lab.count("SELECT count(*) FROM production_runs").await,
         runs
     );
-    assert_eq!(page(&lab).await.goals[0].state.notify_revision, Some(1));
+    assert_eq!(lab.count(pending_notice).await, 1);
     lab.message(
         "goals-off",
         "Synthetic owner message",
@@ -191,7 +193,7 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
     let off = lab.case.dispatch_next(&lab.c, "goals-off").await;
     assert!(!off.goals_enabled());
     assert!(!off.goal_notice());
-    assert_eq!(page(&lab).await.goals[0].state.notify_revision, Some(1));
+    assert_eq!(lab.count(pending_notice).await, 1);
 
     enabled(&lab, true).await.unwrap();
     crate::ledger::tests_system_cut::system_input(&lab).await;
@@ -219,7 +221,7 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
         .await
         .goal_notice());
     lab.case.finish_turn(&lab.c, "no-repeat").await;
-    assert!(page(&lab).await.goals[0].state.notify_revision.is_none());
+    assert_eq!(lab.count(pending_notice).await, 0);
     lab.finish().await;
 }
 
