@@ -90,13 +90,26 @@ export async function goalBar({ page, state, origin, phone }) {
   await text(line, goals[0].title);
   if (phone) await page.click('[aria-label="Close conversations"]');
 
+  const transcript = '.conversation-scroll';
+  await page.waitForFunction(selector => {
+    const scroll = document.querySelector(selector);
+    return scroll?.dataset.pinned === 'true' && scroll.scrollHeight > scroll.clientHeight;
+  }, {}, transcript);
+  await page.$eval(transcript, scroll => {
+    scroll.scrollTop = 0;
+    scroll.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForSelector('.jump-latest', { visible: true });
+  await page.click('.jump-latest');
+  await page.waitForFunction(selector => document.querySelector(selector)?.dataset.pinned === 'true', {}, transcript);
+
   state.goalBarHistoryUnavailable = true;
   try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await text(bar, goals[0].title);
     await text('.conversation-scroll .empty-conversation[role=alert]', 'Conversation history is unavailable.');
     await page.waitForSelector('.connection-bar button', { visible: true });
-    assert.equal(await page.$eval('.connection-bar', el => getComputedStyle(el).gridArea), 'connection');
+    assert.equal(await page.$eval('.connection-bar', el => getComputedStyle(el).gridRowStart), 'connection');
     await page.click('[aria-label="Build version details"]');
     await text('#header-build-details', 'Web version:');
     await page.keyboard.press('Escape');
@@ -106,8 +119,9 @@ export async function goalBar({ page, state, origin, phone }) {
   }
   await page.click('.connection-bar button');
   await page.waitForSelector('.conversation-scroll .empty-conversation[role=alert]', { hidden: true });
-  assert.equal(await page.$eval('.conversation-scroll', el => getComputedStyle(el).gridArea), 'transcript');
-  assert.equal(await page.$eval('.jump-latest-anchor', el => getComputedStyle(el).gridArea), 'jump');
+  assert.equal(await page.$eval('.conversation-scroll', el => getComputedStyle(el).gridRowStart), 'transcript');
+  assert.equal(await page.$eval('.jump-latest-anchor', el => getComputedStyle(el).gridRowStart), 'jump');
+
 
   const blocked = await page.evaluateOnNewDocument(() => {
     for (const method of ['getItem', 'setItem']) {
