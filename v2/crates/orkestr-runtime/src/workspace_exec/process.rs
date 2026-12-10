@@ -33,6 +33,8 @@ pub(super) fn start(
     mut readiness: std::os::unix::net::UnixStream,
     limits: WorkerLimits,
     deadline: Instant,
+    spawn_by: Instant,
+    cancellation: WorkerCancellation,
     slot: sandbox::Slot,
     retained: Box<dyn Send>,
 ) -> Result<WorkspaceExecProcess> {
@@ -47,18 +49,17 @@ pub(super) fn start(
             // These remain alive even when the caller abandons the start reply.
             let _slot = slot;
             let _retained = retained;
-            if Instant::now() >= deadline
-                || creator_state
-                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
+            if creator_state
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
             {
                 let _ = ready_tx.send(Err(Error::Timeout));
                 return;
             }
-            let mut child = match command.spawn() {
+            let mut child = match spawn_if_current(&mut command, &cancellation, spawn_by) {
                 Ok(child) => child,
-                Err(_) => {
-                    let _ = ready_tx.send(Err(Error::Io));
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
                     return;
                 }
             };
@@ -131,6 +132,44 @@ pub(super) fn start(
         }
     }
 }
+
+fn spawn_if_current(
+    command: &mut Command,
+    cancellation: &WorkerCancellation,
+    spawn_by: Instant,
+) -> Result<Child> {
+    // Setup and scheduling can use up the launch window or race cancellation.
+    if cancellation.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if Instant::now() >= spawn_by {
+        return Err(Error::Timeout);
+    }
+    command.spawn().map_err(|_| Error::Io)
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_creator_does_not_attempt_spawn() {
+    let cancellation = WorkerCancellation::default();
+    let mut command = Command::new("/absent-synthetic-workspace-command");
+    cancellation.cancel();
+    assert!(matches!(
+        spawn_if_current(&mut command, &cancellation, Instant::now()),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn expired_creator_does_not_attempt_spawn() {
+    let mut command = Command::new("/absent-synthetic-workspace-command");
+    assert!(matches!(
+        spawn_if_current(&mut command, &WorkerCancellation::default(), Instant::now()),
+        Err(Error::Timeout)
+    ));
+}
+
 fn finish(
     job: &mut cgroup::Job,
     child: &mut Child,

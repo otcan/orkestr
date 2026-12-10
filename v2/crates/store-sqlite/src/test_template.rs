@@ -53,8 +53,50 @@ pub(crate) fn real_migrations() -> RealMigrations {
     RealMigrations(())
 }
 
-/// Restore schema 112 in a historical fixture, inside its write transaction.
-pub(crate) async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
+/// Drop the scheduling indexes before any historical fixture rolls back alerts.
+pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    for (version, ddl) in [
+        (119_i64, "DROP INDEX restricted_approvals_pending_scan;"),
+        (
+            118,
+            "DROP INDEX production_observations_pending_completion;
+             DROP INDEX worker_provider_delegations_parent_run;
+             DROP INDEX dormant_timers_enabled_due;",
+        ),
+    ] {
+        sqlx::raw_sql(ddl).execute(&mut **tx).await.unwrap();
+        let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=?")
+            .bind(version)
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+        assert_eq!(removed.rows_affected(), 1, "migration {version}");
+    }
+}
+
+/// Restore schema 112 in an empty historical fixture, from newest to oldest.
+pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    use crate::ledger::{
+        ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
+    };
+
+    downgrade_read_indexes(tx).await;
+    crate::operator_alerts::rollback::downgrade(tx).await;
+    for (check, ddl, data) in [
+        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL, "goal records"),
+        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, "enrollment policy"),
+    ] {
+        let used: i64 = sqlx::query_scalar(check)
+            .fetch_one(&mut **tx)
+            .await
+            .unwrap();
+        assert_eq!(used, 0, "historical fixture must not erase {data}");
+        sqlx::raw_sql(ddl).execute(&mut **tx).await.unwrap();
+    }
+    downgrade_cut_retry(tx).await;
+}
+
+async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
         .fetch_one(&mut *connection)
         .await

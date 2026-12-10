@@ -6,6 +6,7 @@ import {readGroupInputs} from './scoped-group-inbox.js';
 import {createScopedInputAdmission, forwardInputRevisions} from './scoped-group-input-intake.js';
 import {buildReplyTo} from './scoped-group-reply-quote.js';
 import {createScopedAcknowledgements} from './scoped-group-acknowledgements.js';
+import {createGroupReplyReader} from './scoped-group-read-receipts.js';
 import {acknowledgementActivity} from './scoped-acknowledgement-activity.js';
 import {createKeyedSerial} from './scoped-relay-serial.js';
 import crypto from 'node:crypto';
@@ -74,6 +75,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     CREATE TABLE IF NOT EXISTS reply_sent_text(provider_id TEXT PRIMARY KEY,request_id TEXT NOT NULL,text TEXT NOT NULL,sent_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS remote_delivery_reports(id TEXT PRIMARY KEY,reported_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS reply_file_attempts(id TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0);`);
+  const answersFor = createGroupReplyReader({db, readPage: createMessagePageReader({api, now, log}), eligibleProgress});
   const routeFence = config.routeControl ? createDeliveryRouteFence({dbPath:config.routeControl.dbPath}) : null;
   const staticGroups = new Map(config.groups.map(g => [g.chatId, g]));
   // With dynamicGroups, groups registered in the transport journal join live.
@@ -97,7 +99,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
       const {thread} = await inputThread(input, group);
       if (threadSuppressesUpdates(thread)) return false;
       if (!route) return {active:false};
-      const {messages} = await answersFor(group, route, false);
+      const {messages} = await answersFor(group, route);
       if (messages.some(m => m.parentMessageId === route.message_id && isSilentNoReply(m))) {
         acknowledgements.mark(input.id, 'no_reply'); return false;
       }
@@ -175,37 +177,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
   }
 
   const inputThread = createParticipantInput({inbox,db,participants,api,threadFor});
-  const progressBudget = createProgressBudget(db, now), routeAge = createRouteAge(db, now), closing = createRouteClosing({db, inbox, key, heldInputIds, routeAge}), readPage = createMessagePageReader({api, now, log});
-  async function answersFor(group, route, suppressUpdates = false) {
-    // Walk older pages until the parent is found, so a long-running turn cannot
-    // lose its final answer merely because another turn produced many messages.
-    let before = '';
-    const answers = new Map();
-    const context = new Map();
-    for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
-      const page = await readPage(group.threadId, {limit: 200, before});
-      const messages = page.messages || [];
-      for (const message of messages) {
-        context.set(message.id, message);
-        if (message.role === 'assistant' && message.state === 'completed'
-            && (['final_answer', 'final', 'need_input', 'awaiting_input', 'question', 'request_user_input'].includes(message.phase) || eligibleProgress(message, group, suppressUpdates))
-            && message.parentMessageId === route.message_id) answers.set(message.id, message);
-      }
-      if (messages.some(m => m.id === route.message_id) || !page.hasMoreBefore || !messages.length) {
-        const ordered = [...answers.values()].sort((a, b) => Number(a.cursor || 0) - Number(b.cursor || 0));
-        const finals = ordered.filter(m => ['final_answer', 'final'].includes(m.phase));
-        // A final supersedes stale progress and unanswered questions. Live progress
-        // keeps the route open; durable reply IDs prevent replays on later polls.
-        const updates = ordered.filter(message => eligibleProgress(message, group, suppressUpdates));
-        const question = ordered.filter(m => !progressPhases.has(m.phase)).slice(-1);
-        const pending = [...updates, ...question].sort((a, b) => Number(a.cursor || 0) - Number(b.cursor || 0));
-        return {answers: finals.length ? finals : pending, messages: [...context.values()]};
-      }
-      if (!page.oldestCursor || page.oldestCursor === before) break;
-      before = page.oldestCursor;
-    }
-    throw new Error('group_reply_history_incomplete');
-  }
+  const progressBudget = createProgressBudget(db, now), routeAge = createRouteAge(db, now), closing = createRouteClosing({db, inbox, key, heldInputIds, routeAge});
 
   const deliverAnswer = (input, group, answer, messages, verify) => outboundSerial('send', async () => {
     if (deliveryBlocked()) throw new Error('group_delivery_requires_review');
@@ -393,7 +365,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     }
     if (admissionOnly) return;
     const suppressUpdates = threadSuppressesUpdates(routeThread);
-    const {answers, messages} = await answersFor(group, route, suppressUpdates);
+    const {answers, messages} = await answersFor(group, route, {suppressUpdates, receipt: {thread: routeThread, input}});
     const localCommentary = answers.filter(m => m.phase === 'commentary' && m.source !== 'rust-v2-adapter');
     const progress = progressBudget.select(input.id, localCommentary);
     for (const answer of answers) {

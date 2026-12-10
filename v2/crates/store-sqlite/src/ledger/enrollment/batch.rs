@@ -6,13 +6,14 @@ use crate::ledger::system_limits::write_limits;
 use serde::{Deserialize, Serialize};
 
 const REFUSED: ResourceError = ResourceError::Conflict("enrollment_not_in_plan");
-const DRIFT: ResourceError = ResourceError::Conflict("enrollment_batch_changed");
 
 #[derive(Serialize, Deserialize)]
 struct Change {
     conversation: ConversationId,
     before: Snapshot,
     after: Snapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<EnrollmentUndoOutcome>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -51,14 +52,14 @@ impl Snapshot {
         })
     }
 
-    async fn restore(self, c: &mut Conn, owner: &str, conversation: &str) -> Result<()> {
+    async fn restore(&self, c: &mut Conn, owner: &str, conversation: &str) -> Result<()> {
         sqlx::query("DELETE FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?")
             .bind(owner)
             .bind(conversation)
             .execute(&mut *c)
             .await
             .map_err(unavailable)?;
-        if let Some(policy) = self.policy {
+        if let Some(policy) = &self.policy {
             policy.write(c, owner, conversation).await?;
         } else {
             sqlx::query(
@@ -70,7 +71,7 @@ impl Snapshot {
             .await
             .map_err(unavailable)?;
         }
-        match self.caps {
+        match &self.caps {
             Some(caps) => caps.write(c, owner, conversation).await,
             None => write_limits(c, owner, conversation, None, 0).await,
         }
@@ -165,7 +166,7 @@ impl Store {
         credential: &str,
         owner: &OwnerId,
         batch_id: Uuid,
-    ) -> Result<EnrollmentBatch> {
+    ) -> Result<EnrollmentUndoResponse> {
         let mut tx = self
             .ledger_session_scope(credential, owner, true, true)
             .await?;
@@ -173,26 +174,49 @@ impl Store {
         let (snapshots, undone_ms): (String, Option<i64>) = sqlx::query_as("SELECT snapshots,undone_ms FROM ledger_enrollment_batches WHERE owner_id=? AND batch_id=?")
             .bind(&owner).bind(batch_id.to_string()).fetch_optional(&mut *tx).await
             .map_err(unavailable)?.ok_or(ResourceError::NotFound)?;
-        let changes: Vec<Change> = serde_json::from_str(&snapshots).map_err(unavailable)?;
+        let mut changes: Vec<Change> = serde_json::from_str(&snapshots).map_err(unavailable)?;
         let conversations = changes
             .iter()
             .map(|change| change.conversation.clone())
             .collect();
         if undone_ms.is_none() {
-            for change in changes {
+            // Goals may have been enabled since this batch enrolled a chat.
+            // Deleting that enrollment would cascade to the newer opt-in.
+            let has_goal_settings: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger_goal_settings')",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+            for change in &mut changes {
                 let conversation = change.conversation.to_string();
-                if Snapshot::read(&mut tx, &owner, &conversation).await? != change.after {
-                    return Err(DRIFT);
-                }
-                change
-                    .before
-                    .restore(&mut tx, &owner, &conversation)
-                    .await?;
+                let changed = Snapshot::read(&mut tx, &owner, &conversation).await? != change.after
+                    || (has_goal_settings
+                        && sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM ledger_goal_settings WHERE owner_id=? AND conversation_id=?)",
+                        )
+                        .bind(&owner)
+                        .bind(&conversation)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(unavailable)?);
+                change.undo = Some(if changed {
+                    EnrollmentUndoOutcome::Skipped {
+                        reason: EnrollmentUndoSkipReason::EnrollmentBatchChanged,
+                    }
+                } else {
+                    change
+                        .before
+                        .restore(&mut tx, &owner, &conversation)
+                        .await?;
+                    EnrollmentUndoOutcome::Restored
+                });
             }
             sqlx::query(
-                "UPDATE ledger_enrollment_batches SET undone_ms=? WHERE owner_id=? AND batch_id=?",
+                "UPDATE ledger_enrollment_batches SET undone_ms=?, snapshots=? WHERE owner_id=? AND batch_id=?",
             )
             .bind(now_ms())
+            .bind(serde_json::to_string(&changes).map_err(unavailable)?)
             .bind(&owner)
             .bind(batch_id.to_string())
             .execute(&mut *tx)
@@ -200,10 +224,20 @@ impl Store {
             .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
-        Ok(EnrollmentBatch {
-            batch_id,
-            conversations,
-            undone: true,
+        Ok(EnrollmentUndoResponse {
+            batch: EnrollmentBatch {
+                batch_id,
+                conversations,
+                undone: true,
+            },
+            results: changes
+                .into_iter()
+                .map(|change| EnrollmentUndoItem {
+                    conversation: change.conversation,
+                    // Legacy completed undos were all-or-nothing.
+                    outcome: change.undo.unwrap_or(EnrollmentUndoOutcome::Restored),
+                })
+                .collect(),
         })
     }
 }
@@ -241,6 +275,7 @@ async fn enroll(
     Ok(Change {
         conversation: conversation.clone(),
         before,
+        undo: None,
         after: Snapshot {
             enrolled_ms: Some(now),
             policy: Some(policy),

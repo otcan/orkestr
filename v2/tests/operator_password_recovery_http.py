@@ -115,11 +115,25 @@ class Rehearsal:
     def snapshot(self):
         with sqlite3.connect(f'file:{self.home}/core.sqlite3?mode=ro', uri=True) as connection:
             connection.execute('PRAGMA query_only=ON')
-            tables = [row[0] for row in connection.execute(
-                "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")]
-            # Compare all durable contents; only the two credential tables may change.
-            return {table: connection.execute('SELECT * FROM "' + table + '" ORDER BY rowid').fetchall()
-                    for table in tables}
+            tables = connection.execute(
+                "SELECT s.name, t.wr FROM sqlite_schema s "
+                "JOIN pragma_table_list t ON t.schema='main' AND t.name=s.name "
+                "WHERE s.type='table' ORDER BY s.name")
+            # Compare durable contents in SQLite's row order, including tables
+            # whose physical key is their declared primary key.
+            def quoted(identifier):
+                return '"' + identifier.replace('"', '""') + '"'
+
+            snapshot = {}
+            for table, without_rowid in tables:
+                order_by = "rowid"
+                if without_rowid:
+                    columns = connection.execute(
+                        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", (table,))
+                    order_by = ", ".join(quoted(name) for name, in columns)
+                snapshot[table] = connection.execute(
+                    f"SELECT * FROM {quoted(table)} ORDER BY {order_by}").fetchall()
+            return snapshot
 
     def package(self):
         return SimpleNamespace(root=self.package_root, data=self.home,

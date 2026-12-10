@@ -51,6 +51,7 @@ fn script(
     let healthy_ms = if refresh_while_live { legacy_ms } else { 0 };
     format!(
         "{stop}const live=globalThis.orkestrLive;\
+         if(!live && {legacy_ms}===0){{await new Promise(r=>stop.signal.addEventListener('abort',r,{{once:true}}));return {{reason:'aborted',version:0,state:'off'}};}}\
          if(!live){{await new Promise(r=>{{const t=setTimeout(r,{legacy_ms});stop.signal.addEventListener('abort',()=>{{clearTimeout(t);r();}});}});return {{reason:'legacy',version:0,live:false,state:'off'}};}}\
          const wake=await live.wait({path},{since},{legacy_ms},stop.signal,{healthy_ms});\
          return {{...wake,state:live.status().state}};"
@@ -103,4 +104,9 @@ pub fn waiting(path: &str, since: Option<u64>, legacy_ms: u32) -> document::Eval
 /// A failed read can retry on the same watch even while the channel is healthy.
 pub fn waiting_with_retry(path: &str, since: Option<u64>, retry_ms: u32) -> document::Eval {
     document::eval(&script(path, since, retry_ms, true, true))
+}
+
+/// Cancellable event-only watch. Reconnects do not start a fallback poll.
+pub fn watch_only(path: &str, since: Option<u64>) -> document::Eval {
+    document::eval(&script(path, since, 0, true, false))
 }

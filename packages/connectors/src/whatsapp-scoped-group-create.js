@@ -105,6 +105,9 @@ export function createScopedGroupCreator({config, dbPath = config.journalPath, n
   });
 
   return {
+    hasCreatedGroup(groupId) {
+      return Boolean(db.prepare("SELECT 1 FROM group_create WHERE state='created' AND group_id=?").get(groupId));
+    },
     create(client, request, workerAccountId) {
       return serial(async () => {
         const material = hash([request.name, request.participants]);

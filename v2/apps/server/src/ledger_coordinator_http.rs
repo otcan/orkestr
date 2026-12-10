@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_credentials::scoped_bearer;
 use orkestr_v2_contracts::ledger::CoordinatorCommandEnvelope;
 
 pub(super) fn router() -> Router<AppState> {
@@ -11,24 +12,6 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v2/conversations/{id}/ledger/coordinator-answers",
             get(answers),
         )
-}
-
-fn credential(headers: &HeaderMap) -> Result<&str, Error> {
-    machine_request(headers)?;
-    if headers.contains_key(header::COOKIE) || headers.contains_key(AGENT_TIMER_GRANT_HEADER) {
-        return Err(unauthorized());
-    }
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let token = values
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(unauthorized)?;
-    if values.next().is_some() {
-        return Err(unauthorized());
-    }
-    Ok(token)
 }
 
 fn coordinator_failure(error: ResourceError) -> Error {
@@ -60,7 +43,11 @@ async fn command(
 ) -> Result<Response, Error> {
     let receipt = state
         .store
-        .ledger_coordinator_command(credential(&headers)?, &conversation(&id)?, body(envelope)?)
+        .ledger_coordinator_command(
+            scoped_bearer(&headers)?,
+            &conversation(&id)?,
+            body(envelope)?,
+        )
         .await
         .map_err(coordinator_failure)?;
     Ok(receipt_response(receipt))
@@ -72,7 +59,7 @@ async fn answers(
     Path(id): Path<String>,
     query: Result<Query<EventListing>, QueryRejection>,
 ) -> Result<Response, Error> {
-    let secret = credential(&headers)?;
+    let secret = scoped_bearer(&headers)?;
     let Query(query) = query.map_err(|_| invalid())?;
     let events = state
         .store

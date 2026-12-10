@@ -71,6 +71,10 @@ if (!g.orkestrLive) g.orkestrLive = (() => {
 
     function schedule(e, w) {
         clearTimeout(w.timer);
+        if (w.legacy === 0) {
+            w.mode = healthy() ? "watch" : "fallback";
+            return;
+        }
         let at, reason;
         if (state === "off" || e.refused) {
             at = w.start + w.legacy; reason = "legacy";
@@ -108,7 +112,7 @@ if (!g.orkestrLive) g.orkestrLive = (() => {
         return new Promise(resolve => {
             const w = {
                 start: now(),
-                legacy: Math.max(100, Number(legacyMs) || 0),
+                legacy: legacyMs === 0 ? 0 : Math.max(100, Number(legacyMs) || 0),
                 healthy: Math.max(100, Number(healthyMs) || T.maxWaitMs),
                 timer: null,
             };

@@ -43,6 +43,7 @@ mod conversation_status_http;
 mod conversations_http;
 mod credentials_http;
 pub mod cut_release;
+mod delegated_process;
 pub mod deploy_drain;
 mod deploy_maintenance;
 mod deployment_identity;
