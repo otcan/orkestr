@@ -3,6 +3,9 @@ use crate::ledger::tests_fixture::{ask, env, Lab};
 use crate::production_runtime::ledger_fixture::LedgerCase;
 use orkestr_v2_contracts::{InputAuthor, SidebarKey};
 
+#[path = "tests/undo.rs"]
+mod undo;
+
 fn work(wave: u32) -> EnrollmentClassification {
     EnrollmentClassification::Work { wave }
 }
@@ -293,7 +296,14 @@ async fn apply_is_explicit_atomic_replay_safe_and_restores_settings_on_undo() {
         .undo_task_center_enrollment(browser, owner, applied.batch_id)
         .await
         .unwrap();
-    assert!(undo.undone);
+    assert!(undo.batch.undone);
+    assert_eq!(
+        undo.results,
+        [EnrollmentUndoItem {
+            conversation: a.clone(),
+            outcome: EnrollmentUndoOutcome::Restored,
+        }]
+    );
     assert_eq!(
         store
             .undo_task_center_enrollment(browser, owner, applied.batch_id)
@@ -373,41 +383,6 @@ async fn opt_out_suppresses_dispatch_agent_writes_and_footer_without_rewriting_p
     update(&lab.case, &lab.c, Some(true), None).await;
     assert!(footer().await.unwrap().is_some());
     lab.finish().await;
-}
-
-#[tokio::test]
-async fn undo_refuses_to_replace_newer_owner_settings() {
-    let case = LedgerCase::new().await;
-    let conversation = case.conversation("Selected").await;
-    let mut rules = rollout_rules();
-    rules.classifications.insert(conversation.0, work(1));
-    let plan = EnrollmentPlanRequest::default();
-    let plan_token = read_plan(&case, &plan, &rules).await.plan_token.unwrap();
-    let request = EnrollmentApplyRequest {
-        plan,
-        plan_token,
-        conversations: vec![conversation.clone()],
-    };
-    let (store, browser, owner) = (case.store(), case.browser(), case.owner());
-    let batch = store
-        .apply_task_center_enrollment(browser, owner, &request, &rules, true)
-        .await
-        .unwrap();
-    let changed = update(&case, &conversation, None, Some(FooterMode::Off)).await;
-    assert!(matches!(
-        store
-            .undo_task_center_enrollment(browser, owner, batch.batch_id)
-            .await,
-        Err(ResourceError::Conflict("enrollment_batch_changed"))
-    ));
-    assert_eq!(
-        store
-            .task_center_enrollment_policy(browser, owner, &conversation)
-            .await
-            .unwrap(),
-        changed
-    );
-    case.finish().await;
 }
 
 #[tokio::test]
