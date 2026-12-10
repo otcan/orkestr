@@ -1,25 +1,23 @@
 // Synthetic same-origin API for rendering the configured beta workspace in CI.
 // Fake IDs and text only; no provider, credential or real server is involved.
 import { createServer } from 'node:http';
-import { liveChannelMock } from './headless-live-channel-mock.mjs';
+import { liveChannelMock, snapshotTag } from './headless-live-channel-mock.mjs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { trackerApi } from './headless-tracker-mock.mjs';
 import { encryptedUploadMock } from './headless-encrypted-uploads.mjs';
 import { localFilesMock } from './headless-local-files-mock.mjs';
-import { liveAnswerApi } from './headless-live-answer.mjs';
-import { agentAttachmentApi, markedPayload } from './headless-agent-attachments.mjs';
 import { credentialsApi } from './headless-credentials-mock.mjs';
 import { devicesApi } from './headless-devices-mock.mjs';
 import { pushApi } from './headless-push-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
 import { appLinksApi } from './headless-apps-mock.mjs';
-import { workspaceFilesApi } from './headless-workspace-files-mock.mjs';
 import {
   A, B, C, HOST_STEPS, LIMITS, names, uuid, createState, hostSummary, hostConsumers, hostDisks, hostHistory, json,
-  missing, body, intake, revisions, admit, liveMap, V1_GROUP, V1_WORKER, V1_INSTANCE_REF, V1_LINKS, sidebar, v1History, answerPayload,
+  missing, body, liveMap, V1_GROUP, V1_WORKER, V1_INSTANCE_REF, V1_LINKS, sidebar, v1History,
 } from './headless-workspace-fixtures.mjs';
 import { taskCenterApi } from './headless-task-center-mock.mjs';
+import { conversationApi } from './headless-workspace-conversation-mock.mjs';
 
 export { A, B, C, V1_GROUP, V1_WORKER, V1_INSTANCE_REF, V1_LINKS, FORMATTED, createState } from './headless-workspace-fixtures.mjs';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css' };
@@ -87,9 +85,14 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: id, provider: 'codex', role: 'deep',
       controls: { stop: true, steer: true, accept: true }, limits: LIMITS, window: state.window[id] });
   }
+  if (path === '/api/v2/operator-alerts' && req.method === 'GET') {
+    res.setHeader('etag', snapshotTag(state, path));
+    return json(res, 200, state.operatorAlerts);
+  }
   if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
+    res.setHeader('etag', snapshotTag(state, path));
     const open = state.ledgerItems.filter(({ request }) => ['open', 'response_received'].includes(request.state));
     const counts = Object.create(null);
     for (const { request } of open) counts[request.conversation_id] = (counts[request.conversation_id] ?? 0) + 1;
@@ -249,180 +252,7 @@ async function api(state, req, res, url) {
     if (calendar[1].endsWith('/pause')) { state.timerPause = request.until_ms; return json(res, 200, { revision: 4, pause_until_ms: request.until_ms }); }
     return json(res, 200, calendar[1] === 'calendar' ? { namespace: uuid(703), state: 'enabled' } : { revision: 4 });
   }
-  const m = /^\/api\/v2\/conversations\/([0-9a-f-]{36})(\/.*)?$/.exec(path);
-  if (!m || !names[m[1]]) return missing(res);
-  const [, id, rest = ''] = m;
-  if (state.live?.conversation === id && await liveAnswerApi(state, req, res, rest, { json, q })) return;
-  if (state.agentAttachments === id && agentAttachmentApi(state, req, res, rest, { json })) return;
-  if (await workspaceFilesApi(state, req, res, id, rest, q, { json, A })) return;
-  if (rest === '/intelligence' && req.method === 'GET') {
-    const role = (configured, steer, max) => ({ configured, available: false, stop: configured,
-      steer: configured && steer, accept: configured, max_parallel: configured ? max : 0 });
-    return json(res, 200, { schema_version: 1, conversation_id: id,
-      deep: role(true, true, 1), fast: role(state.fastConversation === id, false, 1), worker: role(true, false, 4) });
-  }
-  if (rest === '' && req.method === 'GET') {
-    const after = Number(q.get('after') ?? 0), rows = state.messages[id].filter(x => x.sequence > after);
-    const last = Math.max(0, ...state.messages[id].map(x => x.sequence));
-    return json(res, 200, { conversation_id: id, scope: { kind: 'global' }, messages: rows, last_sequence: last, next_cursor: null });
-  }
-  // Accepted answers: Queued errands has 25 (more than one 20-row page), so
-  // the chat must follow the pages to show the newest answer.
-  if (rest === '/accepted-results' && req.method === 'GET') {
-    const after = Number(q.get('after_sequence') ?? 0), limit = Number(q.get('limit') ?? 20);
-    const all = id === C ? Array.from({ length: state.silentReplies ? 28 : 25 }, (_, i) => ({ run_id: uuid(7001 + i), completion_event_id: uuid(7101 + i),
-      acceptance_event_id: uuid(7201 + i), acceptance_sequence: i + 1, payload_id: uuid(7301 + i), payload_removed: false, auto_accepted: true })) : [];
-    const rows = all.filter(r => r.acceptance_sequence > after).slice(0, limit);
-    const more = all.some(r => r.acceptance_sequence > (rows.at(-1)?.acceptance_sequence ?? after));
-    return json(res, 200, { conversation_id: id, results: rows, next_after_sequence: more ? rows.at(-1).acceptance_sequence : null });
-  }
-  // Answer texts, one at a time or several in one read (ORK-797).
-  const answer = /^\/payloads\/([0-9a-f-]{36})$/.exec(rest);
-  if ((answer || rest === '/payloads') && req.method === 'GET' && id === C && state.payloadBusy > 0) {
-    state.payloadBusy -= 1;
-    return json(res, 503, { code: 'store_unavailable', message: 'Payload unavailable', request_id: 'synthetic', retryable: true });
-  }
-  if (answer && req.method === 'GET' && id === C) {
-    const payload = answerPayload(state, answer[1]);
-    if (payload) return json(res, 200, payload);
-  }
-  if (rest === '/payloads' && req.method === 'GET') {
-    const ids = (q.get('ids') ?? '').split(',');
-    if (ids.length < 1 || ids.length > 50 || ids.some(p => !/^[0-9a-f-]{36}$/.test(p)) || new Set(ids).size !== ids.length)
-      return json(res, 400, { code: 'invalid_id', message: 'Invalid payload identity', request_id: 'synthetic', retryable: false });
-    const payloads = id === C ? ids.map(p => markedPayload(state, id, p) ?? answerPayload(state, p)).filter(Boolean) : [];
-    return json(res, 200, { conversation_id: id, payloads });
-  }
-  if (rest === '/events') {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-    res.write(': synthetic keep-alive\n\n');
-    return;
-  }
-  if (rest === '/archived-history' && req.method === 'GET') {
-    if (id !== A) return json(res, 200, { conversation_id: id, entries: [], next_after: null });
-    const after = Number(q.get('after')), limit = Number(q.get('limit'));
-    const rows = state.archived.filter(x => x.archive_sequence > after).slice(0, limit);
-    const more = state.archived.some(x => x.archive_sequence > (rows.at(-1)?.archive_sequence ?? after));
-    return json(res, 200, { conversation_id: id, entries: rows, next_after: more ? rows.at(-1).archive_sequence : null });
-  }
-  // Message times: the first native message has a fixed past time (Berlin summer).
-  if (rest === '/message-times' && req.method === 'GET') {
-    const after = Number(q.get('after') ?? 0);
-    const times = state.messages[id].filter(m => m.sequence > after).map(m => ({ sequence: m.sequence, kind: 'input',
-      at_ms: m.sequence === 1 ? Date.parse('2025-07-01T14:42:05Z') : Date.now(), receipts: [] }));
-    return json(res, 200, { conversation_id: id, times, next_after: null });
-  }
-  // Conversation posts: none in the synthetic workspace.
-  if (rest === '/posts' && req.method === 'GET') return json(res, 200, { conversation_id: id, posts: id === C && state.silentReplies ? [
-    { id: uuid(7401), conversation_id: id, request_key: 'synthetic-post', author: 'coordinator', label: 'Coordinator', provider: null, model: null,
-      text: 'Synthetic post after a suppressed reply', after_sequence: 26, created_ms: 1000, delivered_ms: 2000 }] : [] });
-  // V1 workers of the linked V1 thread (Research notes only): one working
-  // worker, one nested idle worker and one retired worker.
-  if (rest === '/v1-workers' && req.method === 'GET') {
-    const now = Date.now();
-    const worker = (n, parent, depth, state, extra = {}) => ({ thread_id: `worker-${V1_GROUP}-000${n}`, name: `Synthetic V1 worker ${n}`,
-      parent_thread_id: parent, depth, state, last_activity_ms: now - n * 60000, preview: null, openable: state !== 'retired', conversation_id: null, ...extra });
-    return json(res, 200, { schema_version: 1, observed_at_ms: now, conversation_id: id, v1_thread_id: id === B ? V1_GROUP : null,
-      v1_status: 'ready', retired: id === B ? 1 : 0, truncated: false, workers: id !== B ? [] : [
-        worker(1, V1_GROUP, 1, 'working', { preview: { author: 'assistant', text: 'Synthetic V1 worker progress' } }),
-        worker(2, `worker-${V1_GROUP}-0001`, 2, 'idle'),
-        worker(3, V1_GROUP, 1, 'retired'),
-      ] });
-  }
-  if (rest === '/execution' && req.method === 'GET') {
-    const set = state.execution?.[id];
-    if (set === 'unavailable') return json(res, 503, { code: 'synthetic_unavailable', message: 'Synthetic status unavailable.' });
-    if (set) return json(res, 200, { schema_version: 1, conversation_id: id, observed_at_ms: Date.now(), queue_age_ms: null, progress: null, resources: null, ...set });
-    if (id !== B) { res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
-    return json(res, 200, { schema_version: 1, conversation_id: B, run_id: uuid(204), revision: 3, observed_at_ms: Date.now(), phase: 'running',
-      queue_age_ms: null, progress: null, resources: null, capabilities: { stop: true, steer: true } });
-  }
-  if (rest === '/settings' && req.method === 'GET') {
-    const { default_model, ...settings } = state.settings;
-    const includeDefault = q.get('include_default_model') === 'true';
-    return json(res, 200, { ...settings, conversation_id: id, default_model: includeDefault ? default_model : undefined });
-  }
-  if (rest === '/fast/settings' && req.method === 'GET') return json(res, 200, { ...state.fastSettings, conversation_id: id });
-  if (rest === '/fast/settings' && req.method === 'PUT') {
-    const update = JSON.parse(await body(req)); state.fastSettingsPuts.push(update);
-    if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
-    if (update.expected_revision !== state.fastSettings.revision) return json(res, 409, { code: 'fast_settings_revision_mismatch', message: 'Fast settings changed elsewhere.' });
-    const { expected_revision, parallel_replies = state.fastSettings.parallel_replies, ...fields } = update;
-    state.fastSettings = { ...state.fastSettings, ...fields, parallel_replies, revision: state.fastSettings.revision + 1, updated_at_ms: Date.now() };
-    return json(res, 200, { ...state.fastSettings, conversation_id: id });
-  }
-  if (rest === '/settings' && req.method === 'PUT') {
-    const update = JSON.parse(await body(req)); state.settingsPuts.push(update);
-    if (update.expected_revision !== state.settings.revision) return json(res, 409, { code: 'settings_revision_conflict', message: 'Settings changed elsewhere.' });
-    const { expected_revision, ...fields } = update;
-    state.settings = { ...state.settings, ...fields, revision: state.settings.revision + 1 };
-    return json(res, 200, state.settings);
-  }
-  const deskAction = /^\/desktops\/synthetic-desk\/(acquire|release|reset)$/.exec(rest);
-  if(deskAction && req.method==='POST') {
-    if(req.headers['x-orkestr-csrf']!=='synthetic-csrf')return json(res,403,{code:'csrf',message:'CSRF required'});
-    const request=JSON.parse(await body(req)), action=deskAction[1];
-    state.desktopActions.push({action,conversation:id,...request});
-    if(action==='acquire') {
-      state.deskReserved=true;
-      return json(res,201,{fencing_token:'synthetic-fence-token',lease:{conversation_id:id,desktop_slug:'synthetic-desk',v1_thread_id:'synthetic-thread',v1_lease_id:'lease-1',fencing_version:1,state:'active',expires_at:null,acquired_at_ms:1,heartbeat_at_ms:2,ended_at_ms:null,end_reason:null}});
-    }
-    if(request.fencing_token!=='synthetic-fence-token'||!state.deskReserved)return json(res,409,{code:'lost',message:'Reservation lost'});
-    if(action==='reset'&&request.confirm!==true)return json(res,400,{code:'confirmation',message:'Confirmation required'});
-    if(action==='release')state.deskReserved=false;
-    return json(res,200,{ok:true});
-  }
-  if (rest === '/desktops/synthetic-desk/open' && req.method === 'POST') {
-    const request = JSON.parse(await body(req));
-    if (Object.keys(request).length || req.headers['x-orkestr-csrf'] !== 'synthetic-csrf')
-      return json(res, 403, {code:'desktop_open_denied',message:'Synthetic desktop owner verification failed.'});
-    return json(res, 200, {url:'https://desktop.example.test/desktop-share/synthetic?key=fixture',challenge_required:true});
-  }
-  if (rest === '/desktops' && req.method === 'GET') return json(res, 200, { schema_version: 1, conversation_id: id, shared_with_all_chats: state.deskSharing.share_all_desks,
-    binding: state.desktopBindings[id] ?? { schema_version: 1, conversation_id: id, revision: 1, v1_thread_id: 'synthetic-thread', desktop_slugs: ['synthetic-desk'], grant_issued: false, grant_generation: 0 },
-    leases: [{ conversation_id: id, desktop_slug: 'synthetic-desk', v1_thread_id: 'synthetic-thread', v1_lease_id: 'lease-1', fencing_version: 1,
-      state: 'active', expires_at: '2026-01-01T00:10:00Z', acquired_at_ms: 1, heartbeat_at_ms: 2, ended_at_ms: null, end_reason: null }] });
-  if (rest === '/desktop-binding' && req.method === 'PUT') {
-    const request = JSON.parse(await body(req)); state.bindingPuts.push(request);
-    state.desktopBindings[id] = { schema_version: 1, conversation_id: id, revision: request.expected_revision + 1, v1_thread_id: request.v1_thread_id,
-      desktop_slugs: request.desktop_slugs, grant_issued: false, grant_generation: 0 };
-    return json(res, 200, state.desktopBindings[id]);
-  }
-  if (rest === '/timers' && req.method === 'GET') return json(res, 200, { conversation_id: id, pause_until_ms: id === A ? state.chatTimerPause : null,
-    pause_until_local: state.chatTimerPause ? 'Thu 22 Oct 09:00 CEST' : null, digests: id !== A ? [] : [
-      { id: uuid(711), namespace: uuid(702), slot_ms: 1000, text: 'Digest: Synthetic triage - 3 quiet runs since the last digest.\nNothing new in 3 runs.', item_count: 3, created_ms: 2000, delivered_ms: null }],
-    timers: id !== A ? [] : [
-    { namespace: uuid(702), source_digest: 'synthetic-calendar', schedule: { kind: 'calendar', timezone: 'Europe/Berlin', weekdays: [1, 2, 3, 4, 5],
-        start_minute: 480, end_minute: 1140, every_hours: 1, minutes: [0], summary: 'Hourly at :00, Mon\u2013Fri, 08:00\u201319:00 Europe/Berlin' },
-      conversation_id: id, state: 'enabled', dormant_reason: null, revision: 2, generation: 1, next_due_ms: Date.now() + 1800000,
-      controller_armed: true, controller_hold: null, label: 'Synthetic triage', source_thread_id: 'orkestr:calendar', source_namespace: 'orkestr:calendar',
-      source_timer_id: uuid(702), source_enabled: false, native: true,
-      policy: { revision: 3, silent_mode: 'unless_changed', pause_until_ms: state.timerPause, skip_dates: ['2026-12-25'], skip_timezone: null,
-        digest: { timezone: 'Europe/Berlin', minutes: [540] }, digest_since_ms: 1, trigger: null, updated_ms: 1 },
-      stats: { last_kind: 'silent', last_summary: 'no news', last_at_ms: Date.now() - 3600000, silent_runs: 4, total_runs: 9 },
-      next_due_local: 'Wed 21 Oct 14:00 CEST', last_result_local: 'Wed 21 Oct 13:00 CEST', pause_until_local: state.timerPause ? 'Thu 22 Oct 09:00 CEST' : null },
-    { namespace: uuid(701), source_digest: 'synthetic-digest', schedule: { kind: 'zoned_clock', timezone: 'Europe/Berlin', weekday: null, minute_of_day: 420 },
-      conversation_id: id, state: 'enabled', dormant_reason: null, revision: 3, generation: 2, next_due_ms: Date.now() + 3600000,
-      controller_armed: true, controller_hold: null, label: 'Synthetic morning brief', source_thread_id: 'synthetic-thread',
-      source_namespace: 'synthetic', source_timer_id: 'timer-1', source_enabled: true }] });
-  if (rest === '/timer-pause' && req.method === 'POST') {
-    if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
-    const request = JSON.parse(await body(req)); state.timerCalls.push({ scope: 'chat', ...request });
-    state.chatTimerPause = request.until_ms; return json(res, 200, { pause_until_ms: request.until_ms });
-  }
-  if (rest === '/messages' && req.method === 'POST') return intake(state, req, res, id);
-  const revisionRoute = /^\/messages\/([0-9a-f-]{36})\/revisions$/.exec(rest);
-  if (revisionRoute) return revisions(state, req, res, id, revisionRoute[1]);
-  if (rest === '/window' && req.method === 'POST') return admit(state, req, res, id);
-  if (rest === '/window' && req.method === 'GET') {
-    if (!state.window[id]) { res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
-    return json(res, 200, state.window[id]);
-  }
-  if (rest === '/window/queue') {
-    const entries = state.queued[id] ?? [];
-    return json(res, 200, { conversation_id: id, capacity: 2, active: 2, queued_total: 3, entries });
-  }
-  return missing(res);
+  return conversationApi(state, req, res, url);
 }
 
 function signInOverview(state, result = 'status') {

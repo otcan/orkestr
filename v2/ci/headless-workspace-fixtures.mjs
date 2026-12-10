@@ -49,6 +49,7 @@ export function createState() {
     execution: {},
     ledgerItems: [], ledgerPosts: [], ledgerLoseNext: false, ledgerOffline: false,
     ledgerLimit: 200, browserGlobal: A, liveChannel: null,
+    operatorAlerts: { alerts: [], totals: { firing_action: 0, firing: 0, resolved: 0 }, truncated: false },
     taskCenter: null, taskCenterSequence: 0, taskCenterQueries: [], taskCenterContinuation: undefined,
     // ORK-797: this many payload reads of Queued errands answer 503 first.
     payloadBusy: 0,
@@ -120,75 +121,6 @@ export const json = (res, status, body) => { res.writeHead(status, { 'content-ty
 export const missing = res => json(res, 404, { code: 'not_found', message: 'Endpoint not found', request_id: 'synthetic', retryable: false });
 
 export const body = req => new Promise(resolve => { let text = ''; req.on('data', c => { text += c; }); req.on('end', () => resolve(text)); });
-
-export async function intake(state, req, res, id) {
-  if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
-  const input = JSON.parse(await body(req));
-  let receipt = state.intake[input.client_message_id];
-  if (!receipt) {
-    const sequence = state.messages[id].length + 1, n = 400 + Object.keys(state.intake).length * 2;
-    receipt = { conversation: id, request: input.client_message_id, message_id: uuid(n), event_id: uuid(n + 1), sequence, status: 'accepted' };
-    if (state.coordinatorIntake === id && input.owner_input_source === 'web_composer') {
-      receipt.disposition = 'coordinator_attached';
-    }
-    state.intake[input.client_message_id] = receipt;
-    const original = state.messages[id].find(message => message.message_id === input.reply_to?.message_id);
-    const quote = original && {
-      message_id: original.message_id, author: original.actor_kind, sent_at: null,
-      text: original.text, is_own_reply: false, unavailable: false,
-    };
-    const text = quote
-      ? `[Replying to your message: "${quote.text}"] [quoted message id: ${quote.message_id}]\n\n${input.text}`
-      : input.text;
-    state.messages[id].push({
-      message_id: receipt.message_id, sequence, actor_kind: 'owner', text,
-      ...(quote ? { reply_to: quote } : {}),
-      ...(receipt.disposition ? { origin: receipt.disposition } : {}),
-    });
-  }
-  state.intakePosts.push({ conversation: id, ...input });
-  // Admitted, but the answer is lost: the client must retry with the same key.
-  if (state.intakeLoseNext) { state.intakeLoseNext = false; return json(res, 504, { code: 'unavailable', message: 'Synthetic lost answer' }); }
-  const { conversation, request, ...wire } = receipt;
-  return json(res, 202, wire);
-}
-
-// The server's revision contract, enough for the chat to show its effect.
-export async function revisions(state, req, res, id, target) {
-  const rows = state.messages[id], row = rows.find(m => m.message_id === target);
-  if (!row) return missing(res);
-  state.revisionHistory ??= {};
-  const history = state.revisionHistory[target] ??= [];
-  if (req.method === 'GET') return json(res, 200, { conversation_id: id, message_id: target, original_text: row.text, revisions: history });
-  if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
-  const request = JSON.parse(await body(req));
-  (state.revisionPosts ??= []).push({ conversation: id, target, ...request });
-  if (state.revisionRefuse) return json(res, 403, { code: 'not_owner_message', message: 'Only your own messages can be edited or deleted' });
-  const revision = history.length + 1, sequence = Math.max(...rows.map(m => m.sequence)) + 1, n = 9500 + rows.length * 2;
-  const change = { revision, kind: request.kind, ...(request.text ? { text: request.text } : {}), source: 'web', revised_at_ms: 1 };
-  history.push({ revision_id: uuid(n + 900), revision, kind: request.kind, ...(request.text ? { text: request.text } : {}), source: 'web', notice_message_id: uuid(n), agent_notified: true, agent_saw_earlier_text: true, created_at_ms: 1 });
-  row.revisions = { can_revise: request.kind === 'edit', latest: change };
-  rows.push({ message_id: uuid(n), sequence, actor_kind: 'owner', origin: 'revision', text: '[Message corrected] synthetic notice',
-    revisions: { can_revise: false, notice_for: { target_message_id: target, change, agent_notified: true, agent_saw_earlier_text: true } } });
-  return json(res, 201, { revision_id: uuid(n + 900), conversation_id: id, message_id: target, revision, kind: request.kind, notice_message_id: uuid(n),
-    notice_event_id: uuid(n + 1), notice_sequence: sequence, agent_notified: true, agent_saw_earlier_text: true, created_at_ms: 1, duplicate: false });
-}
-
-export async function admit(state, req, res, id) {
-  if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
-  const request = JSON.parse(await body(req));
-  state.windowPosts.push(request);
-  if (state.windowDelayMs) await new Promise(resolve => setTimeout(resolve, state.windowDelayMs));
-  if (state.windowMode === 'uncertain') return json(res, 503, { code: 'unavailable', message: 'Synthetic uncertainty' });
-  const join = request.window_id !== null;
-  const status = { window_id: join ? request.window_id : uuid(500 + state.windowPosts.length), conversation_id: id,
-    generation: join ? request.expected_generation : request.expected_generation + 1, state: 'active',
-    input_message_id: request.input_message_id, input_event_id: request.input_event_id, predecessor_window_id: null,
-    opened_at_ms: 1000, work_deadline_ms: 871000, expires_at_ms: 901000, limits: LIMITS };
-  state.window[id] = status;
-  return json(res, 201, { status, input_message_id: request.input_message_id, input_event_id: request.input_event_id,
-    input_request_key: request.input_request_key, request_key: request.request_key, duplicate: false });
-}
 
 // Synthetic live map: one live view with a running agent, one idle view, one delegated to B.
 export function liveMap() {
@@ -268,12 +200,4 @@ export function v1History(state, thread) {
   return { thread_id: thread, name: thread === V1_GROUP ? 'Synthetic group' : 'Synthetic group / Worker 1',
     coordinator: thread === V1_GROUP, messages, before_cursor: null, latest_cursor: messages.at(-1)?.cursor ?? 0,
     writable: true, working };
-}
-
-// The text of Queued errands' answer `payload`, or null.
-export function answerPayload(state, payload) {
-  const n = Number(payload.slice(-4)) - 7300;
-  const markers = { 26: '  NO_REPLY\n', 27: '`NO_REPLY`', 28: 'Why does NO_REPLY appear?' };
-  if (n < 1 || n > (state.silentReplies ? 28 : 25) || payload !== uuid(7300 + n)) return null;
-  return { payload_id: payload, conversation_id: C, run_id: uuid(7000 + n), text: markers[n] ?? `Synthetic answer ${n}` };
 }

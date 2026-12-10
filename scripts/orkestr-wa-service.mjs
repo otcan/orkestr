@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
 import { scopedNativeWorker } from "../packages/connectors/src/whatsapp-scoped-native-worker.js";
+import { isScopedGroupSeenPost } from "../packages/connectors/src/whatsapp-scoped-group-seen.js";
 import http from "node:http";
 import { publicWhatsAppPartialDelivery } from "../packages/connectors/src/whatsapp-delivery-evidence.js";
 import path from "node:path";
@@ -12,6 +13,7 @@ import {
   createLocalWhatsAppScopedGroup,
   demoteLocalWhatsAppGroupParticipants,
   generateLocalWhatsAppChatPicture,
+  markLocalWhatsAppScopedGroupSeen,
   getLocalWhatsAppGroupInvite,
   getLocalWhatsAppGroupPictureAudit,
   getLocalWhatsAppBridgeStatus,
@@ -138,9 +140,14 @@ function sendText(res, status, text, contentType = "text/plain; charset=utf-8") 
   res.end(text);
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req, maxBytes = Infinity) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw Object.assign(new Error("wa_request_body_too_large"), {statusCode:413});
+    chunks.push(chunk);
+  }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
   try {
@@ -335,6 +342,7 @@ const defaultBridge = {
   createLocalWhatsAppScopedGroup,
   demoteLocalWhatsAppGroupParticipants,
   generateLocalWhatsAppChatPicture,
+  markLocalWhatsAppScopedGroupSeen,
   getLocalWhatsAppGroupInvite,
   getLocalWhatsAppGroupPictureAudit,
   getLocalWhatsAppBridgeStatus,
@@ -358,10 +366,23 @@ const defaultBridge = {
   stopLocalWhatsAppTyping,
 };
 
-async function handleRequest(req, res, env = process.env, bridge = defaultBridge) {
+async function handleRequest(req, res, env, bridge, scoped = scopedNativeWorker(env)) {
   const method = clean(req.method || "GET").toUpperCase();
   const url = new URL(req.url || "/", "http://orkestr-wa.local");
-  const scoped = scopedNativeWorker(env);
+  if (isScopedGroupSeenPost(method, url.pathname)) {
+    if (scoped?.accountId !== "sender" || !waWorkerSocketPath(env) || req.socket.localAddress !== undefined || authDisabled(env)) {
+      throw Object.assign(new Error("scoped_worker_operation_denied"), { statusCode: 403 });
+    }
+    requireAuth(req, env);
+    const body = await readJsonBody(req, 1024);
+    const consumed = req.headers["x-orkestr-consumed-wa"];
+    const seenOperator = req.headers["x-orkestr-operator"];
+    const {chatId} = scoped.checkRequest(method, url, body, consumed, seenOperator);
+    requireServicePolicy(req, url, env, body, { accounts: [scoped.accountId], recipients: [chatId], recipientScope: "history" });
+    return json(res, 200, await bridge.markLocalWhatsAppScopedGroupSeen({
+      accountId: scoped.accountId, chatId, url, request: body, consumed, operator: seenOperator, env,
+    }));
+  }
   if (scoped && !(method === "POST" && (["/send-text", "/send-document", "/send-file", "/chats"].includes(url.pathname)
       || /^\/accounts\/[^/]+\/chats\/[^/]+\/recover-participant-message$/.test(url.pathname)))) scoped.checkRequest(method, url);
   if (method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
@@ -759,10 +780,10 @@ async function handleRequest(req, res, env = process.env, bridge = defaultBridge
   return json(res, 404, { ok: false, error: "unsupported_wa_service_route" });
 }
 
-export function createOrkestrWaService({ env = process.env, bridge = defaultBridge } = {}) {
+export function createOrkestrWaService({ env = process.env, bridge = defaultBridge, scoped } = {}) {
   return http.createServer(async (req, res) => {
     try {
-      await handleRequest(req, res, env, bridge);
+      await handleRequest(req, res, env, bridge, scoped);
     } catch (error) {
       const status = Number(error?.statusCode || error?.status || 500);
       json(res, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500, {

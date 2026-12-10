@@ -445,8 +445,8 @@ test('the owner\'s tools and apps list is one fixed same-origin read', async () 
 test('Task Center and the task ledger allow scoped paths and retain mutation CSRF', async () => {
     const id = '00000000-0000-4000-8000-000000000001';
     for (const [method, path] of [
-        ['GET', '/api/v2/ledger'],
-        ['GET', '/api/v2/ledger/needs-you'],
+        ['GET', '/api/v2/ledger'], ['GET', '/api/v2/ledger/needs-you'],
+        ['GET', '/api/v2/operator-alerts'],
         ['GET', '/api/v2/ledger/tasks'],
         ['GET', '/api/v2/ledger/tasks?closed=false'],
         ['GET', '/api/v2/ledger/tasks?closed=true&limit=50'],
@@ -469,8 +469,8 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
         });
     }
     for (const [method, path] of [
-        ['POST', '/api/v2/ledger'],
-        ['POST', '/api/v2/ledger/needs-you'],
+        ['POST', '/api/v2/ledger'], ['POST', '/api/v2/ledger/needs-you'],
+        ['POST', '/api/v2/operator-alerts'], ['GET', '/api/v2/operator-alerts?owner=synthetic'],
         ['PUT', '/api/v2/ledger/commands'],
         ['GET', '/api/v2/ledger/commands'],
         ['DELETE', `/api/v2/ledger/tasks/${id}`],

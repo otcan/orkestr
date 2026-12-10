@@ -71,6 +71,7 @@ impl Fixture {
                 &WorkerCancellation::default(),
                 Box::new(Retained(retained.clone())),
                 kind,
+                None,
             )
             .unwrap();
         (process, retained)
@@ -211,6 +212,7 @@ fn trusted_output_truncates_and_jobs_stream_until_reaped_timeout() {
             &WorkerCancellation::default(),
             Box::new(()),
             CommandKind::Job,
+            None,
         ),
         Err(Error::Busy)
     ));
