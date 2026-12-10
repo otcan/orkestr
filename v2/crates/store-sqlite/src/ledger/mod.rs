@@ -57,6 +57,7 @@ mod system_gate;
 mod system_inputs;
 mod system_limits;
 mod task_center;
+pub(crate) use task_center::RaisedSignalCache;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]
@@ -118,13 +119,18 @@ mod tests_task_center;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
+mod tests_visibility;
+#[cfg(test)]
 mod tests_wait;
 #[cfg(test)]
 mod tests_whatsapp;
+#[cfg(test)]
+mod tests_work;
 mod wait;
 mod whatsapp;
 mod whatsapp_binding;
 pub(crate) mod whatsapp_turn;
+mod work;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;

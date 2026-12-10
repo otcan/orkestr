@@ -29,7 +29,7 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
         orkestr_v2_contracts::AGENT_TIMER_GRANT_HEADER,
         "c".repeat(64)
     );
-    for suffix in ["counters", "tasks", "threads", "goals/all"] {
+    for suffix in ["counters", "tasks", "threads", "goals/all", "signals"] {
         let path = format!("/api/v2/task-center/{suffix}");
         for headers in [
             vec![],
@@ -47,6 +47,9 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
             assert!(body["snapshot_revision"]
                 .as_str()
                 .is_some_and(|value| value.len() == 64));
+        } else if suffix == "signals" {
+            assert_eq!(body["total"], 0);
+            assert_eq!(body["rows"], serde_json::json!([]));
         }
     }
 
@@ -57,6 +60,8 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
         "goals/all?limit=0",
         "goals/all?limit=201",
         "goals/all?conversation=unexpected",
+        "signals?limit=201",
+        "signals?conversation=wrong",
     ] {
         let path = format!("/api/v2/task-center/{suffix}");
         let (status, body) = send(&case.state, "GET", &path, &[&cookie], "").await;
@@ -79,6 +84,26 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
     ] {
         let (status, _) = send(&case.state, "GET", &path, &[&grant], "").await;
         assert_eq!(status, 404, "{path}");
+    }
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn task_center_work_requires_an_owner_browser_and_one_subject() {
+    let case = case().await;
+    let cookie = format!("Cookie: orkestr_v2_session={}", case.cookie);
+    let id = "32ef4fa3-d560-4952-838c-5f94d20e9e9d";
+    for (query, expected) in [
+        ("".to_owned(), 400),
+        (format!("?task={id}&goal={id}"), 400),
+        ("?goal=wrong".to_owned(), 400),
+        (format!("?goal={id}"), 404),
+    ] {
+        let path = format!("/api/v2/task-center/work{query}");
+        let (status, body) = send(&case.state, "GET", &path, &[&cookie], "").await;
+        assert_eq!(status, expected, "{path}: {body}");
+        let (status, _) = send(&case.state, "GET", &path, &[&case.auth()], "").await;
+        assert_eq!(status, 401, "{path}");
     }
     case.finish().await;
 }

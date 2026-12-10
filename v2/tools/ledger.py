@@ -4,7 +4,8 @@
 Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-cancel, bind, pause, resume, cancel, wait,
-dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event, instructions (see `ledger.py SUBCOMMAND
+dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
+work-fields, work-evidence, work-progress, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
@@ -43,6 +44,7 @@ def load_sibling(name):
 
 WAITS = load_sibling('ledger_waits')
 GOALS = load_sibling('ledger_goals')
+WORK = load_sibling('ledger_work')
 
 GRANT_HEADER = 'X-Orkestr-Agent-Timer-Grant'
 ERROR_EXIT, NOT_APPLIED_EXIT = 1, 2
@@ -206,6 +208,8 @@ class Client:
 def build_command(args):
     """The command object for a mutating subcommand."""
     action = args.action
+    if action in WORK.ACTIONS:
+        return WORK.build(args, uuid_arg, instant_ms, LedgerError)
     if action in GOALS.ACTIONS:
         return GOALS.build(args, uuid_arg)
     if action in WAITS.ACTIONS:
@@ -442,6 +446,7 @@ def parser():
         p.add_argument('--expected-revision', type=int)
     WAITS.add_parsers(mutation)
     GOALS.add_parsers(mutation)
+    WORK.add_parsers(mutation)
     return root
 
 

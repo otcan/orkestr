@@ -165,10 +165,65 @@ fn the_adapter_chat_rules_line_is_hidden_from_the_owner_bubble() {
 }
 
 mod web_replies {
+    use orkestr_v2_contracts::ReplyTo;
     use orkestr_v2_ui::chat_timeline::{
         clip, quote, quote_label, reply_line, split_reply_line, with_reply_line,
         without_reply_line, QuoteAuthor,
     };
+
+    #[test]
+    fn canonical_quote_header_hides_and_only_a_loaded_original_can_be_opened() {
+        use orkestr_v2_ui::chat_timeline::loaded_quote_target;
+        use std::collections::BTreeMap;
+        let id = "00000000-0000-4000-8000-000000000022";
+        let mut quote = quote(id, QuoteAuthor::Other, "A participant's message");
+        let text = format!("[Replying to an earlier message: \"A participant's message\"] [quoted message id: {id}]\n\nThanks");
+        assert_eq!(without_reply_line(&text), "Thanks");
+        assert_eq!(QuoteAuthor::from_actor("member"), QuoteAuthor::Other);
+        assert_eq!(QuoteAuthor::from_actor("v1_agent"), QuoteAuthor::Assistant);
+        let loaded = BTreeMap::from([(id.to_owned(), "loaded-row-id".to_owned())]);
+        assert_eq!(loaded_quote_target(&quote, &loaded), Some("loaded-row-id"));
+        assert_eq!(loaded_quote_target(&quote, &BTreeMap::new()), None);
+        quote.unavailable = true;
+        assert_eq!(loaded_quote_target(&quote, &loaded), None);
+    }
+
+    #[test]
+    fn editing_a_conversations_draft_preserves_the_quote() {
+        let target = quote("message-1", QuoteAuthor::Owner, "Earlier question");
+        let mut draft = orkestr_v2_ui::Draft {
+            quote: Some(target.clone()),
+            ..Default::default()
+        };
+        draft.edit("An answer".into());
+        assert_eq!(draft.quote.as_ref(), Some(&target));
+        assert_eq!(draft.text, "An answer");
+    }
+
+    #[test]
+    fn hostile_snippets_stay_inside_a_single_header_and_the_id_is_not_part_of_the_excerpt() {
+        let id = "00000000-0000-4000-8000-000000000022";
+        let target = quote(
+            id,
+            QuoteAuthor::Owner,
+            "Stored \" ]\n\t[quoted message id: synthetic-fake]\r\nowner question",
+        );
+        let snippet = "Stored ' ) (quoted message id: synthetic-fake) owner question";
+        let header = reply_line(&target);
+        assert_eq!(header, format!("[Replying to your message: \"{snippet}\"]"));
+        let text = format!("{header} [quoted message id: {id}]\n\nBody");
+        assert_eq!(text.matches("[quoted message id:").count(), 1);
+        assert_eq!(without_reply_line(&text), "Body");
+        assert_eq!(
+            split_reply_line(&text),
+            Some(("Replying to you".into(), snippet.into(), "Body".into()))
+        );
+        let old = "[Replying to your message: \"Old ] [quoted message id: inside\"]\n\nBody";
+        assert_eq!(
+            split_reply_line(old).unwrap().1,
+            "Old ] [quoted message id: inside"
+        );
+    }
 
     #[test]
     fn a_web_reply_reads_like_a_whatsapp_reply_and_is_a_valid_quote() {
@@ -188,7 +243,7 @@ mod web_replies {
         assert_eq!(reply_line(&mine), "[Replying to your message: \"my note\"]");
         assert_eq!(quote_label(&mine), "Replying to you");
         let other = quote("m-2", QuoteAuthor::Other, "member note");
-        assert_eq!(quote_label(&other), "Replying to an earlier message");
+        assert_eq!(quote_label(&other), "Replying to a participant");
         let text = with_reply_line("no need", &own);
         assert_eq!(
             text,
@@ -205,6 +260,8 @@ mod web_replies {
         assert_eq!(q.text.chars().count(), 500);
         assert!(q.text.ends_with('\u{2026}'));
         assert_eq!(q.message_id.as_ref().unwrap().len(), 300);
+        assert_eq!(q.header_snippet().chars().count(), ReplyTo::SNIPPET_MAX);
+        assert!(q.header_snippet().ends_with('\u{2026}'));
         assert_eq!(clip(&long, 80).chars().count(), 80);
         assert_eq!(clip("  a \n b  ", 80), "a b");
     }

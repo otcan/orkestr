@@ -1,5 +1,5 @@
 use super::*;
-use crate::auth_limits::{Key, Peer};
+use crate::auth_limits::{AuthError, Key, Peer};
 use axum::extract::Path;
 
 #[derive(serde::Deserialize)]
@@ -24,7 +24,7 @@ pub async fn create(
     peer: Peer,
     headers: HeaderMap,
     Json(input): Json<Create>,
-) -> Result<impl IntoResponse, Error> {
+) -> Result<impl IntoResponse, AuthError> {
     let (scope, alerts) = match (input.purpose, input.conversation_scope) {
         (None, None) => (None, false),
         (Some(CredentialPurpose::Alerts), None) => (None, true),
@@ -36,7 +36,8 @@ pub async fn create(
                 StatusCode::BAD_REQUEST,
                 "invalid_service_scope",
                 "Only coordinator credentials require a conversation scope",
-            ))
+            )
+            .into())
         }
     };
     let owner = browser::owner(&state, &headers).await?;
@@ -50,7 +51,7 @@ pub async fn create(
     )
     .await?;
     if verified != owner {
-        return Err(unauthorized());
+        return Err(unauthorized().into());
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let browser = browser::credential(&headers)?;
@@ -119,8 +120,16 @@ pub async fn exchange(
     peer: Peer,
     headers: HeaderMap,
     Json(input): Json<Exchange>,
-) -> Result<Response, Error> {
+) -> Result<Response, AuthError> {
     machine_request(&headers)?;
+    let limits = &state.auth_limits.service;
+    // Bound all lookups globally. Loopback can be shared by unrelated local
+    // consumers or proxy clients, so it has no separate pre-lookup cap.
+    let lookup = match peer {
+        Peer::Loopback => limits.begin(&[Key::ServiceServer]),
+        _ => limits.begin(&[Key::ServiceSource(peer), Key::ServiceServer]),
+    }?;
+    drop(lookup);
     let well_formed = input.service_token.len() == 64
         && input.service_token.bytes().all(|b| b.is_ascii_hexdigit());
     let credential = if well_formed {
@@ -132,12 +141,10 @@ pub async fn exchange(
         None
     };
     let Some(credential) = credential else {
-        let _failure = state.auth_limits.begin(&[Key::source(peer), Key::Server])?;
-        return Err(unauthorized());
+        let _failure = limits.begin(&[Key::Source(peer), Key::Server])?;
+        return Err(unauthorized().into());
     };
-    let attempt = state
-        .auth_limits
-        .begin(&[Key::ServiceCredential(credential)])?;
+    let attempt = limits.begin(&[Key::ServiceCredential(credential)])?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let owner = match state
         .store

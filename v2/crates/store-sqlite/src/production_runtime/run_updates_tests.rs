@@ -38,6 +38,26 @@ async fn every_update_is_listed_in_order_and_the_accepted_one_is_final() {
         .all(|u| !u.final_answer && !u.payload_removed));
     assert!(running.updates.iter().all(|u| u.run_id == p.run.run_id));
     assert!(running.updates.iter().all(|u| u.observed_at_ms > 0));
+    let update_id = running.updates[0].payload_id.to_string();
+    let mut conn = f.store.pool.acquire().await.unwrap();
+    assert_eq!(
+        super::update_quote(&mut conn, &f.owner, &f.conversation, &update_id)
+            .await
+            .unwrap(),
+        Some(Some("first synthetic update".into()))
+    );
+    assert_eq!(
+        super::update_quote(
+            &mut conn,
+            &f.owner,
+            &ConversationId(Uuid::new_v4()),
+            &update_id
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    drop(conn);
     let mut texts = Vec::new();
     for update in &running.updates {
         texts.push(
