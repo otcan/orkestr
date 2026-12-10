@@ -128,15 +128,17 @@ class ReleaseContinuationTests(Recorded):
         self.assertIn("[2 owner messages were answered together by the stopped turn", text)
         self.assertTrue(text.endswith("\n\n2. follow-up"), text)
 
-    def test_core_refusal_after_a_later_turn_refuses_visibly(self):
+    def test_core_refusal_after_a_later_turn_holds_visibly(self):
         # Taraftech on 2026-11-11: a later turn used the native session first.
         self.record()
         self.stop_before_deadline()
         self.peer.later_turn = True
         self.worker.step(self.data)
         resumed = self.ledger.next_input()
-        with self.assertRaisesRegex(Refused, "continuation_admission_requires_review"):
-            self.worker.step(resumed)
+        self.worker.step(resumed)
+        self.assertEqual(resumed["phase"], "continuation_review")
+        self.assertEqual(resumed["continuation_review"]["reason"], "continuation_admission_requires_review")
+        self.assertIn("on hold", self.notices()[-1]["text"])
 
     def test_the_notice_is_localized(self):
         self.assertEqual(set(TEMPLATES["release_continue"]), {"en", "tr", "de"})

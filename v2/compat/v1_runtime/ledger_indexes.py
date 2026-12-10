@@ -13,13 +13,14 @@ them on every write, so an adapter without this module (a rollback) reads and
 writes the same rows; it only scans again.
 """
 
-# The run queue: every input whose phase is not `completed`.
+# The open-input index also covers inputs held for review.
 OPEN_PHASE = "json_extract(data,'$.phase') != 'completed'"
 # Rowids of the run queue, read from the partial index alone. SQLite does not
 # pick a partial index for `WHERE <open> ORDER BY rowid LIMIT n` by itself (a
 # rowid-ordered table scan that may stop early looks cheaper to the planner),
-# but it always does for this subquery. Same rows, same order.
-OPEN_ROWS = "rowid IN (SELECT rowid FROM inputs WHERE %s)" % OPEN_PHASE
+# but it uses the index for this subquery. Held reviews are skipped.
+OPEN_ROWS = ("rowid IN (SELECT rowid FROM inputs WHERE %s "
+             "AND json_extract(data,'$.phase') != 'continuation_review')" % OPEN_PHASE)
 
 INDEXES = (
     ("ledger_inputs_open", "inputs(json_extract(data,'$.phase')) WHERE " + OPEN_PHASE),

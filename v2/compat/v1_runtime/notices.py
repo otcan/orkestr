@@ -64,6 +64,12 @@ TEMPLATES = {
               "erledigt, deshalb wird nichts automatisch wiederholt oder erneut gesendet. Schreib "
               "\"nochmal versuchen\", um sie erneut auszuführen.",
     },
+    "continuation_review": {
+        "en": "Your message is on hold after an interruption. I’ve asked the operator to review it before resuming.",
+        "tr": "Mesajınız bir kesintinin ardından beklemede. Devam etmeden önce operatörden incelemesini istedim.",
+        "de": "Deine Nachricht wartet nach einer Unterbrechung auf Prüfung. Ich habe den Betreiber gebeten, "
+              "sie vor dem Fortsetzen zu prüfen.",
+    },
     "timer_interrupted": {
         "en": "\u23f0 %(label)s was interrupted before it finished (%(reason)s). It may already have done part of "
               "its work, so it is not retried automatically. Its later scheduled runs are not affected; "

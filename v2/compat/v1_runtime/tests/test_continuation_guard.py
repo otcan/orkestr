@@ -62,7 +62,7 @@ class ProviderContinuationTests(Case):
         self.assertEqual(requests[1]["expected_provider_generation"], 7)
         self.assertEqual(requests[1]["continuation_source_run_id"], "deep-run")
 
-    def test_handoff_winning_after_freeze_causes_one_definite_refusal(self):
+    def test_handoff_winning_after_freeze_holds_the_input(self):
         self.closed()
         self.worker.step(self.data)
         pending = self.ledger.next_input()
@@ -74,7 +74,8 @@ class ProviderContinuationTests(Case):
                 return 409, dict(code="provider_generation_changed")
             return original(method, route, body=body, allowed=allowed)
         self.peer.request = request
-        with self.assertRaisesRegex(Refused, "continuation_admission_requires_review"):
-            self.worker.step(pending)
+        self.worker.step(pending)
+        self.assertEqual(pending["phase"], "continuation_review")
+        self.assertEqual(pending["continuation_review"]["coreCode"], "provider_generation_changed")
         self.assertEqual(pending["keys"], frozen)
         self.assertNotIn("intake", pending)

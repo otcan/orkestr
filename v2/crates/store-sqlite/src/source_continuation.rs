@@ -1,6 +1,7 @@
 //! Originating-source decisions use ordinary durable window dispatch. Admission
 //! and intent commit together; dispatch never chooses a replacement identity.
 use super::*;
+use crate::source_context::{self, owner_retry};
 use sqlx::SqliteConnection;
 
 /// Only an actual source mismatch revokes dispatch authority. Storage failures
@@ -21,6 +22,7 @@ pub(super) async fn enqueue(
     conversation: &ConversationId,
     input: &MessageInput,
     receipt: &Receipt,
+    interrupted_owner_retry: bool,
 ) -> Result<()> {
     let restricted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM restricted_threads WHERE conversation_id=? AND enabled=1",
@@ -32,6 +34,11 @@ pub(super) async fn enqueue(
     if restricted != 0 {
         return Err(StoreError::Conflict);
     }
+    let key = if interrupted_owner_retry {
+        owner_retry::intent_key(&receipt.event_id)
+    } else {
+        format!("source-continuation:{}", receipt.event_id.0)
+    };
     crate::production_runtime::enqueue_trusted_intent(
         tx,
         owner,
@@ -39,7 +46,7 @@ pub(super) async fn enqueue(
         receipt.message_id.clone(),
         receipt.event_id.clone(),
         &input.client_message_id,
-        format!("source-continuation:{}", receipt.event_id.0),
+        key,
     )
     .await
     .map_err(|error| {
@@ -74,29 +81,42 @@ pub(crate) async fn validate(
             != row.get::<String, _>("native_session_id")
         || row.get::<String, _>("source_provider") != row.get::<String, _>("provider_kind")
         || row.get::<i64, _>("source_binding_generation") != row.get::<i64, _>("binding_generation")
-        || !(crate::source_context::source_binding_is_current(tx, owner, conversation, &run).await?
-            // ORK-792: the one release continuation admitted for this cut run.
-            || crate::source_context::source_binding_released_once(
-                tx,
-                owner,
-                conversation,
-                &run,
-                Some(message),
-            )
-            .await?
-            // The owner's own task-ledger answer, queued behind a turn that a
-            // system Stop (release, platform, operator) cut, still on that
-            // turn's live native session: the next turn takes it.
-            || crate::ledger::fence::answer_survives_system_stop(
-                tx,
-                owner,
-                conversation,
-                &run,
-                message,
-            )
-            .await?)
     {
         return Err(StoreError::ProviderGenerationMismatch);
     }
-    Ok(())
+    if source_context::source_binding_is_current(tx, owner, conversation, &run).await? {
+        return Ok(());
+    }
+    let interrupted = if let Some(service) =
+        owner_retry::source_service(tx, owner, conversation, &run).await?
+    {
+        let lapse = owner_retry::has_retry_intent(tx, message).await?;
+        // A stopped owner retry from an older adapter can still dispatch.
+        // Lapse recovery is new and requires Core's original retry intent.
+        owner_retry::eligible(
+            tx,
+            owner,
+            conversation,
+            &run,
+            message,
+            &service,
+            owner_retry::Interruption {
+                release: true,
+                lapse,
+            },
+        )
+        .await?
+    } else {
+        source_context::source_binding_released_once(tx, owner, conversation, &run, Some(message))
+            .await?
+    };
+    // A task-ledger answer can still follow a system Stop on its own authority.
+    if interrupted
+        || crate::ledger::fence::answer_survives_system_stop(tx, owner, conversation, &run, message)
+            .await?
+    {
+        Ok(())
+    } else {
+        Err(StoreError::ProviderGenerationMismatch)
+    }
 }

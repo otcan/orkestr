@@ -2,7 +2,7 @@
 import time
 import sys
 
-from . import continuation_guard, queued_replay, window_staleness
+from . import continuation_guard, continuation_review, queued_replay, window_staleness
 from .rust_client import ClientError
 from .execution_mode import freeze
 from .participants import compose
@@ -15,6 +15,9 @@ AUTHOR_FEATURE = "message_author"
 RETRY_FEATURE = "message_retries_v1"
 AUTHORS = {"owner": "owner", "member": "member", "v1_owner": "v1_owner", "v1_agent": "v1_agent",
            "v1_external": "v1_external"}
+# Keep private request content in the fields the ledger already prunes on settlement.
+CONTINUATION_CONTENT = {"text": "intake_text", "reply_to": "reply_to",
+                        "whatsapp_ledger_reply": "whatsapp_ledger_reply"}
 
 
 def author_supported(client):
@@ -67,6 +70,47 @@ def with_quoted_id(text, reply_to):
     return text
 
 
+def message_request(worker, data):
+    text = with_quoted_id(data.get("intake_text") or compose(data), data.get("reply_to"))
+    if data.get("origin") != "timer":
+        text = worker.with_rules(data, text)
+    request = {"client_message_id": data["keys"]["message"], "text": text}
+    author = verified_author(data)
+    if author and author_supported(worker.client):
+        # Only to a server that accepts it: its body refuses unknown fields.
+        request["author"] = author
+    if data.get("reply_to"):
+        request["reply_to"] = data["reply_to"]
+    previous = retried_attempt(data)
+    if previous and feature_supported(worker.client, RETRY_FEATURE):
+        # The chat shows one message for the input, not one per attempt.
+        request["retry_of"] = previous
+    from . import needs_you
+    needs_you.add_intake(worker.client, data, request)
+    return request
+
+
+def continuation_request(worker, data):
+    from .worker import Refused
+    frozen = data.get("continuation_request")
+    if frozen is not None:
+        return {key: data[CONTINUATION_CONTENT[key]] if key in CONTINUATION_CONTENT else value
+                for key, value in frozen.items()}
+    request = message_request(worker, data)
+    try:
+        request["expected_provider_generation"] = continuation_guard.generation(data)
+        request["continuation_source_run_id"] = data["continuation_guard"]["source_run_id"]
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    for key, field in CONTINUATION_CONTENT.items():
+        if key in request:
+            data[field] = request[key]
+    data["continuation_request"] = {key: None if key in CONTINUATION_CONTENT else value
+                                    for key, value in request.items()}
+    worker.ledger.save(data)
+    return request
+
+
 def admit(worker, data, merge_burst=True):
     """Freeze and admit one source through the existing owner HTTP surface."""
     from .worker import Refused
@@ -81,35 +125,17 @@ def admit(worker, data, merge_burst=True):
     if data.get("attachments") and "attachment_receipt" not in data:
         worker.import_attachments(data)
     if "intake" not in data:
-        text = with_quoted_id(data.get("intake_text") or compose(data), data.get("reply_to"))
-        if data.get("origin") != "timer":
-            text = worker.with_rules(data, text)
-        request = {"client_message_id": data["keys"]["message"], "text": text}
-        author = verified_author(data)
-        if author and author_supported(worker.client):
-            # Only to a server that accepts it: its body refuses unknown fields.
-            request["author"] = author
-        if data.get("reply_to"):
-            request["reply_to"] = data["reply_to"]
-        previous = retried_attempt(data)
-        if previous and feature_supported(worker.client, RETRY_FEATURE):
-            # The chat shows one message for the input, not one per attempt.
-            request["retry_of"] = previous
-        from . import needs_you
-        needs_you.add_intake(worker.client, data, request)
         if data.get("continued"):
-            try:
-                request["expected_provider_generation"] = continuation_guard.generation(data)
-                request["continuation_source_run_id"] = data["continuation_guard"]["source_run_id"]
-            except ValueError as error:
-                raise Refused(str(error)) from None
+            request = continuation_request(worker, data)
             status, intake = worker.client.request("POST", "/messages", body=request, allowed=(200, 202, 409))
             if status == 409:
-                raise Refused("continuation_admission_requires_review")
+                continuation_review.hold(worker.ledger, data, intake)
+                return False
         else:
-            intake = worker.call("POST", "/messages", request, (200, 202))
+            intake = worker.call("POST", "/messages", message_request(worker, data), (200, 202))
         if intake.get("status") != "accepted" or not all(intake.get(k) for k in ("message_id", "event_id", "sequence")):
             raise Refused("intake_receipt")
+        data.pop("continuation_request", None)
         data.update(intake=intake, cursor=intake["sequence"] - 1, phase="admitted", admitted_at=time.time())
         # Every Core message this adapter admitted is never mirrored back as web input.
         own = data.setdefault("own_messages", [])
