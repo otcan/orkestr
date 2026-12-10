@@ -129,7 +129,7 @@ async fn task_registration_owner_edits_scope_cas_and_grouping() {
         .task
         .unwrap();
     let ids = task_ids_for_goal(
-        &mut *lab.store().pool.acquire().await.unwrap(),
+        &mut lab.store().pool.acquire().await.unwrap(),
         &lab.case.owner().to_string(),
         goal_id,
     )
