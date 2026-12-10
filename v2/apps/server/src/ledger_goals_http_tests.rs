@@ -109,3 +109,142 @@ async fn goal_routes_share_owner_visibility_and_the_authenticated_agent_snapshot
     assert_eq!(send(&case.state, "GET", &missing, &owner, "").await.0, 404);
     case.finish().await;
 }
+
+#[tokio::test]
+async fn task_center_goals_all_orders_open_decisions_and_pages_with_exact_totals() {
+    const PATH: &str = "/api/v2/task-center/goals/all";
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let grant = grant_header(&case).await;
+    let headers = browser(&case);
+    let owner: Vec<_> = headers.iter().map(String::as_str).collect();
+    let setting_path = format!(
+        "/api/v2/task-center/goals?conversation={}",
+        case.conversation
+    );
+    assert_eq!(
+        send(
+            &case.state,
+            "PUT",
+            &setting_path,
+            &owner,
+            r#"{"goals_enabled":true}"#
+        )
+        .await
+        .0,
+        200
+    );
+
+    let commands = case.path("/ledger/commands");
+    let goal_id = |index| Uuid::from_u128(index).to_string();
+    for (index, status) in ["unknown", "done", "paused", "failed", "active", "done"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = goal_id(index as u128 + 1);
+        let body = json!({"command_id": format!("goal-{index}"), "command": {
+            "kind": "goal.update", "goal_id": id, "title": format!("Synthetic result {index}"),
+            "status": status, "progress": "Verified a sample"
+        }})
+        .to_string();
+        let (status, response) = send(&case.state, "POST", &commands, &[&grant], &body).await;
+        assert_eq!(status, 201, "{response}");
+    }
+    let proposal = json!({"command_id":"proposal","command":{
+        "kind":"goal.propose","goal_id":goal_id(6),"objective":"Review two synthetic source files",
+        "next_recommendation":"Compare the synthetic result."
+    }})
+    .to_string();
+    let (status, response) = send(&case.state, "POST", &commands, &[&grant], &proposal).await;
+    assert_eq!(status, 201, "{response}");
+    let request = &response["request"];
+
+    let (status, first) = send(&case.state, "GET", &format!("{PATH}?limit=2"), &owner, "").await;
+    assert_eq!(status, 200, "{first}");
+    let ids = |page: &Value| {
+        page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["goal"]["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), [goal_id(6), goal_id(5)]);
+    assert_eq!(first["total"], 6);
+    assert_eq!(first["truncated"], true);
+    let row = &first["rows"][0];
+    assert_eq!(row["conversation"]["id"], case.conversation.to_string());
+    assert!(row["conversation"]["title"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(row["goal"]["pending_decision"]["id"], request["id"]);
+    assert_eq!(
+        row["goal"]["next_recommendation"],
+        "Compare the synthetic result."
+    );
+
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, rest) = send(
+        &case.state,
+        "GET",
+        &format!("{PATH}?cursor={cursor}"),
+        &owner,
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{rest}");
+    assert_eq!(ids(&rest), [goal_id(3), goal_id(4), goal_id(2), goal_id(1)]);
+    assert_eq!(rest["total"], 6);
+    assert_eq!(rest["truncated"], false);
+    assert!(rest["next_cursor"].is_null());
+    let counters = send(
+        &case.state,
+        "GET",
+        "/api/v2/task-center/counters",
+        &owner,
+        "",
+    )
+    .await
+    .1;
+    assert_eq!(counters["needs_you"], 1);
+
+    let answer = json!({"command_id":"answer","command":{
+        "kind":"request.respond","request_id":request["id"],"expected_request_revision":request["revision"],
+        "response":{"kind":"choice","option":"decline"}
+    }})
+    .to_string();
+    let (status, response) = owner_post(&case, "/api/v2/ledger/commands", &answer).await;
+    assert_eq!(status, 201, "{response}");
+    let (status, resolved) = send(&case.state, "GET", PATH, &owner, "").await;
+    assert_eq!(status, 200, "{resolved}");
+    assert_eq!(
+        ids(&resolved),
+        [
+            goal_id(5),
+            goal_id(3),
+            goal_id(4),
+            goal_id(2),
+            goal_id(6),
+            goal_id(1)
+        ]
+    );
+    assert!(resolved["rows"][4]["goal"]["pending_decision"].is_null());
+
+    let visibility = json!({"key": format!("v2:{}", case.conversation), "hidden": true});
+    let (status, response) = send(
+        &case.state,
+        "PUT",
+        "/api/v2/sidebar/visibility",
+        &owner,
+        &visibility.to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    let (status, hidden) = send(&case.state, "GET", PATH, &owner, "").await;
+    assert_eq!(status, 200, "{hidden}");
+    assert_eq!(
+        hidden,
+        json!({"rows":[],"next_cursor":null,"total":0,"truncated":false})
+    );
+    case.finish().await;
+}

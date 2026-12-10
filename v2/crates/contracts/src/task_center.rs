@@ -1,6 +1,6 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
-    ledger::{Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId},
+    ledger::{Evidence, GoalFields, LedgerGoal, LedgerRequestId, LedgerTaskId},
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
@@ -103,19 +103,123 @@ pub struct TaskListPage {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalThreadFilter {
+    #[default]
+    All,
+    WithGoals,
+    DecisionNeeded,
+    NoGoalYet,
+}
+
 /// Query for `GET /api/v2/task-center/threads`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadListQuery {
+    pub without_goals: Option<bool>,
+    pub goals: Option<GoalThreadFilter>,
+    pub search: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Facet totals for visible threads matching the search, before applying the goal filter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalThreadCounts {
+    pub all: u64,
+    pub with_goals: u64,
+    pub decision_needed: u64,
+    pub no_goal_yet: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadListPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_counts: Option<GoalThreadCounts>,
+    pub rows: Vec<ThreadSummary>,
+    pub next_cursor: Option<String>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+/// Query for `GET /api/v2/task-center/goals/all`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalListQuery {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadListPage {
-    pub rows: Vec<ThreadSummary>,
+pub struct GoalRow {
+    pub conversation: TaskCenterConversation,
+    pub enrolled: bool,
+    pub goal: LedgerGoal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalListPage {
+    pub rows: Vec<GoalRow>,
     pub next_cursor: Option<String>,
+    /// All goals in visible threads, including history from opted-out threads.
     pub total: u64,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryEntry {
+    pub sequence: i64,
+    pub revision: i64,
+    pub event: String,
+    pub actor: crate::ledger::LedgerActor,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryPage {
+    pub events: Vec<GoalHistoryEntry>,
+    pub next_before: Option<i64>,
+}
+
+/// Owner browser write to the goal collection or a single goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalWrite {
+    pub command_id: String,
+    pub expected_revision: Option<i64>,
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub tell_thread: bool,
+    pub title: String,
+    pub objective: String,
+    pub status: crate::ledger::GoalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+
+impl GoalWrite {
+    pub fn into_command(
+        self,
+        target: crate::ledger::GoalSetTarget,
+    ) -> crate::ledger::LedgerCommandEnvelope {
+        crate::ledger::LedgerCommandEnvelope {
+            command_id: self.command_id,
+            command: crate::ledger::LedgerCommand::GoalSet(crate::ledger::GoalSet {
+                target,
+                position: self.position,
+                tell_thread: self.tell_thread,
+                fields: GoalFields {
+                    title: self.title,
+                    objective: self.objective,
+                    status: self.status,
+                    progress: self.progress,
+                    next_step: self.next_step,
+                },
+            }),
+        }
+    }
 }
 
 /// Response for `GET /api/v2/task-center/counters`.
