@@ -17,8 +17,10 @@ pub enum TaskCenterState {
     Unknown,
 }
 
-/// Needs you counts actionable cards (including reviews and unlinked cards).
-/// The other counters and total count tasks. The counters need not sum to total.
+/// `needs_you` counts actionable open request cards, including unlinked cards
+/// and reviews. A card can remain open on a paused or completed task. The other
+/// state counters count tasks in the named state. `total` counts all matching
+/// tasks once, so adding the displayed counters does not yield `total`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
     pub needs_you: u64,
@@ -53,6 +55,8 @@ pub struct TaskRow {
     pub waiting_for: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,
+    /// Timestamp of recorded checkpoint or completion activity. An unchanged
+    /// legacy checkpoint can advance this timestamp.
     pub last_progress_ms: Option<i64>,
     pub next_check_ms: Option<i64>,
     pub evidence: Option<Vec<Evidence>>,
@@ -94,6 +98,7 @@ pub struct TaskListQuery {
 pub struct TaskListPage {
     pub rows: Vec<TaskRow>,
     pub next_cursor: Option<String>,
+    /// Matching tasks, including for `status=needs_you`, which counts only tasks.
     pub total: u64,
     pub truncated: bool,
 }

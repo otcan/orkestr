@@ -338,6 +338,9 @@ pub fn Conversation(
                 crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
             }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
+                if !opened() && connection().bar().is_some() {
+                    p { class: "empty-conversation", role: "alert", "Conversation history is unavailable." }
+                }
                 crate::archived_history_view::ArchivedHistory { key: "archived-{id}-{generation}", id: id.clone(), session_scope, onexpired }
                 crate::intelligence_view::IntelligencePanel { key:"intelligence-{id}-{generation}", id:id.clone(), csrf:csrf.clone(), session_scope, execution, onexpired }
                 crate::accepted_results_view::AcceptedReplies { key: "accepted-{id}-{generation}", id: id.clone(), session_scope, messages: messages(), posts: posts(), updates: updates.read().values().cloned().collect::<Vec<_>>(), update: Some(accepted_revision), inline: true, opening: !opened(), files: files_open.then_some(chat_files), onexpired,

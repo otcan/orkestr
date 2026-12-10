@@ -417,12 +417,12 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    let count: i64 = sqlx::query_scalar(ROLLBACK_0117_CHECK)
+    let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
         .unwrap();
     assert_eq!(count, 0);
-    sqlx::raw_sql(ROLLBACK_0117_DDL)
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -431,7 +431,7 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
     migrated.close().await;
     enabled(&lab, true).await.unwrap();
     enabled(&lab, false).await.unwrap();
-    let count: i64 = sqlx::query_scalar(ROLLBACK_0117_CHECK)
+    let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&lab.store().pool)
         .await
         .unwrap();

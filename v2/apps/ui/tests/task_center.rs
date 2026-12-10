@@ -1,7 +1,7 @@
 use orkestr_v2_contracts::task_center::{Counters, TaskCenterState::*, TaskRow};
 use orkestr_v2_ui::{
     route::Route,
-    task_center::{counts, groups, Page, TaskFilters},
+    task_center::{counter_unit, counts, groups, Page, TaskFilters},
 };
 use serde_json::json;
 
@@ -57,6 +57,13 @@ fn counters_keep_card_counts_distinct_and_hide_zero_unknowns() {
         exact: true,
         ..Default::default()
     };
+    assert_eq!(counter_unit(NeedsYou, totals.needs_you), "cards");
+    assert_eq!(counter_unit(NeedsYou, 1), "card");
+    assert_eq!(counter_unit(Working, totals.working), "tasks");
+    assert_eq!(
+        counter_unit(ReadyForReview, totals.ready_for_review),
+        "task"
+    );
     let entries: Vec<_> = counts(&totals).collect();
     assert_eq!(
         entries,

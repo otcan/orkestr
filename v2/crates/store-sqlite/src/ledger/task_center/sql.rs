@@ -21,9 +21,8 @@ const HAS_RESULT: &str = "(nullif(trim(r.context),'') IS NOT NULL OR t.checkpoin
 
 // Use task-keyed indexes for correlated checks. SQLite otherwise sometimes
 // prefers owner/conversation/state and rescans the thread's history per task.
-pub(super) fn task_scan() -> String {
-    visible(&format!(
-        "SELECT t.id,t.number,t.conversation_id,t.revision,t.priority,t.deadline_ms,t.updated_ms,
+fn task_columns() -> String {
+    format!("t.id,t.number,t.conversation_id,t.revision,t.priority,t.deadline_ms,t.updated_ms,
           t.lifecycle,t.control='paused' AS paused,
           coalesce(json_array_length(t.completion,'$.evidence'),0)>0 AS has_completion,
           EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='open' AND {UNEXPIRED}
@@ -51,22 +50,80 @@ pub(super) fn task_scan() -> String {
               WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
               ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
           EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-              AND w.state='waiting') AS dependency,
-          coalesce(json_extract(t.completion,'$.completed_ms'),(
-              SELECT e.occurred_ms FROM ledger_events e WHERE e.entity_id=t.id AND e.owner_id=t.owner_id
-                  AND e.entity='task' AND e.event='task.checkpointed'
-              ORDER BY e.sequence DESC LIMIT 1
-          )) AS last_progress_ms
-         FROM ledger_tasks t
-         WHERE t.owner_id=?1 AND t.number>?3
-            AND t.conversation_id IN (SELECT conversation_id FROM visible)
-         ORDER BY t.number LIMIT ?4"
+              AND w.state='waiting') AS dependency")
+}
+
+/// The conversation has already passed the directory visibility check in this read.
+pub(super) fn task_scan(scoped: bool) -> String {
+    let columns = task_columns();
+    if scoped {
+        format!(
+            "SELECT {columns} FROM ledger_tasks t
+                 WHERE t.owner_id=?1 AND t.conversation_id=?5 AND t.number>?3
+                 ORDER BY t.number LIMIT ?4"
+        )
+    } else {
+        visible(&format!(
+            "SELECT {columns} FROM ledger_tasks t WHERE t.owner_id=?1 AND t.number>?3
+                          AND t.conversation_id IN (SELECT conversation_id FROM visible)
+                          ORDER BY t.number LIMIT ?4"
+        ))
+    }
+}
+
+pub(super) const OWNER_EVENT: &str =
+    "SELECT coalesce(max(sequence),0) FROM ledger_events WHERE owner_id=?1";
+
+pub(super) fn task_count() -> String {
+    visible(
+        "SELECT count(*) FROM ledger_tasks t WHERE t.owner_id=?1
+        AND ((?2 IS NOT NULL AND t.conversation_id=?2)
+          OR (?2 IS NULL AND t.conversation_id IN (SELECT conversation_id FROM visible)))",
+    )
+}
+
+// Select the page before deriving task facts. Bitwise complement reverses the
+// integer keys without overflowing at the ends of SQLite's integer range.
+const TASK_ORDER: &str =
+    "~t.priority,(t.deadline_ms IS NULL),coalesce(t.deadline_ms,0),~t.updated_ms,~t.number";
+
+pub(super) fn task_page() -> String {
+    let columns = task_columns();
+    visible(&format!(
+        ", candidates AS MATERIALIZED (
+        SELECT t.id FROM ledger_tasks t WHERE t.owner_id=?1
+          AND ((?3 IS NOT NULL AND t.conversation_id=?3)
+            OR (?3 IS NULL AND t.conversation_id IN (SELECT conversation_id FROM visible)))
+          AND (?4 IS NULL OR ({TASK_ORDER})>(~?4,?5,?6,~?7,~?8))
+        ORDER BY {TASK_ORDER} LIMIT ?9
+    ) SELECT {columns} FROM candidates k JOIN ledger_tasks t ON t.id=k.id ORDER BY {TASK_ORDER}"
     ))
+}
+
+const TASK_ACTIVITY: &str = "coalesce(json_extract(t.completion,'$.completed_ms'),(
+    SELECT e.occurred_ms FROM ledger_events e WHERE e.entity_id=t.id AND e.owner_id=t.owner_id
+      AND e.entity='task' AND e.event='task.checkpointed'
+    ORDER BY e.sequence DESC LIMIT 1
+))";
+
+pub(super) fn latest_activity() -> String {
+    format!(
+        "SELECT t.id,{TASK_ACTIVITY} AS activity FROM ledger_tasks t
+        WHERE t.owner_id=?1 AND t.conversation_id=?2
+        ORDER BY activity DESC,t.number DESC LIMIT 1"
+    )
+}
+
+pub(super) fn card_count() -> String {
+    format!(
+        "SELECT count(*) FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?3
+             AND r.state='open' AND {UNEXPIRED}"
+    )
 }
 
 pub(super) fn request_scan() -> String {
     visible(&format!(
-        "SELECT r.conversation_id,r.number,r.revision,r.state,NOT {UNEXPIRED} AS expired
+        "SELECT r.number,r.revision,r.state,NOT {UNEXPIRED} AS expired
          FROM ledger_requests r
          WHERE r.owner_id=?1 AND r.number>?3 AND r.state IN ('open','response_received')
             AND r.conversation_id IN (SELECT conversation_id FROM visible)
@@ -86,8 +143,9 @@ pub(super) fn task_requests() -> String {
     )
 }
 
-pub(super) const TASK_DETAILS: &str =
-    "SELECT t.title,t.outcome,t.acceptance,t.next_step,t.completion,d.name AS conversation_title,
+pub(super) fn task_details() -> String {
+    format!("SELECT t.title,t.outcome,t.acceptance,t.next_step,t.completion,d.name AS conversation_title,
+        {TASK_ACTIVITY} AS last_progress_ms,
         (SELECT w.description FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
             AND w.state='waiting' ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1) AS dependency,
         (SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
@@ -96,7 +154,8 @@ pub(super) const TASK_DETAILS: &str =
             AND w.state='satisfied' AND w.evidence IS NOT NULL
             ORDER BY w.satisfied_ms DESC,w.rowid DESC LIMIT 1) AS dependency_evidence
      FROM ledger_tasks t JOIN conversation_directory d ON d.owner_id=t.owner_id
-        AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2";
+        AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2")
+}
 
 pub(super) const DIRECTORY: &str = "SELECT v.conversation_id,v.name,v.row_sequence,
         n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0 AS enrolled,
@@ -122,4 +181,91 @@ pub(super) fn blockers() -> String {
                     AND t.lifecycle IN ('active','planned')
          ) GROUP BY label ORDER BY min(priority),min(position),label LIMIT ?4"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::tests_task_center::seed_tasks;
+    use crate::production_runtime::ledger_fixture::LedgerCase;
+    use orkestr_v2_contracts::task_center::{TaskListQuery, ThreadListQuery};
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn task_center_page_plans_at_143_conversations() {
+        let case = LedgerCase::new().await;
+        let (store, browser, owner) = (case.store(), case.browser(), case.owner());
+        for index in 0..142 {
+            let conversation = case
+                .conversation(&format!("Synthetic-planning-{index}"))
+                .await;
+            seed_tasks(&case, &conversation, 1 + index * 32, (index + 1) * 32).await;
+        }
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {OWNER_EVENT}"))
+                .bind(owner.to_string())
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert!(
+            plan.iter().any(|row| row
+                .3
+                .contains("SEARCH ledger_events USING COVERING INDEX ledger_events_by_owner")),
+            "{plan:?}"
+        );
+        let page_plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {}", task_page()))
+                .bind(owner.to_string())
+                .bind(100)
+                .bind(None::<String>)
+                .bind(None::<i64>)
+                .bind(None::<bool>)
+                .bind(None::<i64>)
+                .bind(None::<i64>)
+                .bind(None::<i64>)
+                .bind(3)
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+        assert!(
+            page_plan
+                .iter()
+                .any(|row| row.3.contains("MATERIALIZE candidates")),
+            "{page_plan:?}"
+        );
+        let start = Instant::now();
+        let tasks = store
+            .task_center_tasks(
+                browser,
+                owner,
+                &TaskListQuery {
+                    limit: Some(2),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let task_time = start.elapsed();
+        let start = Instant::now();
+        let threads = store
+            .task_center_threads(
+                browser,
+                owner,
+                &ThreadListQuery {
+                    limit: Some(2),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        eprintln!(
+            "Task Center seeded read timings: tasks={task_time:?}, threads={:?}",
+            start.elapsed()
+        );
+        assert_eq!((tasks.total, tasks.rows.len()), (4_544, 2));
+        assert_eq!((threads.total, threads.rows.len()), (143, 2));
+        assert_eq!(tasks.rows[0].task_number, 4_544);
+        assert!(tasks.next_cursor.is_some() && threads.next_cursor.is_some());
+        case.finish().await;
+    }
 }

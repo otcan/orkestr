@@ -5,13 +5,13 @@ use crate::Store;
 pub(crate) async fn downgrade_ledger_system(store: &Store) {
     use crate::ledger::{
         ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL, ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL,
-        ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL, ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL,
-        ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL,
+        ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL, ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL,
+        ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     for (check, ddl, protected) in [
-        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL, "goal records"),
-        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL, "enrollment policy"),
+        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL, "goal records"),
+        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, "enrollment policy"),
         (
             ROLLBACK_0112_CHECK,
             ROLLBACK_0112_DDL,

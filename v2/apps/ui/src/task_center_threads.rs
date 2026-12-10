@@ -5,11 +5,11 @@ use crate::{
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::task_center::{TaskCenterState, ThreadSummary};
+use orkestr_v2_contracts::task_center::ThreadSummary;
 use orkestr_v2_ui::{
     ledger,
     route::Route,
-    task_center::{counts, state_label, state_slug, TaskFilters},
+    task_center::{counter_unit, counts, state_label, state_slug, TaskFilters},
 };
 
 #[component]
@@ -63,17 +63,14 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
             dl { class: "task-center-thread-counts",
                 for (state, count) in counts(&summary.counters) {
                     div { key: "{state_slug(state)}",
-                        dt {
-                            "{state_label(state)}"
-                            if state == TaskCenterState::NeedsYou { " cards" }
-                        }
-                        dd { "{count}" }
+                        dt { "{state_label(state)}" }
+                        dd { "{count} {counter_unit(state, count)}" }
                     }
                 }
             }
             dl { class: "task-center-fields",
                 Field { label: "Objective", value: summary.objective }
-                Field { label: "Latest progress",
+                Field { label: "Last activity",
                     value: summary.latest_progress.as_ref().map(|progress| ledger::ago((ledger.clock)(), progress.occurred_ms)),
                 }
                 div {

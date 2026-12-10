@@ -28,7 +28,7 @@ impl Store {
             .ledger_session_scope(credential, owner, false, true)
             .await?;
         let (counters, snapshot_revision) =
-            snapshot::scan(&mut tx, &owner.to_string(), now_ms(), |_| {}).await?;
+            snapshot::scan(&mut tx, &owner.to_string(), now_ms()).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(TaskCenterSnapshot {
             counters,
@@ -90,7 +90,7 @@ pub(super) async fn counters_at(
     owner: &OwnerId,
     now: i64,
 ) -> Result<orkestr_v2_contracts::task_center::Counters> {
-    snapshot::scan(c, &owner.to_string(), now, |_| {})
+    snapshot::scan(c, &owner.to_string(), now)
         .await
         .map(|(counters, _)| counters)
 }

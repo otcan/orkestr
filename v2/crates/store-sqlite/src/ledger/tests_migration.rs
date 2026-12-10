@@ -109,8 +109,8 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .await
         .unwrap();
     for (check, ddl) in [
-        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
-        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
+        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL),
+        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
@@ -173,8 +173,8 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .unwrap();
     assert_eq!(found, 0);
     for (check, ddl) in [
-        (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
-        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
+        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL),
+        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
     ] {

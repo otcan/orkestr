@@ -234,7 +234,7 @@ fn TaskItem(row: TaskRow) -> Element {
                 Field { label: "Waiting for", value: row.waiting_for }
                 Field { label: "Responsible", value: row.responsible }
                 Field { label: "Next action", value: row.next_action }
-                Field { label: "Last progress", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
+                Field { label: "Last activity", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
             }
             if !cards.is_empty() {
                 ul { class: "ledger-cards",

@@ -708,8 +708,9 @@ The existing Task Ledger routes retain their contracts and behavior.
 
 - `GET /api/v2/task-center/counters` returns exact counts for visible work. Needs
   you counts actionable open cards, including unlinked cards and reviews. The
-  remaining counters and total count tasks. The categories are exclusive per
-  task and the card count uses a different unit. An expiry equal to the read
+  remaining counters and total count tasks. A card can coexist with a paused
+  or completed task, and several cards can belong to one task. The
+  `status=needs_you` page total counts only tasks in that derived state. An expiry equal to the read
   clock removes a card from the actionable set. Answers under validation remain
   available through the existing ledger reads.
 - `GET /api/v2/task-center/tasks?status=&conversation=&cursor=&limit=` lists
@@ -720,16 +721,23 @@ The existing Task Ledger routes retain their contracts and behavior.
 - `GET /api/v2/task-center/threads?cursor=&limit=` lists visible directory
   conversations in directory order, including conversations with no tasks or
   enrollment. Its summary includes the highest-ranked open outcome, up to four
-  blockers, and the most recent checkpoint or completion timestamp. Enrollment
+  blockers, and the most recent recorded checkpoint or completion activity. Enrollment
   reflects existing ledger enrollment, labeled `legacy`.
 
 Pages default to 50 rows, accept up to 200 and have a 3 MiB row budget. Totals
-include all matching rows in the snapshot. An opaque cursor carries a snapshot
-and filter fence. Restart at page one after a `409 task_center_cursor_stale`
+include all matching rows in each read. A cursor binds its ordering key to the
+owner, filters, and ordering mode. Unrelated ledger events do not invalidate it.
+Updates can move rows across the key while paging. A malformed or mismatched
+cursor returns `409 task_center_cursor_stale`. Restart at page one after that
 response. The live channel watches the exact counters path. Its
-`snapshot_revision` changes on visible projection changes even when totals agree.
+`snapshot_revision` includes the owner-wide ledger event sequence and can
+change even when the displayed totals agree.
 It uses the same commit signals, coalescing and 60-second periodic expiry check
 as the Needs you watch.
+
+The Coverage tab previews enrollment waves and Chat Settings exposes opt-out and
+WhatsApp footer controls. Migration `0114_task_center_enrollment.sql` stores the
+policy and batch receipts. The owner apply route is off by default.
 
 Core assigns one Task Center state per task. Recorded completion with evidence
 wins. Cancellation or an unverifiable completion is unknown. A pause is a
@@ -792,9 +800,9 @@ a blocker and an advisory next move. Completion records evidence of the
 run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
-Migration `0118_ledger_goals.sql` is provisional. For a guarded down-step,
-verify the pinned migration and schema, then run `ROLLBACK_0118_CHECK`
-and, only if it returns zero, `ROLLBACK_0118_DDL` in the same
+Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
+verify the pinned migration and schema, then run `ROLLBACK_0115_CHECK`
+and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
 forward recovery or an authorized checkpoint.
 
