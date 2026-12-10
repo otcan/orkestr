@@ -32,36 +32,53 @@ export async function goalBar({ page, state, origin, phone }) {
   await text(bar, 'Goal 1');
   await text(bar, goals[0].title);
   await text(bar, '+1 goal');
-  await text(panel, 'Goal 1 · main');
-  await text(panel, 'Goal 2');
-  await text(panel, 'Done when');
   assert.equal(await page.$eval(`${bar} [data-task-slot]`, node => node.textContent), '');
+  const composerVisible = async width => {
+    await page.waitForFunction(() => {
+      const field = document.querySelector('#composer');
+      const area = field?.getBoundingClientRect();
+      if (!area || area.height < 44 || area.left < 0 || area.right > innerWidth ||
+          area.top < 0 || area.bottom > innerHeight + 1) return false;
+      const hit = document.elementFromPoint(area.x + area.width / 2, area.y + area.height / 2);
+      return hit === field;
+    }, { timeout: 5000 }).catch(error => {
+      throw new Error(`The composer must stay visible and at least 44px tall at ${width}px`, { cause: error });
+    });
+  };
   if (phone) {
-    await page.click('[aria-label="Collapse goals"]');
-    await page.waitForSelector(panel, { hidden: true });
+    for (const width of [320, 390]) {
+      await page.setViewport({ width, height: width === 320 ? 720 : 844, isMobile: true, hasTouch: true });
+      await page.waitForSelector(panel, { hidden: true });
+      await composerVisible(width);
+      await page.waitForSelector('[aria-label="Expand goals"]', { visible: true });
+      await page.click('[aria-label="Expand goals"]');
+      await page.waitForSelector(panel, { visible: true });
+      await composerVisible(width);
+      await page.click('[aria-label="Collapse goals"]');
+    }
     await page.click('[aria-label="Expand goals"]');
-    await page.waitForSelector(panel, { visible: true });
   } else {
     await text(panel, 'No goal');
     const width = await page.$eval(panel, node => node.getBoundingClientRect().width);
     assert.ok(width >= 320 && width <= 360, `Desktop goals panel width ${width}`);
   }
+  await text(panel, 'Goal 1 · main');
+  await text(panel, 'Goal 2');
+  await text(panel, 'Done when');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-  await page.click(`${bar} .task-center-goal-editor button`);
+  const opener = `${bar} .task-center-goal-editor button[aria-haspopup=dialog]`;
+  await page.click(opener);
   await page.waitForSelector('dialog[open] form[aria-label="Edit goal"]', { visible: true });
   await text('dialog[open] h3', 'Edit goal 1 of 2');
   await page.keyboard.press('Escape');
   await page.waitForSelector('dialog[open]', { hidden: true });
+  await page.waitForFunction(selector => document.activeElement === document.querySelector(selector), {}, opener);
 
   await openSidebar();
   await text(line, goals[0].title);
   await text(line, '+1 goal');
-  await page.click('.sidebar-goal-editor button');
-  await page.waitForSelector('dialog[open]', { visible: true });
-  await text('dialog[open] h3', 'Edit goal 1 of 2');
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('dialog[open]', { hidden: true });
+  assert.equal(await page.$('.sidebar-goal-editor'), null, 'edit stays in the thread header');
   await page.click(toggle);
   await page.waitForSelector(line, { hidden: true });
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -72,4 +89,48 @@ export async function goalBar({ page, state, origin, phone }) {
   await page.click(toggle);
   await text(line, goals[0].title);
   if (phone) await page.click('[aria-label="Close conversations"]');
+
+  state.goalBarHistoryUnavailable = true;
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await text(bar, goals[0].title);
+    await text('.conversation-scroll .empty-conversation[role=alert]', 'Conversation history is unavailable.');
+    await page.waitForSelector('.connection-bar button', { visible: true });
+    assert.equal(await page.$eval('.connection-bar', el => getComputedStyle(el).gridArea), 'connection');
+    await page.click('[aria-label="Build version details"]');
+    await text('#header-build-details', 'Web version:');
+    await page.keyboard.press('Escape');
+    if (phone) await composerVisible(390);
+  } finally {
+    state.goalBarHistoryUnavailable = false;
+  }
+  await page.click('.connection-bar button');
+  await page.waitForSelector('.conversation-scroll .empty-conversation[role=alert]', { hidden: true });
+  assert.equal(await page.$eval('.conversation-scroll', el => getComputedStyle(el).gridArea), 'transcript');
+  assert.equal(await page.$eval('.jump-latest-anchor', el => getComputedStyle(el).gridArea), 'jump');
+
+  const blocked = await page.evaluateOnNewDocument(() => {
+    for (const method of ['getItem', 'setItem']) {
+      const storage = Storage.prototype[method];
+      Storage.prototype[method] = function (key, ...args) {
+        if (key === 'orkestr.sidebar.show-goals') throw new DOMException('Synthetic storage block', 'SecurityError');
+        return storage.call(this, key, ...args);
+      };
+    }
+  });
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openSidebar();
+    await text(line, goals[0].title);
+    await page.click(toggle);
+    await page.waitForSelector(line, { hidden: true });
+  } finally {
+    await page.removeScriptToEvaluateOnNewDocument(blocked.identifier);
+  }
+
+  state.taskCenter.threads[0].goals = [];
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text(bar, 'Set goal');
+  assert.equal(await page.$(panel), null, 'empty enrolled threads have no goal panel');
+  if (phone) await composerVisible(390);
 }

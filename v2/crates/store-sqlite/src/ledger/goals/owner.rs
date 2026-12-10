@@ -68,7 +68,7 @@ pub(in crate::ledger) async fn set(
         let stored = goal(c, &ctx.owner, &conversation, id)
             .await?
             .ok_or(ResourceError::NotFound)?;
-        super::super::command::check_revision(expected_revision, stored.revision)?;
+        super::super::command::check_revision(Some(expected_revision), stored.revision)?;
         let old = stored.state()?;
         let mut state = authored(&cmd.fields, old.clone());
         state.priority =
@@ -143,8 +143,8 @@ fn authored(fields: &GoalFields, previous: GoalState) -> GoalState {
         status: fields.status,
         owner: GoalOwner::Owner,
         owner_authored: true,
-        progress: fields.progress.clone(),
-        next_recommendation: fields.next_step.clone(),
+        progress: fields.progress.clone().or(previous.progress),
+        next_recommendation: fields.next_step.clone().or(previous.next_recommendation),
         ..previous
     }
 }

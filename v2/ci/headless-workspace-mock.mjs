@@ -211,6 +211,10 @@ function v1History(state, thread) {
 async function api(state, req, res, url) {
   const path = url.pathname, q = url.searchParams;
   state.requests.push(`${req.method} ${path.replace(/[0-9a-f-]{36}/g, ':id')}`);
+  if (state.goalBarHistoryUnavailable && req.method === 'GET'
+      && /^\/api\/v2\/conversations\/[0-9a-f-]{36}(?:\/(?:accepted-results|archived-history|posts|updates))?$/.test(path)) {
+    return json(res, 404, { code: 'synthetic_history_unavailable' });
+  }
   if (path === '/api/v2/health' && req.method === 'GET') return json(res, 200, {
     status: 'ok', product: 'orkestr-v2', build: {format: 'orkestr-v2-build-identity-v1',
       component: 'server', version: '9.8.7-test', source_commit: 'f'.repeat(40), compiled_at_unix: 1700000000},

@@ -1,8 +1,20 @@
 use super::*;
 
+const PRIORITY: &str = "coalesce(json_extract(g.state,'$.priority'),2147483647)";
 pub(super) const ORDER: &str = "coalesce(json_extract(g.state,'$.priority'),2147483647),g.id";
 
-/// Preserve the existing read order when materializing positions for older goals.
+/// The same dense position as the per-thread projection, even for old rows.
+pub(super) fn read_position() -> String {
+    let peer = PRIORITY.replace("g.state", "peer.state");
+    format!(
+        "1 + (SELECT count(*) FROM ledger_goals peer
+           WHERE peer.owner_id=g.owner_id AND peer.conversation_id=g.conversation_id
+             AND ({peer}, peer.id) < ({PRIORITY}, g.id))"
+    )
+}
+
+/// Materialize positions for older goals before editing. Both read models already
+/// project exactly these positions, so normalization does not change a read.
 pub(super) async fn normalize(
     c: &mut Conn,
     owner: &str,
@@ -82,7 +94,8 @@ pub(super) async fn arrange(
     Ok(pending as u32 + 1)
 }
 
-/// Claims pending owner notices as part of the next existing Deep dispatch.
+/// Claims internal delivery markers as part of the next eligible Deep dispatch.
+/// The originating goal.set event already records the owner's request.
 pub(crate) async fn take_notice(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
     let changed = sqlx::query(
         "UPDATE ledger_goals SET state=json_remove(state,'$.notify_revision')

@@ -113,6 +113,7 @@ pub fn conversation_id(value: &str) -> Option<ConversationId> {
 }
 
 pub struct Page<T> {
+    pub goal_counts: Option<orkestr_v2_contracts::task_center::GoalThreadCounts>,
     pub rows: Vec<T>,
     pub next_cursor: Option<String>,
     pub total: u64,
@@ -129,6 +130,7 @@ impl<T> Page<T> {
             .next_cursor
             .filter(|cursor| Some(cursor) != self.next_cursor.as_ref());
         self.total = next.total;
+        self.goal_counts = next.goal_counts;
         self.truncated = next.truncated;
     }
 }

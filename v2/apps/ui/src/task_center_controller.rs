@@ -45,9 +45,19 @@ pub struct TaskCenterTotals {
     pub retry: Callback<()>,
 }
 
+pub fn use_task_center_csrf(csrf: String) -> Signal<String> {
+    let mut current = use_signal(|| csrf.clone());
+    use_effect(use_reactive((&csrf,), move |(csrf,)| {
+        if *current.peek() != csrf {
+            current.set(csrf);
+        }
+    }));
+    current
+}
+
 pub fn provide_task_center(ledger: LedgerState, csrf: String, onexpired: EventHandler<()>) {
     let revision = use_signal(|| 0_u64);
-    let csrf = use_signal(|| csrf);
+    let csrf = use_task_center_csrf(csrf);
     use_context_provider(|| TaskCenterAccess {
         csrf,
         ledger,

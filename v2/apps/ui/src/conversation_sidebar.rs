@@ -120,7 +120,10 @@ pub fn ConversationSidebar(
                 }
                 match result {
                     Ok(value) if sidebar::valid(&value) => {
-                        previews.set(value.main_goals.clone());
+                        let goals_changed = *previews.peek() != value.main_goals;
+                        if goals_changed {
+                            previews.set(value.main_goals.clone());
+                        }
                         if let Ok(browser) =
                             document::eval("return Date.now();").join::<f64>().await
                         {
@@ -284,8 +287,9 @@ pub fn ConversationSidebar(
                 button {r#type:"submit",disabled:busy(),if busy(){"Creating…"}else if create.read().pending.is_some(){"Retry creation"}else{"Create conversation"}}
             }
         }
-        label { class: "sidebar-show-goals",
-            input { r#type: "checkbox", checked: show_goals(),
+        label { class: "sidebar-show-goals", "data-ready": if show_goals().is_some() { "true" } else { "false" },
+            input { r#type: "checkbox", checked: show_goals().unwrap_or(false),
+                disabled: show_goals().is_none(),
                 onchange: move |event| set_show_goals.call(event.checked()) }
             "Show goals"
         }
@@ -298,7 +302,7 @@ pub fn ConversationSidebar(
             for row in visible {
                 SidebarRow {
                     key:"{row.entry.key}", row: row.clone(), now, selected: row.entry.key == selected && !global_view,
-                    goal: show_goals().then(|| row.entry.conversation_id.as_ref()
+                    goal: show_goals().unwrap_or(false).then(|| row.entry.conversation_id.as_ref()
                         .and_then(|id| previews.read().get(&id.to_string()).cloned())).flatten(),
 
                     status: row.entry.conversation_id.as_ref().and_then(|id| statuses.read().get(&id.to_string()).cloned()),
@@ -395,11 +399,6 @@ fn SidebarRow(
                             span { class: "ledger-count chat-needs-you", "aria-label": "{needs_you} needs you", "{needs_you}" }
                         }
                     }
-                }
-            }
-            if let Some(id) = entry.conversation_id.as_ref() {
-                if let Some(preview) = goal.as_ref().filter(|goal| goal.enrolled && goal.total > 0) {
-                    crate::chat_goals::SidebarGoalEditor { conversation: id.clone(), total: preview.total }
                 }
             }
             if row.descendants > 0 {
