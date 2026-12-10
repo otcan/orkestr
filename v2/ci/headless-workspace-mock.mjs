@@ -15,6 +15,7 @@ import { pushApi, pushMockState } from './headless-push-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
 import { appLinksApi } from './headless-apps-mock.mjs';
 import { workspaceFilesApi } from './headless-workspace-files-mock.mjs';
+import { taskCenterApi } from './headless-task-center-mock.mjs';
 
 export const A = '00000000-0000-4000-8000-00000000000a';
 export const B = '00000000-0000-4000-8000-00000000000b';
@@ -64,6 +65,7 @@ export function createState() {
     execution: {},
     ledgerItems: [], ledgerPosts: [], ledgerLoseNext: false, ledgerOffline: false,
     ledgerLimit: 200, browserGlobal: A, liveChannel: null,
+    taskCenter: null, taskCenterSequence: 0, taskCenterQueries: [], taskCenterContinuation: undefined,
     // ORK-797: this many payload reads of Queued errands answer 503 first.
     payloadBusy: 0,
     // "New WhatsApp chat": the first attempt stops at the adapter binding.
@@ -339,6 +341,7 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: id, provider: 'codex', role: 'deep',
       controls: { stop: true, steer: true, accept: true }, limits: LIMITS, window: state.window[id] });
   }
+  if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
     const open = state.ledgerItems.filter(({ request }) => ['open', 'response_received'].includes(request.state));
@@ -346,7 +349,7 @@ async function api(state, req, res, url) {
     for (const { request } of open) counts[request.conversation_id] = (counts[request.conversation_id] ?? 0) + 1;
     const items = open.toSorted((a, b) => a.request.created_ms - b.request.created_ms).slice(0, state.ledgerLimit);
     return json(res, 200, { items, by_conversation: counts, total: open.length,
-      truncated: items.length < open.length, snapshot_sequence: state.ledgerPosts.length });
+      truncated: items.length < open.length, snapshot_sequence: state.ledgerPosts.length + (state.taskCenterSequence ?? 0) });
   }
   if (path === '/api/v2/ledger' && req.method === 'GET') {
     return json(res, 200, { needs_you: state.ledgerItems, tasks_by_state: [], open_requests: state.ledgerItems.length,
@@ -361,9 +364,15 @@ async function api(state, req, res, url) {
       state.ledgerLoseNext = false;
       return json(res, 503, { message: 'Synthetic interruption' });
     }
+    const whatsappAnswer = state.taskCenter?.whatsappAnswers?.[sent.command.request_id];
+    if (whatsappAnswer !== undefined) {
+      const validation = sent.command.response?.text === whatsappAnswer ? 'duplicate' : 'conflict';
+      return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: false, duplicate: false,
+        event_sequence: 1, response: { id: uuid(802), validation } });
+    }
     state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== sent.command.request_id);
     return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: true, duplicate: false,
-      event_sequence: 1, response: { id: uuid(801), validation: 'accepted' } });
+      event_sequence: 1, response: { id: uuid(801), validation: 'accepted' }, continuation: state.taskCenterContinuation });
   }
   if (path === '/api/v2/live-map' && req.method === 'GET') return json(res, 200, liveMap());
   if (path === '/api/v2/provider-quotas' && req.method === 'GET') {

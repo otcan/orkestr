@@ -4,7 +4,7 @@ import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 
 const APPROVAL_DIGEST = 'd'.repeat(64);
 const requestId = n => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
-const request = (n, thread, name, kind, question, extra = {}) => ({
+export const request = (n, thread, name, kind, question, extra = {}) => ({
   conversation_title: name, task_title: 'Synthetic task', task_short_ref: 'T-1', waiting_ms: 60_000,
   request: {
     id: requestId(n), short_ref: `R-${n}`, conversation_id: thread, request_key: `example-${n}`,

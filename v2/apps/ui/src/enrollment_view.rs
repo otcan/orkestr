@@ -4,7 +4,7 @@ use orkestr_v2_contracts::task_center::{
     EnrollmentPlanAction, EnrollmentPlanRequest, EnrollmentPlanResponse, EnrollmentPolicy,
     EnrollmentPolicyUpdate, FooterMode,
 };
-use orkestr_v2_ui::{route::Route, session_scope::SessionScope};
+use orkestr_v2_ui::session_scope::SessionScope;
 use serde_json::{json, Value};
 
 const PLAN: &str = "/api/v2/task-center/enrollment-plan";
@@ -46,8 +46,7 @@ pub fn Coverage(
     });
     let preview = plan.read();
     rsx! {
-        section { class: "ledger-page", "aria-label": "Task Center coverage",
-            a { href: Route::Ledger.hash(), "Task Center" }
+        section { class: "ledger-section", "aria-label": "Task Center coverage",
             h2 { "Coverage" }
             form { onsubmit: move |event| {
                 event.prevent_default();
