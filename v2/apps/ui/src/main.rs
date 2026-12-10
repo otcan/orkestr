@@ -75,6 +75,7 @@ mod provider_handoff_view;
 mod provider_quota_panel;
 mod provider_sign_in_view;
 mod push_optin_view;
+mod reply_quote_view;
 mod restricted_view;
 mod rich_text_view;
 mod run_updates_view;
@@ -112,6 +113,7 @@ mod tracker_source_view;
 mod tracker_table_view;
 mod tracker_view;
 mod transport;
+mod ui_build_notice;
 mod upload_progress_view;
 mod v1_manage_view;
 mod v1_thread_view;
@@ -407,6 +409,7 @@ fn App() -> Element {
                     }, if logging_out() { "Signing out…" } else { "Sign out" } }
                 }
             }
+            ui_build_notice::UiBuildNotice {}
             if csrf().is_empty() || notice().contains("not confirmed") {
                 p { class: "app-notice", role: "status", "{notice}" }
             }

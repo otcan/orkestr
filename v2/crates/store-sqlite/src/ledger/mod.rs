@@ -118,6 +118,8 @@ mod tests_task_center;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
+mod tests_visibility;
+#[cfg(test)]
 mod tests_wait;
 #[cfg(test)]
 mod tests_whatsapp;

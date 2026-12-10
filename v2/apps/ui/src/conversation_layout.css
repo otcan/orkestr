@@ -87,7 +87,16 @@
 /* It floats at the bubble's bottom left, so it shares the line of the time. */
 .message-menu { position: relative; float: left; display: flex; margin: .15rem .4rem 0 -.35rem; }
 .message-menu ~ * { clear: left; }
-.message-menu .reply-action { display: none; }
+.message-menu .reply-action { display: inline-block; margin: 0; min-height: 1.9rem; }
+@media (max-width: 600px), (hover: none) {
+  li[data-replyable=true] .message-menu .reply-action { min-height: 2.75rem; min-width: 2.75rem; opacity: 1; }
+  .native-conversation .composer-quote-cancel { min-height: 2.75rem; min-width: 2.75rem; }
+}
+.chat-messages li[data-replyable=true]:focus { outline: 2px solid currentColor; outline-offset: 3px; }
+.transcript-quote:has(.quote-jump) { padding: 0; }
+.quote-jump { display: block; width: 100%; padding: .3rem .6rem; text-align: start; color: inherit; background: transparent; border: 0; }
+.quote-jump .quote-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.quote-jump:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .message-menu-toggle { min-height: 1.9rem; min-width: 2.2rem; padding: 0 .55rem; border: 0; border-radius: .9rem; background: transparent; color: inherit; font-size: 1.05rem; line-height: 1; opacity: .75; }
 .message-menu-toggle:hover:not(:disabled), .message-menu-toggle:focus-visible, .message-menu-toggle[aria-expanded=true] { opacity: 1; background: rgba(127,127,127,.18); }
 .message-menu-list { position: absolute; z-index: 6; top: calc(100% + .2rem); left: 0; display: flex; flex-direction: column; min-width: 10rem; padding: .3rem; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow); }

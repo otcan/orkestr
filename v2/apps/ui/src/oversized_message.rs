@@ -1,6 +1,13 @@
 //! Byte-based conversion decision after attachment notes and reply context.
 pub fn needs_attachment(typed: &str, final_text: &str) -> bool {
-    !typed.trim().is_empty() && final_text.len() > 32768
+    needs_attachment_with_quote(typed, final_text, false)
+}
+
+pub fn needs_attachment_with_quote(typed: &str, text: &str, quoting: bool) -> bool {
+    // Core can prepend up to 80 Unicode scalars plus the relay-style header
+    // and message ID. The stored text may differ from the draft preview.
+    let quote_bytes = if quoting { 420 } else { 0 };
+    !typed.trim().is_empty() && text.len() + quote_bytes > 32768
 }
 #[cfg(test)]
 mod tests {

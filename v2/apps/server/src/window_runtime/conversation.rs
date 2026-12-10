@@ -16,7 +16,7 @@ use orkestr_v2_application::runtime::{
     ProductionSupervisorConfig, ProductionTakeover, ProviderKind,
 };
 use orkestr_v2_contracts::{ExecutionWindowAdmission, ExecutionWindowRequest};
-use orkestr_v2_store_sqlite::Store;
+use orkestr_v2_store_sqlite::{store_diagnostics::Operation as StoreOperation, Store};
 use std::{
     path::PathBuf,
     sync::Arc,
@@ -569,15 +569,14 @@ impl ConversationController {
                                     &self.manager,
                                 )
                                 .await?;
-                            let (bound, metadata, workspace) = self
-                                .store
-                                .reattach_terminal_supervisor_with_workspace(
+                            let (bound, metadata, workspace) = StoreOperation::WorkspaceReattach
+                                .scope(self.store.reattach_terminal_supervisor_with_workspace(
                                     grant.credential(),
                                     config,
                                     cap.prior_run_id(),
                                     profile.project_id,
                                     installation,
-                                )
+                                ))
                                 .await
                                 .map_err(fenced_or("window workspace reattachment refused"))?;
                             (bound, metadata, Some(Arc::new(workspace)))
