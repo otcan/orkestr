@@ -116,7 +116,7 @@ BURST_NOTE = ("[%d messages arrived together and are delivered as one turn. Read
 RESET_KEYS = ("intake", "cursor", "fast_cursor", "window", "window_request", "previous_window", "matched_runs", "accepted",
               "fast_accept_request", "deep_accept_request", "fast_payload", "deep_payload", "admitted_at",
               "progress_at", "fast_unusable_since", "intake_rules", "questions_scanned", "question_payloads", "question_texts", "progress_hold", "activity", "deep_final_ready_at", "transport_activity",
-              "deep_stop_seen_ms", "progress_report_wait_since")
+              "deep_stop_seen_ms", "progress_report_wait_since", "cancellation_requested_runs")
 # An admitted input whose window ended without starting any run of it.
 ORPHAN_GRACE_S = 60
 # A pass reads the journal page by page until it reaches the end, at most
@@ -975,6 +975,7 @@ class Worker:
         if len(ids) > 128:
             raise Refused("too_many_runs")
         deep_updates.note_runs(data, events, ids)
+        continuation_guard.note_cancellations(data, events, ids)
         data["matched_runs"] = sorted(ids)
         data["cursor"] = max([data["cursor"]] + [event["sequence"] for event in events])
         self.ledger.save(data)
@@ -1021,7 +1022,7 @@ class Worker:
         deep_updates.capture(self, data, statuses["deep"], ids)
         observe_activity(self, data, statuses)
         accepted = data.setdefault("accepted", {})
-        if self.continue_after_deadline(data, statuses, ids):
+        if self.continue_after_deadline(data, statuses, ids, caught_up):
             return
         # A Deep that ended without an accepted answer settles the input
         # (one silent retry, else one notice) before any Fast wait below.
@@ -1427,7 +1428,7 @@ class Worker:
             return False
         return recovery.recover(self, data, "window_setup_failed")
 
-    def continue_after_deadline(self, data, statuses, ids):
+    def continue_after_deadline(self, data, statuses, ids, caught_up):
         """Re-queue an input once when a window deadline stopped its Deep turn,
         or when Root recorded that exact Deep run as interrupted by a release.
 
@@ -1452,7 +1453,10 @@ class Worker:
                                                  getattr(self.client, "conversation", None), deep.get("run_id"))
         server = False
         if not released and not self.deadline_stopped(data):
-            if not self.server_interrupted(data):
+            # The journal does not expose who requested the cancellation.
+            # A known cancellation rules out a plain process lapse.
+            if (not caught_up or deep["run_id"] in data.get("cancellation_requested_runs", ())
+                    or not self.server_interrupted(data)):
                 return False
             server = True
         try:

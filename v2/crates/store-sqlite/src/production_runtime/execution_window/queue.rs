@@ -448,7 +448,14 @@ pub(crate) async fn enqueue_trusted_intent(
             Err(RuntimeStoreError::Conflict)
         };
     }
-    admission::source_in(tx, owner, conversation, &input).await?;
+    if input.request_key == crate::source_context::owner_retry::intent_key(&input.input_event_id) {
+        // The owner retry's source was checked under this same write lock.
+        // This is the initial trusted enqueue, which creates the durable proof
+        // that source_in will require on every subsequent dispatch attempt.
+        admission::queued_input_in(tx, owner, conversation, &input).await?;
+    } else {
+        admission::source_in(tx, owner, conversation, &input).await?;
+    }
     ensure_queue_capacity(tx, owner).await?;
     let clock = now(tx).await?;
     sqlx::query("INSERT INTO execution_window_queue(owner_id,conversation_id,request_key,semantic_digest,message_id,event_id,input_request_key,state,queued_at_ms) VALUES(?,?,?,?,?,?,?,'queued',?)")

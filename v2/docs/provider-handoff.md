@@ -88,6 +88,12 @@ the source run no longer takes continuations (its binding was retired, reset or
 replaced, or a turn that did not continue that run used its session since),
 HTTP409 `source_superseded` commits nothing either. A later turn that only
 continued the same source run (another of its host results) does not end its
-continuations. Exact-key receipt retries do
-not create another input. Once guarded admission commits, the ordinary queued
+continuations. For a WhatsApp owner's interrupted input, a Core-recorded lease lapse or a
+Root-recorded release Stop can instead qualify the original native binding
+at its next generation. Core checks that its Deep produced no proposal or
+acceptance and that the same adapter service is retrying its original input.
+The immutable source fence reserves one retry. A later turn on the binding
+or a second retry requires review. Host-tool results do not take that retry
+slot after an interruption. Exact-key receipt retries do not create another
+input. Once guarded admission commits, the ordinary queued
 input fence prevents a concurrent handoff from crossing that continuation.

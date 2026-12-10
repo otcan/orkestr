@@ -207,7 +207,7 @@ def waiting(worker, now=None):
         # status read did (input_activity.record), or no agent at all.
         head_row = db.execute("SELECT data FROM inputs WHERE rowid=?", (head,)).fetchone()
         identity = (json.loads(head_row[0]).get("transport_activity") or {}).get("deep_identity") if head_row else None
-        rows = db.execute("SELECT data FROM inputs WHERE rowid > ? AND json_extract(data,'$.phase') != 'completed' "
+        rows = db.execute("SELECT data FROM inputs WHERE rowid > ? AND json_extract(data,'$.phase') NOT IN ('completed','continuation_review') "
                           "ORDER BY rowid LIMIT ?", (head, WAITING_ROWS)).fetchall()
         for (raw,) in rows:
             data = json.loads(raw)

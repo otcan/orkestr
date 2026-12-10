@@ -1,4 +1,20 @@
-"""Provider lineage for a deadline continuation; never select a fallback."""
+"""Provider lineage and cancellation evidence for interrupted inputs."""
+
+
+def note_cancellations(data, events, run_ids):
+    intake = data["intake"]
+    cancelled = set(data.get("cancellation_requested_runs", ()))
+    for event in events:
+        if (event.get("schema_version") != 6 or
+                event.get("source_message_id") != intake["message_id"] or
+                event.get("source_event_id") != intake["event_id"]):
+            continue
+        payload = event.get("payload_ref_or_safe_payload") or {}
+        run = payload.get("run_id")
+        if payload.get("kind") == "cancellation_requested" and isinstance(run, str) and run in run_ids:
+            cancelled.add(run)
+    if cancelled:
+        data["cancellation_requested_runs"] = sorted(cancelled)
 
 
 def freeze(call, deep):

@@ -641,7 +641,8 @@ terminal: its final export is an owner notice, `kind: "notice"`,
 `refusal: <reason>`, text `Not accepted: <reason>. …`. V1 delivers and
 acknowledges it like any reply, which settles the input, and the next input
 proceeds. Nothing is resent to Rust. Transport failures, 5xx, 408/425/429 and a
-revoked owner session retry the same frozen request.
+revoked owner session retry the same frozen request. A continued input that
+receives a conflict follows the review flow below.
 
 An input that waited longer than `max_input_age_seconds` without a Rust window
 (queued, admitted, or refused as `window_busy`) is refused as `input_expired`,
@@ -697,35 +698,38 @@ leaving it `running` behind a Fast wait.
 * Older than 24 h: settled silently (`suppressed`, no export) with
   `ALERT … input_failed_too_old`.
 
-A Deep stop counts as the window's work deadline (and so gets the one-time
-`continued` turn) only when `work_deadline_ms` had passed, within 30 s, when
-the stop was first seen; a closed window alone (a lapsed lease, a failed
-reconciliation) is not deadline evidence. The continuation is admitted only if
-Core proves the same native session resumes: Core's intake refuses it unless
-the source run's Deep session binding is still current and the provider
-generation unchanged (`store-sqlite/src/intake.rs`). A refused or unproven
-continuation closes with the "interrupted, nothing is retried" notice.
+A closed window alone is insufficient proof of an interruption. If Core
+settled a Deep run with an exact `lease_expired_process_gone` record after a
+server outage, the WhatsApp owner's input can continue once. Core requires
+the original adapter service identity, the same provider generation and
+native binding, and terminal evidence with no completion proposal or
+acceptance. The original source run already names its exact input. Core
+checks these conditions at admission and dispatch. A replay of the same
+request returns its original receipt.
 
-A release interruption gets the same one-time continuation
-(`release_interruption.py`). The release train writes one Root record per Deep
-run it stops, before the stop: `<release_interruption_dir>/<run id>.json`,
-root-owned, mode 0400 or 0440 (Core reads it through the directory's group),
-single link, in a root-owned 0700 or 0750 directory, with exactly `format`
-(`orkestr-release-interruption-v1`), `conversation_id`, `run_id`,
-`release_source` (40-hex commit), `interrupted_at_ms`, `provider_generation`
-and `expires_at_ms` (at most 2 h after the interruption). A stop of exactly
-that run in exactly that conversation, before the record expires, continues
-once with the release wording (prefix and the `release_continue` notice,
-English, Turkish or German) and no alert; grouped messages are carried as for a
-deadline. Core admits that continuation even though the Stop released the
-run's binding, once, when its own sealed `release_interruption_dir` names the
-same directory (`apps/server/src/release_interruption.rs`); a later turn on the
-same native session, a second continuation or an expired record is refused,
-which the adapter reports as `continuation_admission_requires_review`. The
-service keys `release_interruption_dir` and `release_interruption_enabled:
-true` must both be set; without either key, without a record, or with a record
-that is not exactly valid, a stop keeps today's meaning. Removing or disabling
-a key is the kill switch.
+A release interruption also qualifies when the release train records the cut
+and Core has terminal Stop evidence. The train writes
+`<release_interruption_dir>/<run id>.json` before the Stop. The record is
+root-owned, mode 0400 or 0440, and a single link, inside a root-owned 0700 or
+0750 directory. Its fields are `format` (`orkestr-release-interruption-v1`),
+`conversation_id`, `run_id`, `release_source` (40-hex commit),
+`interrupted_at_ms`, `provider_generation` and `expires_at_ms` (at most
+two hours later). Core and the adapter read the same directory. The adapter
+enables it with `release_interruption_enabled: true` and
+`release_interruption_dir`. The cut owner's request gets the one continuation
+slot. Host-tool results can still follow their live or accepted source.
+A source that already produced a final or whose binding moved on requires
+review.
+
+A 409 from Core on a continued input records
+`continuation_admission_requires_review` and the Core code. The adapter
+exports a progress notice and parks the input while later messages proceed.
+The held input and its frozen request survive restart. On the authenticated
+loopback adapter API, `GET /threads/<remote>/continuation-review` lists the
+held public message IDs and reasons. Resume one with
+`POST /threads/<remote>/resume-continuation` and a JSON body containing
+`publicMessageId`. Resume queues the exact frozen request under its original
+key and leaves the input held if Core refuses it again.
 
 ### Operator re-admission
 

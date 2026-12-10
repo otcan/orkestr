@@ -10,35 +10,38 @@ use super::*;
 use crate::production_runtime::ledger_fixture::Cut;
 use crate::source_context::ReleasedContinuation;
 use orkestr_v2_application::runtime::RuntimeStoreError;
-use orkestr_v2_contracts::{ExecutionWindowRequest, InputAuthor, MessageInput, RunId};
+use orkestr_v2_contracts::{ExecutionWindowRequest, InputAuthor, MessageRequest, RunId};
 
-/// The release train's resume of the cut `run`: one automatic input fenced
-/// to it and admitted with the Root-recorded grant (ORK-792).
+/// The adapter's retry of its owner input with a recorded release grant.
 pub(super) async fn resume(lab: &Lab, run: Uuid, key: &str) -> Uuid {
+    try_resume(lab, run, key).await.unwrap()
+}
+
+pub(super) async fn try_resume(lab: &Lab, run: Uuid, key: &str) -> crate::Result<Uuid> {
     let grant = ReleasedContinuation {
         source_run_id: RunId(run),
         provider_generation: 0,
     };
     lab.store()
-        .admit_authenticated_attributed(
-            lab.case.token(),
+        .admit_message_request(
+            lab.case.adapter(),
             lab.case.owner(),
             &lab.c,
-            &MessageInput {
+            MessageRequest {
                 client_message_id: key.into(),
                 text: "Continue the turn the release interrupted.".into(),
+                reply_to: None,
+                expected_provider_generation: Some(0),
+                continuation_source_run_id: Some(RunId(run)),
+                author: Some(InputAuthor::Owner),
+                retry_of: None,
+                whatsapp_ledger_reply: None,
+                owner_input_source: None,
             },
-            None,
-            Some(0),
-            Some(&RunId(run)),
-            Some(InputAuthor::V1Agent),
             Some(&grant),
         )
         .await
-        .unwrap()
-        .receipt
-        .message_id
-        .0
+        .map(|admission| admission.receipt.message_id.0)
 }
 
 pub(super) async fn fenced_to(lab: &Lab, message: Uuid) -> String {
@@ -73,7 +76,7 @@ async fn the_resume_admitted_while_the_answer_runs_still_runs() {
     // The answer was queued first, so its turn starts first.
     lab.case.start_turn(&lab.c, "turn-2").await;
     assert_eq!(lab.case.running_run(&lab.c).await.1, answer);
-    // The train's resume of the cut turn arrives while that turn runs.
+    // The WhatsApp retry of the cut turn arrives while the ledger answer runs.
     let resumed = resume(&lab, source, "release-resume-1").await;
     assert_eq!(inspect(&lab, resumed).await, Ok(()));
     lab.case.restart().await;

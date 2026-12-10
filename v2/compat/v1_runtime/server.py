@@ -11,7 +11,7 @@ import signal
 import threading
 from urllib.parse import parse_qs, urlsplit
 
-from . import input_revisions, instructions, local_inputs, participants, provisioning, reply_files, switch_command
+from . import continuation_review, input_revisions, instructions, local_inputs, participants, provisioning, reply_files, switch_command
 from .config import load
 from .conversation_watch import ConversationWatch
 from .ledger import MAX_ATTACHMENT_BYTES, OUTCOMES, Conflict
@@ -106,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 6 and not parts[0] and parts[1] == "threads" and parts[3] == "attachments" and parts[5] == "download":
             return self.reply_file(parts[2], parts[4], target.query)
         binding, action = self.route(target.path)
-        if binding is None or action not in ("messages", "health", "activity", "status"):
+        if binding is None or action not in ("messages", "health", "activity", "status", "continuation-review"):
             return self.answer(404, {"ok": False, "error": "route_not_found"})
         if action == "health" and not target.query:
             members = sum(entry["role"] == participants.MEMBER for entry in binding.config["participants"])
@@ -120,6 +120,10 @@ class Handler(BaseHTTPRequestHandler):
         if binding.state in ("revoked", "refused"):
             return self.answer(410 if binding.state == "revoked" else 503,
                                {"ok": False, "error": binding.error or "binding_revoked"})
+        if action == "continuation-review":
+            if target.query:
+                return self.answer(400, {"ok": False, "error": "invalid_review_query"})
+            return self.answer(200, {"ok": True, "held": continuation_review.listing(binding.ledger)})
         if action == "status":
             if target.query:
                 return self.answer(400, {"ok": False, "error": "invalid_status_query"})
@@ -199,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         binding, action = self.route(self.path)
-        if binding is None or action not in ("input", "attachments", "mirror-acks", "input-revision"):
+        if binding is None or action not in ("input", "attachments", "mirror-acks", "input-revision", "resume-continuation"):
             return self.answer(404, {"ok": False, "error": "route_not_found"})
         if action == "mirror-acks":
             # Acknowledgements only record transport outcomes, so they stay open
@@ -208,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
         if binding.state != "enabled":
             status = {"disabled": 503, "revoked": 410, "refused": 503}[binding.state]
             return self.answer(status, {"ok": False, "error": binding.error or "binding_" + binding.state})
+        if action == "resume-continuation":
+            return continuation_review.post(self, binding)
         if action == "attachments":
             return self.upload(binding)
         if action == "input-revision":

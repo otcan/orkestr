@@ -1,6 +1,8 @@
 //! Trusted source identity for a new decision. No adapter-side Core SQL.
 use super::*;
 
+pub(crate) mod owner_retry;
+
 impl Store {
     pub async fn source_context(
         &self,

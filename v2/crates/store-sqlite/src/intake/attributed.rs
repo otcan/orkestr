@@ -3,6 +3,7 @@
 //! Task Ledger's web-answer continuation share it).
 use super::*;
 use crate::coordinator_attachment::Heartbeat;
+use crate::source_context::owner_retry;
 use orkestr_v2_contracts::{ledger::WhatsappLedgerReply, MessageRequest, OwnerInputSource};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +34,7 @@ pub(super) fn admission_arguments_valid(
 /// false.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn admit_with_request_source_in(
-    tx: &mut sqlx::SqliteConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     owner: &OwnerId,
     conversation: &ConversationId,
     input: &MessageInput,
@@ -46,6 +47,7 @@ pub(crate) async fn admit_with_request_source_in(
     ledger_answer: bool,
     route: IntakeRoute,
     whatsapp: Option<WhatsappLedgerReply>,
+    heartbeat: Option<Heartbeat>,
 ) -> Result<Admission> {
     if !admission_arguments_valid(
         reply_to,
@@ -57,7 +59,7 @@ pub(crate) async fn admit_with_request_source_in(
     let source = if let Some(credential) = credential {
         let hash = digest(credential);
         let row = sqlx::query("SELECT kind,service_credential_id FROM auth_sessions WHERE token_hash=? AND owner_id=? AND expires_at>unixepoch()")
-                .bind(&hash).bind(owner.to_string()).fetch_optional(&mut *tx).await.map_err(db)?
+                .bind(&hash).bind(owner.to_string()).fetch_optional(&mut **tx).await.map_err(db)?
                 .ok_or(StoreError::NotFound)?;
         Some((
             hash,
@@ -81,6 +83,10 @@ pub(crate) async fn admit_with_request_source_in(
         && source
             .as_ref()
             .is_some_and(|(_, kind, service)| kind == "browser" && service.is_none());
+    let adapter_service = source
+        .as_ref()
+        .and_then(|(_, _, service)| service.as_deref())
+        .filter(|_| adapter_owner);
     let owner_input_source = if adapter_owner {
         Some("whatsapp_adapter")
     } else {
@@ -96,12 +102,35 @@ pub(crate) async fn admit_with_request_source_in(
                     quote.is_own_reply && !quote.unavailable && quote.message_id.is_some()
                 }))
     });
-    let admission = admit_in_transaction(&mut *tx, owner, conversation, input).await?;
-    if let (Some((hash, kind, service)), false) = (source, admission.duplicate) {
+    let mut admission = admit_in_transaction(tx, owner, conversation, input).await?;
+    if let (Some((hash, kind, service)), false) = (&source, admission.duplicate) {
         sqlx::query("INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,service_credential_id,owner_input_source) VALUES(?,?,?,?,?,?)")
                 .bind(admission.receipt.message_id.to_string()).bind(owner.to_string())
-                .bind(kind).bind(hash).bind(service).bind(owner_input_source)
-                .execute(&mut *tx).await.map_err(db)?;
+                .bind(kind).bind(hash).bind(service.as_deref()).bind(owner_input_source)
+                .execute(&mut **tx).await.map_err(db)?;
+    }
+    if let (Some(author), false) = (author, admission.duplicate) {
+        sqlx::query("INSERT OR IGNORE INTO message_authors(message_id,author) VALUES (?,?)")
+            .bind(admission.receipt.message_id.to_string())
+            .bind(author.as_str())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    let mut interrupted_owner_retry = false;
+    if let (Some(run), Some(service)) = (continuation_source_run_id, adapter_service) {
+        if admission.duplicate
+            && !owner_retry::replay_matches(
+                tx,
+                &admission.receipt.message_id,
+                run,
+                expected_provider_generation,
+                service,
+            )
+            .await?
+        {
+            return Err(StoreError::SourceSuperseded);
+        }
     }
     if !admission.duplicate {
         if let Some(expected) = expected_provider_generation {
@@ -110,7 +139,7 @@ pub(crate) async fn admit_with_request_source_in(
                 )
                 .bind(conversation.to_string())
                 .bind(owner.to_string())
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(db)?;
             if current.unwrap_or(0) != expected {
@@ -120,66 +149,64 @@ pub(crate) async fn admit_with_request_source_in(
             }
         }
         if let Some(run) = continuation_source_run_id {
-            // Every provider handoff retires prior Fast/Deep bindings. This
-            // also fences an away-and-back handoff before the adapter froze
-            // the current generation: provider names alone cannot prove it.
-            let current = crate::source_context::source_binding_is_current(
-                &mut *tx,
-                owner,
-                conversation,
-                run,
-            )
-            .await?;
-            // ORK-792: one continuation of a run a recorded release cut.
-            let released = match released {
-                Some(grant)
-                    if !current
-                        && &grant.source_run_id == run
-                        && Some(grant.provider_generation) == expected_provider_generation =>
+            let source_service = owner_retry::source_service(tx, owner, conversation, run).await?;
+            let release_granted = released.is_some_and(|grant| {
+                &grant.source_run_id == run
+                    && Some(grant.provider_generation) == expected_provider_generation
+            });
+            if let Some(service) = adapter_service {
+                if source_service.as_deref() != Some(service)
+                    || !owner_retry::eligible(
+                        tx,
+                        owner,
+                        conversation,
+                        run,
+                        &admission.receipt.message_id,
+                        service,
+                        owner_retry::Interruption {
+                            release: release_granted,
+                            lapse: true,
+                        },
+                    )
+                    .await?
                 {
-                    crate::source_context::source_binding_released_once(
-                        &mut *tx,
+                    return Err(StoreError::SourceSuperseded);
+                }
+                interrupted_owner_retry = true;
+            } else {
+                let current =
+                    crate::source_context::source_binding_is_current(tx, owner, conversation, run)
+                        .await?;
+                // Reserve the recorded cut of a WhatsApp owner input for its
+                // owner retry. A host-tool result has its ordinary live/accepted
+                // source path, but cannot take the release grant for that input.
+                let released = !current
+                    && release_granted
+                    && source_service.is_none()
+                    && crate::source_context::source_binding_released_once(
+                        tx,
                         owner,
                         conversation,
                         run,
                         None,
                     )
-                    .await?
+                    .await?;
+                let answer = !current
+                    && !released
+                    && ledger_answer
+                    && crate::ledger::fence::run_survives_system_stop(tx, owner, conversation, run)
+                        .await?;
+                if !current && !released && !answer {
+                    return Err(StoreError::SourceSuperseded);
                 }
-                _ => false,
-            };
-            // ORK-886: the owner's ledger answer after a system Stop of the
-            // run (before any later turn ran, or on an owner Resume).
-            let answer = !current
-                && !released
-                && ledger_answer
-                && crate::ledger::fence::run_survives_system_stop(
-                    &mut *tx,
-                    owner,
-                    conversation,
-                    run,
-                )
-                .await?;
-            if !current && !released && !answer {
-                // ORK-843: its own code, not provider_generation_changed:
-                // the provider generation matched; the source run did not.
-                return Err(StoreError::SourceSuperseded);
             }
             // This is original-transaction evidence, not a later adapter's
             // claim. A duplicate POST must never acquire missing fences.
             sqlx::query("INSERT INTO source_admission_fences(message_id,expected_provider_generation,source_run_id,source_native_session_id,source_provider,source_binding_generation) SELECT ?,?,r.id,r.native_session_id,r.provider_kind,r.binding_generation FROM production_runs r WHERE r.id=? AND r.owner_id=? AND r.conversation_id=?")
                     .bind(admission.receipt.message_id.to_string()).bind(expected_provider_generation)
                     .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string())
-                    .execute(&mut *tx).await.map_err(db)?;
+                    .execute(&mut **tx).await.map_err(db)?;
         }
-    }
-    if let (Some(author), false) = (author, admission.duplicate) {
-        sqlx::query("INSERT OR IGNORE INTO message_authors(message_id,author) VALUES (?,?)")
-            .bind(admission.receipt.message_id.to_string())
-            .bind(author.as_str())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
     }
     let reply_context = if admission.duplicate {
         None
@@ -197,17 +224,26 @@ pub(crate) async fn admit_with_request_source_in(
         sqlx::query("INSERT OR IGNORE INTO message_reply_to(message_id,reply_to) VALUES (?,?)")
             .bind(admission.receipt.message_id.to_string())
             .bind(serde_json::to_string(&reply_context).map_err(|_| StoreError::Invalid)?)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db)?;
     }
-    if !admission.duplicate && credential.is_some() && continuation_source_run_id.is_some() {
+    if route != IntakeRoute::Internal {
+        admission.receipt.disposition =
+            coordinator::disposition(tx, owner, conversation, input, &admission, heartbeat).await?;
+    }
+    if !admission.duplicate
+        && admission.receipt.disposition.is_none()
+        && credential.is_some()
+        && continuation_source_run_id.is_some()
+    {
         crate::source_continuation::enqueue(
-            &mut *tx,
+            tx,
             owner,
             conversation,
             input,
             &admission.receipt,
+            interrupted_owner_retry,
         )
         .await?;
     }
@@ -234,9 +270,7 @@ impl Store {
             IntakeRoute::Messages
         };
         let heartbeat = if author == Some(InputAuthor::Owner)
-            && expected.is_none()
-            && run.is_none()
-            && request.retry_of.is_none()
+            && (run.is_some() || (expected.is_none() && request.retry_of.is_none()))
         {
             self.coordinator_attachment(conversation)
                 .await
@@ -287,7 +321,7 @@ impl Store {
             return Err(StoreError::Invalid);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let mut admission = admit_with_request_source_in(
+        let admission = admit_with_request_source_in(
             &mut tx,
             owner,
             conversation,
@@ -301,19 +335,9 @@ impl Store {
             false,
             route,
             whatsapp,
+            heartbeat,
         )
         .await?;
-        if route != IntakeRoute::Internal {
-            admission.receipt.disposition = coordinator::disposition(
-                &mut tx,
-                owner,
-                conversation,
-                input,
-                &admission,
-                heartbeat,
-            )
-            .await?;
-        }
         tx.commit().await.map_err(db)?;
         if !admission.duplicate {
             if admission.receipt.disposition.is_some() {

@@ -459,6 +459,8 @@ async fn fast_chat_rules_inline_only_when_the_whole_turn_fits() {
 }
 #[path = "fast_slot_tests.rs"]
 mod fast_slots;
+#[path = "owner_retry_tests.rs"]
+mod owner_retry;
 #[path = "parallel_deep_tests.rs"]
 mod parallel_deep;
 #[path = "web_rules_tests.rs"]
