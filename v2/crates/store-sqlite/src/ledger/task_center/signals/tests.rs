@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 #[path = "tests_perf.rs"]
 mod perf;
+#[path = "tests_review.rs"]
+mod review;
 #[path = "tests_runtime.rs"]
 mod runtime;
 
@@ -57,33 +59,37 @@ async fn terminal_turn_only_flags_an_open_task_without_a_next_step() {
     let task_id = task.to_string();
     assert!(at(&lab, lab_now(), &[]).await.is_empty());
     lab.case.finish_turn(&lab.c, "turn").await;
-    let rows = at(&lab, lab_now(), &[]).await;
+    let accepted: i64 = sqlx::query_scalar(&format!(
+        "SELECT {} FROM production_acceptances a JOIN events e ON e.id=a.event_id
+         WHERE a.run_id=?",
+        occurred_ms("e")
+    ))
+    .bind(lab.run.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    let due = accepted + OCCURRENCE_GRACE_MS;
+    assert!(at(&lab, due - 1, &[]).await.is_empty());
+    let rows = at(&lab, due, &[]).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, AgentFinishedObjectiveOpen);
     assert_eq!(rows[0].scope, SignalScope::Task { id: task });
     assert_eq!(rows[0].state, Raised);
-    let same = at(&lab, lab_now() + MINUTE, &[]).await;
+    let same = at(&lab, due + MINUTE, &[]).await;
     assert_eq!(rows[0].key, same[0].key);
 
-    let task_page = lab
-        .store()
-        .task_center_tasks(
-            lab.case.browser(),
-            lab.case.owner(),
-            &TaskListQuery::default(),
-        )
-        .await
-        .unwrap();
+    let owner = lab.case.owner().to_string();
+    let mut tx = lab.store().pool.begin().await.unwrap();
+    let task_page =
+        super::super::tasks::list(&mut tx, &owner, due, &TaskListQuery::default(), "[]")
+            .await
+            .unwrap();
     assert_eq!(task_page.rows[0].signals.rows, rows);
-    let threads = lab
-        .store()
-        .task_center_threads(
-            lab.case.browser(),
-            lab.case.owner(),
-            &ThreadListQuery::default(),
-        )
-        .await
-        .unwrap();
+    let threads =
+        super::super::threads::list(&mut tx, &owner, due, &ThreadListQuery::default(), "[]")
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(
         threads
             .rows
@@ -98,7 +104,7 @@ async fn terminal_turn_only_flags_an_open_task_without_a_next_step() {
     lab.owner("pause", control(task, TaskControlOp::Pause, None))
         .await
         .unwrap();
-    let paused = at(&lab, lab_now(), &[]).await;
+    let paused = at(&lab, due, &[]).await;
     assert_eq!(paused[0].state, Suppressed);
     assert_eq!(paused[0].key, rows[0].key);
     sqlx::query("UPDATE ledger_tasks SET next_step='Check the accepted report' WHERE id=?")
@@ -106,7 +112,7 @@ async fn terminal_turn_only_flags_an_open_task_without_a_next_step() {
         .execute(&lab.store().pool)
         .await
         .unwrap();
-    assert!(at(&lab, lab_now(), &[]).await.is_empty());
+    assert!(at(&lab, due, &[]).await.is_empty());
     lab.finish().await;
 }
 
@@ -158,7 +164,19 @@ async fn missing_owner_card_requires_structured_verified_evidence_and_recovers_o
         }]}}),
     )
     .await;
-    let found = at(&lab, lab_now(), &[]).await;
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT max(r.recorded_ms, (
+           SELECT max(e.occurred_ms) FROM ledger_events e
+           WHERE e.entity_id=r.task_id AND e.event='work.fields.update'))
+         FROM ledger_evidence_refs r WHERE r.id=?",
+    )
+    .bind(evidence.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    let due = recorded + OCCURRENCE_GRACE_MS;
+    assert!(at(&lab, due - 1, &[]).await.is_empty());
+    let found = at(&lab, due, &[]).await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].kind, OwnerRequestWithoutCard);
     assert_eq!(found[0].evidence.len(), 2);
@@ -168,7 +186,7 @@ async fn missing_owner_card_requires_structured_verified_evidence_and_recovers_o
         0
     );
     lab.open("real-card", request).await;
-    assert!(at(&lab, lab_now(), &[]).await.is_empty());
+    assert!(at(&lab, due, &[]).await.is_empty());
     assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 1);
     lab.finish().await;
 }
@@ -339,7 +357,27 @@ async fn open_objective_gap_is_once_per_approval_and_needs_enrollment() {
         .ledger_enroll(lab.case.browser(), lab.case.owner(), &lab.c, false)
         .await
         .unwrap());
-    assert!(at(&lab, now, &[]).await.is_empty());
+    let store = lab.store();
+    let browser = lab.case.browser();
+    let owner = lab.case.owner();
+    let filtered = SignalListQuery {
+        conversation: Some(lab.c.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        store
+            .task_center_signals(browser, owner, &filtered, &[])
+            .await,
+        Err(ResourceError::NotFound)
+    );
+    assert_eq!(
+        store
+            .task_center_signals(browser, owner, &SignalListQuery::default(), &[])
+            .await
+            .unwrap()
+            .total,
+        0
+    );
     lab.finish().await;
 }
 

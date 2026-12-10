@@ -1,4 +1,4 @@
-use super::{unavailable, Candidate, ResourceError, Result, OCCURRENCE_GRACE_MS};
+use super::{Candidate, OCCURRENCE_GRACE_MS};
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use orkestr_v2_contracts::{
     ledger::{
@@ -13,16 +13,81 @@ use orkestr_v2_contracts::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub(super) fn signal(row: Candidate, owner: &str, now: i64) -> Result<Option<NeglectSignal>> {
-    let Some((kind, reason, rationale, action)) = explanation(&row) else {
-        return Err(ResourceError::Unavailable);
+pub(super) fn signal(row: Candidate, owner: &str, now: i64) -> Option<NeglectSignal> {
+    let conversation_id = ConversationId(Uuid::parse_str(&row.conversation_id).ok()?);
+    let scope_id = Uuid::parse_str(&row.scope_id).ok()?;
+    let scope = match row.scope.as_str() {
+        "task" => SignalScope::Task {
+            id: LedgerTaskId(scope_id),
+        },
+        "goal" => SignalScope::Goal {
+            id: LedgerGoalId(scope_id),
+        },
+        "conversation" => SignalScope::Conversation {
+            id: ConversationId(scope_id),
+        },
+        _ => return None,
     };
+    let mut hash = Sha256::new();
+    for piece in [owner, &row.scope, &row.scope_id, &row.code, &row.generation] {
+        hash.update((piece.len() as u64).to_le_bytes());
+        hash.update(piece.as_bytes());
+    }
+    let key = format!("{:x}", hash.finalize());
+    let mut signal = NeglectSignal {
+        key,
+        conversation_id,
+        scope,
+        kind: SignalKind::StateUnverifiable,
+        state: SignalState::Raised,
+        reason: String::new(),
+        rationale: String::new(),
+        evidence: Vec::new(),
+        suggested_next_action: String::new(),
+    };
+    match populate(&row, now, &mut signal) {
+        Ok(true) => Some(signal),
+        Ok(false) => None,
+        Err(reason) => {
+            signal.reason = "Unknown · signal evidence could not be read".into();
+            signal.rationale = reason.into();
+            signal.suggested_next_action = "Review the stored facts for this scope.".into();
+            Some(signal)
+        }
+    }
+}
+
+fn populate(row: &Candidate, now: i64, signal: &mut NeglectSignal) -> Result<bool, &'static str> {
+    let (kind, reason, rationale, action) = explanation(row).ok_or("Unknown signal code.")?;
     let fields = row
         .fields
         .as_deref()
         .map(serde_json::from_str::<WorkFields>)
         .transpose()
-        .map_err(unavailable)?;
+        .map_err(|_| "Stored work fields could not be decoded.")?;
+    let since = timestamp(row.source_ms.ok_or("Missing source timestamp.")?)?;
+    let extra_ms = row.extra_ms.map(timestamp).transpose()?;
+    let mut evidence = Vec::with_capacity(2);
+    for (source, id, ms) in [
+        (row.source.as_deref(), row.source_id.as_deref(), Some(since)),
+        (
+            row.extra_source.as_deref(),
+            row.extra_id.as_deref(),
+            extra_ms,
+        ),
+    ] {
+        if let (Some(source), Some(id)) = (source, id) {
+            let item = pointer(
+                source,
+                id,
+                ms.ok_or("Missing evidence timestamp.")?.as_millisecond(),
+                reason,
+            )?;
+            if !evidence.contains(&item) {
+                evidence.push(item);
+            }
+        }
+    }
     let due = fields
         .as_ref()
         .and_then(|f| advisory_due(&f.next_check, now));
@@ -37,12 +102,11 @@ pub(super) fn signal(row: Candidate, owner: &str, now: i64) -> Result<Option<Neg
         .as_deref()
         .and_then(|value| value.parse::<i64>().ok());
     let timer_pending = row.detail.as_deref() == Some("timer_pending");
-    if kind == SignalKind::ExternalResponseOverdue
-        && timed.is_none()
-        && due.is_none()
-        && !timer_pending
-    {
-        return Ok(None);
+    if kind == SignalKind::ExternalResponseOverdue {
+        timed.map(timestamp).transpose()?;
+        if timed.is_none() && due.is_none() && !timer_pending {
+            return Ok(false);
+        }
     }
     let suppressed = if row.paused {
         Some("The task or objective is paused.")
@@ -84,70 +148,30 @@ pub(super) fn signal(row: Candidate, owner: &str, now: i64) -> Result<Option<Neg
     } else {
         None
     };
-    let scope_id = Uuid::parse_str(&row.scope_id).map_err(unavailable)?;
-    let scope = match row.scope.as_str() {
-        "task" => SignalScope::Task {
-            id: LedgerTaskId(scope_id),
-        },
-        "goal" => SignalScope::Goal {
-            id: LedgerGoalId(scope_id),
-        },
-        "conversation" => SignalScope::Conversation {
-            id: ConversationId(scope_id),
-        },
-        _ => return Err(ResourceError::Unavailable),
-    };
-    let conversation_id =
-        ConversationId(Uuid::parse_str(&row.conversation_id).map_err(unavailable)?);
-    let mut hash = Sha256::new();
-    for piece in [owner, &row.scope, &row.scope_id, &row.code, &row.generation] {
-        hash.update((piece.len() as u64).to_le_bytes());
-        hash.update(piece.as_bytes());
-    }
-    let mut evidence = Vec::with_capacity(2);
-    for (source, id, ms) in [
-        (
-            row.source.as_deref(),
-            row.source_id.as_deref(),
-            row.source_ms,
-        ),
-        (
-            row.extra_source.as_deref(),
-            row.extra_id.as_deref(),
-            row.extra_ms.unwrap_or_default(),
-        ),
-    ] {
-        if let (Some(source), Some(id)) = (source, id) {
-            let item = pointer(source, id, ms, reason)?;
-            if !evidence.contains(&item) {
-                evidence.push(item);
-            }
-        }
-    }
     let mut rationale = rationale.to_owned();
     if kind == SignalKind::RunningWithoutVerifiedProgress {
-        let since = Timestamp::from_millisecond(row.source_ms).map_err(unavailable)?;
         rationale.push_str(&format!(" The progress clock began at {since}."));
     }
     if let Some(suppression) = suppressed {
         rationale.push(' ');
         rationale.push_str(suppression);
     }
-    Ok(Some(NeglectSignal {
-        key: format!("{:x}", hash.finalize()),
-        conversation_id,
-        scope,
-        kind,
-        state: if suppressed.is_some() {
-            SignalState::Suppressed
-        } else {
-            SignalState::Raised
-        },
-        reason: reason.into(),
-        rationale,
-        evidence,
-        suggested_next_action: action.into(),
-    }))
+    signal.kind = kind;
+    signal.state = if suppressed.is_some() {
+        SignalState::Suppressed
+    } else {
+        SignalState::Raised
+    };
+    signal.reason = reason.into();
+    signal.rationale = rationale;
+    signal.evidence = evidence;
+    signal.suggested_next_action = action.into();
+    Ok(true)
+}
+
+fn timestamp(ms: i64) -> Result<Timestamp, &'static str> {
+    Timestamp::from_millisecond(ms)
+        .map_err(|_| "Evidence timestamp is outside the supported range.")
 }
 
 fn advisory_due(check: &AdvisoryCheck, now: i64) -> Option<bool> {
@@ -160,7 +184,12 @@ fn advisory_due(check: &AdvisoryCheck, now: i64) -> Option<bool> {
     Some(today > date)
 }
 
-fn pointer(source: &str, id: &str, source_ms: i64, reason: &str) -> Result<SignalEvidence> {
+fn pointer(
+    source: &str,
+    id: &str,
+    source_ms: i64,
+    reason: &str,
+) -> Result<SignalEvidence, &'static str> {
     use CoreSignalSource::*;
     let core = match source {
         "inbox_event" => Some(InboxEvent),
@@ -179,7 +208,7 @@ fn pointer(source: &str, id: &str, source_ms: i64, reason: &str) -> Result<Signa
             source_ms,
         });
     }
-    let kind = WorkEvidenceKind::parse(source).ok_or(ResourceError::Unavailable)?;
+    let kind = WorkEvidenceKind::parse(source).ok_or("Unknown evidence kind.")?;
     let verification = if kind == WorkEvidenceKind::Receipt {
         EvidenceReceipt::from_source_id(id).map_or(Verification::Reported, |receipt| {
             Verification::Verified { receipt }

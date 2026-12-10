@@ -1,5 +1,7 @@
 , run_failures AS (
- SELECT v.conversation_id,r.id,r.scope_sequence,r.message_id,r.event_id,r.role,
+ SELECT v.conversation_id,r.id,r.scope_sequence,r.rowid AS run_order,r.role,
+   (SELECT d.parent_run_id FROM worker_provider_delegations d
+      WHERE d.id=r.worker_delegation_id AND d.owner_id=?1 AND d.conversation_id=v.conversation_id) AS parent_run_id,
    coalesce(f.cause,l.cause,CASE WHEN w.run_id IS NOT NULL THEN 'worker_lost' END,'run_failed') AS cause,
    coalesce(f.failed_at_ms,l.failed_at_ms,w.failed_at_ms,{failure_ms},{input_ms}) AS occurred_ms
  FROM eligible v CROSS JOIN production_runs r
@@ -11,6 +13,8 @@
     WHERE o.run_id=r.id AND o.receipt_state='failed' ORDER BY o.run_sequence DESC LIMIT 1)
     AND failure.owner_id=?1 AND failure.conversation_id=v.conversation_id
  WHERE r.owner_id=?1 AND r.conversation_id=v.conversation_id
+   AND (?4 IS NULL OR EXISTS(
+      SELECT 1 FROM linked_runs lr WHERE lr.run_id=r.id AND lr.conversation_id=v.conversation_id))
    AND (f.run_id IS NOT NULL OR l.run_id IS NOT NULL OR w.run_id IS NOT NULL OR r.state='failed')
    AND coalesce(f.failed_at_ms,l.failed_at_ms,w.failed_at_ms,{failure_ms},{input_ms})>=v.enrolled_ms
    AND NOT EXISTS(SELECT 1 FROM reasoning_inbox i WHERE i.event_id=r.event_id
@@ -83,16 +87,23 @@ failure_signals AS (
  FROM run_failures f LEFT JOIN linked_runs l ON l.matched=f.id AND l.conversation_id=f.conversation_id
  WHERE ((?4 IS NULL AND (l.task_id IS NOT NULL OR NOT EXISTS(
         SELECT 1 FROM ledger_task_runs x WHERE x.run_id=f.id AND x.owner_id=?1)))
-       OR l.task_id=?4)
+       OR l.task_id IN (SELECT value FROM json_each(?4)))
    AND (l.task_id IS NULL OR (l.lifecycle IN ('active','planned') AND NOT EXISTS(
       SELECT 1 FROM linked_runs n WHERE n.task_id=l.task_id AND n.matched IS NOT NULL AND n.role=l.role
         AND (n.linked_ms,n.linked_order)>(l.linked_ms,l.linked_order)
         AND n.state IN ('starting','running','awaiting_acceptance','succeeded'))))
-   AND (l.task_id IS NOT NULL OR f.role='worker' OR NOT EXISTS(
-      SELECT 1 FROM production_runs n JOIN production_acceptances a
-        ON a.run_id=n.id AND a.owner_id=?1 AND a.conversation_id=f.conversation_id
-      WHERE n.owner_id=?1 AND n.conversation_id=f.conversation_id AND n.role=f.role
-        AND n.scope_sequence>f.scope_sequence))
+   AND (l.task_id IS NOT NULL OR f.role<>'worker' OR f.occurred_ms>?2-?14)
+   AND (l.task_id IS NOT NULL OR NOT EXISTS(
+      SELECT 1 FROM production_acceptances a JOIN production_runs n ON n.id=a.run_id
+      LEFT JOIN events accepted ON accepted.id=a.event_id AND accepted.owner_id=?1
+        AND accepted.conversation_id=f.conversation_id
+      WHERE a.owner_id=?1 AND a.conversation_id=f.conversation_id
+        AND n.owner_id=?1 AND n.conversation_id=f.conversation_id
+        AND ((f.role<>'worker' AND n.role=f.role AND n.scope_sequence>f.scope_sequence)
+          OR (f.role='worker' AND {recovery_ms}>=f.occurred_ms AND (
+                (n.role='worker' AND n.rowid>f.run_order)
+                OR (n.role='deep' AND n.scope_sequence>f.scope_sequence)
+                OR n.id=f.parent_run_id)))))
  UNION ALL
  SELECT CASE WHEN f.refusal IS NOT NULL THEN 'retry_refused' WHEN f.is_retry
        AND f.intent_state='queued' THEN 'retry_recorded'
@@ -110,7 +121,7 @@ failure_signals AS (
     f.occurred_ms,
     CASE WHEN f.held THEN 'held' ELSE f.withdrawal END
  FROM inbox_faults f
- WHERE (?4 IS NULL OR f.continuation_task=?4)
+ WHERE (?4 IS NULL OR f.continuation_task IN (SELECT value FROM json_each(?4)))
    AND (f.continuation_task IS NULL OR EXISTS(
       SELECT 1 FROM subjects s WHERE s.scope='task' AND s.scope_id=f.continuation_task
        AND s.conversation_id=f.conversation_id))

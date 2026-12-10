@@ -57,6 +57,7 @@ mod system_gate;
 mod system_inputs;
 mod system_limits;
 mod task_center;
+pub(crate) use task_center::RaisedSignalCache;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]

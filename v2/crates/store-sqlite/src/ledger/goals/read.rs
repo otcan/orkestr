@@ -35,7 +35,10 @@ pub(in crate::ledger) async fn list(
     let total = rows.len() as u64;
     let mut goals = Vec::with_capacity(rows.len());
     for row in rows {
-        let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
+        let Ok(id) = Uuid::parse_str(&row.id) else {
+            continue;
+        };
+        let id = LedgerGoalId(id);
         let mut state = row.state()?;
         let source_failure = row.failure()?;
         if let Some(failure) = &source_failure {
@@ -69,7 +72,7 @@ pub(in crate::ledger) async fn list(
             state.next_recommendation.clone_from(&request.recommended);
         }
         let subject = WorkSubject::Goal { id };
-        let work_fields = work::load_fields(c, owner, subject).await?;
+        let work_fields = work::summary_fields(c, owner, subject).await?;
         let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
         goals.push(LedgerGoal {
             id,

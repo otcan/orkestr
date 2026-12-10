@@ -6,8 +6,29 @@ pub(in crate::ledger) async fn load_fields(
     owner: &str,
     subject: WorkSubject,
 ) -> Result<WorkFields> {
+    stored_fields(c, owner, subject)
+        .await?
+        .map(|fields| serde_json::from_str(&fields).map_err(unavailable))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+// List summaries can still describe canonical task state when optional
+// metadata was written by a different version or can no longer be decoded.
+pub(in crate::ledger) async fn summary_fields(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+) -> Result<WorkFields> {
+    Ok(stored_fields(c, owner, subject)
+        .await?
+        .and_then(|fields| serde_json::from_str(&fields).ok())
+        .unwrap_or_default())
+}
+
+async fn stored_fields(c: &mut Conn, owner: &str, subject: WorkSubject) -> Result<Option<String>> {
     let column = subject_column(subject);
-    let stored: Option<String> = sqlx::query_scalar(&format!(
+    let row = sqlx::query(&format!(
         "SELECT fields FROM ledger_work_fields WHERE owner_id=? AND {column}=?"
     ))
     .bind(owner)
@@ -15,10 +36,8 @@ pub(in crate::ledger) async fn load_fields(
     .fetch_optional(c)
     .await
     .map_err(unavailable)?;
-    stored
-        .map(|fields| serde_json::from_str(&fields).map_err(unavailable))
+    row.map(|row| row.try_get("fields").map_err(unavailable))
         .transpose()
-        .map(Option::unwrap_or_default)
 }
 
 pub(in crate::ledger) async fn local_evidence(
@@ -27,8 +46,31 @@ pub(in crate::ledger) async fn local_evidence(
     subject: WorkSubject,
     id: Uuid,
 ) -> Result<EvidenceRef> {
+    let row = evidence_row(c, owner, subject, id)
+        .await?
+        .ok_or(ResourceError::NotFound)?;
+    evidence_ref(&row)
+}
+
+pub(super) async fn summary_evidence(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+    id: Uuid,
+) -> Result<Option<EvidenceRef>> {
+    Ok(evidence_row(c, owner, subject, id)
+        .await?
+        .and_then(|row| evidence_ref(&row).ok()))
+}
+
+async fn evidence_row(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+    id: Uuid,
+) -> Result<Option<sqlx::sqlite::SqliteRow>> {
     let column = subject_column(subject);
-    let row = sqlx::query(&format!(
+    sqlx::query(&format!(
         "SELECT * FROM ledger_evidence_refs WHERE owner_id=? AND {column}=? AND id=?"
     ))
     .bind(owner)
@@ -36,9 +78,7 @@ pub(in crate::ledger) async fn local_evidence(
     .bind(id.to_string())
     .fetch_optional(c)
     .await
-    .map_err(unavailable)?
-    .ok_or(ResourceError::NotFound)?;
-    evidence_ref(&row)
+    .map_err(unavailable)
 }
 
 pub(in crate::ledger) async fn evidence_page(
@@ -114,7 +154,7 @@ pub(in crate::ledger) async fn progress_on_subject(
     .fetch_optional(c)
     .await
     .map_err(unavailable)?;
-    row.as_ref().map(progress).transpose()
+    Ok(row.as_ref().and_then(|row| progress(row).ok()))
 }
 
 pub(in crate::ledger) async fn progress_in_thread(
@@ -131,7 +171,7 @@ pub(in crate::ledger) async fn progress_in_thread(
     .fetch_optional(c)
     .await
     .map_err(unavailable)?;
-    row.as_ref().map(progress).transpose()
+    Ok(row.as_ref().and_then(|row| progress(row).ok()))
 }
 
 fn progress(row: &sqlx::sqlite::SqliteRow) -> Result<ProgressMark> {

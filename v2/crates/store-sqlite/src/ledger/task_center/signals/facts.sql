@@ -56,7 +56,7 @@ tasks AS MATERIALIZED (
  SELECT t.id,t.owner_id,t.conversation_id,t.lifecycle,t.control,t.next_step,
         t.created_ms,t.updated_ms,t.revision,t.completion,f.fields FROM eligible v CROSS JOIN ledger_tasks t
  LEFT JOIN ledger_work_fields f ON f.owner_id=?1 AND f.task_id=t.id AND f.conversation_id=t.conversation_id
- WHERE t.owner_id=?1 AND t.conversation_id=v.conversation_id AND (?4 IS NULL OR t.id=?4)
+ WHERE t.owner_id=?1 AND t.conversation_id=v.conversation_id AND (?4 IS NULL OR t.id IN (SELECT value FROM json_each(?4)))
    AND t.lifecycle<>'cancelled'
 ),
 goals AS MATERIALIZED (

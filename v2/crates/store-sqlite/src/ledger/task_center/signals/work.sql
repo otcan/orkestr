@@ -1,29 +1,29 @@
 , owner_conditions AS (
- SELECT s.*,j.value AS condition,e.sequence,e.id AS evidence_id,e.kind AS evidence_kind,
+ SELECT s.*,CASE WHEN j.type='object' THEN j.value END AS condition,e.sequence,e.id AS evidence_id,e.kind AS evidence_kind,
    e.source_id,e.source_ms,e.recorded_ms,e.receipt_sequence,e.goal_receipt_sequence
- FROM subjects s JOIN json_each(s.fields,'$.wait.conditions') j
- JOIN json_each(j.value,'$.evidence_ids') ref
+ FROM subjects s JOIN json_each(CASE WHEN json_valid(s.fields) THEN s.fields END,'$.wait.conditions') j
+ JOIN json_each(CASE WHEN j.type='object' THEN j.value END,'$.evidence_ids') ref
  JOIN ledger_evidence_refs e ON e.owner_id=?1 AND e.id=ref.value AND e.conversation_id=s.conversation_id
    AND (CASE s.scope WHEN 'task' THEN e.task_id ELSE e.goal_id END)=s.scope_id
- WHERE json_extract(j.value,'$.actor.kind')='owner'
+ WHERE json_extract(CASE WHEN j.type='object' THEN j.value END,'$.actor.kind')='owner'
    AND (e.receipt_sequence IS NOT NULL OR e.goal_receipt_sequence IS NOT NULL)
-   AND e.sequence=(SELECT max(e2.sequence) FROM json_each(j.value,'$.evidence_ids') r2
+   AND e.sequence=(SELECT max(e2.sequence) FROM json_each(CASE WHEN j.type='object' THEN j.value END,'$.evidence_ids') r2
       JOIN ledger_evidence_refs e2 ON e2.owner_id=?1 AND e2.id=r2.value AND e2.conversation_id=s.conversation_id
       WHERE (CASE s.scope WHEN 'task' THEN e2.task_id ELSE e2.goal_id END)=s.scope_id
         AND (e2.receipt_sequence IS NOT NULL OR e2.goal_receipt_sequence IS NOT NULL))
    AND NOT EXISTS(SELECT 1 FROM ledger_requests r
      WHERE r.owner_id=?1 AND r.conversation_id=s.conversation_id
        AND (r.task_id IS NULL OR (s.scope='task' AND r.task_id=s.scope_id))
-       AND r.question=json_extract(j.value,'$.condition')
+       AND r.question=json_extract(CASE WHEN j.type='object' THEN j.value END,'$.condition')
        AND ((r.state IN ('open','response_received') AND coalesce(r.expires_ms,?2+1)>?2)
             OR r.updated_ms>=e.recorded_ms))
 ),
 dependencies AS (
  SELECT d.*,
-    coalesce((SELECT json_extract(j.value,'$.actor.kind')
-      FROM json_each(t.fields,'$.wait.conditions') j
-      WHERE json_extract(j.value,'$.condition')=d.description
-      ORDER BY j.key LIMIT 1), json_extract(t.fields,'$.responsible.kind')) AS party
+    coalesce((SELECT json_extract(CASE WHEN j.type='object' THEN j.value END,'$.actor.kind')
+      FROM json_each(CASE WHEN json_valid(t.fields) THEN t.fields END,'$.wait.conditions') j
+      WHERE json_extract(CASE WHEN j.type='object' THEN j.value END,'$.condition')=d.description
+      ORDER BY j.key LIMIT 1), json_extract(CASE WHEN json_valid(t.fields) THEN t.fields END,'$.responsible.kind')) AS party
  FROM tasks t CROSS JOIN ledger_dependencies d INDEXED BY ledger_dependencies_by_task
  WHERE d.task_id=t.id AND d.owner_id=?1 AND d.conversation_id=t.conversation_id
    AND d.state='waiting' AND t.lifecycle IN ('active','planned')
@@ -47,8 +47,8 @@ dependency_asks AS (
  SELECT d.id AS dependency_id,a.id,a.reply_message_id,a.collected_run_id,a.created_ms,a.returned_ms,
    row_number() OVER (PARTITION BY d.id ORDER BY e.sequence DESC,a.id) AS position
  FROM dependencies d JOIN tasks t ON t.id=d.task_id
- JOIN json_each(t.fields,'$.wait.conditions') j ON json_extract(j.value,'$.condition')=d.description
- JOIN json_each(j.value,'$.evidence_ids') ref
+ JOIN json_each(CASE WHEN json_valid(t.fields) THEN t.fields END,'$.wait.conditions') j ON json_extract(CASE WHEN j.type='object' THEN j.value END,'$.condition')=d.description
+ JOIN json_each(CASE WHEN j.type='object' THEN j.value END,'$.evidence_ids') ref
  JOIN ledger_evidence_refs e ON e.owner_id=?1 AND e.id=ref.value AND e.conversation_id=d.conversation_id
    AND e.task_id=d.task_id AND e.kind IN ('thread_ask','message')
  JOIN active_asks a ON a.source_conversation_id=e.conversation_id
@@ -92,12 +92,22 @@ owner_signals AS (
         ELSE cast(receipt_sequence AS TEXT) END AS extra_id,
    recorded_ms AS extra_ms,NULL AS detail
  FROM owner_conditions
+ WHERE max(recorded_ms,coalesce(CASE scope
+   WHEN 'task' THEN (
+     SELECT e.occurred_ms FROM ledger_events e
+     WHERE e.entity_id=scope_id AND e.owner_id=?1 AND e.conversation_id=owner_conditions.conversation_id
+       AND e.entity='task' AND e.event='work.fields.update' ORDER BY e.sequence DESC LIMIT 1)
+   WHEN 'goal' THEN (
+     SELECT e.occurred_ms FROM ledger_goal_events e
+     WHERE e.goal_id=scope_id AND e.owner_id=?1 AND e.conversation_id=owner_conditions.conversation_id
+       AND e.event='work.fields.update' ORDER BY e.sequence DESC LIMIT 1)
+ END,recorded_ms))<=?2-?6
 ),
 wait_signals AS (
  SELECT CASE WHEN d.kind='scheduled_time' OR (d.kind='fact' AND d.party='external') THEN 'external' ELSE 'agent_dependency' END AS code,
    'task' AS scope,d.task_id AS scope_id,d.conversation_id,
    json_array(d.id,d.updated_ms,d.party,CASE WHEN d.kind='fact' AND d.party='external'
-     THEN json_extract(t.fields,'$.next_check') END) AS generation,
+     THEN json_extract(CASE WHEN json_valid(t.fields) THEN t.fields END,'$.next_check') END) AS generation,
    'dependency' AS source,d.id AS source_id,d.created_ms AS source_ms,
    CASE WHEN tc.claim_id IS NOT NULL THEN 'timer_claim'
         WHEN a.reply_message_id IS NOT NULL THEN 'message' WHEN a.collected_run_id IS NOT NULL
@@ -131,7 +141,9 @@ objective_signals AS (
    NULL,NULL,NULL,NULL
  FROM tasks t JOIN linked_runs r ON r.task_id=t.id AND r.role='deep' AND r.state='succeeded'
  JOIN production_acceptances a ON a.run_id=r.run_id AND a.owner_id=?1 AND a.conversation_id=t.conversation_id
- WHERE t.lifecycle='active' AND nullif(trim(t.next_step),'') IS NULL
+ JOIN events e ON e.id=a.event_id AND e.owner_id=?1 AND e.conversation_id=t.conversation_id
+ WHERE max(r.linked_ms,{accepted_ms})<=?2-?6
+   AND t.lifecycle='active' AND nullif(trim(t.next_step),'') IS NULL
    AND NOT EXISTS(SELECT 1 FROM linked_runs n WHERE n.task_id=t.id
       AND (n.linked_ms,n.linked_order)>(r.linked_ms,r.linked_order))
    AND NOT EXISTS(SELECT 1 FROM ledger_requests q INDEXED BY ledger_requests_by_task WHERE q.owner_id=?1
@@ -142,14 +154,14 @@ objective_signals AS (
       WHERE l.scope='task' AND l.scope_id=t.id AND x.outcome IS NULL)
  UNION ALL
  SELECT 'finished','goal',g.id,g.conversation_id,json_array(g.approval,p.id),
-   'run',p.id,cast(round(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER),
+   'run',p.id,{accepted_ms},
    'receipt','goal:'||g.approval,g.occurred_ms,NULL
  FROM open_goals g JOIN production_runs p ON p.id=(
    SELECT r.id FROM production_runs r WHERE r.owner_id=?1 AND r.conversation_id=g.conversation_id
      AND r.role='deep' ORDER BY r.scope_sequence DESC,r.rowid DESC LIMIT 1)
  JOIN production_acceptances a ON a.run_id=p.id AND a.owner_id=?1 AND a.conversation_id=g.conversation_id
  JOIN events e ON e.id=a.event_id AND e.owner_id=?1 AND e.conversation_id=g.conversation_id
- WHERE p.state='succeeded' AND cast(round(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER)>=g.occurred_ms
+ WHERE p.state='succeeded' AND {accepted_ms} BETWEEN g.occurred_ms AND ?2-?6
    AND (p.id=g.last_agent_run_id OR EXISTS(
      SELECT 1 FROM linked_runs r JOIN ledger_work_fields f ON f.owner_id=?1 AND f.task_id=r.task_id
      WHERE r.run_id=p.id AND r.matched=p.id AND f.conversation_id=g.conversation_id AND f.linked_goal_id=g.id

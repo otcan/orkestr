@@ -40,7 +40,9 @@ async fn signal_pages_count_past_preview_caps_using_task_and_dependency_indexes(
             .bind(CLAUDE_RUNNING_MS)
             .bind(OBSERVATION_SPACING_MS)
             .bind("[]");
-        let query = if statement.contains("?13") {
+        let query = if statement.contains("?14") {
+            query.bind(STALE_ARCHIVE_MS).bind(WORKER_FAILURE_HORIZON_MS)
+        } else if statement.contains("?13") {
             query.bind(STALE_ARCHIVE_MS)
         } else {
             query
@@ -93,4 +95,58 @@ async fn signal_pages_count_past_preview_caps_using_task_and_dependency_indexes(
     );
     tx.commit().await.unwrap();
     case.finish().await;
+}
+
+#[tokio::test]
+async fn batched_task_and_thread_previews_keep_exact_counts_in_each_scope() {
+    let lab = Lab::new().await;
+    let other = lab.case.conversation("Other-eligible-conversation").await;
+    let store = lab.store();
+    let owner = lab.case.owner();
+    let browser = lab.case.browser();
+    store
+        .ledger_enroll(browser, owner, &other, true)
+        .await
+        .unwrap();
+    seed_tasks(&lab.case, &lab.c, 1, 2).await;
+    seed_tasks(&lab.case, &other, 3, 3).await;
+    sqlx::query(
+        "WITH n(i) AS (VALUES(1),(2),(3),(4),(5),(6))
+        INSERT INTO ledger_dependencies(id,owner_id,conversation_id,task_id,dependency_key,kind,
+            description,upstream_task_id,state,created_ms,updated_ms)
+        SELECT printf('80000000-0000-4000-8000-%012d',10*t.number+n.i),
+            t.owner_id,t.conversation_id,t.id,'synthetic-'||n.i,'task_outcome',
+            'Check synthetic input',printf('10000000-0000-4000-8000-%012d',CASE WHEN t.number=1 THEN 2 ELSE 1 END),
+            'waiting',100,100
+        FROM ledger_tasks t CROSS JOIN n WHERE n.i<=t.number+3",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let page = store
+        .task_center_tasks(browser, owner, &TaskListQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.total, 3);
+    for row in page.rows {
+        assert_eq!(row.signals.raised_total, row.task_number as u64 + 3);
+        assert_eq!(row.signals.rows.len(), PREVIEW_LIMIT);
+        assert!(row.signals.rows.iter().all(|signal| signal.scope
+            == SignalScope::Task { id: row.task_id }
+            && signal.conversation_id == row.conversation.id));
+    }
+    let page = store
+        .task_center_threads(browser, owner, &ThreadListQuery::default())
+        .await
+        .unwrap();
+    let in_thread = |id| {
+        page.rows
+            .iter()
+            .find(|row| row.conversation.id == id)
+            .unwrap()
+    };
+    assert_eq!(in_thread(lab.c.clone()).signals.raised_total, 9);
+    assert_eq!(in_thread(other).signals.raised_total, 6);
+    lab.finish().await;
 }

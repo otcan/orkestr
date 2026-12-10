@@ -2,7 +2,8 @@ use super::{page::Page, snapshot, sql, tasks, unavailable, Conn, Result};
 use orkestr_v2_contracts::{
     ledger::LedgerTaskId,
     task_center::{
-        TaskCenterProgress, TaskCenterState, ThreadListPage, ThreadListQuery, ThreadSummary,
+        TaskCenterConversation, TaskCenterProgress, TaskCenterState, ThreadListPage,
+        ThreadListQuery, ThreadSummary,
     },
 };
 use std::collections::BTreeSet;
@@ -44,16 +45,35 @@ pub(super) async fn list(
         .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
+    let mut previews = super::signals::previews(
+        c,
+        owner,
+        now,
+        candidates
+            .iter()
+            .take(page.candidates() - 1)
+            .filter(|row| row.enrolled && row.excluded_reason.is_none())
+            .map(|row| row.conversation_id.as_str())
+            .collect(),
+        None,
+        cuts,
+    )
+    .await?;
     let mut rows = Vec::new();
     let mut last = None;
     let mut next_cursor = None;
-    for directory in candidates {
-        if rows.len() == page.candidates() - 1 {
+    for (index, directory) in candidates.into_iter().enumerate() {
+        if index == page.candidates() - 1 {
             next_cursor = last.map(|last| page.next(last));
             break;
         }
         let ordinal = directory.row_sequence;
-        let row = project(c, owner, now, directory, cuts).await?;
+        let Ok(conversation) = directory.conversation() else {
+            last = Some(ordinal);
+            continue;
+        };
+        let mut row = project(c, owner, now, directory, conversation).await?;
+        row.signals = previews.remove(&row.conversation.id.0).unwrap_or_default();
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -74,11 +94,11 @@ async fn project(
     owner: &str,
     now: i64,
     row: snapshot::Directory,
-    cuts: &str,
+    conversation: TaskCenterConversation,
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
-            conversation: row.conversation()?,
+            conversation,
             counters: snapshot::exact_counters(),
             objective: None,
             blockers: Vec::new(),
@@ -140,12 +160,12 @@ async fn project(
         .fetch_optional(&mut *c)
         .await
         .map_err(unavailable)?;
-    if let Some((task, Some(occurred_ms))) = latest {
-        summary.latest_progress = Some(TaskCenterProgress {
-            occurred_ms,
-            task_id: LedgerTaskId(Uuid::parse_str(&task).map_err(unavailable)?),
-        });
-    }
+    summary.latest_progress = latest.and_then(|(task, occurred_ms)| {
+        Some(TaskCenterProgress {
+            occurred_ms: occurred_ms?,
+            task_id: LedgerTaskId(Uuid::parse_str(&task).ok()?),
+        })
+    });
     if summary.counters.total > 0 || summary.counters.needs_you > 0 {
         summary.blockers = sqlx::query_scalar(&sql::blockers())
             .bind(owner)
@@ -172,9 +192,5 @@ async fn project(
     summary.dependencies = work.dependencies;
     summary.last_verified_progress = work.last_verified_progress;
     summary.next_check = work.next_check;
-    if row.enrolled && row.excluded_reason.is_none() {
-        summary.signals =
-            super::signals::preview(c, owner, now, &row.conversation_id, None, cuts).await?;
-    }
     Ok(summary)
 }

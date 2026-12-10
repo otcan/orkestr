@@ -5,11 +5,13 @@ use orkestr_v2_contracts::task_center::{
     ThreadListPage, ThreadListQuery,
 };
 use orkestr_v2_contracts::{ConversationId, OwnerId};
+use sha2::Digest;
 
 #[path = "task_center/page.rs"]
 mod page;
 #[path = "task_center/signals.rs"]
 mod signals;
+pub(crate) use signals::cache::RaisedSignalCache;
 #[path = "task_center/snapshot.rs"]
 mod snapshot;
 #[path = "task_center/sql.rs"]
@@ -59,16 +61,21 @@ impl Store {
         owner: &OwnerId,
         cuts: &[String],
     ) -> Result<TaskCenterSnapshot> {
+        let revision = self.changes.revision();
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        let (counters, snapshot_revision) = snapshot::scan(
-            &mut tx,
-            &owner.to_string(),
-            now_ms(),
-            &signals::cut_json(cuts)?,
-        )
-        .await?;
+        let owner = owner.to_string();
+        let now = now_ms();
+        let (counters, mut hash) = snapshot::scan(&mut tx, &owner, now).await?;
+        let cuts = signals::cut_json(cuts)?;
+        hash.update(
+            self.changes
+                .raised_signals()
+                .digest(&mut tx, &self.changes, revision, &owner, now, &cuts)
+                .await?,
+        );
+        let snapshot_revision = format!("{:x}", hash.finalize());
         tx.commit().await.map_err(unavailable)?;
         Ok(TaskCenterSnapshot {
             counters,
@@ -166,7 +173,7 @@ pub(super) async fn counters_at(
     owner: &OwnerId,
     now: i64,
 ) -> Result<orkestr_v2_contracts::task_center::Counters> {
-    snapshot::scan(c, &owner.to_string(), now, "[]")
+    snapshot::scan(c, &owner.to_string(), now)
         .await
         .map(|(counters, _)| counters)
 }
