@@ -171,6 +171,17 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(state.ledgerPosts.at(-1).command.expected_request_revision, 2);
   await text('.global-needs-you .ledger-count', '2');
 
+  // A synthetic WhatsApp answer wins the race after the browser owner begins typing.
+  await page.select('.task-center-filters label:first-child select', 'needs_you');
+  const ordinary = '.task-center-row [data-request="R-10"]';
+  await page.waitForSelector(`${ordinary} textarea`);
+  await page.type(`${ordinary} textarea`, 'Sample title');
+  state.taskCenter.whatsappAnswers = { [ask.request.id]: 'Sample title' };
+  state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== ask.request.id);
+  await page.click(`${ordinary} [type=submit]`);
+  await text('.ledger-page .ledger-receipts', 'Already recorded; nothing new was started.');
+  await text('.global-needs-you .ledger-count', '1');
+
   state.ledgerItems = [];
   state.taskCenter.rows = [];
   state.taskCenter.threads = [];

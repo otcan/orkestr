@@ -364,6 +364,12 @@ async function api(state, req, res, url) {
       state.ledgerLoseNext = false;
       return json(res, 503, { message: 'Synthetic interruption' });
     }
+    const whatsappAnswer = state.taskCenter?.whatsappAnswers?.[sent.command.request_id];
+    if (whatsappAnswer !== undefined) {
+      const validation = sent.command.response?.text === whatsappAnswer ? 'duplicate' : 'conflict';
+      return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: false, duplicate: false,
+        event_sequence: 1, response: { id: uuid(802), validation } });
+    }
     state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== sent.command.request_id);
     return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: true, duplicate: false,
       event_sequence: 1, response: { id: uuid(801), validation: 'accepted' }, continuation: state.taskCenterContinuation });
