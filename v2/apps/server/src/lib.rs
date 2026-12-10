@@ -68,6 +68,7 @@ pub mod host_metrics;
 mod intelligence_http;
 pub mod ledger_binding_task;
 mod ledger_http;
+mod task_center_enrollment_http;
 pub mod ledger_observer;
 mod live;
 pub mod live_map;
@@ -868,6 +869,7 @@ pub fn router_with_google_catalog(
         .merge(local_files_waiting_http::router())
         .merge(agent_timers_http::router())
         .merge(ledger_http::router())
+        .merge(task_center_enrollment_http::router())
         .merge(agent_attachments_http::router())
         .merge(timer_capabilities_http::router())
         .merge(v1_links::router())

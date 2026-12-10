@@ -77,7 +77,7 @@ pub(crate) fn router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(BODY_MAX))
 }
 
-fn invalid() -> Error {
+pub(crate) fn invalid() -> Error {
     Error(
         StatusCode::BAD_REQUEST,
         "ledger_invalid",
@@ -85,7 +85,7 @@ fn invalid() -> Error {
     )
 }
 
-fn failure(error: ResourceError) -> Error {
+pub(crate) fn failure(error: ResourceError) -> Error {
     match error {
         ResourceError::Invalid => invalid(),
         ResourceError::Unauthorized => unauthorized(),
@@ -103,7 +103,7 @@ fn failure(error: ResourceError) -> Error {
     }
 }
 
-fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, Error> {
+pub(crate) fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, Error> {
     value.map(|Json(v)| v).map_err(|_| invalid())
 }
 

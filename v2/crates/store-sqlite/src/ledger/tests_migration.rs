@@ -95,7 +95,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops four migrations, and a reopen reapplies them.
+    // Empty: the DDL drops five migrations, and a reopen reapplies them.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
@@ -108,6 +108,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .await
         .unwrap();
     for (check, ddl) in [
+        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
@@ -124,7 +125,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 4, 1, 108));
+    assert_eq!(versions(case.store()).await, (known - 5, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
@@ -134,7 +135,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 13);
+    assert_eq!(tables, 15);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -170,6 +171,7 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .unwrap();
     assert_eq!(found, 0);
     for (check, ddl) in [
+        (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
     ] {

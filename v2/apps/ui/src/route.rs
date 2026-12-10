@@ -160,6 +160,7 @@ pub enum Route {
     Sites,
     Apps,
     Ledger,
+    LedgerCoverage,
     Conversation {
         id: String,
         tab: Tab,
@@ -218,6 +219,7 @@ impl Route {
             ["sites"] => Some(Route::Sites),
             ["apps"] => Some(Route::Apps),
             ["ledger"] => Some(Route::Ledger),
+            ["ledger", "coverage"] => Some(Route::LedgerCoverage),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::from_slug(slug)?,
@@ -250,6 +252,7 @@ impl Route {
             Route::Sites => "#sites".into(),
             Route::Apps => "#apps".into(),
             Route::Ledger => "#ledger".into(),
+            Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
             Route::V1Thread { thread } => format!("#v1/{thread}"),

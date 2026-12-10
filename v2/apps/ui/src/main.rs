@@ -43,6 +43,7 @@ mod host_metrics_view;
 mod host_overview;
 mod install_hint_view;
 mod intelligence_view;
+mod enrollment_view;
 mod ledger_card;
 mod ledger_controller;
 mod ledger_detail;
