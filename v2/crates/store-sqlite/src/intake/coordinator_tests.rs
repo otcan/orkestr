@@ -3,6 +3,8 @@ use crate::production_runtime::ledger_fixture::LedgerCase;
 use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
 use serde_json::json;
 use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -53,20 +55,23 @@ async fn disposition(store: &Store, receipt: &Receipt) -> (String, Option<String
 
 fn pin(case: &LedgerCase, session: Uuid) -> (Store, PathBuf) {
     let pin_dir = case.database().with_file_name("pin");
-    std::fs::create_dir(&pin_dir).unwrap();
+    fs::create_dir(&pin_dir).unwrap();
+    let uid = fs::metadata(&pin_dir).unwrap().uid();
     let path = pin_dir.join("coordinator-pin.json");
-    std::fs::write(
+    fs::write(
         &path,
         json!({
-            "conversation_id": case.home(), "session": session, "display": "Coordinator · Example"
+            "conversation_id": case.home(), "session": session, "display": "Coordinator · Example",
+            "heartbeat_uid": uid
         })
         .to_string(),
     )
     .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     (
         case.store()
             .clone()
-            .with_coordinator_config(Some(path.clone())),
+            .with_coordinator_fixture(path.clone(), uid),
         path,
     )
 }
@@ -76,14 +81,16 @@ fn heartbeat_path(case: &LedgerCase) -> PathBuf {
 }
 
 fn beat(case: &LedgerCase, session: Uuid, now: u64, expiry: u64) {
-    std::fs::write(
-        heartbeat_path(case),
+    let path = heartbeat_path(case);
+    fs::write(
+        &path,
         json!({
             "session": session, "refreshed_at": now, "live_until": expiry
         })
         .to_string(),
     )
     .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[tokio::test]
@@ -398,12 +405,9 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
     std::fs::create_dir(&config).unwrap();
     check_pin("pin-is-directory").await;
     std::fs::remove_dir(&config).unwrap();
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&saved_pin, &config).unwrap();
-        check_pin("pin-is-symlink-to-valid-pin").await;
-        std::fs::remove_file(&config).unwrap();
-    }
+    std::os::unix::fs::symlink(&saved_pin, &config).unwrap();
+    check_pin("pin-is-symlink-to-valid-pin").await;
+    std::fs::remove_file(&config).unwrap();
     std::fs::remove_file(saved_pin).unwrap();
     std::fs::remove_dir(config.parent().unwrap()).unwrap();
     check_pin("no-pin-directory").await;

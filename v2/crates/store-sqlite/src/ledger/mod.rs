@@ -78,7 +78,7 @@ mod tests_continue_control;
 mod tests_continue_recovery;
 #[cfg(test)]
 mod tests_control;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests_coordinator;
 #[cfg(test)]
 mod tests_cut_pass;

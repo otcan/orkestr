@@ -3,7 +3,7 @@ use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
 
 mod attributed;
 mod coordinator;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod coordinator_tests;
 mod reply_context;
 pub(crate) use attributed::{admit_with_request_source_in, IntakeRoute};
