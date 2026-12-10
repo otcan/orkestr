@@ -1,0 +1,181 @@
+//! Owner-facing Task Center read models and enrollment control contracts.
+use crate::{
+    ledger::{Evidence, LedgerRequestId, LedgerTaskId},
+    ConversationId,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCenterState {
+    NeedsYou,
+    Working,
+    Waiting,
+    ReadyForReview,
+    Stalled,
+    Completed,
+    Unknown,
+}
+
+/// Needs you counts actionable cards (including reviews and unlinked cards).
+/// The other counters and total count tasks. The counters need not sum to total.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counters {
+    pub needs_you: u64,
+    pub working: u64,
+    pub waiting: u64,
+    pub ready_for_review: u64,
+    pub stalled: u64,
+    pub completed: u64,
+    pub unknown: u64,
+    pub total: u64,
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCenterConversation {
+    pub id: ConversationId,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRow {
+    pub conversation: TaskCenterConversation,
+    pub task_id: LedgerTaskId,
+    pub task_number: i64,
+    pub state: TaskCenterState,
+    pub request_ids: Vec<LedgerRequestId>,
+    pub revision: i64,
+    pub objective: Option<String>,
+    pub current_task: Option<String>,
+    /// Reason for the derived state, when Core has a recorded signal.
+    pub status: Option<String>,
+    pub waiting_for: Option<String>,
+    pub responsible: Option<String>,
+    pub next_action: Option<String>,
+    pub last_progress_ms: Option<i64>,
+    pub next_check_ms: Option<i64>,
+    pub evidence: Option<Vec<Evidence>>,
+    pub completion_criteria: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCenterProgress {
+    pub task_id: LedgerTaskId,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub conversation: TaskCenterConversation,
+    pub counters: Counters,
+    pub objective: Option<String>,
+    pub blockers: Vec<String>,
+    pub latest_progress: Option<TaskCenterProgress>,
+    pub enrolled: bool,
+    pub enrollment_source: Option<String>,
+    pub excluded_reason: Option<String>,
+}
+
+/// Query for `GET /api/v2/task-center/tasks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListQuery {
+    pub status: Option<TaskCenterState>,
+    pub conversation: Option<ConversationId>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListPage {
+    pub rows: Vec<TaskRow>,
+    pub next_cursor: Option<String>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+/// Query for `GET /api/v2/task-center/threads`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadListQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadListPage {
+    pub rows: Vec<ThreadSummary>,
+    pub next_cursor: Option<String>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+/// Response for `GET /api/v2/task-center/counters`.
+pub type CountersResponse = Counters;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FooterMode {
+    #[default]
+    Compact,
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentPolicy {
+    pub conversation: ConversationId,
+    pub enrolled: bool,
+    pub opted_out: bool,
+    pub source: Option<String>,
+    pub footer_mode: FooterMode,
+    pub system_caps_zero_at_enrollment: bool,
+    pub updated_ms: Option<i64>,
+}
+
+/// Query for `GET /api/v2/task-center/enrollment-policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentPolicyQuery {
+    pub conversation: ConversationId,
+}
+
+/// Body for `PUT /api/v2/task-center/enrollment-policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentPolicyUpdate {
+    pub conversation: ConversationId,
+    pub enrolled: Option<bool>,
+    pub footer_mode: Option<FooterMode>,
+}
+
+pub type EnrollmentPolicyResponse = EnrollmentPolicy;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentPlanAction {
+    Enroll,
+    Keep,
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentPlanItem {
+    pub conversation: TaskCenterConversation,
+    pub wave: Option<u32>,
+    pub action: EnrollmentPlanAction,
+    pub reason: String,
+}
+
+/// Body for the dry-run `POST /api/v2/task-center/enrollment-plan`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentPlanRequest {
+    #[serde(default)]
+    pub conversations: Vec<ConversationId>,
+    pub wave: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentPlanResponse {
+    pub items: Vec<EnrollmentPlanItem>,
+    pub total: u64,
+    pub truncated: bool,
+}
