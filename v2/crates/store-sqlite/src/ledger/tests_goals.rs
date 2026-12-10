@@ -423,6 +423,7 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    crate::test_template::downgrade_whatsapp_goals(&mut tx).await;
     crate::test_template::downgrade_read_indexes(&mut tx).await;
     crate::operator_alerts::rollback::downgrade(&mut tx).await;
     let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)

@@ -43,6 +43,8 @@ use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 mod coordinator;
 #[path = "operator_alerts_http.rs"]
 mod operator_alerts;
+#[path = "ledger_whatsapp_goals_http.rs"]
+mod whatsapp_goals;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -76,6 +78,7 @@ pub(crate) fn router() -> Router<AppState> {
             post(whatsapp_footer).layer(DefaultBodyLimit::max(512 * 1024)),
         )
         .merge(coordinator::router())
+        .merge(whatsapp_goals::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }
@@ -416,16 +419,6 @@ async fn whatsapp_footer(
             &request.text,
         )
         .await
-        .map_err(|error| {
-            if matches!(error, ResourceError::Unauthorized) {
-                Error(
-                    StatusCode::FORBIDDEN,
-                    "adapter_required",
-                    "Adapter session required",
-                )
-            } else {
-                failure(error)
-            }
-        })?;
+        .map_err(whatsapp_goals::adapter_failure)?;
     Ok(Json(serde_json::json!({"footer": footer})).into_response())
 }

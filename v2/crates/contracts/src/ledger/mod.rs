@@ -18,6 +18,7 @@ mod goal;
 mod state;
 mod view;
 mod wait;
+pub mod whatsapp_goals;
 pub use command::*;
 pub use coordinator::*;
 pub use goal::*;

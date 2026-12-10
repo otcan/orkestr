@@ -493,7 +493,7 @@ class RustClient:
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
                 "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": (),
                 "/timer-digests": ("limit",), "/posts": ("pending", "limit"),
-                "/thread-ask-inputs": ("after_sequence", "limit")}
+                "/thread-ask-inputs": ("after_sequence", "limit"), "/ledger/whatsapp/goals": ()}
         payload = path.path.startswith("/payloads/") and identity(path.path[10:])
         digest_ack = (method == "POST" and path.path.startswith("/timer-digests/") and
                       path.path.endswith("/delivered") and identity(path.path[15:-10]))
@@ -511,7 +511,7 @@ class RustClient:
         require((method == "GET" and (path.path in read or payload or steering or agent_attachment)) or
                 digest_ack or post_ack or retire or revision or
                 (method == "POST" and path.path in ("/messages", "/window", "/accept", "/settings/render", "/ledger/whatsapp-footer",
-                                                    "/timer-outcomes", "/timer-triggers", "/steer")), "route_refused")
+                                                    "/ledger/whatsapp/goals/commands", "/timer-outcomes", "/timer-triggers", "/steer")), "route_refused")
         try:
             query = parse_qsl(path.query, strict_parsing=True, max_num_fields=3)
         except ValueError:

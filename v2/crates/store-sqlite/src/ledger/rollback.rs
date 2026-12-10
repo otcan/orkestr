@@ -75,3 +75,12 @@ DROP TABLE ledger_goal_proposals;
 DROP TABLE ledger_goals;
 DROP TABLE ledger_goal_settings;
 DELETE FROM _sqlx_migrations WHERE version=115;";
+
+/// Check and apply the 0120 down-step in the same BEGIN IMMEDIATE transaction.
+pub const ROLLBACK_0120_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_whatsapp_goal_receipts)
+ +(SELECT count(*) FROM ledger_goal_events WHERE channel IS NOT NULL)";
+/// Refuse the DDL-only down-step unless the check returned zero.
+pub const ROLLBACK_0120_DDL: &str = "DROP TABLE ledger_whatsapp_goal_receipts;
+ALTER TABLE ledger_goal_events DROP COLUMN channel;
+DELETE FROM _sqlx_migrations WHERE version=120;";

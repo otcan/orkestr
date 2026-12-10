@@ -161,6 +161,8 @@ pub struct GoalHistoryEntry {
     pub revision: i64,
     pub event: String,
     pub actor: crate::ledger::LedgerActor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<crate::ledger::LedgerChannel>,
     pub occurred_ms: i64,
 }
 

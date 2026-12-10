@@ -58,9 +58,20 @@ pub(super) async fn arrange(
         .map_or(current, |n| n as usize - 1)
         .min(order.len());
     order.insert(pending, target);
+    persist(c, ctx, conversation, &original, &order, Some(target)).await?;
+    Ok(pending as u32 + 1)
+}
 
-    for (index, id) in order.into_iter().enumerate() {
-        if id == target || original.get(index) == Some(&id) {
+pub(super) async fn persist(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    original: &[LedgerGoalId],
+    order: &[LedgerGoalId],
+    target: Option<LedgerGoalId>,
+) -> Result<()> {
+    for (index, id) in order.iter().copied().enumerate() {
+        if Some(id) == target || original.get(index) == Some(&id) {
             continue;
         }
         let peer = goal(c, &ctx.owner, conversation, id)
@@ -79,7 +90,7 @@ pub(super) async fn arrange(
         )
         .await?;
     }
-    Ok(pending as u32 + 1)
+    Ok(())
 }
 
 /// Claims pending owner notices as part of the next existing Deep dispatch.

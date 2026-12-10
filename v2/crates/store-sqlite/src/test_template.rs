@@ -74,12 +74,28 @@ pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::
     }
 }
 
+pub(crate) async fn downgrade_whatsapp_goals(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    use crate::ledger::{ROLLBACK_0120_CHECK, ROLLBACK_0120_DDL};
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0120_CHECK)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase WhatsApp goal receipts and event channels"
+    );
+    sqlx::raw_sql(ROLLBACK_0120_DDL)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+}
+
 /// Restore schema 112 in an empty historical fixture, from newest to oldest.
 pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
     use crate::ledger::{
         ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
     };
-
+    downgrade_whatsapp_goals(tx).await;
     downgrade_read_indexes(tx).await;
     crate::operator_alerts::rollback::downgrade(tx).await;
     for (check, ddl, data) in [
