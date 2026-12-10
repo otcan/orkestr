@@ -1,4 +1,5 @@
 //! Authoritative v2 SQLite adapter. FULL synchronous WAL commits precede receipts.
+use open_error::{OpenError, OpenResult};
 use orkestr_v2_application::{Result, StoreError};
 use orkestr_v2_contracts::*;
 use sha2::{Digest, Sha256};
@@ -50,6 +51,7 @@ mod intake;
 pub mod ledger;
 mod message_retries;
 mod message_revisions;
+mod open_error;
 pub mod operator_alerts;
 pub use message_revisions::MessageRevisionError;
 pub mod browser_devices;
@@ -167,15 +169,15 @@ pub(crate) fn migration_options(options: SqliteConnectOptions) -> SqliteConnectO
     options.pragma("temp_store", "memory")
 }
 /// Apply pending migrations on one dedicated connection, closed afterwards.
-async fn migrate_without_temp_files(options: SqliteConnectOptions) -> Result<()> {
+async fn migrate_without_temp_files(options: SqliteConnectOptions) -> OpenResult<()> {
     use sqlx::Connection;
     let mut connection = sqlx::SqliteConnection::connect_with(&migration_options(options))
         .await
-        .map_err(db)?;
+        .map_err(OpenError::db)?;
     let migrated = sqlx::migrate!("./migrations").run(&mut connection).await;
     let closed = connection.close().await;
-    migrated.map_err(db)?;
-    closed.map_err(db)
+    migrated.map_err(OpenError::db)?;
+    closed.map_err(OpenError::db)
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
@@ -184,8 +186,8 @@ fn parse(s: String) -> Result<Uuid> {
     Uuid::parse_str(&s).map_err(db)
 }
 impl Store {
-    /// Open or initialize Core, allowing up to four attempts for transient
-    /// availability failures. The 15-second retry window governs new attempts;
+    /// Open or initialize Core, allowing up to four attempts for contention
+    /// or pool acquisition timeouts. The 15-second window governs new attempts;
     /// an in-progress migration keeps its ordinary SQLite timeouts.
     pub async fn open(path: &Path) -> Result<Self> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -202,15 +204,15 @@ impl Store {
                 Self::connect_validated(path, created, true).await
             }
             .await;
-            let Err(StoreError::Unavailable) = result else {
-                return result;
+            let Err(OpenError::Transient) = result else {
+                return result.map_err(OpenError::into_store_error);
             };
             let Some(delay) = delays.next() else {
-                return result;
+                return Err(StoreError::Unavailable);
             };
             let next_attempt = tokio::time::Instant::now() + Duration::from_secs(delay);
             if next_attempt >= deadline {
-                return result;
+                return Err(StoreError::Unavailable);
             }
             tokio::time::sleep_until(next_attempt).await;
         }
@@ -225,10 +227,14 @@ impl Store {
     /// The caller controls the stopped namespace and excludes other writers.
     pub async fn open_current(path: &Path) -> Result<Self> {
         paths::validate(path)?;
-        preflight::current(path).await?;
-        Self::connect_validated(path, false, false).await
+        preflight::current(path)
+            .await
+            .map_err(OpenError::into_store_error)?;
+        Self::connect_validated(path, false, false)
+            .await
+            .map_err(OpenError::into_store_error)
     }
-    async fn connect_validated(path: &Path, created: bool, migrate: bool) -> Result<Self> {
+    async fn connect_validated(path: &Path, created: bool, migrate: bool) -> OpenResult<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -244,7 +250,7 @@ impl Store {
         let pool = pool::options(&changes)
             .connect_with(options.clone())
             .await
-            .map_err(db)?;
+            .map_err(OpenError::db)?;
         if migrate {
             if let Err(error) = migrate_without_temp_files(options).await {
                 pool.close().await;

@@ -96,8 +96,13 @@ pub(crate) fn coordinator_pin_invalid() {
 }
 
 pub(crate) fn unavailable(error: &dyn Any, site: &'static str) {
+    record_unavailable(error, site);
+}
+
+pub(crate) fn record_unavailable(error: &dyn Any, site: &'static str) -> &'static str {
     let (class, sqlite_code) = classify(error);
     log_unavailable(class, sqlite_code, site);
+    class
 }
 
 #[derive(Debug)]

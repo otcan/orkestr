@@ -1,8 +1,8 @@
 //! Copy under SQLite's Unix VFS locks without opening a pager on the source.
 //! A normal read-only SQL connection can still change source WAL-index bytes.
-use super::{sidecar, Scratch};
-use crate::store_diagnostics::{self, SqliteCode};
-use crate::{db, Result, StoreError};
+use super::{sidecar, OpenError, OpenResult, Scratch};
+use crate::store_diagnostics::SqliteCode;
+use crate::StoreError;
 use libsqlite3_sys::*;
 use std::{
     ffi::{c_void, CString},
@@ -15,7 +15,7 @@ use std::{
 const WAL_WRITE_LOCK: i32 = 0;
 const WAL_CHECKPOINT_LOCK: i32 = 1;
 
-pub(super) fn take(path: &Path) -> Result<Scratch> {
+pub(super) fn take(path: &Path) -> OpenResult<Scratch> {
     let scratch = Scratch::new(path.parent().ok_or(StoreError::Invalid)?)?;
     let copied = scratch.0.join("probe.sqlite3");
     let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError::Invalid)?;
@@ -49,7 +49,7 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    fn copy(&self, path: &Path, copied: &Path) -> Result<()> {
+    fn copy(&self, path: &Path, copied: &Path) -> OpenResult<()> {
         let mut file: *mut sqlite3_file = ptr::null_mut();
         // SAFETY: FILE_POINTER takes the address of a sqlite3_file pointer.
         // The returned pointer and its VFS methods live for this connection.
@@ -73,14 +73,17 @@ impl Connection {
 
             // Check under the lock too, in case a journal appeared while
             // preflight was getting to the file. Never recover one in place.
-            if sidecar(path, "-journal").try_exists().map_err(db)? {
-                return Err(StoreError::Invalid);
+            if sidecar(path, "-journal")
+                .try_exists()
+                .map_err(OpenError::db)?
+            {
+                return Err(StoreError::Invalid.into());
             }
             source.copy_main(copied)?;
             match fs::copy(sidecar(path, "-wal"), sidecar(copied, "-wal")) {
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(db(error)),
+                Err(error) => return Err(OpenError::db(error)),
             }
             Ok(())
         }
@@ -98,7 +101,7 @@ impl LockedSource<'_> {
     // The main-file lock prevents sidecar deletion. With no other users,
     // an exclusive lock also prevents a new WAL from appearing mid-copy.
     // On a live WAL, freeze writes and checkpoints using SQLite's WAL locks.
-    unsafe fn lock(&mut self, path: &Path) -> Result<()> {
+    unsafe fn lock(&mut self, path: &Path) -> OpenResult<()> {
         let lock = self.methods.xLock.expect("Unix VFS has xLock");
         check(unsafe { lock(self.file, SQLITE_LOCK_SHARED) })?;
         let exclusive = unsafe { lock(self.file, SQLITE_LOCK_EXCLUSIVE) };
@@ -113,7 +116,7 @@ impl LockedSource<'_> {
         // before taking WAL locks so new readers can still enter.
         let unlock = self.methods.xUnlock.expect("Unix VFS has xUnlock");
         check(unsafe { unlock(self.file, SQLITE_LOCK_SHARED) })?;
-        if !sidecar(path, "-shm").try_exists().map_err(db)? {
+        if !sidecar(path, "-shm").try_exists().map_err(OpenError::db)? {
             return check(SQLITE_BUSY);
         }
         let (Some(map), Some(lock), Some(_)) = (
@@ -139,12 +142,12 @@ impl LockedSource<'_> {
         Ok(())
     }
 
-    unsafe fn copy_main(&self, copied: &Path) -> Result<()> {
+    unsafe fn copy_main(&self, copied: &Path) -> OpenResult<()> {
         let mut size = 0;
         let size_of = self.methods.xFileSize.expect("Unix VFS has xFileSize");
         let read = self.methods.xRead.expect("Unix VFS has xRead");
         check(unsafe { size_of(self.file, &mut size) })?;
-        let mut target = File::create(copied).map_err(db)?;
+        let mut target = File::create(copied).map_err(OpenError::db)?;
         let mut buffer = vec![0u8; 64 * 1024];
         let mut offset = 0;
         while offset < size {
@@ -152,7 +155,9 @@ impl LockedSource<'_> {
             // Read through the VFS. Closing an independently opened main-file
             // descriptor would release SQLite's POSIX locks in this process.
             check(unsafe { read(self.file, buffer.as_mut_ptr().cast(), count, offset) })?;
-            target.write_all(&buffer[..count as usize]).map_err(db)?;
+            target
+                .write_all(&buffer[..count as usize])
+                .map_err(OpenError::db)?;
             offset += i64::from(count);
         }
         Ok(())
@@ -177,12 +182,12 @@ impl Drop for LockedSource<'_> {
     }
 }
 
-fn check(code: i32) -> Result<()> {
+fn check(code: i32) -> OpenResult<()> {
     match code {
         SQLITE_OK => Ok(()),
-        _ => {
-            store_diagnostics::unavailable(&SqliteCode(code as u32), module_path!());
-            Err(StoreError::Unavailable)
-        }
+        _ => Err(OpenError::from_source(
+            SqliteCode(code as u32),
+            module_path!(),
+        )),
     }
 }

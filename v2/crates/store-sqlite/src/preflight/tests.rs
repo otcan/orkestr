@@ -43,8 +43,14 @@ async fn raw(path: &Path) -> SqliteConnection {
 }
 async fn refused_unchanged(dir: &Directory) {
     let before = dir.files();
-    assert!(Store::open(&dir.db()).await.is_err());
+    assert!(open_before_retry(&dir.db()).await.is_err());
     assert_eq!(dir.files(), before, "refusal changed database/sidecars");
+}
+
+async fn open_before_retry(path: &Path) -> crate::Result<Store> {
+    tokio::time::timeout(std::time::Duration::from_secs(2), Store::open(path))
+        .await
+        .expect("a permanent refusal must return before the first retry")
 }
 
 #[tokio::test]
