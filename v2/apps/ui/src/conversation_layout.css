@@ -139,3 +139,54 @@
  .composer-context { justify-content: flex-start; margin-left: 0; }
  .composer-context .local-folder-chip-note { margin-left: 0; text-align: left; }
 }
+
+.conversation-pane.native-conversation:has(> .chat-goal-bar) {
+ grid-template-rows: auto auto auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
+ grid-template-areas: "goal-bar drawer" "goal-strip drawer" "needs-you drawer" "transcript drawer"
+                      "connection drawer" "jump drawer" "composer drawer";
+}
+.chat-goal-bar {
+ grid-area: goal-bar;
+ display: flex;
+ flex-wrap: wrap;
+ gap: .4rem .65rem;
+ align-items: center;
+ min-width: 0;
+ padding: .45rem .7rem;
+ background: var(--info-soft);
+ border-bottom: 1px solid var(--border);
+ overflow-wrap: anywhere;
+}
+.chat-goal-bar-label, .chat-goal-group-heading { color: var(--info-text); font-weight: 700; }
+.chat-goal-bar-title { min-width: 0; flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-goal-bar .task-center-goal-editor { width: auto; }
+.chat-goal-panel {
+ grid-area: goal-strip;
+ display: grid;
+ align-content: start;
+ gap: .65rem;
+ min-width: 0;
+ min-height: 0;
+ max-height: 36dvh;
+ overflow: auto;
+ padding: .6rem .7rem;
+ background: var(--surface);
+ overflow-wrap: anywhere;
+}
+.chat-goal-panel[data-expanded=false], .chat-goal-panel .chat-goal-no-goal { display: none; }
+.chat-goal-panel h3, .chat-goal-panel h4 { margin: 0; }
+.chat-goal-panel header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.chat-goal { display: grid; gap: .3rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+.chat-goal-panel .task-center-fields { display: grid; }
+@container conversation-pane (min-width: 810px) {
+ .chat-goal-panel, .chat-goal-panel[data-expanded=false] {
+    grid-area: drawer;
+    display: grid;
+    width: clamp(320px, 32cqi, 360px);
+    max-height: none;
+    border-left: 1px solid var(--border);
+    padding: .9rem;
+ }
+ .chat-goal-panel .chat-goal-no-goal { display: grid; }
+ .chat-goal-collapse { display: none; }
+}

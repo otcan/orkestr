@@ -131,6 +131,10 @@ pub fn Workspace(
         open_page(Tab::Ledger);
     });
     let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
+    crate::task_center_controller::provide_task_center(ledger, csrf.clone(), onexpired);
+    let goal_previews = use_signal(std::collections::BTreeMap::new);
+    use_context_provider(|| crate::chat_goals::SidebarGoals(goal_previews));
+
     let mut jump_to = ledger.jump_to;
     use_effect(move || {
         let Some(target) = jump_to() else { return };

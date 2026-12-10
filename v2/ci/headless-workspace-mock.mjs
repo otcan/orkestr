@@ -326,7 +326,14 @@ async function api(state, req, res, url) {
   if (path === '/api/v2/sidebar' && req.method === 'GET') {
     state.sidebarReads = (state.sidebarReads ?? 0) + 1;
     if (state.sidebarDelayMs) await new Promise(resolve => setTimeout(resolve, state.sidebarDelayMs));
-    return json(res, 200, sidebar(state));
+    const page = sidebar(state);
+    if (q.get('include_goals') === 'true') {
+      page.main_goals = Object.fromEntries((state.taskCenter?.threads ?? [])
+        .filter(thread => page.entries.some(entry => entry.conversation_id === thread.conversation.id))
+        .map(thread => [thread.conversation.id, { enrolled: thread.enrolled, total: thread.goals?.length ?? 0,
+          title: thread.goals?.[0]?.title ?? null }]));
+    }
+    return json(res, 200, page);
   }
   if (path === '/api/v2/sidebar/read' && req.method === 'PUT') {
     if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });

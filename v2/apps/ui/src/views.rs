@@ -335,6 +335,7 @@ pub fn Conversation(
             style { "{include_str!(\"conversation_layout.css\")}" }
             crate::execution_poll::ExecutionPoll { key: "{id}-{generation}", id: id.clone(), csrf: csrf.clone(), session_scope, execution, worker_tasks: false, headless: true, clock: Some(now), onexpired }
             if !files_open {
+                crate::chat_goals::ChatGoals { key: "{id}", conversation: id.clone() }
                 crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
             }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",

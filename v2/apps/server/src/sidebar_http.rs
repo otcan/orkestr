@@ -354,6 +354,7 @@ pub(crate) fn compose(
         entries: out,
         truncated,
         hidden_count: 0,
+        main_goals: Default::default(),
     }
 }
 
@@ -531,6 +532,8 @@ pub(crate) struct SidebarQuery {
     /// List hidden system chats too (each with `hidden: true`).
     #[serde(default)]
     include_hidden: bool,
+    #[serde(default)]
+    include_goals: bool,
 }
 
 pub(crate) async fn read(
@@ -580,6 +583,19 @@ pub(crate) async fn read(
         now_ms(),
     );
     apply_visibility(&mut page, &list.hidden, query.include_hidden);
+    if query.include_goals && headers.contains_key(header::COOKIE) {
+        let visible = page
+            .entries
+            .iter()
+            .filter(|row| !row.hidden && !row.read_only)
+            .filter_map(|row| row.conversation_id.clone())
+            .collect::<Vec<_>>();
+        page.main_goals = state
+            .store
+            .sidebar_goal_previews(&credential, &owner, &visible)
+            .await
+            .unwrap_or_default();
+    }
     if !page.is_valid() {
         return Err(unavailable());
     }

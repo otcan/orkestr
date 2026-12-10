@@ -98,9 +98,15 @@ fn nonblank(value: &str) -> Option<String> {
 }
 
 #[component]
-pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>, total: usize) -> Element {
+pub fn GoalEditor(
+    conversation: ConversationId,
+    goal: Option<LedgerGoal>,
+    total: usize,
+    #[props(default)] initially_open: bool,
+    action_label: Option<String>,
+) -> Element {
     let mut access = use_context::<TaskCenterAccess>();
-    let mut draft = use_signal(|| None::<Draft>);
+    let mut draft = use_signal(|| initially_open.then(|| Draft::new(goal.as_ref())));
     let mut pending = use_signal(|| None::<(Value, String)>);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -117,6 +123,7 @@ pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>, total:
     } else {
         "Add goal"
     };
+    let button_label = action_label.as_deref().unwrap_or(label);
     let heading = if goal.is_some() {
         format!("Edit goal {initial} of {total}")
     } else {
@@ -294,7 +301,7 @@ pub fn GoalEditor(conversation: ConversationId, goal: Option<LedgerGoal>, total:
             } else {
                 button { class: "task-center-more", r#type: "button",
                     onclick: move |_| { saved.set(false); history.set(false); draft.set(Some(Draft::new(goal.as_ref()))); },
-                    "{label}"
+                    "{button_label}"
                 }
             }
             if saved() {

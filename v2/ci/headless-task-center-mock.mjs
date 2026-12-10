@@ -130,6 +130,15 @@ export async function taskCenterApi(state, req, res, url, json, body) {
       state: row.request_ids.length && !request_ids.length ? 'waiting' : row.state };
   });
   const q = url.searchParams;
+  const history = /^\/api\/v2\/task-center\/goals\/([^/]+)\/history$/.exec(url.pathname);
+  if (history) {
+    const changes = (state.taskCenter?.goalWrites ?? []).filter(write => write.id === history[1]);
+    json(res, 200, { events: [...changes].reverse().map((_, index) => ({
+      sequence: changes.length - index, revision: changes.length - index,
+      actor: 'owner', event: 'goal.set', occurred_ms: Date.now(),
+    })), next_before: null });
+    return true;
+  }
   switch (url.pathname) {
     case '/api/v2/task-center/counters':
       json(res, 200, { ...counter(current, open), snapshot_revision: `fixture-${state.taskCenterSequence}-${state.ledgerPosts.length}` });
@@ -140,6 +149,12 @@ export async function taskCenterApi(state, req, res, url, json, body) {
         (!q.has('status') || row.state === q.get('status')) &&
         (!q.has('conversation') || row.conversation.id === q.get('conversation'))), q, pageSize));
       return true;
+    case '/api/v2/task-center/goals': {
+      const row = threads.find(thread => thread.conversation.id === q.get('conversation'));
+      const goals = row ? projectedGoals(state, row) : [];
+      json(res, 200, { goals_enabled: row?.goals_enabled ?? false, goals, total: goals.length });
+      return true;
+    }
     case '/api/v2/task-center/goals/all': {
       const goals = threads.flatMap(thread => projectedGoals(state, thread)
         .map(goal => ({ conversation: thread.conversation, enrolled: thread.enrolled, goal: {

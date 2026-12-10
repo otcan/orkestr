@@ -26,7 +26,7 @@ fn start(input: Value) -> document::Eval {
 /// Sidebar refresh interval against a server without the live channel; with
 /// it, the list is read when it changes.
 const POLL_MS: u32 = 4000;
-const SIDEBAR: &str = "/api/v2/sidebar?include_hidden=true";
+const SIDEBAR: &str = "/api/v2/sidebar?include_hidden=true&include_goals=true";
 
 /// Messaging-style list of native conversations and linked V1 chats, newest
 /// activity first, sub-chats grouped under their parent. Selecting a row is
@@ -47,6 +47,13 @@ pub fn ConversationSidebar(
     let mut mounted = use_signal(|| true);
     let mut page = use_signal(|| None::<SidebarPage>);
     let mut tick = use_signal(|| 0_u64);
+    let access = use_context::<crate::task_center_controller::TaskCenterAccess>();
+    let mut previews = use_context::<crate::chat_goals::SidebarGoals>().0;
+    let (show_goals, set_show_goals) = crate::chat_goals::use_show_sidebar_goals();
+    use_effect(move || {
+        let _ = (access.revision)();
+        tick += 1;
+    });
     let mut writing = use_signal(|| None::<document::Eval>);
     let mut waiting = use_signal(|| None::<document::Eval>);
     let mut notice = use_signal(String::new);
@@ -113,6 +120,7 @@ pub fn ConversationSidebar(
                 }
                 match result {
                     Ok(value) if sidebar::valid(&value) => {
+                        previews.set(value.main_goals.clone());
                         if let Ok(browser) =
                             document::eval("return Date.now();").join::<f64>().await
                         {
@@ -276,6 +284,11 @@ pub fn ConversationSidebar(
                 button {r#type:"submit",disabled:busy(),if busy(){"Creating…"}else if create.read().pending.is_some(){"Retry creation"}else{"Create conversation"}}
             }
         }
+        label { class: "sidebar-show-goals",
+            input { r#type: "checkbox", checked: show_goals(),
+                onchange: move |event| set_show_goals.call(event.checked()) }
+            "Show goals"
+        }
         div { class:"sidebar-search",
             label { r#for:"conversation-filter", class:"visually-hidden", "Search chats" }
             input { id:"conversation-filter", r#type:"search", placeholder:"Search chats", value:"{filter}", oninput:move|e|filter.set(e.value()) }
@@ -285,6 +298,9 @@ pub fn ConversationSidebar(
             for row in visible {
                 SidebarRow {
                     key:"{row.entry.key}", row: row.clone(), now, selected: row.entry.key == selected && !global_view,
+                    goal: show_goals().then(|| row.entry.conversation_id.as_ref()
+                        .and_then(|id| previews.read().get(&id.to_string()).cloned())).flatten(),
+
                     status: row.entry.conversation_id.as_ref().and_then(|id| statuses.read().get(&id.to_string()).cloned()),
                     ontoggle: move |key: String| { let mut set = expanded.write(); if !set.remove(&key) { set.insert(key); } },
                     onselect: move |entry: SidebarEntry| { if session_scope.read().is_current(owner) { onselect.call(entry); } },
@@ -312,6 +328,7 @@ fn SidebarRow(
     now: i64,
     selected: bool,
     status: Option<orkestr_v2_ui::conversation_status::RowStatus>,
+    goal: Option<orkestr_v2_contracts::SidebarGoalPreview>,
     ontoggle: EventHandler<String>,
     onselect: EventHandler<SidebarEntry>,
 ) -> Element {
@@ -356,6 +373,14 @@ fn SidebarRow(
                         if entry.hidden { span { class: "visually-hidden", ", hidden system thread" } }
                         if !time.is_empty() { time { class: "choice-time", "{time}" } }
                     }
+                    if let Some(preview) = goal.as_ref().filter(|goal| goal.title.is_some()) {
+                        span { class: "choice-goal",
+                            span { title: preview.title.as_deref().unwrap_or_default(),
+                                "{preview.title.as_deref().unwrap_or_default()}" }
+                            if preview.total > 1 { small { if preview.total == 2 { "+1 goal" } else { "+{preview.total - 1} goals" } } }
+                        }
+                    }
+                    span { "data-task-slot": "sidebar-open-task-count" }
                     span { class: "choice-bottom",
                         if let Some(state) = work.clone() {
                             span { class: "work-state {state.tone.class()}", "{state.label}" }
@@ -370,6 +395,11 @@ fn SidebarRow(
                             span { class: "ledger-count chat-needs-you", "aria-label": "{needs_you} needs you", "{needs_you}" }
                         }
                     }
+                }
+            }
+            if let Some(id) = entry.conversation_id.as_ref() {
+                if let Some(preview) = goal.as_ref().filter(|goal| goal.enrolled && goal.total > 0) {
+                    crate::chat_goals::SidebarGoalEditor { conversation: id.clone(), total: preview.total }
                 }
             }
             if row.descendants > 0 {

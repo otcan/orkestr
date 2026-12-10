@@ -187,3 +187,11 @@
 .task-center-goal-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .task-center-goal-editor label.task-center-goal-check { display: flex; gap: .45rem; align-items: center; }
 .task-center-goal-check input { width: auto; min-height: auto; }
+.sidebar-show-goals { display: flex; align-items: center; gap: .35rem; padding: .35rem .65rem; }
+.choice-goal { min-width: 0; display: flex; gap: .35rem; font-size: .79rem; color: var(--info-text); }
+.choice-goal span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-goal small { flex: none; }
+.sidebar-goal-editor { grid-column: 1 / -1; margin: 0 .45rem .25rem; }
+@media (max-width: 27rem) {
+    .chat-goal .task-center-fields { display: grid; }
+}
