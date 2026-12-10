@@ -1,5 +1,6 @@
 //! Read-only Task Center projection over canonical ledger and runtime facts.
 use super::{now_ms, unavailable, Conn, ResourceError, Result, Store};
+use orkestr_v2_contracts::ledger::{LedgerTaskId, OwnerTaskStatus};
 use orkestr_v2_contracts::task_center::{
     TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
 };
@@ -84,6 +85,23 @@ pub(super) async fn visible_conversation(
         return Err(ResourceError::NotFound);
     }
     Ok(())
+}
+
+pub(super) async fn owner_status(
+    c: &mut Conn,
+    owner: &str,
+    task: LedgerTaskId,
+    now: i64,
+) -> Result<OwnerTaskStatus> {
+    let task: snapshot::Task = sqlx::query_as(&sql::task_by_id())
+        .bind(owner)
+        .bind(now)
+        .bind(task.to_string())
+        .fetch_one(c)
+        .await
+        .map_err(unavailable)?;
+    let status = state::derive_status(state::Subject::Task(&task.facts));
+    Ok(state::owner_status(&task.facts, status))
 }
 
 #[cfg(test)]

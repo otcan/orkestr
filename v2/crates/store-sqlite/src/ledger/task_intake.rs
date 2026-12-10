@@ -61,9 +61,20 @@ pub(crate) async fn on_admission(
     if task_words(words).is_none() && !is_undo(words) {
         return Ok(());
     }
-    consider(tx, owner, conversation, message)
+    let mut savepoint = sqlx::Connection::begin(tx)
         .await
-        .map_err(|_| StoreError::Unavailable)
+        .map_err(|_| StoreError::Unavailable)?;
+    match consider(&mut savepoint, owner, conversation, message).await {
+        Ok(()) => savepoint
+            .commit()
+            .await
+            .map_err(|_| StoreError::Unavailable),
+        Err(ResourceError::Unavailable) => Err(StoreError::Unavailable),
+        Err(_) => savepoint
+            .rollback()
+            .await
+            .map_err(|_| StoreError::Unavailable),
+    }
 }
 
 async fn consider(
@@ -230,19 +241,28 @@ async fn has_event(c: &mut Conn, owner: &str, task: LedgerTaskId, event: &str) -
         .bind(owner).bind(task.to_string()).bind(event).fetch_one(c).await.map_err(unavailable)
 }
 
-fn confirmation_number(text: &str) -> Option<i64> {
-    let mut matching = text.lines().filter_map(|line| {
-        let (number, _) = line
-            .trim()
-            .strip_prefix("Task T-")?
-            .split_once(" registered: ")?;
-        if number.bytes().all(|byte| byte.is_ascii_digit()) {
-            return number.parse().ok().filter(|n| *n > 0);
+fn confirmation_number<'a>(parts: impl IntoIterator<Item = &'a str>) -> Option<i64> {
+    let mut confirmation = None;
+    for part in parts {
+        let mut matching = part.match_indices("Task T-").filter_map(|(start, prefix)| {
+            let rest = &part[start + prefix.len()..];
+            let end = rest.find(|ch: char| !ch.is_ascii_digit())?;
+            if !rest[end..].starts_with(" registered: ") {
+                return None;
+            }
+            rest[..end].parse::<i64>().ok().filter(|n| *n > 0)
+        });
+        let Some(number) = matching.next() else {
+            continue;
+        };
+        // A quote is a single part and must contain exactly one match.
+        // Separate provider snapshots can repeat the same confirmation.
+        if matching.next().is_some() || confirmation.is_some_and(|previous| previous != number) {
+            return None;
         }
-        None
-    });
-    let number = matching.next()?;
-    matching.next().is_none().then_some(number)
+        confirmation = Some(number);
+    }
+    confirmation
 }
 
 async fn undo_target(
@@ -253,21 +273,20 @@ async fn undo_target(
     input: &OwnerInput,
 ) -> Result<Option<LedgerTask>> {
     // A structured quote takes precedence. Without one, use the most recent
-    // accepted assistant reply that preceded this exact owner input.
+    // accepted Deep reply that preceded this exact owner input.
     let number = if let Some(quote) = input.context.as_ref().and_then(|ctx| ctx.quote_ref()) {
         (quote.is_own_reply && !quote.unavailable)
-            .then(|| confirmation_number(&quote.text))
+            .then(|| confirmation_number([quote.text.as_str()]))
             .flatten()
     } else {
-        let text: Option<String> = sqlx::query_scalar(include_str!("task_intake_reply.sql"))
+        let parts: Vec<String> = sqlx::query_scalar(include_str!("task_intake_reply.sql"))
             .bind(owner)
             .bind(conversation)
             .bind(source.to_string())
-            .fetch_optional(&mut *c)
+            .fetch_all(&mut *c)
             .await
-            .map_err(unavailable)?
-            .flatten();
-        text.as_deref().and_then(confirmation_number)
+            .map_err(unavailable)?;
+        confirmation_number(parts.iter().map(String::as_str))
     };
     let Some(number) = number else {
         return Ok(None);

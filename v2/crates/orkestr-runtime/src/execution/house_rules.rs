@@ -102,9 +102,9 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
 fn ledger_note(rules: &DeepHouseRules, conversation: &str) -> Option<String> {
     let tool = rules.ledger_tool.as_deref()?;
     Some(format!(
-        "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
+        "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks and questions for the owner. Read its rules once per turn before using it:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
-  Register owner requests that need more than one reply. Use the tool's confirmation and verified Not a task undo.
+  Register owner requests that need more than one reply. Put the receipt's 'Task T-n registered' line first in your reply. Core handles Task:, /task and Not a task.
   A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
   An input that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action.]",
         grant_dir = rules.grant_dir,
@@ -221,7 +221,8 @@ mod tests {
         )));
         assert!(note.ends_with(']'));
         assert!(note.contains("Register owner requests that need more than one reply."));
-        assert!(note.contains("verified Not a task undo."));
+        assert!(note.contains("Put the receipt's 'Task T-n registered' line first in your reply."));
+        assert!(note.contains("Core handles Task:, /task and Not a task."));
         assert!(
             note.len() <= 1_100,
             "ledger note grew to {} bytes",

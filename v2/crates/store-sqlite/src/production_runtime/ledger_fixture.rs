@@ -3,7 +3,7 @@
 //! built with the same fixtures the agent-timer and thread-ask tests use.
 use super::observation_tests::input;
 use super::tests::{setup, Case};
-use super::thread_asks::tests::{conversation, finish, grant, next_turn};
+use super::thread_asks::tests::{conversation, finish, finish_parts, grant, next_turn};
 use crate::Store;
 use orkestr_v2_application::runtime::{
     NativeSessionConfirmation, ProviderAdmission, ProviderEvent, RuntimeStore,
@@ -157,11 +157,16 @@ impl LedgerCase {
     /// Finish the running turn of `c` (accepted, its run succeeded) without
     /// starting another one.
     pub(crate) async fn finish_turn(&self, c: &ConversationId, key: &str) {
-        self.finish_turn_with_reply(c, key, "done").await;
+        self.finish_turn_with_parts(c, key, &["done"]).await;
     }
-    pub(crate) async fn finish_turn_with_reply(&self, c: &ConversationId, key: &str, reply: &str) {
+    pub(crate) async fn finish_turn_with_parts(
+        &self,
+        c: &ConversationId,
+        key: &str,
+        parts: &[&str],
+    ) {
         let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
-        finish(&self.case, c, &turn, reply, &format!("{key}-finished")).await;
+        finish_parts(&self.case, c, &turn, parts, &format!("{key}-finished")).await;
     }
     /// The running Deep turn of `c`: its run id and its input message.
     pub(crate) async fn running_run(&self, c: &ConversationId) -> (Uuid, Uuid) {

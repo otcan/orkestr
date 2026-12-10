@@ -89,6 +89,33 @@ async fn task_registration_routes_require_owner_csrf_and_return_linked_rows() {
         value["groups"][0]["tasks"][0]["due_ms"],
         serde_json::Value::Null
     );
+    let revision = value["groups"][0]["tasks"][0]["revision"].clone();
+    let update = |id, title| {
+        json!({"command_id": id, "command": {
+            "kind": "task.owner_edit", "task_id": made["task"]["id"], "expected_revision": revision,
+            "title": title,
+        }})
+        .to_string()
+    };
+    let first = update("rename-first", "First update");
+    let second = update("rename-second", "Second update");
+    let (a, b) = tokio::join!(
+        owner_post(&case, COMMANDS, &first),
+        owner_post(&case, COMMANDS, &second)
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [201, 409], "{a:?} {b:?}");
+    let missing = format!(
+        "/api/v2/ledger/conversations/{}/tasks",
+        uuid::Uuid::new_v4()
+    );
+    assert_eq!(
+        send(&case.state, "GET", &missing, &[&cookie[0]], "")
+            .await
+            .0,
+        404
+    );
 }
 
 #[tokio::test]

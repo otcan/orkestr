@@ -2,6 +2,7 @@
 //! checkpoint and complete. Task control is in `control.rs`, requests in
 //! `request.rs` and `respond.rs`.
 use super::rows::{load_task, ref_of_task};
+use super::task_owner::EditEffect;
 use super::*;
 
 /// Everything one command knows about itself.
@@ -134,6 +135,7 @@ pub(super) struct Fresh {
     pub receipt: LedgerReceipt,
     pub owner: String,
     pub now: i64,
+    pub owner_edit_effect: EditEffect,
     scope: String,
     digest: String,
 }
@@ -189,6 +191,7 @@ pub(super) async fn apply_unstored(
     ) {
         super::coordinator::check_open_rate(c, &ctx, &scope).await?;
     }
+    let mut owner_edit_effect = EditEffect::None;
     let receipt = match &envelope.command {
         C::TaskCreate(command) if command.registration.is_some() => {
             super::task_intake::auto_create(c, &ctx, command).await
@@ -221,7 +224,11 @@ pub(super) async fn apply_unstored(
         C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
         C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
         C::TaskOwnerCreate(command) => super::task_owner::create(c, &ctx, command).await,
-        C::TaskOwnerEdit(command) => super::task_owner::edit(c, &ctx, command).await,
+        C::TaskOwnerEdit(command) => {
+            let (receipt, effect) = super::task_owner::edit(c, &ctx, command).await?;
+            owner_edit_effect = effect;
+            Ok(receipt)
+        }
         C::TaskSetGoal(command) => super::task_links::set_goal(c, &ctx, command).await,
         C::TaskLinkMessage(command) => {
             super::task_links::link_message(c, &ctx, command, true).await
@@ -239,6 +246,7 @@ pub(super) async fn apply_unstored(
         receipt,
         owner: ctx.owner,
         now,
+        owner_edit_effect,
         scope,
         digest,
     }))
@@ -377,13 +385,6 @@ pub(super) async fn task_create(
     let Caller::Agent { conversation, .. } = ctx.caller else {
         return Err(ResourceError::Invalid);
     };
-    if command.registration.is_none()
-        && ["auto:", "intake:", "owner:"]
-            .iter()
-            .any(|prefix| command.task_key.starts_with(prefix))
-    {
-        return Err(ResourceError::Invalid);
-    }
     let conversation = conversation.to_string();
     ctx.enter(c, &conversation).await?;
     let mut receipt = ctx.receipt("task.create");
@@ -410,6 +411,13 @@ pub(super) async fn task_create(
         receipt.task = Some(ref_of_task(&task));
         receipt.note = Some("unchanged".into());
         return Ok(receipt);
+    }
+    if command.registration.is_none()
+        && ["auto:", "intake:", "owner:"]
+            .iter()
+            .any(|prefix| command.task_key.starts_with(prefix))
+    {
+        return Err(ResourceError::Invalid);
     }
     if let Some(parent) = command.parent_task_id {
         let parent = load_task(c, &ctx.owner, parent.0).await?;

@@ -16,6 +16,7 @@
 use super::command::Fresh;
 use super::retire::{retire_input, REPLACED};
 use super::rows::{continuation, load_request, load_task, ref_of_continuation};
+use super::task_owner::EditEffect;
 use super::*;
 use crate::intake::{admit_with_request_source_in, IntakeRoute};
 use orkestr_v2_application::StoreError;
@@ -40,12 +41,7 @@ pub(super) async fn continue_web(
         LedgerCommand::TaskControl(control) if control.operation == TaskControlOp::Resume => {
             Some(control.task_id)
         }
-        LedgerCommand::TaskOwnerEdit(edit)
-            if matches!(
-                edit.status,
-                Some(OwnerTaskStatus::Planned | OwnerTaskStatus::Active)
-            ) =>
-        {
+        LedgerCommand::TaskOwnerEdit(edit) if fresh.owner_edit_effect == EditEffect::Resumed => {
             Some(edit.task_id)
         }
         _ => None,
@@ -74,12 +70,7 @@ pub(super) async fn continue_web(
         )
         .then_some(control.task_id),
         LedgerCommand::TaskComplete(complete) => Some(complete.task_id),
-        LedgerCommand::TaskOwnerEdit(edit)
-            if matches!(
-                edit.status,
-                Some(OwnerTaskStatus::Waiting | OwnerTaskStatus::Done | OwnerTaskStatus::Dropped)
-            ) =>
-        {
+        LedgerCommand::TaskOwnerEdit(edit) if fresh.owner_edit_effect == EditEffect::Retired => {
             Some(edit.task_id)
         }
         LedgerCommand::TaskNotATask(undo) => Some(undo.task_id),

@@ -1,14 +1,12 @@
 use super::{
+    links::{page_links, RowLinks},
     page::Page,
     snapshot, sql,
-    state::{derive_status, Status, Subject},
-    unavailable, Conn, ResourceError, Result,
+    state::{derive_status, owner_status, Status, Subject},
+    unavailable, visible_conversation, Conn, ResourceError, Result,
 };
 use orkestr_v2_contracts::{
-    ledger::{
-        task_ref, Evidence, LedgerRequestId, LedgerTaskId, OwnerTaskStatus, TaskCompletion,
-        LEDGER_PAGE_MAX,
-    },
+    ledger::{task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
     task_center::{TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow},
     ConversationId,
 };
@@ -84,8 +82,11 @@ pub(super) async fn list(
     now: i64,
     query: &TaskListQuery,
 ) -> Result<TaskListPage> {
-    if query.conversation.as_ref().is_some_and(|id| id.0.is_nil()) {
-        return Err(ResourceError::Invalid);
+    if let Some(conversation) = &query.conversation {
+        if conversation.0.is_nil() {
+            return Err(ResourceError::Invalid);
+        }
+        visible_conversation(c, owner, conversation).await?;
     }
     let conversation = query.conversation.as_ref().map(ToString::to_string);
     let mut page = Page::<Key>::new(
@@ -97,19 +98,6 @@ pub(super) async fn list(
             query.status
         ),
     )?;
-    if let Some(conversation) = &conversation {
-        let visible: bool = sqlx::query_scalar(&sql::visible(
-            "SELECT EXISTS(SELECT 1 FROM visible WHERE conversation_id=?2)",
-        ))
-        .bind(owner)
-        .bind(conversation)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?;
-        if !visible {
-            return Err(ResourceError::NotFound);
-        }
-    }
     let (total, matches) = if let Some(filter) = query.status {
         let mut matches = BTreeMap::new();
         let mut total = 0;
@@ -156,12 +144,18 @@ pub(super) async fn list(
             .collect();
         (total as u64, rows)
     };
+    let task_ids = matches
+        .iter()
+        .map(|(_, (task, _))| task.id.as_str())
+        .collect::<Vec<_>>();
+    let mut links = page_links(c, owner, &task_ids).await?;
     let mut rows = Vec::new();
     let mut last = None;
     let mut next_cursor = None;
     let mut truncated = false;
     for (key, (task, status)) in matches {
-        let (row, requests_truncated) = project(c, owner, now, task, status).await?;
+        let links = links.remove(&task.id).unwrap_or_default();
+        let (row, requests_truncated) = project(c, owner, now, task, status, links).await?;
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -198,6 +192,7 @@ async fn project(
     now: i64,
     task: snapshot::Task,
     status: Status,
+    links: RowLinks,
 ) -> Result<(TaskRow, bool)> {
     let details: Details = sqlx::query_as(&sql::task_details())
         .bind(owner)
@@ -205,8 +200,6 @@ async fn project(
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;
-    let (goal_id, linked_message_ids, linked_messages_truncated) =
-        super::links::row_links(c, owner, &task.id).await?;
     let requests: Vec<(String, String, String)> = sqlx::query_as(&sql::task_requests())
         .bind(owner)
         .bind(now)
@@ -250,13 +243,6 @@ async fn project(
             .then(|| status.reason.map(str::to_owned))
             .flatten()
         });
-    let owner_status = match task.facts.lifecycle.as_str() {
-        "completed" => OwnerTaskStatus::Done,
-        "cancelled" => OwnerTaskStatus::Dropped,
-        _ if status.state == TaskCenterState::Waiting => OwnerTaskStatus::Waiting,
-        "planned" => OwnerTaskStatus::Planned,
-        _ => OwnerTaskStatus::Active,
-    };
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
@@ -281,13 +267,13 @@ async fn project(
             evidence,
             completion_criteria: Some(details.acceptance),
             t_ref: task_ref(task.number),
-            goal_id,
-            linked_message_ids,
-            linked_messages_truncated,
-            owner_status,
+            goal_id: links.goal_id,
+            linked_message_ids: links.message_ids,
+            linked_messages_truncated: links.truncated,
+            owner_status: owner_status(&task.facts, status),
             due_ms: task.deadline_ms,
         },
-        requests.len() > LEDGER_PAGE_MAX as usize || linked_messages_truncated,
+        requests.len() > LEDGER_PAGE_MAX as usize,
     ))
 }
 

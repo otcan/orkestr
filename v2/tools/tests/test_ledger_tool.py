@@ -378,7 +378,7 @@ class LedgerCli(unittest.TestCase):
             self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
                                           'instructions']), 0)
         flat = ' '.join(out.getvalue().split())
-        for text in ('When an owner request needs more than one reply', 'registration_confirmation',
+        for text in ('When an owner request needs more than one reply', 'Start your reply with the registration_confirmation',
                      "Reply 'Not a task' to undo.", 'task-link-message', 'R-4', 'Never claim an owner approval',
                      'only with evidence', 'A successful run is not a completed task',
                      'Approvals belong to the owner only', 'R-<n> approve|decline', 'serving in this turn',

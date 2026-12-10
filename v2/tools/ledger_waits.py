@@ -20,8 +20,8 @@ Rules
   outcome and checkable acceptance criteria. Add --goal-id only for a goal
   shown in snapshot. Reuse an existing task for the same work. Core creates
   Task: and /task inputs, so use the task already shown for those messages.
-- Copy the registration_confirmation from the receipt as a plain line in your
-  reply: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
+- Start your reply with the registration_confirmation from the receipt as a
+  plain line: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
   Use only T-n references from the ledger. Never invent one.
 - When the owner replies Not a task to that confirmation, Core handles the
   undo. To relay it, use task-not-a-task TASK_ID --expected-revision REV with

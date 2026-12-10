@@ -4,6 +4,8 @@ use orkestr_v2_contracts::task_center::{TaskListQuery, TasksForMessagesQuery};
 use orkestr_v2_contracts::InputAuthor;
 
 mod intake;
+mod owner_edit;
+mod page;
 mod whatsapp;
 
 fn owner_create(conversation: ConversationId, messages: Vec<Uuid>) -> TaskOwnerCreate {
@@ -144,6 +146,20 @@ async fn task_registration_owner_edits_scope_cas_and_grouping() {
         .await,
         Err(ResourceError::Conflict("ledger_revision_conflict"))
     ));
+    for goal_id in [Some(empty_goal), None] {
+        assert!(matches!(
+            lab.agent(
+                "replace-owner-goal",
+                LedgerCommand::TaskSetGoal(TaskSetGoal {
+                    task_id: assigned.id,
+                    expected_revision: assigned.revision,
+                    goal_id,
+                })
+            )
+            .await,
+            Err(ResourceError::Unauthorized)
+        ));
+    }
     let mut waiting = edit(&assigned, Some(OwnerTaskStatus::Waiting));
     waiting.title = Some("Check the updated sample".into());
     waiting.due_ms = Some(None);
@@ -222,8 +238,19 @@ async fn task_registration_owner_edits_scope_cas_and_grouping() {
         expected_revision: linked.revision,
         ..link
     };
+    assert!(matches!(
+        lab.agent(
+            "unlink-owner",
+            LedgerCommand::TaskUnlinkMessage(TaskMessageLink {
+                message_id: lab.input,
+                ..unlink.clone()
+            })
+        )
+        .await,
+        Err(ResourceError::Unauthorized)
+    ));
     let unlinked = lab
-        .owner("unlink", LedgerCommand::TaskUnlinkMessage(unlink))
+        .agent("unlink", LedgerCommand::TaskUnlinkMessage(unlink))
         .await
         .unwrap()
         .task
@@ -294,9 +321,61 @@ async fn task_registration_migration_down_is_checksum_bound_and_reapplies() {
         .await
         .unwrap();
     assert_eq!(
-        used, 1,
-        "an owner create receipt survives even when both tables are empty"
+        used, 2,
+        "the owner-created task and receipt count even when both link tables are empty"
     );
     reopened.close().await;
     case.finish().await;
+}
+
+#[tokio::test]
+async fn task_registration_legacy_reserved_key_is_idempotent() {
+    let lab = Lab::new().await;
+    let mut command = create("legacy");
+    let original = lab
+        .agent("first", LedgerCommand::TaskCreate(command.clone()))
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    command.task_key = "owner:legacy".into();
+    assert!(matches!(
+        lab.agent("reserved-new", LedgerCommand::TaskCreate(command.clone()))
+            .await,
+        Err(ResourceError::Invalid)
+    ));
+    sqlx::query("UPDATE ledger_tasks SET task_key=? WHERE id=?")
+        .bind(&command.task_key)
+        .bind(original.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let replay = lab
+        .agent("legacy-key", LedgerCommand::TaskCreate(command))
+        .await
+        .unwrap();
+    assert!(!replay.applied);
+    assert_eq!(replay.task.unwrap(), original);
+    assert_eq!(lab.count(ROLLBACK_0121_CHECK).await, 1);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn task_registration_rollback_counts_registration_receipts_by_themselves() {
+    let lab = Lab::new().await;
+    for (id, receipt) in [
+        (
+            "initial",
+            r#"{"registration_confirmation":"Task T-1 registered: Sample"}"#,
+        ),
+        ("repeat", r#"{"note":"already_registered"}"#),
+        ("plain", r#"{"note":"unchanged"}"#),
+    ] {
+        sqlx::query("INSERT INTO ledger_command_receipts(owner_id,scope,command_id,kind,digest,receipt,created_ms)
+                     VALUES(?,'fixture',?,'task.create',?,?,0)")
+            .bind(lab.case.owner().to_string()).bind(id).bind("0".repeat(64)).bind(receipt)
+            .execute(&lab.store().pool).await.unwrap();
+    }
+    assert_eq!(lab.count(ROLLBACK_0121_CHECK).await, 2);
+    lab.finish().await;
 }

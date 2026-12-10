@@ -172,12 +172,29 @@ async fn task_registration_undo_uses_core_intake_and_is_idempotent() {
         message_id: Some("example-reply".into()),
         author: None,
         sent_at: None,
-        text: confirmation,
+        text: format!("I can do that. {confirmation} I'll report back."),
         is_own_reply: true,
         unavailable: false,
     };
     let a = lab.case.adapter();
     let owner = InputAuthor::Owner;
+    post(
+        &lab,
+        a,
+        "ambiguous-quote",
+        "Not a task",
+        owner,
+        None,
+        Some(ReplyTo {
+            text: format!("{} Task T-2 registered: Another task.", quote.text),
+            ..quote.clone()
+        }),
+    )
+    .await;
+    assert_eq!(
+        lab.detail(task.id).await.task.lifecycle,
+        TaskLifecycle::Active
+    );
     let first = post(
         &lab,
         a,
@@ -229,7 +246,7 @@ async fn task_registration_undo_uses_core_intake_and_is_idempotent() {
 }
 
 #[tokio::test]
-async fn task_registration_unquoted_undo_uses_previous_accepted_reply() {
+async fn task_registration_unquoted_undo_uses_all_deep_reply_parts_even_after_fast() {
     let lab = Lab::new().await;
     let mut command = create("automatic");
     command.registration = Some(TaskAutoRegistration {
@@ -242,9 +259,20 @@ async fn task_registration_unquoted_undo_uses_previous_accepted_reply() {
         .unwrap();
     let task = receipt.task.unwrap();
     let reply = receipt.registration_confirmation.unwrap();
+    let snapshot = format!("{reply}\nI started the check.");
     lab.case
-        .finish_turn_with_reply(&lab.c, "turn-1", &reply)
+        .finish_turn_with_parts(&lab.c, "turn-1", &[&reply, &snapshot, "I will follow up."])
         .await;
+    lab.case.running_turn(&lab.c, "fast-fixture").await;
+    let (fast, _) = lab.case.running_run(&lab.c).await;
+    lab.case.finish_turn(&lab.c, "fast-fixture").await;
+    // A later accepted Fast result has the same payload and acceptance
+    // structure. Give the fixture run that role for the intake lookup.
+    sqlx::query("UPDATE production_runs SET role='fast',claim_generation=0 WHERE id=?")
+        .bind(fast.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
     lab.case
         .message(
             &lab.c,
@@ -257,6 +285,44 @@ async fn task_registration_unquoted_undo_uses_previous_accepted_reply() {
     assert_eq!(
         lab.detail(task.id).await.task.lifecycle,
         TaskLifecycle::Cancelled
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn task_registration_intake_conflict_rolls_back_ledger_writes_and_keeps_message() {
+    let lab = Lab::new().await;
+    let other = lab.case.conversation("Failed-intake").await;
+    // Inject a NotFound at the source-message link, after the task and event
+    // have been inserted in the savepoint.
+    sqlx::query(&format!(
+        "CREATE TRIGGER fixture_move_intake_source AFTER INSERT ON ledger_tasks
+         WHEN NEW.task_key GLOB 'intake:*'
+         BEGIN UPDATE messages SET conversation_id='{other}'
+         WHERE id=substr(NEW.task_key,8); END"
+    ))
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let id = lab
+        .message(
+            "survives-refusal",
+            "Task: Check the sample",
+            Some(InputAuthor::Owner),
+        )
+        .await;
+    let conversation: String =
+        sqlx::query_scalar("SELECT conversation_id FROM messages WHERE id=?")
+            .bind(id.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(conversation, lab.c.to_string());
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_tasks").await, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_events WHERE event='task.created'")
+            .await,
+        0
     );
     lab.finish().await;
 }

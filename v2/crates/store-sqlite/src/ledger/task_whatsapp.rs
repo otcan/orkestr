@@ -125,10 +125,25 @@ impl Store {
         if let Some(receipt) = replay(&mut tx, &me, &scope, &cmd.command_id, &digest).await? {
             return Ok(receipt);
         }
+        let consumed = sqlx::query(
+            "INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,considered_ms)
+             VALUES(?,?,?,'none',?) ON CONFLICT(owner_id,message_id) DO NOTHING",
+        )
+        .bind(&me)
+        .bind(cmd.source_message_id.to_string())
+        .bind(&here)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .rows_affected();
+        if consumed == 0 {
+            return Err(ResourceError::Conflict("ledger_source_already_used"));
+        }
         let input = task_input(&mut tx, cmd.source_message_id, &found)
             .await?
             .ok_or(ResourceError::Conflict("ledger_source_not_owner"))?;
-        if !super::whatsapp_binding::task_command_matches(&input.text, cmd.kind, cmd.task_n) {
+        if super::whatsapp_binding::task_command(&input.text) != Some((cmd.kind, cmd.task_n)) {
             return Err(ResourceError::Conflict("ledger_source_not_task_command"));
         }
         let task: Option<(String, i64)> = sqlx::query_as(
@@ -148,7 +163,7 @@ impl Store {
             owner: me,
             now: now_ms(),
         };
-        let mut receipt = super::task_owner::edit(
+        let (mut receipt, _) = super::task_owner::edit(
             &mut tx,
             &ctx,
             &TaskOwnerEdit {

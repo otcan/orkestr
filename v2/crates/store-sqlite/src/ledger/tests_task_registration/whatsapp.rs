@@ -59,11 +59,39 @@ async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
             .await,
         Err(ResourceError::Conflict("ledger_source_not_owner"))
     ));
+    // Let the background binder get here before the task route.
+    store.ledger_bind_owner_messages(100).await.unwrap();
+    let binding = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT binding FROM ledger_message_links WHERE owner_id=? AND message_id=?",
+        )
+        .bind(owner.to_string())
+        .bind(source.to_string())
+        .fetch_optional(&store.pool)
+    };
+    assert_eq!(binding().await.unwrap(), None);
+    assert!(matches!(
+        store
+            .ledger_whatsapp_task_command(
+                a,
+                owner,
+                &lab.c,
+                &WhatsappTaskCommand {
+                    command_id: "wrong-task".into(),
+                    task_n: 2,
+                    ..command.clone()
+                }
+            )
+            .await,
+        Err(ResourceError::Conflict("ledger_source_not_task_command"))
+    ));
+    assert_eq!(binding().await.unwrap(), None);
     let receipt = store
         .ledger_whatsapp_task_command(a, owner, &lab.c, &command)
         .await
         .unwrap();
     assert_eq!(receipt.task.unwrap().lifecycle, TaskLifecycle::Completed);
+    assert_eq!(binding().await.unwrap().as_deref(), Some("none"));
     assert!(
         store
             .ledger_whatsapp_task_command(a, owner, &lab.c, &command)
@@ -79,7 +107,7 @@ async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
                 &lab.c,
                 &WhatsappTaskCommand {
                     task_n: 2,
-                    ..command
+                    ..command.clone()
                 }
             )
             .await,
@@ -88,6 +116,28 @@ async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
     let detail = store.ledger_task_detail(w, owner, &one.id).await.unwrap();
     let evidence = detail.task.completion.unwrap().evidence;
     assert_eq!(evidence[0].reference, format!("owner-confirmed:{source}"));
+    let reopened = lab
+        .owner("reopen", control(one.id, TaskControlOp::Reopen, None))
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    assert_eq!(reopened.lifecycle, TaskLifecycle::Active);
+    assert!(matches!(
+        store
+            .ledger_whatsapp_task_command(
+                a,
+                owner,
+                &lab.c,
+                &WhatsappTaskCommand {
+                    command_id: "wa-action-after-restart".into(),
+                    ..command
+                }
+            )
+            .await,
+        Err(ResourceError::Conflict("ledger_source_already_used"))
+    ));
+    assert_eq!(lab.detail(one.id).await.task.revision, reopened.revision);
     let dropped_message = lab
         .message("wa-drop", "drop T-2", Some(InputAuthor::Owner))
         .await;
@@ -113,7 +163,7 @@ async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
             .await
             .unwrap()
             .open_count,
-        0
+        1
     );
     lab.finish().await;
 }

@@ -116,18 +116,44 @@ pub(super) async fn control(
     Ok(receipt)
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum EditEffect {
+    #[default]
+    None,
+    Resumed,
+    Retired,
+}
+
+#[derive(Default)]
+struct StatusChange {
+    fields_changed: bool,
+    note: Option<String>,
+    effect: EditEffect,
+}
+
+impl StatusChange {
+    fn retiring(receipt: LedgerReceipt) -> Self {
+        Self {
+            effect: if receipt.applied {
+                EditEffect::Retired
+            } else {
+                EditEffect::None
+            },
+            note: receipt.note,
+            ..Self::default()
+        }
+    }
+}
+
 async fn transition(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     task: &mut LedgerTask,
     status: OwnerTaskStatus,
-) -> Result<(bool, Option<String>)> {
+) -> Result<StatusChange> {
     use OwnerTaskStatus::*;
-    if matches!(
-        (status, task.lifecycle),
-        (Done, TaskLifecycle::Completed) | (Dropped, TaskLifecycle::Cancelled)
-    ) {
-        return Ok((false, None));
+    if super::task_center::owner_status(c, &ctx.owner, task.id, ctx.now).await? == status {
+        return Ok(StatusChange::default());
     }
     if task.lifecycle.is_closed() {
         control(c, ctx, task, TaskControlOp::Reopen).await?;
@@ -158,14 +184,16 @@ async fn transition(
             )
             .await?;
             *task = load_task(c, &ctx.owner, task.id.0).await?;
-            Ok((false, receipt.note))
+            Ok(StatusChange::retiring(receipt))
         }
         Dropped => {
             let receipt = control(c, ctx, task, TaskControlOp::Cancel).await?;
-            Ok((false, receipt.note))
+            Ok(StatusChange::retiring(receipt))
         }
         Waiting => {
             let receipt = control(c, ctx, task, TaskControlOp::Pause).await?;
+            let applied = receipt.applied;
+            let mut change = StatusChange::retiring(receipt);
             let clear_timed_pause = task.paused_until_ms.is_some();
             if clear_timed_pause {
                 sqlx::query("UPDATE ledger_tasks SET paused_until_ms=NULL WHERE id=?")
@@ -174,12 +202,13 @@ async fn transition(
                     .await
                     .map_err(unavailable)?;
             }
-            Ok((clear_timed_pause, receipt.note.filter(|_| receipt.applied)))
+            change.fields_changed = clear_timed_pause;
+            change.note = change.note.filter(|_| applied);
+            Ok(change)
         }
         Planned | Active => {
-            if task.control == TaskControl::Paused {
-                control(c, ctx, task, TaskControlOp::Resume).await?;
-            }
+            let resumed = task.control == TaskControl::Paused
+                && control(c, ctx, task, TaskControlOp::Resume).await?.applied;
             let lifecycle = if status == Planned {
                 TaskLifecycle::Planned
             } else {
@@ -194,7 +223,15 @@ async fn transition(
                     .await
                     .map_err(unavailable)?;
             }
-            Ok((changed, None))
+            Ok(StatusChange {
+                fields_changed: changed,
+                effect: if resumed {
+                    EditEffect::Resumed
+                } else {
+                    EditEffect::None
+                },
+                ..StatusChange::default()
+            })
         }
     }
 }
@@ -203,15 +240,15 @@ pub(super) async fn edit(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     cmd: &TaskOwnerEdit,
-) -> Result<LedgerReceipt> {
+) -> Result<(LedgerReceipt, EditEffect)> {
     if !ctx.caller.is_owner() {
         return Err(ResourceError::Unauthorized);
     }
     let mut task = load_for_change(c, ctx, cmd.task_id, cmd.expected_revision).await?;
     let mut receipt = ctx.receipt("task.owner_edit");
-    let (status_fields_changed, note) = match cmd.status {
+    let status = match cmd.status {
         Some(status) => transition(c, ctx, &mut task, status).await?,
-        None => (false, None),
+        None => StatusChange::default(),
     };
     let title = cmd.title.as_deref().unwrap_or(&task.title);
     let acceptance = cmd.done_when.as_deref().unwrap_or(&task.acceptance);
@@ -230,13 +267,13 @@ pub(super) async fn edit(
         Some(goal) => assign_goal(c, ctx, &task, goal).await?,
         None => false,
     };
-    if status_fields_changed || fields_changed || goal_changed {
+    if status.fields_changed || fields_changed || goal_changed {
         task = record_change(c, ctx, &task, "task.owner_edited").await?;
     } else if task.revision != cmd.expected_revision {
         log_change(c, ctx, &task, task.revision, "task.owner_edited").await?;
     }
     receipt.applied = task.revision != cmd.expected_revision;
     receipt.task = Some(ref_of_task(&task));
-    receipt.note = note;
-    Ok(receipt)
+    receipt.note = status.note;
+    Ok((receipt, status.effect))
 }

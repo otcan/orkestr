@@ -10,6 +10,8 @@ pub struct TaskGoalGroup {
 }
 
 /// A conversation-scoped slice of the task page, grouped by canonical goal.
+/// Each page repeats the conversation's goal groups, even when a group has
+/// no tasks on that page. Merge pages by goal ID using the same query scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationTaskPage {
     pub groups: Vec<TaskGoalGroup>,

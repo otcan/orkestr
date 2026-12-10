@@ -80,9 +80,35 @@ pub(super) async fn assign_goal(
     goal: Option<LedgerGoalId>,
 ) -> Result<bool> {
     let id = task.id.to_string();
+    if matches!(ctx.caller, Caller::Agent { .. }) {
+        let owner_link: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links
+             WHERE owner_id=? AND task_id=? AND set_by='owner')",
+        )
+        .bind(&ctx.owner)
+        .bind(&id)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        if owner_link {
+            return Err(ResourceError::Unauthorized);
+        }
+    }
     let changed = match goal {
         Some(goal) => {
-            goal_number(c, &ctx.owner, &task.conversation_id.to_string(), goal).await?;
+            let here: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_goals
+                 WHERE id=? AND owner_id=? AND conversation_id=?)",
+            )
+            .bind(goal.to_string())
+            .bind(&ctx.owner)
+            .bind(task.conversation_id.to_string())
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+            if !here {
+                return Err(ResourceError::NotFound);
+            }
             sqlx::query(
                 "INSERT INTO ledger_task_goal_links(owner_id,task_id,goal_id,set_by,set_ms)
                  VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
@@ -127,6 +153,21 @@ pub(super) async fn change_message(
     .map_err(unavailable)?;
     if !here {
         return Err(ResourceError::NotFound);
+    }
+    if origin.is_none() && matches!(ctx.caller, Caller::Agent { .. }) {
+        let protected: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ledger_task_message_links
+             WHERE owner_id=? AND message_id=? AND task_id=? AND origin<>'agent')",
+        )
+        .bind(&ctx.owner)
+        .bind(&message)
+        .bind(task.id.to_string())
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        if protected {
+            return Err(ResourceError::Unauthorized);
+        }
     }
     let changed = match origin {
         Some(origin) => sqlx::query(
