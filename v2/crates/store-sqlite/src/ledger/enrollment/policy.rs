@@ -6,7 +6,7 @@ pub(crate) const PARTICIPATING: &str = "NOT EXISTS(
     SELECT 1 FROM ledger_enrollment_policy p WHERE p.owner_id=n.owner_id
     AND p.conversation_id=n.conversation_id AND p.opted_out=1)";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub(super) struct Policy {
     opted_out: bool,
     source: Option<String>,
@@ -17,14 +17,21 @@ pub(super) struct Policy {
     revision: String,
 }
 
-impl Policy {
-    fn new() -> Self {
+impl Default for Policy {
+    fn default() -> Self {
         Self {
+            opted_out: false,
+            source: None,
             footer_mode: "compact".into(),
-            ..Self::default()
+            caps_zero: false,
+            binding_floor: 0,
+            updated_ms: 0,
+            revision: String::new(),
         }
     }
+}
 
+impl Policy {
     pub(super) async fn read(
         c: &mut Conn,
         owner: &str,
@@ -53,7 +60,7 @@ impl Policy {
         source: &str,
         now: i64,
     ) -> Result<Self> {
-        let mut policy = previous.unwrap_or_else(Self::new);
+        let mut policy = previous.unwrap_or_default();
         policy.source = Some(source.into());
         policy.caps_zero = true;
         policy.binding_floor = watermark(c, owner, conversation).await?;
@@ -74,7 +81,7 @@ impl Policy {
     ) -> EnrollmentPolicy {
         let enrolled = enrollment_ms.is_some();
         let updated_ms = policy.as_ref().map(|p| p.updated_ms).or(enrollment_ms);
-        let policy = policy.unwrap_or_else(Self::new);
+        let policy = policy.unwrap_or_default();
         EnrollmentPolicy {
             conversation,
             enrolled: enrolled && !policy.opted_out,
@@ -168,7 +175,7 @@ impl Store {
         let (owner, id) = (owner.to_string(), request.conversation.to_string());
         let enrollment = enrollment_time(&mut tx, &owner, &id).await?;
         let previous = Policy::read(&mut tx, &owner, &id).await?;
-        let mut policy = previous.clone().unwrap_or_else(Policy::new);
+        let mut policy = previous.clone().unwrap_or_default();
         let opted_out = request.enrolled.map_or(policy.opted_out, |on| !on);
         if policy.opted_out != opted_out {
             policy.opted_out = opted_out;
@@ -182,7 +189,7 @@ impl Store {
             .into();
         }
         let mut view = previous.clone();
-        if policy != previous.unwrap_or_else(Policy::new) {
+        if policy != previous.unwrap_or_default() {
             policy.revise(now_ms());
             policy.write(&mut tx, &owner, &id).await?;
             view = Some(policy);

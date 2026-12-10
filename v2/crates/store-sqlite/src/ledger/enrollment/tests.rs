@@ -55,9 +55,9 @@ async fn exclusion_matrix_uses_owner_classifications_and_durable_visibility() {
     let restricted = case.conversation("Restricted").await;
     let archive = case.conversation("Archived").await;
     let inherited = case.conversation("Inherited").await;
-    let opted_out = case.conversation("Opted out").await;
+    let opted_out = case.conversation("Opted-out").await;
     let unclassified = case.conversation("Unclassified").await;
-    let other_wave = case.conversation("Other wave").await;
+    let other_wave = case.conversation("Other-wave").await;
     let pilot = case.conversation("Pilot").await;
     let mut rules = rollout_rules();
     rules.reserved.as_mut().unwrap().insert(reserved.0);
