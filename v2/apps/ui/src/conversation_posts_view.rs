@@ -52,11 +52,25 @@ pub fn use_conversation_posts(
 }
 
 #[component]
-pub fn PostBubble(post: ConversationPost) -> Element {
+pub fn PostBubble(
+    conversation: String,
+    post: ConversationPost,
+    can_reply: bool,
+    onexpired: EventHandler<()>,
+) -> Element {
     rsx! { article { "data-post-id": "{post.id}", "data-post-author": "{post.author.as_str()}",
         strong { "Assistant" }
         span { class: "post-badge", "{post.label}" }
-        crate::copy_button::CopyButton { text: post.text.clone(), label: "Copy message", class: "message-copy" }
+        if !can_reply {
+            crate::copy_button::CopyButton { text: post.text.clone(), label: "Copy message", class: "message-copy" }
+        }
         crate::rich_text_view::RichText { text: post.text.clone() }
+        if can_reply {
+            crate::message_actions_view::MessageMenu { message_id: post.id.to_string(),
+                copy: Some(post.text.clone()),
+                reply: Some(crate::message_actions_view::ReplyTarget { draft_key: conversation.clone(), composer: "composer".into(),
+                    author: orkestr_v2_ui::chat_timeline::QuoteAuthor::Assistant, text: post.text.clone() }),
+                onexpired }
+        }
     } }
 }

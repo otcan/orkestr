@@ -3,7 +3,7 @@ use orkestr_v2_server::{
     owned_execution::{ConfiguredExecution, ConfiguredExecutions},
     router_with_google_catalog, AppState,
 };
-use orkestr_v2_store_sqlite::Store;
+use orkestr_v2_store_sqlite::{store_diagnostics::Operation as StoreOperation, Store};
 use std::path::PathBuf;
 mod bind_config;
 #[cfg(target_os = "linux")]
@@ -117,11 +117,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let token = std::env::var("ORKESTR_V2_BOOTSTRAP_TOKEN")
         .map_err(|_| "ORKESTR_V2_BOOTSTRAP_TOKEN is required")?;
     let database = home.join("core.sqlite3");
-    let store = match Store::open(&database).await {
+    let store = match StoreOperation::Startup.scope(Store::open(&database)).await {
         Ok(store) => store,
-        Err(_) => {
+        Err(error) => {
+            eprintln!("orkestr-v2-server store_startup_failed outcome={error:?}");
             // Name the one refusal an owner can act on: data from a newer version.
-            if let Some((recorded, known)) = Store::newer_schema(&database).await {
+            if let Some((recorded, known)) = StoreOperation::Startup
+                .scope(Store::newer_schema(&database))
+                .await
+            {
                 eprintln!("{}", newer_schema_message(recorded, known));
             }
             return Err("store startup failed".into());
