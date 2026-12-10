@@ -18,11 +18,13 @@ struct Candidate {
     name: String,
     enrolled: bool,
     sort_key: String,
+    priority: u32,
 }
 
 fn candidates_sql() -> String {
     let columns = read::columns();
     let enrolled = goal_enrollment("g");
+    let priority = super::order::read_position();
     visible(&format!(
         ", candidates AS MATERIALIZED (
             SELECT g.id,v.name,printf('%d:%s', CASE
@@ -37,7 +39,7 @@ fn candidates_sql() -> String {
             WHERE g.owner_id=?1 AND (?3 IS NULL OR sort_key>?3)
             ORDER BY sort_key LIMIT ?4
         )
-        SELECT {columns},g.conversation_id,k.name,k.sort_key,{enrolled} AS enrolled
+        SELECT {columns},g.conversation_id,k.name,k.sort_key,{enrolled} AS enrolled, {priority} AS priority
         FROM candidates k JOIN ledger_goals g ON g.id=k.id ORDER BY k.sort_key"
     ))
 }
@@ -95,6 +97,8 @@ async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Res
             next_cursor = last.map(|key| page.next(key));
             break;
         }
+        let mut goal = candidate.goal.project(c, owner, now).await?;
+        goal.state.priority = Some(candidate.priority);
         let row = GoalRow {
             conversation: TaskCenterConversation {
                 id: ConversationId(
@@ -103,7 +107,7 @@ async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Res
                 title: Some(candidate.name),
             },
             enrolled: candidate.enrolled,
-            goal: candidate.goal.project(c, owner, now).await?,
+            goal,
         };
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|key| page.next(key));

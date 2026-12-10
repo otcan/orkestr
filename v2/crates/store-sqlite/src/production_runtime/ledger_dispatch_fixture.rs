@@ -24,7 +24,11 @@ impl LedgerCase {
         self.dispatch_next(c, key).await.text().to_owned()
     }
 
-    async fn dispatch_next(&self, c: &ConversationId, key: &str) -> Box<ConsumedProviderDispatch> {
+    pub(crate) async fn dispatch_next(
+        &self,
+        c: &ConversationId,
+        key: &str,
+    ) -> Box<ConsumedProviderDispatch> {
         let (handle, owner) = (&self.case.handle, &self.case.owner);
         let deep = handle.ensure_role_bindings(owner, c).await.unwrap().deep;
         let deep = if deep.native_session_id.is_some() {

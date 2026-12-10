@@ -131,7 +131,7 @@ pub enum GoalSetTarget {
     },
     Edit {
         goal_id: LedgerGoalId,
-        expected_revision: Option<i64>,
+        expected_revision: i64,
     },
 }
 
@@ -153,7 +153,7 @@ impl GoalSet {
             GoalSetTarget::Edit {
                 goal_id,
                 expected_revision,
-            } => !goal_id.0.is_nil() && expected_revision.is_none_or(|revision| revision > 0),
+            } => !goal_id.0.is_nil() && *expected_revision > 0,
         };
         target
             && self.fields.is_valid()
