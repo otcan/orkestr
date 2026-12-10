@@ -84,7 +84,10 @@ pub(crate) fn floor(path: &str) -> Option<Duration> {
     if route.contains("//") || route.contains("/.") {
         return None;
     }
-    if path == "/api/v2/ledger/needs-you" {
+    if matches!(
+        path,
+        "/api/v2/ledger/needs-you" | "/api/v2/task-center/counters"
+    ) {
         return Some(Duration::from_secs(60));
     }
     if let Some((_, floor)) = GLOBAL_ROUTES.iter().find(|(r, _)| *r == route) {
@@ -207,6 +210,22 @@ mod tests {
         );
         assert_eq!(floor("/api/v2/ledger/needs-you?owner=synthetic"), None);
         assert_eq!(floor("/api/v2/ledger/commands"), None);
+    }
+
+    #[test]
+    fn task_center_coalesces_refreshes_on_the_exact_counters_path() {
+        assert_eq!(
+            floor("/api/v2/task-center/counters"),
+            Some(Duration::from_secs(60))
+        );
+        for route in [
+            "counters?owner=synthetic",
+            "tasks",
+            "threads",
+            "enrollment-plan",
+        ] {
+            assert_eq!(floor(&format!("/api/v2/task-center/{route}")), None);
+        }
     }
 
     #[test]
