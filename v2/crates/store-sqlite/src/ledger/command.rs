@@ -32,6 +32,7 @@ impl Ctx<'_> {
             goal_event_sequence: None,
             task: None,
             work: None,
+            goal: None,
             request: None,
             response: None,
             continuation: None,
@@ -86,6 +87,7 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
@@ -233,6 +235,7 @@ pub(super) async fn apply_unstored(
         C::TaskWait(command) => super::wait::task_wait(c, &ctx, command).await,
         C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
         C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
+        C::GoalSet(command) => super::goals::set(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,

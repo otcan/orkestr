@@ -1,6 +1,6 @@
-//! Inspect an expendable DB/WAL copy before SQLite can touch an existing source.
-//! Caller controls the directory; this is not a concurrent backup or filesystem sandbox.
-use super::{db, Result, StoreError};
+//! Inspect a consistent, expendable DB/WAL snapshot before opening an existing source.
+//! The caller controls the database directory.
+use super::{OpenError, OpenResult, StoreError};
 use sqlx::{migrate::Migrate, sqlite::SqliteConnectOptions, Connection, Row, SqliteConnection};
 use std::{
     fs,
@@ -9,6 +9,28 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(unix)]
+mod snapshot;
+
+async fn snapshot(path: &Path) -> OpenResult<Scratch> {
+    #[cfg(unix)]
+    {
+        let path = path.to_owned();
+        let operation = crate::store_diagnostics::operation();
+        tokio::task::spawn_blocking(move || match operation {
+            Some(operation) => operation.sync_scope(|| snapshot::take(&path)),
+            None => snapshot::take(&path),
+        })
+        .await
+        .map_err(OpenError::db)?
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(StoreError::Unavailable.into())
+    }
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -16,7 +38,7 @@ impl Drop for Scratch {
     }
 }
 impl Scratch {
-    fn new(parent: &Path) -> Result<Self> {
+    fn new(parent: &Path) -> OpenResult<Self> {
         let path = parent.join(format!(".intake-preflight-{}", Uuid::new_v4()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -24,7 +46,7 @@ impl Scratch {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&path).map_err(db)?;
+        builder.create(&path).map_err(OpenError::db)?;
         Ok(Self(path))
     }
 }
@@ -36,11 +58,11 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 
 /// Returns true only for an atomically created new file. Existing empty files
 /// are foreign; an interrupted initialization requires explicit reconciliation.
-pub(super) async fn prepare(path: &Path) -> Result<bool> {
-    if !path.try_exists().map_err(db)? {
+pub(super) async fn prepare(path: &Path) -> OpenResult<bool> {
+    if !path.try_exists().map_err(OpenError::db)? {
         for suffix in ["-wal", "-shm", "-journal"] {
-            if sidecar(path, suffix).try_exists().map_err(db)? {
-                return Err(StoreError::Invalid);
+            if sidecar(path, suffix).try_exists().map_err(OpenError::db)? {
+                return Err(StoreError::Invalid.into());
             }
         }
     }
@@ -54,7 +76,7 @@ pub(super) async fn prepare(path: &Path) -> Result<bool> {
             return Ok(true);
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(db(error)),
+        Err(error) => return Err(OpenError::db(error)),
     }
     inspect(path, false).await?;
     Ok(false)
@@ -62,9 +84,9 @@ pub(super) async fn prepare(path: &Path) -> Result<bool> {
 
 /// Emergency operator writes require the exact current schema. Inspect only an
 /// expendable copy; neither source migration nor initialization is permitted.
-pub(super) async fn current(path: &Path) -> Result<()> {
-    if !path.try_exists().map_err(db)? {
-        return Err(StoreError::Invalid);
+pub(super) async fn current(path: &Path) -> OpenResult<()> {
+    if !path.try_exists().map_err(OpenError::db)? {
+        return Err(StoreError::Invalid.into());
     }
     inspect(path, true).await
 }
@@ -75,26 +97,12 @@ pub(super) async fn current(path: &Path) -> Result<()> {
 /// sidecars or any recovery state. Any doubt answers `None`.
 pub(super) async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
     let known = sqlx::migrate!("./migrations").iter().count();
-    // Only plain files: never follow an alias or open a FIFO/device (a copy
-    // from a FIFO would block startup).
-    let regular = |p: &Path| fs::symlink_metadata(p).map(|m| m.file_type().is_file());
-    if !regular(path).ok()? || sidecar(path, "-journal").try_exists().ok()? {
+    crate::paths::validate(path).ok()?;
+    if !path.try_exists().ok()? || sidecar(path, "-journal").try_exists().ok()? {
         return None;
     }
-    let wal = sidecar(path, "-wal");
-    match regular(&wal) {
-        Ok(true) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        _ => return None,
-    }
-    let scratch = Scratch::new(path.parent()?).ok()?;
+    let scratch = snapshot(path).await.ok()?;
     let copied = scratch.0.join("probe.sqlite3");
-    fs::copy(path, &copied).ok()?;
-    match fs::copy(&wal, sidecar(&copied, "-wal")) {
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return None,
-    }
     let mut probe = SqliteConnection::connect_with(&crate::migration_options(
         SqliteConnectOptions::new()
             .filename(&copied)
@@ -111,21 +119,16 @@ pub(super) async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
     (recorded > known).then_some((recorded, known))
 }
 
-async fn inspect(path: &Path, current_only: bool) -> Result<()> {
+async fn inspect(path: &Path, current_only: bool) -> OpenResult<()> {
     // WAL stores have no rollback journal. Never recover a foreign hot journal.
-    if sidecar(path, "-journal").try_exists().map_err(db)? {
-        return Err(StoreError::Invalid);
+    if sidecar(path, "-journal")
+        .try_exists()
+        .map_err(OpenError::db)?
+    {
+        return Err(StoreError::Invalid.into());
     }
-    let scratch = Scratch::new(path.parent().ok_or(StoreError::Invalid)?)?;
+    let scratch = snapshot(path).await?;
     let copied = scratch.0.join("probe.sqlite3");
-    fs::copy(path, &copied).map_err(db)?;
-    match fs::copy(sidecar(path, "-wal"), sidecar(&copied, "-wal")) {
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(db(error)),
-    }
-    // Rebuild SHM only on the expendable copy. read_only on the source alone is
-    // insufficient: SQLite may create or modify source sidecars on a refused open.
     // The rehearsal migrates like Store::open does: temporary storage in memory.
     let mut probe = SqliteConnection::connect_with(&crate::migration_options(
         SqliteConnectOptions::new()
@@ -134,16 +137,16 @@ async fn inspect(path: &Path, current_only: bool) -> Result<()> {
             .create_if_missing(false),
     ))
     .await
-    .map_err(db)?;
-    let result = async {
+    .map_err(OpenError::db)?;
+    let result: OpenResult<()> = async {
         identify(&mut probe).await?;
         if current_only {
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
                 .fetch_one(&mut probe)
                 .await
-                .map_err(db)?;
+                .map_err(OpenError::db)?;
             if count as usize != sqlx::migrate!("./migrations").iter().count() {
-                return Err(StoreError::Invalid);
+                return Err(StoreError::Invalid.into());
             }
         }
         // Rehearse all pending upgrades on the disposable copy, including data
@@ -152,79 +155,82 @@ async fn inspect(path: &Path, current_only: bool) -> Result<()> {
             sqlx::migrate!("./migrations")
                 .run(&mut probe)
                 .await
-                .map_err(db)?;
+                .map_err(OpenError::db)?;
         }
         let violations = sqlx::query("PRAGMA foreign_key_check")
             .fetch_all(&mut probe)
             .await
-            .map_err(db)?;
+            .map_err(OpenError::db)?;
         if !violations.is_empty() {
-            return Err(StoreError::Invalid);
+            return Err(StoreError::Invalid.into());
         }
         Ok(())
     }
     .await;
-    let closed = probe.close().await.map_err(db);
+    let closed = probe.close().await.map_err(OpenError::db);
     result?;
     closed?;
     Ok(())
 }
 
-async fn schema(connection: &mut SqliteConnection) -> Result<Vec<(String, String, String)>> {
+async fn schema(connection: &mut SqliteConnection) -> OpenResult<Vec<(String, String, String)>> {
     let rows = sqlx::query(
         "SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name",
     )
     .fetch_all(connection)
     .await
-    .map_err(db)?;
+    .map_err(OpenError::db)?;
     Ok(rows
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect())
 }
-async fn identify(probe: &mut SqliteConnection) -> Result<()> {
+async fn identify(probe: &mut SqliteConnection) -> OpenResult<()> {
     let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
         .fetch_one(&mut *probe)
         .await
-        .map_err(db)?;
+        .map_err(OpenError::db)?;
     if mode != "wal" {
-        return Err(StoreError::Invalid);
+        return Err(StoreError::Invalid.into());
     }
     let rows = sqlx::query(
         "SELECT version,description,success,checksum FROM _sqlx_migrations ORDER BY version",
     )
     .fetch_all(&mut *probe)
     .await
-    .map_err(db)?;
+    .map_err(OpenError::db)?;
     let migrator = sqlx::migrate!("./migrations");
     if rows.is_empty() || rows.len() > migrator.iter().count() {
-        return Err(StoreError::Invalid);
+        return Err(StoreError::Invalid.into());
     }
     let mut expected = SqliteConnection::connect("sqlite::memory:")
         .await
-        .map_err(db)?;
-    expected.ensure_migrations_table().await.map_err(db)?;
+        .map_err(OpenError::db)?;
+    expected
+        .ensure_migrations_table()
+        .await
+        .map_err(OpenError::db)?;
     for (row, migration) in rows.iter().zip(migrator.iter()) {
         if row.get::<i64, _>("version") != migration.version
             || row.get::<String, _>("description").as_str() != migration.description.as_ref()
             || !row.get::<bool, _>("success")
             || row.get::<Vec<u8>, _>("checksum").as_slice() != migration.checksum.as_ref()
         {
-            return Err(StoreError::Invalid);
+            return Err(StoreError::Invalid.into());
         }
         sqlx::raw_sql(&migration.sql)
             .execute(&mut expected)
             .await
-            .map_err(db)?;
+            .map_err(OpenError::db)?;
     }
     // Includes tables, triggers, explicit indexes and SQLx's own metadata table.
     // A supported earlier prefix can migrate only after its schema is identified.
     let matches = schema(probe).await? == schema(&mut expected).await?;
-    expected.close().await.map_err(db)?;
+    expected.close().await.map_err(OpenError::db)?;
     if matches {
         Ok(())
     } else {
-        Err(StoreError::Invalid)
+        Err(StoreError::Invalid.into())
     }
 }
 

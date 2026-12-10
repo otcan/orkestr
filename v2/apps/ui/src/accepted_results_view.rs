@@ -259,6 +259,12 @@ pub fn AcceptedReplies(
     let update_answers =
         crate::accepted_payloads_view::answers(owner, &id, &reader_rows, &failed.read());
     let rows = chat_timeline::ordered_with_updates(&messages, &results, &posts, &shown_updates);
+    let loaded_targets = rows.as_ref().map_or_else(
+        |_| BTreeMap::new(),
+        |rows| {
+            crate::reply_quote_view::loaded_targets(rows, &silent.read(), &answers, &update_answers)
+        },
+    );
     // Every file of the shown messages: the owner's attachments and the
     // files of each answer whose text the chat has read.
     let shown_files = match (&rows, files.is_some()) {
@@ -325,16 +331,26 @@ pub fn AcceptedReplies(
         if let Ok(rows) = rows {
             if inline && !opening && rows.is_empty() && !busy() { p { class: "empty-conversation", "Start a conversation. Your messages and accepted replies will appear here." } }
             ol { class: if inline { "chat-messages" } else { "messages" },
-                for row in rows.into_iter().filter(|row| !row.is_silenced(&silent.read()) && !row.is_silent_notice()) {
-                    li { key: "{row.key()}", class: match &row { _ if row.is_notice() => "revision-notice-row", Row::Input(_) => "user-message", Row::Reply(_) => "assistant-message", Row::Post(_) => "assistant-message post-message", Row::Update(_) => "assistant-message update-message" }, "data-replyable": "{inline && row.is_replyable()}",
+                for (row, anchor, can_reply) in rows.into_iter()
+                    .filter(|row| !row.is_silenced(&silent.read()) && !row.is_silent_notice())
+                    .map(|row| {
+                        let quote_id = row.quote_id();
+                        let can_reply = inline && loaded_targets.contains_key(&quote_id);
+                        let anchor = can_reply.then(|| crate::reply_quote_view::anchor(&quote_id));
+                        (row, anchor, can_reply)
+                    })
+                {
+                    li { key: "{row.key()}", class: match &row { _ if row.is_notice() => "revision-notice-row", Row::Input(_) => "user-message", Row::Reply(_) => "assistant-message", Row::Post(_) => "assistant-message post-message", Row::Update(_) => "assistant-message update-message" },
+                        id: anchor, tabindex: can_reply.then_some("-1"), "data-replyable": "{can_reply}",
                         match &row {
                             Row::Input(input) => rsx! { crate::chat_input_view::ChatInput {
-                                input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired
+                                input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired,
+                                quote_target: input.reply_to.as_ref().and_then(|quote| chat_timeline::loaded_quote_target(quote, &loaded_targets)).map(str::to_owned)
                             } },
-                            Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired,
+                            Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired, can_reply,
                                 answer: answers.get(&reply.acceptance_sequence).cloned().unwrap_or(Answer::Loading) } },
-                            Row::Post(post) => rsx! { crate::conversation_posts_view::PostBubble { post: post.clone() } },
-                            Row::Update(update) => rsx! { crate::run_updates_view::UpdateBubble { conversation: id.clone(), update: update.clone(),
+                            Row::Post(post) => rsx! { crate::conversation_posts_view::PostBubble { conversation: id.clone(), post: post.clone(), can_reply, onexpired } },
+                            Row::Update(update) => rsx! { crate::run_updates_view::UpdateBubble { conversation: id.clone(), update: update.clone(), can_reply,
                                 answer: update_answers.get(&update.sequence).cloned().unwrap_or(Answer::Loading), onexpired } },
                         }
                         if let Row::Post(post) = &row {
@@ -349,7 +365,7 @@ pub fn AcceptedReplies(
             }
         } else { p { role: "alert", "Conversation order could not be verified. Reload history." } }
         if inline {
-            crate::outbox_view::OutboxBubbles { target: orkestr_v2_ui::outbox::Target::Native(id.clone()), shown: messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>() }
+            crate::outbox_view::OutboxBubbles { target: orkestr_v2_ui::outbox::Target::Native(id.clone()), shown: messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), quote_targets: loaded_targets.clone() }
             // Every update is its own message above; while the run still
             // works, this line says more is coming.
             if let Some(state) = working {
@@ -377,6 +393,7 @@ pub fn KindLabel(kind: MessageKind) -> Element {
 fn AcceptedReply(
     conversation: String,
     row: AcceptedResult,
+    can_reply: bool,
     /// What the chat has read for this reply (ORK-797). Text once read stays.
     answer: Answer,
     session_scope: Signal<SessionScope>,
@@ -438,8 +455,8 @@ fn AcceptedReply(
                         }
                     }
                     crate::message_actions_view::MessageMenu { message_id: row.completion_event_id.to_string(),
-                        copy: Some(display),
-                        reply: Some(crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text }),
+                        copy: Some(display.clone()),
+                        reply: can_reply.then(|| crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text: display }),
                         onexpired }
                 }
             }

@@ -3,7 +3,7 @@
 //! namespace; it never grants authority: every restored item is re-validated
 //! and still needs an explicit Send to continue.
 use crate::{beta_inputs::SavedInputs, beta_window::WindowIntents, Draft, Submission};
-use orkestr_v2_contracts::{ExecutionWindowRequest, MessageInput};
+use orkestr_v2_contracts::{ExecutionWindowRequest, MessageInput, ReplyTo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,6 +20,8 @@ struct StoredDraft {
     conversation: String,
     text: String,
     pending: Option<MessageInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quote: Option<ReplyTo>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,13 +57,18 @@ pub fn encode(
         version: VERSION,
         drafts: drafts
             .iter()
-            .filter(|(_, d)| !d.text.is_empty() || d.pending.is_some())
+            .filter(|(_, d)| {
+                !d.text.is_empty()
+                    || d.pending.is_some()
+                    || d.quote.as_ref().is_some_and(ReplyTo::valid)
+            })
             .filter(|(_, d)| d.text.len() <= TEXT_MAX)
             .take(DRAFTS_MAX)
             .map(|(conversation, d)| StoredDraft {
                 conversation: conversation.clone(),
                 text: d.text.clone(),
                 pending: d.pending.as_ref().map(|p| p.input.clone()),
+                quote: d.quote.as_ref().filter(|quote| quote.valid()).cloned(),
             })
             .collect(),
         saved: saved.all().to_vec(),
@@ -120,7 +127,7 @@ pub fn restore(
                 text: draft.text,
                 revision: if edited { 2 } else { 1 },
                 pending: draft.pending.map(|input| Submission { input, revision: 1 }),
-                quote: None,
+                quote: draft.quote.filter(ReplyTo::valid),
             },
         );
         counts.0 += 1;

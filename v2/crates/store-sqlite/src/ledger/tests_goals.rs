@@ -1,3 +1,6 @@
+#[path = "tests_goals/owner.rs"]
+mod owner;
+
 use super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::ThreadListQuery;
 use serde_json::{json, Value};
@@ -420,8 +423,6 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    crate::test_template::downgrade_read_indexes(&mut tx).await;
-    crate::operator_alerts::rollback::downgrade(&mut tx).await;
     let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
@@ -431,6 +432,8 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         "The 0120 inverse must run before the 0115 inverse"
     );
     downgrade_task_center_fields(&mut tx).await;
+    crate::test_template::downgrade_read_indexes(&mut tx).await;
+    crate::operator_alerts::rollback::downgrade(&mut tx).await;
     let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
         .fetch_one(&mut *tx)
         .await
