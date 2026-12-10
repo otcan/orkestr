@@ -15,6 +15,13 @@ const MANIFEST: &str = "ORKESTR_V2_TASK_CENTER_ENROLLMENT_MANIFEST";
 const RESERVED_POOL: &str = "ORKESTR_V2_TASK_CENTER_RESERVED_POOL";
 const APPLY_ENABLED: &str = "ORKESTR_V2_TASK_CENTER_ENROLLMENT_APPLY";
 
+const REQUIRED_CANARIES: [Uuid; 4] = [
+    uuid::uuid!("c1d2cbc3-a976-4157-a50e-9d62a0066b62"),
+    uuid::uuid!("9a47181a-ecc4-4760-9df8-14128a9a8a4c"),
+    uuid::uuid!("23504e86-9b3b-4a02-8370-8ab29060518b"),
+    uuid::uuid!("69d48205-098b-4971-b7b6-5ad422372b28"),
+];
+
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -30,6 +37,14 @@ pub(crate) fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 struct ReservedPool {
     conversations: BTreeSet<Uuid>,
+}
+
+impl ReservedPool {
+    fn validated(self) -> Option<BTreeSet<Uuid>> {
+        let pool = self.conversations;
+        (!pool.contains(&Uuid::nil()) && REQUIRED_CANARIES.iter().all(|id| pool.contains(id)))
+            .then_some(pool)
+    }
 }
 
 fn read_json<T: DeserializeOwned>(var: &str) -> Option<T> {
@@ -48,9 +63,7 @@ fn read_json<T: DeserializeOwned>(var: &str) -> Option<T> {
 
 async fn rules() -> EnrollmentRules {
     tokio::task::spawn_blocking(|| EnrollmentRules {
-        reserved: read_json::<ReservedPool>(RESERVED_POOL)
-            .map(|pool| pool.conversations)
-            .filter(|pool| pool.len() >= 4 && !pool.contains(&Uuid::nil())),
+        reserved: read_json::<ReservedPool>(RESERVED_POOL).and_then(ReservedPool::validated),
         classifications: read_json::<BTreeMap<Uuid, EnrollmentClassification>>(MANIFEST)
             .unwrap_or_default(),
     })
@@ -150,4 +163,46 @@ async fn undo(
         .await
         .map(output)
         .map_err(ledger_http::failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_pool_rejects_four_unrelated_ids() {
+        let conversations = (1..=4).map(Uuid::from_u128).collect();
+        assert!(ReservedPool { conversations }.validated().is_none());
+    }
+
+    #[test]
+    fn reserved_pool_rejects_each_missing_canary_even_with_four_ids() {
+        for missing in REQUIRED_CANARIES {
+            let mut conversations = BTreeSet::from(REQUIRED_CANARIES);
+            conversations.remove(&missing);
+            conversations.insert(Uuid::from_u128(1));
+            assert!(ReservedPool { conversations }.validated().is_none());
+        }
+    }
+
+    #[test]
+    fn reserved_pool_accepts_all_canaries_and_retains_extra_ids() {
+        let conversations = BTreeSet::from(REQUIRED_CANARIES);
+        assert_eq!(
+            ReservedPool {
+                conversations: conversations.clone()
+            }
+            .validated(),
+            Some(conversations.clone())
+        );
+        let mut conversations = conversations;
+        conversations.insert(Uuid::from_u128(1));
+        assert_eq!(
+            ReservedPool {
+                conversations: conversations.clone()
+            }
+            .validated(),
+            Some(conversations)
+        );
+    }
 }
