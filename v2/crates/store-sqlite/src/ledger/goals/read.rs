@@ -35,6 +35,8 @@ impl GoalRead {
         let row = self.goal;
         let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
         let mut state = row.state()?;
+        // Delivery is internal bookkeeping. Goal readers follow the original goal.set event.
+        state.notify_revision = None;
         let source_failure = row.failure()?;
         if let Some(failure) = &source_failure {
             state

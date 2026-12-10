@@ -789,10 +789,14 @@ agent goal updates are off. Create with
 `PUT /api/v2/task-center/goals/<goal_id>`. Send `command_id`, `title`,
 `objective` (the done condition), `status` (active, paused or done), and
 optionally `progress`, `next_step`, `position` and `tell_thread`. The
-browser displays progress and next step as thread-maintained fields and
-sends the revision it opened for edits. Position 1 makes the selected goal
+browser displays progress and next step as thread-maintained fields. Edits
+require `expected_revision` and preserve progress and next step when omitted.
+Browser sessions can also submit the same `goal.set` command to
+`POST /api/v2/ledger/commands`. Agent, coordinator, WhatsApp and service
+sessions cannot submit that command. Position 1 makes the selected goal
 main and shifts its peers. Owner changes record `goal.set` and affected
-peers record `goal.reordered`. Goal history is on the editor and available
+peers record `goal.reordered` with a new revision and update attributed to
+the owner. Lower-priority peers outside the move keep their current revision. Goal history is on the editor and available
 at `GET /api/v2/task-center/goals/<goal_id>/history`.
 
 An Owner-set badge reflects durable authorship. Subsequent agent observations
@@ -800,13 +804,15 @@ can update progress, blockers, next step and evidence. The owner retains
 control of title, status, done condition and order. A proposal can change the
 objective with owner approval. Editing the title or done condition cancels a
 pending proposal based on the previous scope. **Tell the thread now** records
-a marker on the saved revision. The next eligible Deep turn asks the agent
-to re-read its ledger snapshot. Saving the marker leaves run admission and
+a marker on the saved revision. The next eligible Deep turn with goals enabled asks the agent to re-read its
+ledger snapshot inside the goal note. The request stays pending while goals are
+off. Clearing the delivery marker has no effect on goal history or revision. Saving the marker leaves run admission and
 message delivery to their existing entry points.
 
 During an opted-in Deep turn, maintain the big-picture goal for the outcome
 the thread exists to achieve over the coming months. Use a title that
-describes that outcome, and specify how the owner would know it is achieved.
+describes that outcome. Use the existing Goal 1, with its owner-set done
+condition. A milestone or a fix belongs in next step.
 Use progress for where things stand today and `goal-update --next-step` for
 the current concrete milestone. Before the final reply, use `ledger.py snapshot`
 to get goal IDs and the authenticated run ID, then record only changed facts

@@ -10,7 +10,8 @@
 //!   continuations, runs and recent events.
 //! - `GET /api/v2/ledger/events?after=&limit=`: events after a sequence.
 //! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`,
-//!   `task.control`, `task.complete`. 201 with the receipt, 200 for a replay.
+//!   `task.control`, `task.complete`, and `goal.set` (browser session only).
+//!   201 with the receipt, 200 for a replay.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/enrollment`: pilot enrollment.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/system-limits`: the system
 //!   continuation limits (defaults or the owner's override; `PUT` only with

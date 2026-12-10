@@ -241,6 +241,7 @@ impl Store {
             extension_ceiling_ms: None,
             ledger_enrolled,
             goals_enabled,
+            goal_notice: false,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),
@@ -258,8 +259,8 @@ impl Store {
         )
         .await?;
         let notice = orkestr_v2_contracts::ledger::GOAL_CHANGE_NOTE;
-        if won
-            && ledger_enrolled
+        capability.goal_notice = won
+            && goals_enabled
             && !capability
                 .text()
                 .starts_with(super::parallel_deep_turns::SLOT_NOTE)
@@ -270,10 +271,7 @@ impl Store {
                 row.get("conversation_id"),
             )
             .await
-            .unwrap_or(false)
-        {
-            capability.prepend_internal_note(notice);
-        }
+            .unwrap_or(false);
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("consume-before-commit");
         #[cfg(feature = "fixture-test-controls")]
