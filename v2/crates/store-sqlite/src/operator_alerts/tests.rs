@@ -208,6 +208,7 @@ async fn operator_alerts_down_steps_preserve_coordinator_and_refuse_alert_use() 
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    crate::ledger::downgrade_task_center_fields(&mut tx).await;
     crate::test_template::downgrade_read_indexes(&mut tx).await;
     rollback::downgrade(&mut tx).await;
     let (purpose, scope): (String, String) = sqlx::query_as(
