@@ -9,6 +9,45 @@ pub struct FastSource {
     pub event_id: EventId,
     pub sequence: i64,
 }
+
+fn source_sql(window: bool) -> String {
+    // A window-scoped poll starts with its inputs, even when the caller's
+    // cursor is zero and the conversation has years of journal history.
+    let events = if window {
+        "execution_window_inputs i CROSS JOIN events e ON e.id=i.event_id"
+    } else {
+        "events e"
+    };
+    let membership = if window { "AND i.window_id=?4" } else { "" };
+    format!(
+        "SELECT e.id,e.message_id,e.sequence FROM {events} CROSS JOIN messages m ON m.id=e.message_id
+         WHERE e.owner_id=?1 AND e.conversation_id=?2 AND m.owner_id=e.owner_id
+           AND m.conversation_id=e.conversation_id AND e.kind='message_accepted'
+           AND m.actor_kind='owner' AND e.sequence>?3 {membership}
+           AND NOT EXISTS(SELECT 1 FROM production_runs r
+             WHERE r.owner_id=e.owner_id AND r.event_id=e.id AND r.role='fast')
+           AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=e.id)
+         ORDER BY e.sequence LIMIT 1"
+    )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn periodic_reads_fast_source_seeks_the_current_windows_inputs() {
+    use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
+    let searches = [
+        &[
+            "execution_window_inputs_window_message (window_id=?)",
+            "sqlite_autoindex_events_1 (id=?)",
+            "sqlite_autoindex_messages_1 (id=?)",
+            "production_fast_source (owner_id=? AND event_id=?)",
+        ][..],
+        HOLD_LOOKUPS,
+    ]
+    .concat();
+    assert_indexed(&source_sql(true), 4, &searches).await;
+}
+
 impl Store {
     /// Exclusive journal-sequence cursor. Select the earliest immutable owner
     /// input not already scheduled as Fast and not held by Stop/timer authority.
@@ -33,10 +72,15 @@ impl Store {
         let window = self
             .execution_window_input_in(&mut tx, conversation, None)
             .await?;
-        let row = sqlx::query("SELECT e.id,e.message_id,e.sequence FROM events e JOIN messages m ON m.id=e.message_id WHERE e.owner_id=? AND e.conversation_id=? AND m.owner_id=e.owner_id AND m.conversation_id=e.conversation_id AND e.kind='message_accepted' AND m.actor_kind='owner' AND e.sequence>? AND (? IS NULL OR EXISTS(SELECT 1 FROM execution_window_inputs i WHERE i.window_id=? AND i.event_id=e.id)) AND NOT EXISTS(SELECT 1 FROM production_runs r WHERE r.owner_id=e.owner_id AND r.event_id=e.id AND r.role='fast') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=e.id) ORDER BY e.sequence LIMIT 1")
-            .bind(c.owner.to_string()).bind(conversation.to_string()).bind(after_sequence)
-            .bind(&window).bind(&window)
-            .fetch_optional(&mut *tx).await.map_err(db)?;
+        let sql = source_sql(window.is_some());
+        let mut query = sqlx::query(&sql)
+            .bind(c.owner.to_string())
+            .bind(conversation.to_string())
+            .bind(after_sequence);
+        if let Some(window) = window {
+            query = query.bind(window);
+        }
+        let row = query.fetch_optional(&mut *tx).await.map_err(db)?;
         let result = row
             .map(|r| -> Result<_> {
                 Ok(FastSource {
