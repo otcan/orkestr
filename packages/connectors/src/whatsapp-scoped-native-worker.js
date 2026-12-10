@@ -55,8 +55,8 @@ export function createScopedNativeWorkerPolicy(config,{createTransport=createSco
    const st=fs.lstatSync(profile);if(!st.isDirectory() || st.isSymbolicLink())throw new Error('scoped_worker_existing_session_required');
    started=true;
   },
-  checkRequest(method,url,body,seenHeader,operator) {
-   if(isScopedGroupSeenPost(method,url.pathname))return seen.request(url,body,seenHeader,operator);
+  checkRequest(method,url,body,seenHeader,seenOperator) {
+   if(isScopedGroupSeenPost(method,url.pathname))return seen.request(url,body,seenHeader,seenOperator);
    if(pairing.requestAllowed(method,url,body))return;
    body ||= {};
    if(method==='GET' && ['/health','/accounts'].includes(url.pathname))return;
