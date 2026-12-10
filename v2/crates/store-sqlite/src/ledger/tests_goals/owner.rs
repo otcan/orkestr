@@ -37,7 +37,7 @@ async fn goal_set_audits_owner_actions_and_supersedes_proposals_on_scope_edits()
     let edit = owner_set(
         GoalSetTarget::Edit {
             goal_id: id,
-            expected_revision: Some(2),
+            expected_revision: 2,
         },
         "Two verified samples with receipts are available",
     );
@@ -123,7 +123,7 @@ async fn goals_keep_dense_priority_across_agent_adds_and_owner_moves() {
     let LedgerCommand::GoalSet(mut main) = owner_set(
         GoalSetTarget::Edit {
             goal_id: last,
-            expected_revision: Some(1),
+            expected_revision: 1,
         },
         "Last outcome",
     ) else {
@@ -171,6 +171,8 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
         unreachable!()
     };
     create.tell_thread = true;
+    let pending_notice =
+        "SELECT count(*) FROM ledger_goals WHERE json_extract(state, '$.notify_revision')=1";
     let inputs = lab.count("SELECT count(*) FROM messages").await;
     let runs = lab.count("SELECT count(*) FROM production_runs").await;
     lab.owner("mark", LedgerCommand::GoalSet(create))
@@ -181,18 +183,103 @@ async fn goal_notice_is_delivered_once_by_the_next_existing_deep_turn() {
         lab.count("SELECT count(*) FROM production_runs").await,
         runs
     );
-    assert_eq!(page(&lab).await.goals[0].state.notify_revision, Some(1));
-    for (key, expected) in [("notice", true), ("no-repeat", false)] {
-        lab.message(
-            key,
-            "Synthetic owner message",
-            Some(orkestr_v2_contracts::InputAuthor::Owner),
-        )
-        .await;
-        let text = lab.case.start_turn_text(&lab.c, key).await;
-        assert_eq!(text.starts_with(GOAL_CHANGE_NOTE), expected);
-        lab.case.finish_turn(&lab.c, key).await;
-    }
-    assert!(page(&lab).await.goals[0].state.notify_revision.is_none());
+    assert_eq!(lab.count(pending_notice).await, 1);
+    lab.message(
+        "goals-off",
+        "Synthetic owner message",
+        Some(orkestr_v2_contracts::InputAuthor::Owner),
+    )
+    .await;
+    let off = lab.case.dispatch_next(&lab.c, "goals-off").await;
+    assert!(!off.goals_enabled());
+    assert!(!off.goal_notice());
+    assert_eq!(lab.count(pending_notice).await, 1);
+
+    enabled(&lab, true).await.unwrap();
+    crate::ledger::tests_system_cut::system_input(&lab).await;
+    lab.case.finish_turn(&lab.c, "goals-off").await;
+    let dispatch = lab.case.dispatch_next(&lab.c, "system").await;
+    assert!(
+        dispatch
+            .text()
+            .starts_with(crate::ledger::tests_system_cut::SYSTEM_TEXT),
+        "{}",
+        dispatch.text()
+    );
+    assert!(dispatch.goals_enabled());
+    assert!(dispatch.goal_notice());
+    lab.case.finish_turn(&lab.c, "system").await;
+    lab.message(
+        "no-repeat",
+        "Synthetic owner message",
+        Some(orkestr_v2_contracts::InputAuthor::Owner),
+    )
+    .await;
+    assert!(!lab
+        .case
+        .dispatch_next(&lab.c, "no-repeat")
+        .await
+        .goal_notice());
+    lab.case.finish_turn(&lab.c, "no-repeat").await;
+    assert_eq!(lab.count(pending_notice).await, 0);
     lab.finish().await;
+}
+
+#[tokio::test]
+async fn owner_goal_limit_and_legacy_priorities_match_both_reads() {
+    let lab = Lab::new().await;
+    let add = GoalSetTarget::Create {
+        conversation_id: lab.c.clone(),
+    };
+    for n in 0..GOALS_PER_CONVERSATION {
+        lab.owner(&format!("create-{n}"), owner_set(add.clone(), "An outcome"))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        lab.owner("overflow", owner_set(add, "Another outcome"))
+            .await,
+        Err(ResourceError::Conflict("ledger_goal_limit"))
+    ));
+    sqlx::query("UPDATE ledger_goals SET state=json_remove(state,'$.priority')")
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let thread = page(&lab).await;
+    assert!(thread
+        .goals
+        .windows(2)
+        .all(|pair| pair[0].id.0 < pair[1].id.0));
+    let global = lab
+        .store()
+        .task_center_goals_all(
+            lab.case.browser(),
+            lab.case.owner(),
+            &orkestr_v2_contracts::task_center::GoalListQuery::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(global.total, GOALS_PER_CONVERSATION as u64);
+    for (index, row) in global.rows.iter().enumerate() {
+        assert_eq!(row.goal, thread.goals[index]);
+        assert_eq!(row.goal.state.priority, Some(index as u32 + 1));
+    }
+    lab.finish().await;
+}
+
+#[test]
+fn goal_set_rejects_coordinator_and_whatsapp_callers() {
+    let owner = OwnerId(Uuid::new_v4());
+    let result = crate::ledger::goals::authorize_set(&Caller::Coordinator {
+        owner: owner.clone(),
+        conversation: ConversationId(Uuid::new_v4()),
+    });
+    assert!(matches!(result, Err(ResourceError::Unauthorized)));
+    let result = crate::ledger::goals::authorize_set(&Caller::Owner {
+        owner,
+        channel: LedgerChannel::Whatsapp,
+        source_message: Some(Uuid::new_v4()),
+        binding: Some(MessageBinding::ReplyQuote),
+    });
+    assert!(matches!(result, Err(ResourceError::Unauthorized)));
 }

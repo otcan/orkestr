@@ -193,7 +193,9 @@ pub struct GoalWrite {
     pub title: String,
     pub objective: String,
     pub status: crate::ledger::GoalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
 }
 
