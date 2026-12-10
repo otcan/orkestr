@@ -210,10 +210,11 @@ impl WorkerSandbox {
         let slot = Slot::acquire()?;
         let filter = linux::filter()?;
         let deadline = Instant::now() + limits.timeout;
-        let child = self
-            .command(code, limits, &filter)
-            .spawn()
-            .map_err(|_| Error::Io)?;
+        let mut command = self.command(code, limits, &filter);
+        if cancellation.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let child = command.spawn().map_err(|_| Error::Io)?;
         let mut owned = Owned(Some(child));
         drop(filter); // Only the child's sealed policy fd survives until bwrap consumes it.
         let stdout = owned.0.as_mut().unwrap().stdout.take().ok_or(Error::Io)?;

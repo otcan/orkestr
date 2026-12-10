@@ -28,7 +28,9 @@ pub struct OfflinePythonDispatcher {
     #[cfg(test)]
     spawned: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
-    before_fence: Option<tokio::sync::mpsc::UnboundedSender<GrantDeadline>>,
+    before_fence: Option<Arc<dyn Fn(GrantDeadline) + Send + Sync>>,
+    #[cfg(test)]
+    fence_clock: Option<tokio::runtime::Handle>,
 }
 pub struct OfflinePythonControl(watch::Sender<Option<ProviderAdmission>>);
 pub struct OfflinePythonSignals(watch::Receiver<Option<ProviderAdmission>>);
@@ -100,6 +102,8 @@ impl OfflinePythonDispatcher {
             spawned: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             before_fence: None,
+            #[cfg(test)]
+            fence_clock: None,
         })
     }
 
@@ -189,6 +193,8 @@ impl OfflinePythonDispatcher {
         let spawned = self.spawned.clone();
         #[cfg(test)]
         let before_fence = self.before_fence.clone();
+        #[cfg(test)]
+        let fence_clock = self.fence_clock.clone();
         let work = tokio::task::spawn_blocking(move || {
             // This permit remains owned through physical cleanup even if run's
             // future is dropped. No unconstrained blocking-pool queue is created.
@@ -202,11 +208,22 @@ impl OfflinePythonDispatcher {
             }
             #[cfg(test)]
             if let Some(before_fence) = before_fence {
-                let _ = before_fence.send(deadline);
+                before_fence(deadline);
+            }
+            if child_cancel.is_cancelled() {
+                return Execution {
+                    started: false,
+                    result: Err(UnknownReason::Sandbox(WorkerSandboxError::Cancelled)),
+                };
             }
             let child = store.with_offline_python_fence(&credential, &cap, || {
                 // The writer queue can consume the rest of the launch window.
-                if !deadline.can_spawn() {
+                let can_spawn = {
+                    #[cfg(test)]
+                    let _clock = fence_clock.as_ref().map(tokio::runtime::Handle::enter);
+                    deadline.can_spawn()
+                };
+                if !can_spawn {
                     return Err(UnknownReason::SpawnDeadline);
                 }
                 let child = sandbox
@@ -344,7 +361,7 @@ impl OfflinePythonDispatcher {
 fn unknown(launch: &ConsumedOfflinePython, reason: UnknownReason) -> OfflinePythonResult {
     if matches!(
         reason,
-        UnknownReason::SpawnDeadline | UnknownReason::Authority(_)
+        UnknownReason::SpawnDeadline | UnknownReason::Authority(_) | UnknownReason::Sandbox(_)
     ) {
         eprintln!(
             "offline_python delivery unknown: delegation_id={} reason={reason:?}",

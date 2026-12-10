@@ -43,7 +43,6 @@ impl GrantDeadline {
         Instant::now() < self.spawn_by
     }
 
-    #[cfg(test)]
     pub(super) fn spawn_by(self) -> Instant {
         self.spawn_by
     }

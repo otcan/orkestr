@@ -50,6 +50,15 @@ fn cutoff_expires_inside_the_fence_without_spawning() {
 }
 
 fn run_with_writer_hold(expire: bool) {
+    // The real Store fence needs a multi-thread runtime. Give just its
+    // inner cutoff check a paused clock that this test can advance.
+    let fence_clock = expire.then(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(1)
@@ -61,15 +70,14 @@ fn run_with_writer_hold(expire: bool) {
         let f = Case::new().await;
         let (before_fence, mut entering_fence) = tokio::sync::mpsc::unbounded_channel();
         let mut dispatcher = f.dispatcher();
-        dispatcher.before_fence = Some(before_fence);
+        dispatcher.before_fence = Some(Arc::new(move |deadline| {
+            before_fence.send(deadline).unwrap();
+        }));
+        dispatcher.fence_clock = fence_clock.as_ref().map(|clock| clock.handle().clone());
         let dispatcher = Arc::new(dispatcher);
         let grant = f.grant("tool", "print('after-contention')").await;
         let id = grant.id().to_string();
-        let mut writer = SqliteConnection::connect_with(
-            &SqliteConnectOptions::new().filename(f.root.join("core.sqlite3")),
-        )
-        .await
-        .unwrap();
+        let mut writer = writer(&f).await;
         let (busy, occupied) = oneshot::channel();
         let (unblock, released) = oneshot::channel();
         let blocker = tokio::task::spawn_blocking(move || {
@@ -103,8 +111,17 @@ fn run_with_writer_hold(expire: bool) {
             .await
             .expect("blocking task reached the fence after leaving the queue")
             .unwrap();
-        if expire {
-            tokio::time::sleep_until(deadline.spawn_by()).await;
+        if let Some(clock) = &fence_clock {
+            tokio::task::block_in_place(|| {
+                clock.block_on(async {
+                    tokio::time::advance(
+                        deadline
+                            .spawn_by()
+                            .saturating_duration_since(tokio::time::Instant::now()),
+                    )
+                    .await;
+                });
+            });
         }
         assert_eq!(dispatcher.spawned.load(Ordering::Acquire), 0);
         hold.commit().await.unwrap();
@@ -140,4 +157,46 @@ fn run_with_writer_hold(expire: bool) {
         );
         f.cleanup().await;
     });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_run_before_the_fence_skips_the_writer_and_spawn() {
+    let _serial = SERIAL.lock().await;
+    let f = Case::new().await;
+    let mut dispatcher = f.dispatcher();
+    let (at_fence, mut queued) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = oneshot::channel();
+    let released = std::sync::Mutex::new(Some(released));
+    dispatcher.before_fence = Some(Arc::new(move |_| {
+        at_fence.send(()).unwrap();
+        let _ = released.lock().unwrap().take().unwrap().blocking_recv();
+    }));
+    let dispatcher = Arc::new(dispatcher);
+    let grant = f.grant("tool", "print('cancelled')").await;
+    let (_control, signals) = offline_python_controls();
+    let d = dispatcher.clone();
+    let work = tokio::spawn(async move { d.run(grant, signals).await });
+    tokio::time::timeout(Duration::from_secs(2), queued.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut writer = writer(&f).await;
+    let hold = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    work.abort();
+    assert!(matches!(work.await, Err(error) if error.is_cancelled()));
+    release.send(()).unwrap();
+    // Attempting the fence would wait for this SQLite writer before returning.
+    wait_reaped().await;
+    assert_eq!(dispatcher.spawned.load(Ordering::Acquire), 0);
+    hold.commit().await.unwrap();
+    writer.close().await.unwrap();
+    f.cleanup().await;
+}
+
+async fn writer(f: &Case) -> SqliteConnection {
+    SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(f.root.join("core.sqlite3")),
+    )
+    .await
+    .unwrap()
 }

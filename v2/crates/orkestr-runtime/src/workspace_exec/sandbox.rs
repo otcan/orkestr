@@ -174,6 +174,19 @@ impl WorkspaceExecSandbox {
         cancellation: &WorkerCancellation,
         retained: Box<dyn Send>,
     ) -> Result<WorkspaceExecProcess> {
+        self.start_before(command, workspace, limits, cancellation, None, retained)
+    }
+
+    /// Also enforce an optional grant cutoff at the creating thread's spawn.
+    pub fn start_before(
+        &self,
+        command: &str,
+        workspace: WorkspaceDescriptors<'_>,
+        limits: WorkerLimits,
+        cancellation: &WorkerCancellation,
+        spawn_by: Option<Instant>,
+        retained: Box<dyn Send>,
+    ) -> Result<WorkspaceExecProcess> {
         let directory = File::from(
             workspace
                 .workspace()
@@ -187,6 +200,7 @@ impl WorkspaceExecSandbox {
             cancellation,
             retained,
             CommandKind::Command,
+            spawn_by,
         )
     }
 
@@ -213,9 +227,11 @@ impl WorkspaceExecSandbox {
             cancellation,
             retained,
             CommandKind::Job,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_directory(
         &self,
         command: &str,
@@ -224,6 +240,7 @@ impl WorkspaceExecSandbox {
         cancellation: &WorkerCancellation,
         retained: Box<dyn Send>,
         kind: CommandKind,
+        spawn_by: Option<Instant>,
     ) -> Result<WorkspaceExecProcess> {
         let maximum = self.limits(kind).ok_or(Error::InvalidInput)?;
         if command.is_empty()
@@ -286,6 +303,7 @@ impl WorkspaceExecSandbox {
             .transpose()?;
         let job = self.cgroups.job(&resources)?;
         let deadline = Instant::now() + limits.timeout;
+        let spawn_by = spawn_by.unwrap_or(deadline).min(deadline);
         let (readiness, notify) = std::os::unix::net::UnixStream::pair().map_err(|_| Error::Io)?;
         let mut child = Command::new("/usr/bin/python3");
         child
@@ -327,6 +345,7 @@ impl WorkspaceExecSandbox {
             readiness,
             limits,
             deadline,
+            spawn_by,
             cancellation.clone(),
             slot,
             retained,

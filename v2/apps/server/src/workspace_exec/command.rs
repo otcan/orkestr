@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 const SPAWN_DEADLINE: &str = "workspace command spawn deadline";
 const SPAWN_CANCELLED: &str = "workspace command cancelled before spawn";
 const INSUFFICIENT_LIFETIME: &str = "workspace command grant has insufficient lifetime";
+const MIN_TRUSTED_RUN_MS: i64 = 1_000;
 
 #[derive(Debug, PartialEq, Eq)]
 enum SpawnFailure {
@@ -32,10 +33,24 @@ impl SpawnFailure {
     }
 }
 
-pub(super) fn check_admission(expires_at_ms: i64) -> Result<(), &'static str> {
-    GrantDeadline::new(expires_at_ms)
-        .map(|_| ())
-        .ok_or(INSUFFICIENT_LIFETIME)
+pub(super) fn check_admission(
+    expires_at_ms: i64,
+    managed: bool,
+    trusted: bool,
+) -> Result<(), &'static str> {
+    // Managed commands use the Root manager's own launch and result bounds.
+    if managed {
+        return Ok(());
+    }
+    let remaining = expires_at_ms
+        .checked_sub(now_ms()?)
+        .ok_or(INSUFFICIENT_LIFETIME)?;
+    let fits = if trusted {
+        trusted_run_ms(remaining).is_some()
+    } else {
+        remaining > RESULT_MARGIN_MS
+    };
+    fits.then_some(()).ok_or(INSUFFICIENT_LIFETIME)
 }
 
 impl WorkspaceExecDispatcher {
@@ -77,11 +92,12 @@ impl WorkspaceExecDispatcher {
                         trusted.then_some(maximum),
                     )?;
                     sandbox
-                        .start(
+                        .start_before(
                             cap.source(),
                             workspace,
                             limits,
                             &child_cancel,
+                            Some(deadline.spawn_by().into_std()),
                             Box::new((permit, retained, cap.clone())),
                         )
                         .map(|child| (child, limits))
@@ -184,13 +200,18 @@ fn trusted_limits(
 ) -> Result<WorkerLimits, &'static str> {
     let remaining = expires_at_ms
         .checked_sub(now_ms)
-        .and_then(|remaining| remaining.checked_sub(RESULT_MARGIN_MS))
-        .filter(|remaining| *remaining >= 1_000)
+        .and_then(trusted_run_ms)
         .ok_or("workspace command expired")?;
     Ok(WorkerLimits {
         timeout: Duration::from_millis(remaining as u64).min(maximum.timeout),
         max_output_bytes: maximum.max_output_bytes,
     })
+}
+
+fn trusted_run_ms(remaining: i64) -> Option<i64> {
+    remaining
+        .checked_sub(RESULT_MARGIN_MS)
+        .filter(|runtime| *runtime >= MIN_TRUSTED_RUN_MS)
 }
 
 #[cfg(test)]
@@ -203,10 +224,36 @@ mod tests {
     fn legacy_admission_refuses_a_grant_with_only_the_result_margin() {
         let now = now_ms().unwrap();
         assert_eq!(
-            check_admission(now + RESULT_MARGIN_MS),
+            check_admission(now + RESULT_MARGIN_MS, false, false),
             Err(INSUFFICIENT_LIFETIME)
         );
-        assert_eq!(check_admission(now + RESULT_MARGIN_MS + 5_000), Ok(()));
+        assert_eq!(
+            check_admission(now + RESULT_MARGIN_MS + 5_000, false, false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn trusted_legacy_admission_requires_a_full_second_beyond_the_margin() {
+        let now = now_ms().unwrap();
+        assert_eq!(
+            check_admission(now + RESULT_MARGIN_MS + 500, false, true),
+            Err(INSUFFICIENT_LIFETIME)
+        );
+        assert_eq!(
+            trusted_run_ms(RESULT_MARGIN_MS + MIN_TRUSTED_RUN_MS),
+            Some(MIN_TRUSTED_RUN_MS)
+        );
+    }
+
+    #[test]
+    fn managed_admission_leaves_the_launch_window_to_root() {
+        let short_expiry = now_ms().unwrap() + RESULT_MARGIN_MS;
+        assert_eq!(check_admission(short_expiry, true, true), Ok(()));
+        assert_eq!(
+            check_admission(short_expiry, false, true),
+            Err(INSUFFICIENT_LIFETIME)
+        );
     }
 
     #[tokio::test(start_paused = true)]

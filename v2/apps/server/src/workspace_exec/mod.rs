@@ -112,9 +112,11 @@ impl WorkspaceExecDispatcher {
             .await
             .map_err(|_| "workspace command queue expired")?
             .map_err(|_| "workspace command queue unavailable")?;
-        if self.managed.is_none() {
-            command::check_admission(delegation.expires_at_ms())?;
-        }
+        command::check_admission(
+            delegation.expires_at_ms(),
+            self.managed.is_some(),
+            self.trusted(),
+        )?;
         let launch = match self
             .store
             .consume_workspace_exec(&self.credential, delegation)
