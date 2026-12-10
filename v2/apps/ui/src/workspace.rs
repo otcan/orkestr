@@ -379,8 +379,6 @@ pub fn Workspace(
                             crate::credentials_view::Credentials { key: "credentials-{session_scope.read().generation()}", csrf, session_scope, onexpired }
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
-                        } else if tab() == Tab::Ledger && ledger_route() == Route::LedgerCoverage {
-                            crate::enrollment_view::Coverage { csrf, session_scope, onexpired }
                         } else if tab() == Tab::Ledger {
                             crate::ledger_view::Ledger {
                                 route: ledger_route(), sidebar: rows_seen, csrf, session_scope, onexpired,
