@@ -45,6 +45,15 @@ pub fn state_from_slug(slug: &str) -> Option<TaskCenterState> {
     STATES.into_iter().find(|&state| state_slug(state) == slug)
 }
 
+pub fn counter_unit(state: TaskCenterState, count: u64) -> &'static str {
+    match (state, count) {
+        (NeedsYou, 1) => "card",
+        (NeedsYou, _) => "cards",
+        (_, 1) => "task",
+        _ => "tasks",
+    }
+}
+
 pub fn counts(counters: &Counters) -> impl Iterator<Item = (TaskCenterState, u64)> {
     STATES
         .into_iter()

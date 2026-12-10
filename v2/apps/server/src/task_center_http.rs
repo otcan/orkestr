@@ -33,7 +33,7 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::Conflict(code) => Error(
             StatusCode::CONFLICT,
             code,
-            "Task Center changed. Restart from the first page.",
+            "Invalid Task Center page cursor. Restart from the first page.",
         ),
         ResourceError::Unavailable => Error(
             StatusCode::SERVICE_UNAVAILABLE,

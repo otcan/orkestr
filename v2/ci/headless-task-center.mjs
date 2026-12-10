@@ -73,7 +73,9 @@ export async function taskCenter({ page, state, origin, phone }) {
   await view('#ledger');
   await text('.task-center-counters', '7 total tasks');
   await text('.task-center-counter-grid a[href="#ledger"]', '3');
+  await text('.task-center-counter-grid a[href="#ledger"] small', 'cards');
   await text(counter('working'), '3');
+  await text(`${counter('working')} small`, 'tasks');
   await text('.global-needs-you .ledger-count', '3');
   await text('.ledger-thread [data-request="R-12"]', 'Which sample');
   await text('.ledger-thread [data-request="R-11"] .ledger-context', 'The sample checks passed');
@@ -110,6 +112,9 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text('[aria-label="By thread"]', '52 threads');
   assert.equal(await page.$$('.task-center-thread').then(nodes => nodes.length), 50);
   await text('.task-center-thread', 'A sample receipt');
+  await text('.task-center-thread .task-center-thread-counts', '1 card');
+  await text('.task-center-thread .task-center-thread-counts', '2 tasks');
+  await text('.task-center-thread .task-center-fields', 'Last activity');
   await text('.task-center-enrolled', 'Enrolled');
   await page.click('[aria-label="By thread"] > button.task-center-more');
   await text('.task-center-thread:last-child', 'Example thread 50');

@@ -322,7 +322,7 @@ async fn apply_is_explicit_atomic_replay_safe_and_restores_settings_on_undo() {
         .await
         .unwrap();
     assert_eq!(rows, 1);
-    let guarded: i64 = sqlx::query_scalar(crate::ledger::ROLLBACK_0116_CHECK)
+    let guarded: i64 = sqlx::query_scalar(crate::ledger::ROLLBACK_0114_CHECK)
         .fetch_one(&store.pool)
         .await
         .unwrap();
