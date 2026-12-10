@@ -39,7 +39,9 @@ mod continue_web;
 mod control;
 mod coordinator;
 pub(crate) mod cut_pass;
+pub mod enrollment;
 pub(crate) mod fence;
+mod goals;
 mod observe;
 mod query;
 pub(crate) mod rebind;
@@ -88,6 +90,8 @@ mod tests_enrolled_turns;
 #[cfg(test)]
 mod tests_fixture;
 #[cfg(test)]
+mod tests_goals;
+#[cfg(test)]
 mod tests_migration;
 #[cfg(test)]
 mod tests_rebind;
@@ -125,6 +129,7 @@ pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
+pub(crate) use goals::enabled as goals_enabled;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
@@ -236,16 +241,17 @@ async fn event_sequence(c: &mut Conn, owner: &str) -> Result<i64> {
         .map_err(unavailable)
 }
 
-async fn enrolled(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?",
-    )
+pub(crate) async fn enrolled(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
+    let participating = enrollment::PARTICIPATING;
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM ledger_enrollments n
+        WHERE owner_id=? AND conversation_id=? AND {participating})"
+    ))
     .bind(owner)
     .bind(conversation)
     .fetch_one(c)
     .await
-    .map_err(unavailable)?;
-    Ok(n == 1)
+    .map_err(unavailable)
 }
 
 /// Next short-ref number of the owner (`T-n` for tasks, `R-n` for requests).
@@ -386,7 +392,10 @@ impl Store {
         let mut tx = self
             .owner_scope(credential, owner, conversation, false)
             .await?;
-        let value = enrolled(&mut tx, &owner.to_string(), &conversation.to_string()).await?;
+        let value =
+            enrollment::enrollment_time(&mut tx, &owner.to_string(), &conversation.to_string())
+                .await?
+                .is_some();
         tx.commit().await.map_err(unavailable)?;
         Ok(value)
     }

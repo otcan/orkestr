@@ -50,7 +50,7 @@ The notify integration places its own best-effort handoff on a root-owned spool 
 
 `0116_operator_alerts.sql` creates two new tables and indexes. `0117_operator_alert_credential.sql` preserves the coordinator checks from migration 0112 and resolves the effective `purpose` from the existing coordinator discriminator or the new conversation-free alerts discriminator. The adapter exchange still requires `purpose IS NULL`. The guarded inverse SQL lives in `v2/crates/store-sqlite/src/operator_alerts/rollback.rs`. Credential rollback requires zero alert-purpose credentials, including revoked ones. Storage rollback requires both alert tables to be empty. Roll out the checksums, guarded inverses and matching Core and UI through the release train.
 
-The alert migrations follow cut retries (0113), Task Center enrollment (0114) and ledger goals (0115). The release candidate must contain that prefix.
+The alert migrations follow cut retries (0113), Task Center enrollment (0114) and ledger goals (0115). The release candidate verifies that migration prefix. For an empty rollback, apply 0117 before 0116 in the same checked transaction.
 
 | Migration | SQLx SHA-384 |
 | --- | --- |

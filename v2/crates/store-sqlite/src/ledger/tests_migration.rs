@@ -96,8 +96,7 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    crate::operator_alerts::rollback::downgrade(&mut tx).await;
-    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     tx.commit().await.unwrap();
     assert_eq!(versions(case.store()).await, (112, 1, 112));
     case.store().close().await;
@@ -149,8 +148,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    crate::operator_alerts::rollback::downgrade(&mut tx).await;
-    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
@@ -178,7 +176,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 13);
+    assert_eq!(tables, 19);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -213,8 +211,7 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
-    crate::operator_alerts::rollback::downgrade(&mut tx).await;
-    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),

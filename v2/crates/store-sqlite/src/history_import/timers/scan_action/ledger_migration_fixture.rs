@@ -1,16 +1,14 @@
 //! Empty-only down-steps for historical Task Ledger and browser-device fixtures.
 use crate::Store;
 
-/// Restore schema 109 in a historical fixture with no alert, retry, owner
-/// source or ledger continuation data.
+/// Remove the later ledger additions from a historical fixture in reverse order.
 pub(crate) async fn downgrade_ledger_system(store: &Store) {
     use crate::ledger::{
         ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL, ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL,
         ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    crate::operator_alerts::rollback::downgrade(&mut tx).await;
-    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     let coordinator: i64 = sqlx::query_scalar(ROLLBACK_0112_CHECK)
         .fetch_one(&mut *tx)
         .await

@@ -19,6 +19,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+hmac = "=0.12.1"
 uuid = { workspace = true, features = ["v4"] }
 url = "=2.5.9"
 # IANA zone rules are bundled so timer DST arithmetic never depends on host tzdata.

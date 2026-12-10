@@ -4182,6 +4182,7 @@ name = "orkestr-v2-store-sqlite"
 version = "2.0.0-beta.6"
 dependencies = [
  "age",
+ "hmac",
  "jiff",
  "orkestr-v2-application",
  "orkestr-v2-contracts",

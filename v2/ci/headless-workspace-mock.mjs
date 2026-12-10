@@ -275,7 +275,7 @@ async function api(state, req, res, url) {
     res.setHeader('etag', snapshotTag(state, path));
     return json(res, 200, state.operatorAlerts);
   }
-  if (taskCenterApi(state, req, res, url, json)) return;
+  if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
     res.setHeader('etag', snapshotTag(state, path));

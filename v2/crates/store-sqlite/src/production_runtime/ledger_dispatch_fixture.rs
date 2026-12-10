@@ -14,6 +14,10 @@ impl LedgerCase {
         self.dispatch_next(c, key).await.ledger_enrolled()
     }
 
+    pub(crate) async fn start_turn_goals_enabled(&self, c: &ConversationId, key: &str) -> bool {
+        self.dispatch_next(c, key).await.goals_enabled()
+    }
+
     /// `start_turn`, returning its consumed Deep dispatch's turn text as Core
     /// assembled it (grouping and update notes included).
     pub(crate) async fn start_turn_text(&self, c: &ConversationId, key: &str) -> String {

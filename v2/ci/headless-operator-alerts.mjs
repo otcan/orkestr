@@ -44,6 +44,8 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.waitForSelector('.ledger-thread .ledger-card');
     await counter(2);
     assert.equal(await page.evaluate(() => location.hash), '#ledger');
+    assert.deepEqual(await page.$$eval('.task-center-views a', links => links.map(link => link.hash)),
+      ['#ledger', '#ledger/all', '#ledger/threads', '#ledger/alerts', '#ledger/coverage']);
     assert.equal(await page.$('.operator-alerts'), null);
     await openAlerts();
     await page.waitForFunction(() =>
