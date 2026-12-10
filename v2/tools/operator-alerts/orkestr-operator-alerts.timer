@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry due operator alert handoffs
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+Unit=orkestr-operator-alerts.service
+
+[Install]
+WantedBy=timers.target

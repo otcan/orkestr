@@ -1,5 +1,6 @@
 //! Trusted server callsite for one explicitly delegated offline Python operation.
 //! No HTTP route or provider text parser issues authority through this module.
+use crate::delegated_process::{self, CancelOnDrop, GrantDeadline};
 use orkestr_runtime::worker_sandbox::{
     WorkerCancellation, WorkerLimits, WorkerOutput, WorkerSandbox, WorkerSandboxError,
 };
@@ -9,13 +10,10 @@ use orkestr_v2_store_sqlite::{
     OfflinePythonOutput, OfflinePythonReceipt, OfflinePythonResultPreparation,
     OfflinePythonResultReservation, Store,
 };
-use std::{
-    sync::{Arc, OnceLock},
-    time::{Duration, Instant},
-};
-use tokio::sync::{watch, Semaphore};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch, Semaphore};
 use uuid::Uuid;
-mod monitor;
 mod output;
 
 const CONCURRENT: usize = 4;
@@ -29,6 +27,10 @@ pub struct OfflinePythonDispatcher {
     sandbox: Arc<WorkerSandbox>,
     #[cfg(test)]
     spawned: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    before_fence: Option<Arc<dyn Fn(GrantDeadline) + Send + Sync>>,
+    #[cfg(test)]
+    fence_clock: Option<tokio::runtime::Handle>,
 }
 pub struct OfflinePythonControl(watch::Sender<Option<ProviderAdmission>>);
 pub struct OfflinePythonSignals(watch::Receiver<Option<ProviderAdmission>>);
@@ -48,6 +50,7 @@ impl OfflinePythonControl {
 pub enum QueueRefusal {
     Full,
     Deadline,
+    InsufficientGrantLifetime,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownReason {
@@ -68,7 +71,7 @@ pub enum OfflinePythonResult {
         receipt: OfflinePythonReceipt,
         reason: UnknownReason,
     },
-    /// Queue refusal preserves the original unconsumed private grant for retry.
+    /// Dispatch refusal preserves the original unconsumed private grant.
     NotDispatched {
         delegation: OfflinePythonDelegation,
         reason: QueueRefusal,
@@ -82,12 +85,6 @@ pub enum OfflinePythonResult {
     },
 }
 
-struct CancelOnDrop(WorkerCancellation);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
 struct Execution {
     started: bool,
     result: std::result::Result<WorkerOutput, UnknownReason>,
@@ -103,6 +100,10 @@ impl OfflinePythonDispatcher {
             sandbox: Arc::new(WorkerSandbox::opt_in_python_offline()?),
             #[cfg(test)]
             spawned: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            #[cfg(test)]
+            before_fence: None,
+            #[cfg(test)]
+            fence_clock: None,
         })
     }
 
@@ -156,6 +157,12 @@ impl OfflinePythonDispatcher {
                 }
             };
         let id = delegation.id();
+        let Some(deadline) = GrantDeadline::new(delegation.expires_at_ms()) else {
+            return OfflinePythonResult::NotDispatched {
+                delegation,
+                reason: QueueRefusal::InsufficientGrantLifetime,
+            };
+        };
         let launch = match self
             .store
             .consume_offline_python(&self.credential, delegation)
@@ -181,24 +188,42 @@ impl OfflinePythonDispatcher {
             self.sandbox.clone(),
             launch.clone(),
         );
-        let spawn_deadline = Instant::now() + QUEUE_DEADLINE;
+        let (started, spawned_child) = oneshot::channel();
         #[cfg(test)]
         let spawned = self.spawned.clone();
-        let mut work = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let before_fence = self.before_fence.clone();
+        #[cfg(test)]
+        let fence_clock = self.fence_clock.clone();
+        let work = tokio::task::spawn_blocking(move || {
             // This permit remains owned through physical cleanup even if run's
             // future is dropped. No unconstrained blocking-pool queue is created.
             let _permit = permit;
             let _retained = retained;
-            if Instant::now() >= spawn_deadline {
+            if !deadline.can_spawn() {
                 return Execution {
                     started: false,
                     result: Err(UnknownReason::SpawnDeadline),
                 };
             }
+            #[cfg(test)]
+            if let Some(before_fence) = before_fence {
+                before_fence(deadline);
+            }
+            if child_cancel.is_cancelled() {
+                return Execution {
+                    started: false,
+                    result: Err(UnknownReason::Sandbox(WorkerSandboxError::Cancelled)),
+                };
+            }
             let child = store.with_offline_python_fence(&credential, &cap, || {
-                // Database contention can outlast the scheduling budget too.
-                // Refuse at the actual effect boundary, not just pool submission.
-                if Instant::now() >= spawn_deadline {
+                // The writer queue can consume the rest of the launch window.
+                let can_spawn = {
+                    #[cfg(test)]
+                    let _clock = fence_clock.as_ref().map(tokio::runtime::Handle::enter);
+                    deadline.can_spawn()
+                };
+                if !can_spawn {
                     return Err(UnknownReason::SpawnDeadline);
                 }
                 let child = sandbox
@@ -209,10 +234,13 @@ impl OfflinePythonDispatcher {
                 Ok::<_, UnknownReason>(child)
             });
             match child {
-                Ok(Ok(child)) => Execution {
-                    started: true,
-                    result: child.wait(&child_cancel).map_err(UnknownReason::Sandbox),
-                },
+                Ok(Ok(child)) => {
+                    let _ = started.send(());
+                    Execution {
+                        started: true,
+                        result: child.wait(&child_cancel).map_err(UnknownReason::Sandbox),
+                    }
+                }
                 Ok(Err(reason)) => Execution {
                     started: false,
                     result: Err(reason),
@@ -223,21 +251,11 @@ impl OfflinePythonDispatcher {
                 },
             }
         });
-        let mut interval = tokio::time::interval(Duration::from_millis(25));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut refusal = None;
-        let joined = loop {
-            tokio::select! {
-                result = &mut work => break result,
-                _ = interval.tick(), if refusal.is_none() => {
-                    match monitor::observe(&mut work, self.store.check_offline_python(&self.credential,&launch)).await {
-                        monitor::Observation::Completed(result) => break result,
-                        monitor::Observation::Authority(Ok(())) => {},
-                        monitor::Observation::Authority(Err(error)) => { refusal=Some(error); cancellation.cancel(); }
-                    }
-                }
-            }
-        };
+        let (joined, refusal) =
+            delegated_process::wait(work, spawned_child, &cancellation, deadline, || {
+                self.store.check_offline_python(&self.credential, &launch)
+            })
+            .await;
         let Ok(execution) = joined else {
             return unknown(&launch, UnknownReason::Join);
         };
@@ -341,6 +359,15 @@ impl OfflinePythonDispatcher {
     }
 }
 fn unknown(launch: &ConsumedOfflinePython, reason: UnknownReason) -> OfflinePythonResult {
+    if matches!(
+        reason,
+        UnknownReason::SpawnDeadline | UnknownReason::Authority(_) | UnknownReason::Sandbox(_)
+    ) {
+        eprintln!(
+            "offline_python delivery unknown: delegation_id={} reason={reason:?}",
+            launch.id()
+        );
+    }
     OfflinePythonResult::Unknown {
         receipt: launch.receipt().clone(),
         reason,

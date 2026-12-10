@@ -12,6 +12,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from . import input_revisions, instructions, local_inputs, participants, provisioning, reply_files, switch_command
+from .read_receipts import start as start_read_receipts
 from .config import load
 from .conversation_watch import ConversationWatch
 from .ledger import MAX_ATTACHMENT_BYTES, OUTCOMES, Conflict
@@ -378,6 +379,7 @@ def main():
     server = Server(config, registry)
     reloader = threading.Thread(target=registry.run, args=(stop, wake), daemon=True)
     reloader.start()
+    observer = start_read_receipts(stop, registry)
     if watch is not None:
         threading.Thread(target=watch.run, args=(stop, registry.wake_conversations), daemon=True,
                          name="conversation-watch").start()
@@ -396,6 +398,7 @@ def main():
         wake.set()
         server.server_close()
         registry.shutdown()
+        observer.join(timeout=3)
 
 
 if __name__ == "__main__":

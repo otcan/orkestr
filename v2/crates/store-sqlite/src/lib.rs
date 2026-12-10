@@ -50,6 +50,7 @@ mod intake;
 pub mod ledger;
 mod message_retries;
 mod message_revisions;
+pub mod operator_alerts;
 pub use message_revisions::MessageRevisionError;
 pub mod browser_devices;
 pub mod owner_password;

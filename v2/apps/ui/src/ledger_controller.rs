@@ -14,9 +14,16 @@ const FALLBACK_MS: u32 = 60_000;
 pub struct LedgerRequests {
     pub snapshot: Signal<Option<ledger::NeedsYou>>,
     pub read_error: Signal<String>,
+    pub alerts: Signal<Option<orkestr_v2_contracts::operator_alerts::AlertSnapshot>>,
+    pub alerts_error: Signal<String>,
 }
 
 impl LedgerRequests {
+    pub fn needs_you_count(self) -> u64 {
+        let requests = self.snapshot.read().as_ref().map_or(0, |list| list.total());
+        crate::operator_alerts_view::needs_you_count(requests, self.alerts.read().as_ref())
+    }
+
     pub fn count(self, thread: &str) -> u32 {
         self.snapshot
             .read()
@@ -31,6 +38,7 @@ pub struct LedgerState {
     pub write_revision: Signal<u64>,
     pub scope: Signal<SessionScope>,
     pub clock: Signal<i64>,
+    pub retry_alerts: Callback<()>,
     pub busy: Signal<BTreeSet<String>>,
     pub send: Callback<(Option<String>, Send)>,
     pub jump_to: Signal<Option<String>>,
@@ -57,6 +65,7 @@ pub fn use_ledger(
     onexpired: EventHandler<()>,
 ) -> LedgerState {
     let mut requests = use_context::<LedgerRequests>();
+    let retry_alerts = crate::operator_alerts_view::use_alerts(requests, scope, onexpired);
     let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
@@ -179,6 +188,7 @@ pub fn use_ledger(
         write_revision: refresh,
         scope,
         clock,
+        retry_alerts,
         busy,
         send,
         jump_to,

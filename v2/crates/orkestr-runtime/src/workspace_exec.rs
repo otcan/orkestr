@@ -70,6 +70,17 @@ impl WorkspaceExecSandbox {
     ) -> Result<WorkspaceExecProcess> {
         Err(Error::Unsupported)
     }
+    pub fn start_before(
+        &self,
+        _: &str,
+        _: WorkspaceDescriptors<'_>,
+        _: WorkerLimits,
+        _: &WorkerCancellation,
+        _: Option<std::time::Instant>,
+        _: Box<dyn Send>,
+    ) -> Result<WorkspaceExecProcess> {
+        Err(Error::Unsupported)
+    }
 }
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 impl WorkspaceExecProcess {

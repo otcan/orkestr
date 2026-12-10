@@ -109,6 +109,7 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 route @ (Route::Ledger
                 | Route::LedgerAll(_)
                 | Route::LedgerThreads
+                | Route::LedgerAlerts
                 | Route::LedgerCoverage) => {
                     wanted.set(None);
                     linked.set(None);
