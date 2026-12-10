@@ -212,6 +212,16 @@ def exact(value, fields):
     require(isinstance(value, dict) and set(value) == set(fields))
 
 
+def accept_plan_snapshots(params):
+    fields = ("protocol", "identity")
+    if isinstance(params, dict) and "plan_snapshots" in params:
+        exact(params, fields + ("plan_snapshots",))
+        require(type(params["plan_snapshots"]) is bool)
+        return params["plan_snapshots"]
+    exact(params, fields)
+    return False
+
+
 def identifier(value):
     return isinstance(value, str) and 0 < len(value) <= 512
 
@@ -406,6 +416,7 @@ class Channel:
         self.cancelled = False
         self.cancelled_tool = False
         self.steer_ids = set()
+        self.plan_snapshots = False
 
     def client(self, request):
         exact(request, ("id", "method", "params"))
@@ -418,7 +429,7 @@ class Channel:
         method, params = request["method"], request["params"]
         if self.handle is None:
             require(method == "OpenOwnedSession")
-            exact(params, ("protocol", "identity"))
+            self.plan_snapshots = accept_plan_snapshots(params)
             require(params["protocol"] == PROTOCOL)
             identity = params["identity"]
             exact(identity, ("provider", "role", "owner_id", "session_id", "namespace", "incarnation"))
@@ -630,7 +641,7 @@ class Channel:
             "method": "model/observed", "params": observation}}}
 
     def plan_snapshot(self, params):
-        if (not self.committed or self.terminal or self.cancelled or self.withheld
+        if (not self.plan_snapshots or not self.committed or self.terminal or self.cancelled or self.withheld
                 or self.turn is None or self.turn in self.retired_turns
                 or not isinstance(params, dict) or params.get("threadId") != self.native
                 or params.get("turnId") != self.turn):

@@ -1,4 +1,5 @@
 use super::*;
+use crate::production_runtime::dispatch_authority::RunAuthorityCheck;
 impl Store {
     pub(in crate::production_runtime) async fn workspace_grant_in(
         &self,
@@ -25,6 +26,16 @@ impl Store {
         &self,
         tx: &mut SqliteConnection,
         binding: &Binding,
+    ) -> Result<()> {
+        self.validate_workspace_binding_for_run(tx, binding, RunAuthorityCheck::Execution)
+            .await
+    }
+
+    pub(in crate::production_runtime) async fn validate_workspace_binding_for_run(
+        &self,
+        tx: &mut SqliteConnection,
+        binding: &Binding,
+        check: RunAuthorityCheck,
     ) -> Result<()> {
         // Upgrade fixtures construct historical Store handles to populate the
         // original schema before opening it through the current migrator.
@@ -72,6 +83,15 @@ impl Store {
                 "workspace_fingerprint",
             ));
         }
-        self.check_workspace_installation(&installation)
+        // Plan metadata neither touches the workspace nor authorizes a
+        // provider effect. Keep the local custody checks without requesting a
+        // new Root snapshot.
+        match check {
+            RunAuthorityCheck::PlanMetadata if installation.root_attested() => {
+                installation.check_retained()
+            }
+            RunAuthorityCheck::PlanMetadata => Ok(()),
+            _ => self.check_workspace_installation(&installation),
+        }
     }
 }

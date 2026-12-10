@@ -79,7 +79,7 @@ impl BrokerOpen {
         }
         self.submitted = true;
         Ok(json!({"id":1,"method":"OpenOwnedSession","params":{
-            "protocol":PROTOCOL,"identity":self.identity,
+            "protocol":PROTOCOL,"identity":self.identity,"plan_snapshots":true,
         }})
         .to_string()
         .into_bytes())
@@ -161,6 +161,7 @@ mod tests {
         let mut client = client();
         let request: Value = serde_json::from_slice(&client.request().unwrap()).unwrap();
         assert_eq!(request["method"], "OpenOwnedSession");
+        assert_eq!(request["params"]["plan_snapshots"], true);
         assert!(client.request().is_err());
         let response = reply(&client).to_string();
         client.receive(response.as_bytes()).unwrap();

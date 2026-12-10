@@ -235,6 +235,53 @@ async fn slow_root_execution_attestation_does_not_hold_core_writer() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_plan_write_does_not_call_slow_root_custody() {
+    let f = setup().await;
+    let (metadata, check) = prepared(&f).await;
+    let capability = consumed(&f, metadata).await;
+    check.probing.store(true, Ordering::SeqCst);
+    let before = check.physical_checks.load(Ordering::SeqCst);
+    for sequence in 1..=2 {
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            f.handle
+                .observe_run_plan(capability.provider(), sequence, &[]),
+        )
+        .await
+        .expect("a slow Root peer must not delay plan snapshots")
+        .unwrap();
+    }
+    assert_eq!(check.physical_checks.load(Ordering::SeqCst), before);
+    assert_eq!(
+        f.handle
+            .run_plan_high_water(capability.provider())
+            .await
+            .unwrap(),
+        2
+    );
+
+    check.original_alive.store(false, Ordering::SeqCst);
+    assert_eq!(
+        f.handle
+            .observe_run_plan(capability.provider(), 3, &[])
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    );
+    check.original_alive.store(true, Ordering::SeqCst);
+    sqlx::query("UPDATE workspace_projects SET active=0")
+        .execute(&f.store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.handle
+            .observe_run_plan(capability.provider(), 3, &[])
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    );
+    assert_eq!(check.physical_checks.load(Ordering::SeqCst), before);
+}
+
 struct BudgetCheck {
     inner: Arc<RootCheck>,
     armed: AtomicBool,

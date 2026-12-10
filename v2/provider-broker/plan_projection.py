@@ -25,34 +25,58 @@ def redact(label):
     return "[redacted]" if PRIVATE.search(label) else CREDENTIAL.sub("[redacted]", label)
 
 
+def visible_character(char):
+    return (unicodedata.category(char) not in ("Cc", "Zl", "Zp")
+            and not "\u202a" <= char <= "\u202e"
+            and not "\u2066" <= char <= "\u2069")
+
+
+def clip_label(label, limit, json_bytes=False):
+    def size(char):
+        return len(char.encode("utf-8")) + (json_bytes and char in '\"\\')
+
+    if sum(map(size, label)) <= limit:
+        return label
+    available = limit - len("…".encode("utf-8"))
+    for index, char in enumerate(label):
+        available -= size(char)
+        if available < 0:
+            return label[:index] + "…"
+
+
+def encode_snapshot(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def project(items, label_key):
-    if not isinstance(items, list) or len(items) > MAX_ITEMS:
+    if not isinstance(items, list):
         return None
     snapshot = []
-    for item in items:
+    for item in items[:MAX_ITEMS]:
         if not isinstance(item, dict):
             return None
         label, status = item.get(label_key), item.get("status")
-        if (not isinstance(label, str) or len(label) > MAX_LABEL_BYTES
+        if (not isinstance(label, str)
                 or not isinstance(status, str) or status not in STATUS):
             return None
-        # Reject invalid Unicode and oversized input before any transformation.
         try:
-            if len(label.encode("utf-8")) > MAX_LABEL_BYTES:
-                return None
+            label.encode("utf-8")
         except UnicodeEncodeError:
             return None
         # Match both whitespace-separated credentials and tokens split by a
         # control character before publishing the stripped label.
-        label = "".join(c for c in redact(label) if unicodedata.category(c) != "Cc")
-        if not label.strip():
+        clean = redact("".join(filter(visible_character, redact(label))))
+        if not clean.strip():
             return None
-        label = redact(label)
-        if len(label.encode("utf-8")) > MAX_LABEL_BYTES:
-            return None
-        snapshot.append({"text": label, "status": STATUS[status]})
-    encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return snapshot if len(encoded) <= MAX_SNAPSHOT_BYTES else None
+        snapshot.append({"text": redact(clip_label(clean, MAX_LABEL_BYTES)), "status": STATUS[status]})
+    if len(encode_snapshot(snapshot)) > MAX_SNAPSHOT_BYTES:
+        # Reserve a share of the encoded budget for each of the kept items,
+        # accounting for JSON's escaping of quotes and backslashes.
+        item_budget = (MAX_SNAPSHOT_BYTES - 1) // len(snapshot) - 1
+        for item in snapshot:
+            overhead = len(encode_snapshot(dict(item, text="")))
+            item["text"] = redact(clip_label(item["text"], item_budget - overhead, json_bytes=True))
+    return snapshot
 
 
 def claude_plan(content):

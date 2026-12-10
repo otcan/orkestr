@@ -2,7 +2,7 @@
 import json
 import secrets
 import uuid
-from protocol import PROTOCOL, Refused, clip_with_note, exact, identifier, require
+from protocol import PROTOCOL, Refused, accept_plan_snapshots, clip_with_note, exact, identifier, require
 from claude_telemetry import PROGRESS_LIMIT, progress_notice, validate_telemetry
 from claude_quota import project
 from claude_control import ClaudeControl, canonical, text_blocks
@@ -118,7 +118,7 @@ class ClaudeChannel:
         self.seen.add(outer)
         if self.handle is None:
             require(request["method"] == "OpenOwnedSession")
-            exact(request["params"], ("protocol", "identity"))
+            self.plan_snapshots = accept_plan_snapshots(request["params"])
             require(request["params"]["protocol"] == PROTOCOL)
             identity = request["params"]["identity"]
             exact(identity, ("provider", "role", "owner_id", "session_id", "namespace", "incarnation"))
@@ -323,7 +323,7 @@ class ClaudeChannel:
             require(isinstance(content, list) and 0 < len(content) <= 128)
             self.joined = True
             blocks = text_blocks(content, self.tools)
-            plan = claude_plan(content) if self.tools and "error" not in frame else None
+            plan = claude_plan(content) if self.plan_snapshots and self.tools and "error" not in frame else None
             if not blocks and plan is None and "error" not in frame:
                 # Reasoning-only blocks are never forwarded or persisted.
                 return None

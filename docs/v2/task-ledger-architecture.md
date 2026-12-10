@@ -824,16 +824,19 @@ The field is omitted if the latest run linked to the task has no snapshot.
 Links are ordered by link time, with insertion order breaking ties.
 
 Codex structured plan updates and Claude TodoWrite calls carry whole
-snapshots. The latest stored snapshot describes the provider's stated plan
-and does not change run state, task state, reply delivery, or Task Center
-counters. Open task details refresh periodically to pick up plan-only
-changes. Clients display labels as plain text in the owner's task detail.
+snapshots after Runtime opts in. The latest stored snapshot describes the
+provider's stated plan without changing run state, task state, reply
+delivery, or Task Center counters. The task detail polls for plan changes
+while its newest linked run is starting or running. Clients display labels
+as plain text in the owner's task detail. Each new snapshot write prunes a
+bounded batch of that owner's snapshots older than seven days.
 
 For the provisional `0122_ledger_run_plans.sql` down-step, verify the pinned
-migration and schema. In one `BEGIN IMMEDIATE` transaction, run
-`ROLLBACK_0122_CHECK` and apply `ROLLBACK_0122_DDL` only if the check returns
-zero. A populated table requires compatible forward recovery or an authorized
-checkpoint.
+migration checksum and schema. In one `BEGIN IMMEDIATE` transaction, count
+the derived snapshots with `ROLLBACK_0122_CHECK` and apply
+`ROLLBACK_0122_DDL`. The inverse discards those snapshots before dropping
+their table. A rollback policy that requires an empty table needs an owner
+decision record before it can permit this deletion.
 
 ## Source register
 

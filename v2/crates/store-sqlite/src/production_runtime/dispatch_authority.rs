@@ -3,6 +3,13 @@ use super::*;
 use crate::runtime::ledger::{self, hash, secret, Ledger};
 use sqlx::sqlite::SqliteRow;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunAuthorityCheck {
+    Execution,
+    Cancellation,
+    PlanMetadata,
+}
+
 impl Store {
     pub(crate) async fn check_context_in(
         &self,
@@ -22,7 +29,8 @@ impl Store {
         conn: &mut SqliteConnection,
         p: &ProviderAdmission,
     ) -> Result<SqliteRow> {
-        self.production_authorized_run_checked(conn, p, true).await
+        self.production_authorized_run_checked(conn, p, RunAuthorityCheck::Execution)
+            .await
     }
     // Negative authority only: used solely by the existing cancellation writer.
     // Workspace revocation must not prevent issuing owned cleanup control.
@@ -31,13 +39,14 @@ impl Store {
         conn: &mut SqliteConnection,
         p: &ProviderAdmission,
     ) -> Result<SqliteRow> {
-        self.production_authorized_run_checked(conn, p, false).await
+        self.production_authorized_run_checked(conn, p, RunAuthorityCheck::Cancellation)
+            .await
     }
-    async fn production_authorized_run_checked(
+    pub(super) async fn production_authorized_run_checked(
         &self,
         conn: &mut SqliteConnection,
         p: &ProviderAdmission,
-        workspace_effect: bool,
+        check: RunAuthorityCheck,
     ) -> Result<SqliteRow> {
         let c = self.context()?;
         c.validate(conn).await?;
@@ -57,7 +66,8 @@ impl Store {
             conn,
             p,
             row.get("event_id"),
-            !workspace_effect || p.run.purpose != AdmissionPurpose::Execution,
+            check == RunAuthorityCheck::Cancellation
+                || p.run.purpose != AdmissionPurpose::Execution,
         )
         .await?;
         if row.get::<String, _>("incarnation_id") != c.incarnation {
@@ -95,11 +105,10 @@ impl Store {
         // cancellation authority usable so an owned process can still be stopped.
         if p.run.purpose == AdmissionPurpose::Execution {
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-            if workspace_effect {
-                self.validate_workspace_binding(conn, &p.binding).await?;
+            if check != RunAuthorityCheck::Cancellation {
+                self.validate_workspace_binding_for_run(conn, &p.binding, check)
+                    .await?;
             }
-            #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-            let _ = workspace_effect;
             let held: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM ordinary_input_holds WHERE event_id=?")
                     .bind(row.get::<String, _>("event_id"))
@@ -114,7 +123,13 @@ impl Store {
             // Worker authorization also validates its canonical Deep parent.
             // Keep that nested SQL state machine off every caller's stack,
             // including the Deep branch that never polls Worker lineage.
-            Box::pin(self.worker_lineage_in(conn, &row)).await?;
+            // Cancellation retains the original parent execution checks.
+            let parent_check = if check == RunAuthorityCheck::PlanMetadata {
+                check
+            } else {
+                RunAuthorityCheck::Execution
+            };
+            Box::pin(self.worker_lineage_in(conn, &row, parent_check)).await?;
             let task_key: String = sqlx::query_scalar(
                 "SELECT request_key FROM worker_provider_delegations WHERE id=?",
             )

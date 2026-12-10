@@ -210,17 +210,23 @@ fn TaskItem(row: TaskRow) -> Element {
                 if !access.current(session) {
                     return;
                 }
-                match result {
+                let live = match result {
                     Ok(value) => {
-                        fallback.set(Some(value));
+                        let detail: LedgerTaskDetail = value;
+                        let live = detail.runs.last().is_some_and(|run| {
+                            matches!(run.run_state.as_deref(), Some("starting" | "running"))
+                        });
+                        fallback.set(Some(detail));
                         detail_error.set(None);
+                        live
                     }
                     Err(error) => {
                         fallback.set(None);
                         detail_error.set(access.read_error(error));
+                        false
                     }
-                }
-                if !open {
+                };
+                if !open || !live {
                     return;
                 }
                 // Plan updates do not advance the Task Center counters revision.

@@ -88,9 +88,38 @@ async fn run_plan_appears_after_link_and_never_uses_an_older_or_foreign_plan() {
 }
 
 #[tokio::test]
-async fn empty_plan_migration_round_trips_with_the_sqlx_checksum() {
+async fn newest_linked_run_of_another_conversation_cannot_supply_a_plan() {
+    let lab = Lab::new().await;
+    let task = lab.task("scoped-plan").await;
+    lab.case.observe_plan(&lab.c, 1, &[]).await;
+    assert!(lab.detail(task).await.agent_plan.is_some());
+
+    let other = lab.case.conversation("other-conversation").await;
+    lab.case.running_turn(&other, "other-run").await;
+    let (other_run, _) = lab.case.running_run(&other).await;
+    lab.case.observe_plan(&other, 1, &[]).await;
+    sqlx::query(
+        "INSERT INTO ledger_task_runs(task_id,owner_id,run_id,linked_ms)
+         SELECT task_id,owner_id,?,linked_ms+1 FROM ledger_task_runs WHERE task_id=?",
+    )
+    .bind(other_run.to_string())
+    .bind(task.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let detail = lab.detail(task).await;
+    assert_eq!(detail.runs.last().unwrap().run_id, other_run);
+    assert!(detail.agent_plan.is_none());
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
     let _real = crate::test_template::real_migrations();
     let case = LedgerCase::new().await;
+    let conversation = case.home().clone();
+    case.running_turn(&conversation, "rollback-plan").await;
+    case.observe_plan(&conversation, 1, &[]).await;
     let mut tx = case
         .store()
         .pool
@@ -101,7 +130,14 @@ async fn empty_plan_migration_round_trips_with_the_sqlx_checksum() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(used, 0);
+    assert_eq!(used, 1);
+    let forward = include_bytes!("../../migrations/0122_ledger_run_plans.sql");
+    let checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=122")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(checksum, Sha384::digest(forward).to_vec());
     sqlx::raw_sql(ROLLBACK_0122_DDL)
         .execute(&mut *tx)
         .await
@@ -122,7 +158,6 @@ async fn empty_plan_migration_round_trips_with_the_sqlx_checksum() {
             .fetch_one(&reopened.pool)
             .await
             .unwrap();
-    let forward = include_bytes!("../../migrations/0122_ledger_run_plans.sql");
     assert_eq!(checksum, Sha384::digest(forward).to_vec());
     let used: i64 = sqlx::query_scalar(ROLLBACK_0122_CHECK)
         .fetch_one(&reopened.pool)
