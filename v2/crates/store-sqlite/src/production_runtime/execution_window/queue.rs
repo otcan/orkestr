@@ -274,6 +274,9 @@ impl Store {
             )
             .await?;
         }
+        if withdrawn == 1 && request_key.starts_with(super::super::cut_timer_retry::KEY_PREFIX) {
+            super::cut_retry::record_failure(&mut tx, &row).await?;
+        }
         let result = queued(&mut tx, &row).await?;
         tx.commit().await.map_err(db)?;
         Ok(result)
@@ -446,21 +449,29 @@ pub(crate) async fn enqueue_trusted_intent(
         };
     }
     admission::source_in(tx, owner, conversation, &input).await?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
-    )
-    .bind(owner.to_string())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db)?;
-    if total >= i64::from(MAX_QUEUED_WINDOW_REQUESTS) {
-        return Err(RuntimeStoreError::Busy);
-    }
+    ensure_queue_capacity(tx, owner).await?;
     let clock = now(tx).await?;
     sqlx::query("INSERT INTO execution_window_queue(owner_id,conversation_id,request_key,semantic_digest,message_id,event_id,input_request_key,state,queued_at_ms) VALUES(?,?,?,?,?,?,?,'queued',?)")
         .bind(owner.to_string()).bind(conversation.to_string()).bind(&input.request_key).bind(digest)
         .bind(input.input_message_id.to_string()).bind(input.input_event_id.to_string())
         .bind(&input.input_request_key).bind(clock)
         .execute(&mut *tx).await.map_err(db)?;
+    Ok(())
+}
+
+pub(super) async fn ensure_queue_capacity(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+) -> Result<()> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM execution_window_queue WHERE owner_id=? AND state='queued'",
+    )
+    .bind(owner.to_string())
+    .fetch_one(tx)
+    .await
+    .map_err(db)?;
+    if total >= i64::from(MAX_QUEUED_WINDOW_REQUESTS) {
+        return Err(RuntimeStoreError::Busy);
+    }
     Ok(())
 }

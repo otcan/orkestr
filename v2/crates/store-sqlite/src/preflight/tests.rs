@@ -298,146 +298,126 @@ async fn populated_dispatch_prefix(dir: &Directory) -> SqliteConnection {
     conn
 }
 
-async fn populated_payload_prefix(dir: &Directory) -> SqliteConnection {
-    let mut conn = populated_dispatch_prefix(dir).await;
-    for migration in sqlx::migrate!("./migrations").iter().skip(4).take(10) {
-        conn.apply(migration).await.unwrap();
-    }
-    sqlx::raw_sql("INSERT INTO projects(id,owner_id,request_key,payload_digest,name) VALUES('production-project','owner','project-key','digest','Synthetic');
-    INSERT INTO conversations(id,owner_id,project_id,sequence) VALUES('production-conversation','owner','production-project',3);
-    INSERT INTO messages VALUES('production-message','owner','production-conversation','production-input','digest','synthetic','owner',1);
-    INSERT INTO events(id,owner_id,conversation_id,message_id,sequence) VALUES('production-input-event','owner','production-conversation','production-message',1);
-    INSERT INTO session_bindings(id,owner_id,conversation_id,role,provider_kind,provider_namespace,native_session_id,state) VALUES('production-session','owner','production-conversation','deep','codex','synthetic','production-native','busy');
-    INSERT INTO production_supervisors VALUES('production-context','owner','codex','synthetic','key','production-incarnation',1,9999999999999);
-    INSERT INTO production_readiness VALUES('production-session','production-context','production-incarnation','synthetic-v1','ready','digest');
-    INSERT INTO production_runs VALUES('production-run','production-context','production-incarnation','owner','production-conversation','production-session','production-native','codex',1,'production-message','production-input-event',1,1,'production-key','digest',1,1,9999999999999,1,'awaiting_acceptance','delivery_unknown',NULL,NULL,NULL);
-    INSERT INTO production_run_leases VALUES('production-run',1,9999999999999,1,'execution');
-    INSERT INTO reasoning_inbox(conversation_id,sequence,message_id,event_id,state,claimant_session_id,claim_generation,claim_deadline_ms,admitted_run_id) VALUES('production-conversation',1,'production-message','production-input-event','consumed','production-session',1,9999999999999,'production-run');
-    INSERT INTO events(id,owner_id,conversation_id,sequence,kind,schema_version) VALUES('progress','owner','production-conversation',2,'provider_observed',8),('completion','owner','production-conversation',3,'provider_observed',5);
-    INSERT INTO outbox(event_id) VALUES('production-input-event'),('progress'),('completion');
-    INSERT INTO production_observations VALUES('progress','production-run',1,'progress-digest','progress',1,1,'running'),('completion','production-run',2,'completion-digest','completed_proposal',1,1,'awaiting_acceptance');
-    INSERT INTO production_payloads VALUES('payload','progress','owner','production-conversation','production-run','synthetic progress');").execute(&mut conn).await.unwrap();
-    conn
-}
-
-mod prefix_upgrade;
-mod schema36_edges;
-
-async fn assert_parallel_fast_schema(pool: &sqlx::SqlitePool) {
-    let index: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_schema WHERE type='index' AND name='canonical_role'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert!(index.contains("(owner_id, conversation_id, role, fast_slot, deep_slot)"));
-    let unslotted: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM session_bindings WHERE fast_slot!=0 OR deep_slot!=0",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(unslotted, 0, "every existing record becomes slot 0");
-    let duplicated: i64 = sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM session_bindings WHERE role IN ('fast','deep') AND state!='retired' GROUP BY owner_id,conversation_id,role HAVING count(*)>1)")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(duplicated, 0);
-    assert!(sqlx::query("PRAGMA foreign_key_check")
-        .fetch_all(pool)
-        .await
-        .unwrap()
-        .is_empty());
-    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(integrity, "ok");
-}
-
 #[tokio::test]
-async fn schema_77_fast_lineage_upgrades_into_slot_zero_with_bounded_slots() {
+async fn populated_dispatch_prefix_upgrade_preserves_inbound_links_and_checksums() {
     let dir = Directory::new();
     let mut conn = populated_dispatch_prefix(&dir).await;
-    let migrator = sqlx::migrate!("./migrations");
-    for migration in migrator.iter().skip(4).filter(|m| m.version <= 77) {
-        conn.apply(migration).await.unwrap();
-    }
-    // A schema-77 conversation: retired Fast history, one live Fast lineage,
-    // the live Deep record from the dispatch prefix.
-    sqlx::raw_sql("INSERT INTO session_bindings(id,owner_id,conversation_id,role,provider_kind,provider_namespace,native_session_id,state) VALUES('old-fast','owner','conversation','fast','codex','synthetic','old-fast-native','retired');
-    INSERT INTO session_bindings(id,owner_id,conversation_id,role,provider_kind,provider_namespace,native_session_id,state) VALUES('live-fast','owner','conversation','fast','codex','synthetic','live-fast-native','lost');")
-        .execute(&mut conn).await.unwrap();
-    let before: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id,role,state FROM session_bindings ORDER BY id")
+    let legacy: (String, String, i64, String) =
+        sqlx::query_as("SELECT id,message_id,sequence,occurred_at FROM events")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let checksums: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut conn)
             .await
             .unwrap();
     conn.close().await.unwrap();
     let store = Store::open(&dir.db()).await.unwrap();
-    let after: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id,role,state FROM session_bindings ORDER BY id")
-            .fetch_all(&store.pool)
+    let after: (String, String, i64, String) =
+        sqlx::query_as("SELECT id,message_id,sequence,occurred_at FROM events")
+            .fetch_one(&store.pool)
             .await
             .unwrap();
-    assert_eq!(before, after);
-    assert_parallel_fast_schema(&store.pool).await;
-    let insert = |slot: i64| {
-        sqlx::query("INSERT INTO session_bindings(id,owner_id,conversation_id,role,fast_slot) VALUES(?,'owner','conversation','fast',?)")
-            .bind(Uuid::new_v4().to_string())
-            .bind(slot)
-    };
-    // The live lineage stays the only slot-0 Fast; slots 1-7 only.
-    assert!(insert(0).execute(&store.pool).await.is_err());
-    for slot in 1..=7 {
-        insert(slot).execute(&store.pool).await.unwrap();
-    }
-    assert!(insert(8).execute(&store.pool).await.is_err());
-    assert!(insert(7).execute(&store.pool).await.is_err());
+    assert_eq!(legacy, after);
+    let after_checksums: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT checksum FROM _sqlx_migrations WHERE version<=4 ORDER BY version",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(checksums, after_checksums);
+    assert!(sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .is_empty());
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM reasoning_inbox i JOIN fixture_runs r ON r.id=i.admitted_fixture_run_id JOIN events e ON e.id=r.event_id JOIN outbox o ON o.event_id=e.id WHERE i.event_id=e.id AND r.message_id=e.message_id").fetch_one(&store.pool).await.unwrap();
+    assert_eq!(links, 1);
+    let issued: (String, i64, i64) =
+        sqlx::query_as("SELECT run_id,generation,lease_deadline_ms FROM fixture_run_leases")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(issued, ("run".into(), 1, 9999999999999));
     store.close().await;
     Store::open(&dir.db()).await.unwrap().close().await;
 }
 
-/// Manual rehearsal on a private COPY of a real schema 77-79 store:
-/// `ORKESTR_SCHEMA77_COPY=/path/copy.sqlite3 cargo test -- --ignored`. The
-/// copy is upgraded in place; never point this at a live database.
 #[tokio::test]
-#[ignore]
-async fn real_schema_77_copy_upgrades() {
-    let Some(copy) = std::env::var_os("ORKESTR_SCHEMA77_COPY") else {
-        return;
-    };
-    let copy = PathBuf::from(copy);
-    let mut conn = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(&copy)
-            .create_if_missing(false),
-    )
-    .await
-    .unwrap();
-    let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&mut conn)
+async fn data_constraint_upgrade_failure_in_live_wal_preserves_source_and_sidecars() {
+    let dir = Directory::new();
+    let mut conn = populated_dispatch_prefix(&dir).await;
+    sqlx::raw_sql("PRAGMA wal_autocheckpoint=0;
+    INSERT INTO fixture_runs SELECT 'run-two',context_id,incarnation_id,owner_id,conversation_id,session_id,native_session_id,binding_generation,message_id,event_id,scope_sequence+1,claim_generation,'run-key-two',input_digest,lease_generation,dispatch_fence,lease_deadline_ms,attempt,'blocked','quarantined',NULL,NULL,NULL FROM fixture_runs;").execute(&mut conn).await.unwrap();
+    // Valid prefix 4 permits historical reuse; selected no-reuse migration cannot
+    // silently discard this conflicting history. Its copy rehearsal must refuse.
+    assert!(sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&mut conn)
         .await
-        .unwrap();
-    // Any pre-slot schema the live train can hold: 77 (pre-#341) to 79.
-    assert!(
-        (77..=79).contains(&version),
-        "rehearsal needs a schema 77-79 copy, got {version}"
-    );
-    let before: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id,role,state FROM session_bindings ORDER BY id")
+        .unwrap()
+        .is_empty());
+    refused_unchanged(&dir).await;
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn populated_observation_prefix_upgrade_preserves_rows_and_issued_history() {
+    let dir = Directory::new();
+    let mut conn = populated_dispatch_prefix(&dir).await;
+    for migration in sqlx::migrate!("./migrations").iter().skip(4).take(2) {
+        conn.apply(migration).await.unwrap();
+    }
+    sqlx::raw_sql("INSERT INTO events(id,owner_id,conversation_id,sequence,kind,schema_version) VALUES('observed','owner','conversation',2,'fixture_provider_observed',2);
+    INSERT INTO outbox(event_id) VALUES('observed');
+    INSERT INTO fixture_observations VALUES('observed','run',1,'digest','started',NULL,1,1,'running');
+    UPDATE fixture_runs SET state='running'; UPDATE conversations SET sequence=2;
+    INSERT INTO fixture_run_leases VALUES('run',2,9999999999999);").execute(&mut conn).await.unwrap();
+    let checksums: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    let before: Vec<(String, String, i64, String)> =
+        sqlx::query_as("SELECT id,kind,sequence,occurred_at FROM events ORDER BY sequence")
             .fetch_all(&mut conn)
             .await
             .unwrap();
     conn.close().await.unwrap();
-    let store = Store::open(&copy).await.unwrap();
-    let after: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id,role,state FROM session_bindings ORDER BY id")
+    let store = Store::open(&dir.db()).await.unwrap();
+    let after: Vec<(String, String, i64, String)> =
+        sqlx::query_as("SELECT id,kind,sequence,occurred_at FROM events ORDER BY sequence")
             .fetch_all(&store.pool)
             .await
             .unwrap();
     assert_eq!(before, after);
-    assert_parallel_fast_schema(&store.pool).await;
-    println!("rehearsed {} session records", after.len());
+    let after_checksums: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT checksum FROM _sqlx_migrations WHERE version<=6 ORDER BY version",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(checksums, after_checksums);
+    let issued: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT generation,purpose,dispatch_fence FROM fixture_run_leases ORDER BY generation",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        issued,
+        vec![(1, "execution".into(), 1), (2, "execution".into(), 1)]
+    );
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM fixture_observations o JOIN events e ON e.id=o.event_id JOIN outbox b ON b.event_id=e.id JOIN fixture_runs r ON r.id=o.run_id JOIN reasoning_inbox i ON i.admitted_fixture_run_id=r.id WHERE o.kind='started' AND o.receipt_state='running' AND r.state='running' AND i.state='consumed'").fetch_one(&store.pool).await.unwrap();
+    assert_eq!(links, 1);
+    assert!(sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .is_empty());
     store.close().await;
+    Store::open(&dir.db()).await.unwrap().close().await;
 }
+
+mod schema36_edges;
+mod upgrade;

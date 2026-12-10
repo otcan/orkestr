@@ -86,6 +86,65 @@ async fn versions(store: &Store) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
+async fn cut_retry_migration_upgrades_the_coordinator_schema() {
+    use sha2::{Digest, Sha384};
+
+    let case = LedgerCase::new().await;
+    let mut tx = case
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase goal records");
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    tx.commit().await.unwrap();
+    assert_eq!(versions(case.store()).await, (112, 1, 112));
+    case.store().close().await;
+
+    let reopened = Store::open(&case.database()).await.unwrap();
+    let recorded: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT version, checksum FROM _sqlx_migrations WHERE version BETWEEN 112 AND 113 ORDER BY version",
+    )
+    .fetch_all(&reopened.pool)
+    .await
+    .unwrap();
+    let coordinator = include_bytes!("../../migrations/0112_ledger_coordinator.sql");
+    let cut_retry = include_bytes!("../../migrations/0113_cut_retry_disposition.sql");
+    assert_eq!(
+        recorded,
+        vec![
+            (112, Sha384::digest(coordinator).to_vec()),
+            (113, Sha384::digest(cut_retry).to_vec()),
+        ]
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    reopened.close().await;
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     // With a ledger row the check refuses (nothing is dropped).
     let lab = Lab::new().await;
@@ -95,12 +154,11 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops the ledger migrations, and a reopen reapplies them.
+    // Empty: the DDL restores schema 108, and a reopen reapplies the migrations.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
     let latest = migrator.iter().map(|m| m.version).max().unwrap();
-    let pre_ledger = migrator.iter().filter(|m| m.version <= 108).count() as i64;
     assert_eq!(versions(case.store()).await, (known, 1, latest));
     let mut tx = case
         .store()
@@ -108,9 +166,26 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase goal records");
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    crate::test_template::downgrade_cut_retry(&mut tx).await;
     for (check, ddl) in [
-        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL),
-        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
         (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL),
@@ -127,7 +202,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (pre_ledger, 1, 108));
+    assert_eq!(versions(case.store()).await, (108, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
@@ -172,9 +247,26 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase goal records");
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    crate::test_template::downgrade_cut_retry(&mut tx).await;
     for (check, ddl) in [
-        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL),
-        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL),
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
     ] {

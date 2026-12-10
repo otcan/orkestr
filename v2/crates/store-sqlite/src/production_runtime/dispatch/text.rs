@@ -1,6 +1,7 @@
 //! Attach the existing Fast rules, history and handoff context at dispatch.
 use super::super::{execution_window, fast_digest, fast_rules};
 use super::*;
+use sqlx::sqlite::SqliteRow;
 
 impl Store {
     /// Handoff context and the Fast history digest, both prefixed to `text`.

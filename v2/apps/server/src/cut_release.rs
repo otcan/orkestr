@@ -261,7 +261,13 @@ impl CutReleases {
                     if hold.restored_intent { "restored" } else { "queued" }
                 );
             }
-            total += pass.released.len();
+            for hold in &pass.retry_queued {
+                eprintln!(
+                    "INFO orkestr-v2-server cut_hold_retry_queued conversation={} message={} event={} boundary={cut}",
+                    hold.conversation_id, hold.message_id, hold.event_id
+                );
+            }
+            total += pass.released.len() + pass.retry_queued.len();
             let Ok(mut state) = self.state.lock() else {
                 return total;
             };
@@ -269,7 +275,7 @@ impl CutReleases {
             for event in &pass.parked {
                 state.parked.insert(event.clone(), cut.clone());
             }
-            for hold in &pass.released {
+            for hold in pass.released.iter().chain(&pass.retry_queued) {
                 state.retries.remove(&hold.event_id);
             }
             for event in &pass.refused {
@@ -288,8 +294,9 @@ impl CutReleases {
                     .insert((cut.clone(), format!("skip:{}", hold.event_id)))
                 {
                     eprintln!(
-                        "ALERT orkestr-v2-server cut_hold_passed_over conversation={} message={} boundary={cut}: it could not be released in time, stays held and never runs; the later inputs of this cut follow",
-                        hold.conversation_id, hold.message_id
+                        "ALERT orkestr-v2-server cut_hold_passed_over conversation={} message={} boundary={cut} reason={:?}",
+                        hold.conversation_id, hold.message_id,
+                        hold.disposition.unwrap_or("input held after the release deadline")
                     );
                 }
             }

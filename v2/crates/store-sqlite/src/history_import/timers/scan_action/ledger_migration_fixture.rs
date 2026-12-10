@@ -9,21 +9,58 @@ pub(crate) async fn downgrade_ledger_system(store: &Store) {
         ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    for (check, ddl, protected) in [
-        (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL, "goal records"),
-        (ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, "enrollment policy"),
-        (
-            ROLLBACK_0112_CHECK,
-            ROLLBACK_0112_DDL,
-            "coordinator records",
-        ),
-        (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL, "owner input source"),
-        (ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL, "ledger waits"),
-    ] {
-        let count: i64 = sqlx::query_scalar(check).fetch_one(&mut *tx).await.unwrap();
-        assert_eq!(count, 0, "historical fixture must not erase {protected}");
-        sqlx::raw_sql(ddl).execute(&mut *tx).await.unwrap();
-    }
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase goal records");
+    sqlx::raw_sql(ROLLBACK_0115_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    crate::test_template::downgrade_cut_retry(&mut tx).await;
+    let coordinator: i64 = sqlx::query_scalar(ROLLBACK_0112_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        coordinator, 0,
+        "historical fixture must not erase coordinator records"
+    );
+    sqlx::raw_sql(ROLLBACK_0112_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let marked: i64 = sqlx::query_scalar(ROLLBACK_0111_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        marked, 0,
+        "historical fixture must not erase owner input source"
+    );
+    sqlx::raw_sql(ROLLBACK_0111_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0110_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase ledger waits");
+    sqlx::raw_sql(ROLLBACK_0110_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 
