@@ -234,3 +234,32 @@ pub struct EnrollmentBatch {
 pub struct EnrollmentUndoRequest {
     pub batch_id: uuid::Uuid,
 }
+
+/// A processed undo receipt. The batch keeps its original conversation list.
+/// The results report which conversations were restored and which were skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentUndoResponse {
+    #[serde(flatten)]
+    pub batch: EnrollmentBatch,
+    pub results: Vec<EnrollmentUndoItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentUndoItem {
+    pub conversation: ConversationId,
+    #[serde(flatten)]
+    pub outcome: EnrollmentUndoOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum EnrollmentUndoOutcome {
+    Restored,
+    Skipped { reason: EnrollmentUndoSkipReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentUndoSkipReason {
+    EnrollmentBatchChanged,
+}

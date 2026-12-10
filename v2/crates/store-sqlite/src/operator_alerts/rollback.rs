@@ -19,7 +19,6 @@ DELETE FROM _sqlx_migrations WHERE version=116;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
-    crate::test_template::downgrade_restricted_poll(tx).await;
     for (check, ddl) in [
         (ROLLBACK_0117_CHECK, ROLLBACK_0117_DDL),
         (ROLLBACK_0116_CHECK, ROLLBACK_0116_DDL),

@@ -137,6 +137,35 @@ async fn count(f: &Case, sql: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn periodic_reads_timer_pages_follow_namespace_order() {
+    let f = setup().await;
+    let schedule = TimerSchedule::Interval { every_ms: 60_000 };
+    let mut ids = [
+        enabled(&f, schedule.clone(), "page-a").await,
+        enabled(&f, schedule, "page-b").await,
+    ];
+    ids.sort_unstable();
+    let [first, second] = ids;
+    // The later namespace is due earlier. Pagination still uses namespaces.
+    overdue(&f, first, 1_000).await;
+    overdue(&f, second, 2_000).await;
+    assert_eq!(
+        f.handle
+            .due_timer_scheduler_candidates(None, 1)
+            .await
+            .unwrap(),
+        vec![first]
+    );
+    assert_eq!(
+        f.handle
+            .due_timer_scheduler_candidates(Some(first), 1)
+            .await
+            .unwrap(),
+        vec![second]
+    );
+}
+
+#[tokio::test]
 async fn many_missed_runs_coalesce_into_one_queued_deep_turn() {
     let f = setup().await;
     let every = 60_000;
