@@ -85,11 +85,14 @@ async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
         .await
         .unwrap();
     let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=113")
-        .execute(&mut *connection)
+        .execute(connection)
         .await
         .unwrap();
     assert_eq!(removed.rows_affected(), 1);
+}
 
+/// Remove the restricted approval polling index before any older downgrade.
+pub(crate) async fn downgrade_restricted_poll(connection: &mut SqliteConnection) {
     sqlx::query("DROP INDEX restricted_approvals_pending_scan")
         .execute(&mut *connection)
         .await
