@@ -109,7 +109,10 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
     sqlx::raw_sql(ROLLBACK_0114_DDL)
         .execute(&mut *tx)
         .await
@@ -179,7 +182,10 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
     sqlx::raw_sql(ROLLBACK_0114_DDL)
         .execute(&mut *tx)
         .await
@@ -260,7 +266,10 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
     sqlx::raw_sql(ROLLBACK_0114_DDL)
         .execute(&mut *tx)
         .await
