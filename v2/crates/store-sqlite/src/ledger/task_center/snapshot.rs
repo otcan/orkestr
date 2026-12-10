@@ -106,7 +106,7 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
 }
 
 async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
-    let statement = sql::visible(sql::DIRECTORY);
+    let statement = sql::visible(&sql::directory());
     let mut after = 0;
     loop {
         let rows: Vec<Directory> = sqlx::query_as(&statement)
