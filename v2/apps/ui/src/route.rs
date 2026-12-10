@@ -14,7 +14,7 @@
 //! - `#sites`: the sites and apps the owner's chats published (ORK-834),
 //!   opened from Orkestr settings, a chat's Site link or the Apps page.
 //! - Task Center views opened from the header start at `#ledger`. The other
-//!   views are `#ledger/all`, `#ledger/threads`, `#ledger/alerts`, `#ledger/goals` and
+//!   views are `#ledger/all`, `#ledger/threads`, `#ledger/alerts` and
 //!   `#ledger/coverage`. All tasks supports status and conversation filters.
 //! - `#apps`: the owner's tools and apps the host lists (for example the
 //!   credential store's own UI) and his live sites, opened from the header.
@@ -165,7 +165,6 @@ pub enum Route {
     LedgerAll(TaskFilters),
     LedgerThreads,
     LedgerAlerts,
-    LedgerGoals,
     LedgerCoverage,
     Conversation {
         id: String,
@@ -211,7 +210,6 @@ impl Route {
                 | Self::LedgerAll(_)
                 | Self::LedgerThreads
                 | Self::LedgerAlerts
-                | Self::LedgerGoals
                 | Self::LedgerCoverage
         )
     }
@@ -240,7 +238,6 @@ impl Route {
             ["ledger", "all"] => Some(Route::LedgerAll(TaskFilters::from_query(query))),
             ["ledger", "threads"] => Some(Route::LedgerThreads),
             ["ledger", "alerts"] => Some(Route::LedgerAlerts),
-            ["ledger", "goals"] => Some(Route::LedgerGoals),
             ["ledger", "coverage"] => Some(Route::LedgerCoverage),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
@@ -284,7 +281,6 @@ impl Route {
             }
             Route::LedgerThreads => "#ledger/threads".into(),
             Route::LedgerAlerts => "#ledger/alerts".into(),
-            Route::LedgerGoals => "#ledger/goals".into(),
             Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),

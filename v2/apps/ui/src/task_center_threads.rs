@@ -5,7 +5,7 @@ use crate::{
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::task_center::{ThreadListQuery, ThreadSummary};
+use orkestr_v2_contracts::task_center::ThreadSummary;
 use orkestr_v2_ui::{
     ledger,
     route::Route,
@@ -15,16 +15,7 @@ use orkestr_v2_ui::{
 #[component]
 pub fn ByThread() -> Element {
     let threads = use_pages(
-        |cursor| async move {
-            task_center_client::threads(
-                &BrowserTaskCenter,
-                ThreadListQuery {
-                    cursor,
-                    ..Default::default()
-                },
-            )
-            .await
-        },
+        |cursor| async move { task_center_client::threads(&BrowserTaskCenter, cursor).await },
         |row| row.conversation.id.clone(),
     );
     let displayed = threads.displayed.read();
@@ -97,10 +88,7 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                     }
                 }
             }
-            GoalsBlock {
-                conversation: summary.conversation.id.clone(),
-                goals: summary.goals, enabled: summary.goals_enabled, enrolled: summary.enrolled,
-            }
+            GoalsBlock { goals: summary.goals, enabled: summary.goals_enabled }
             if let Some(reason) = summary.excluded_reason {
                 p { class: "ledger-meta", "{reason}" }
             }

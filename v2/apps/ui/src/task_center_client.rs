@@ -38,30 +38,13 @@ impl TaskCenterRead for BrowserTaskCenter {
     }
 
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
-        use orkestr_v2_contracts::task_center::GoalThreadFilter;
-        let mut filters = Vec::new();
-        if query.without_goals == Some(true) {
-            filters.push("without_goals=true".into());
-        }
-        if let Some(goals) = query.goals {
-            let mode = match goals {
-                GoalThreadFilter::All => "all",
-                GoalThreadFilter::WithGoals => "with_goals",
-                GoalThreadFilter::DecisionNeeded => "decision_needed",
-                GoalThreadFilter::NoGoalYet => "no_goal_yet",
-            };
-            filters.push(format!("goals={mode}"));
-        }
-        if let Some(search) = query.search {
-            filters.push(format!("search={}", escaped(&search)));
-        }
-        get(&page_path(
+        let path = page_path(
             "threads",
-            filters.join("&"),
+            String::new(),
             query.cursor.as_deref(),
             query.limit,
-        ))
-        .await
+        );
+        get(&path).await
     }
 }
 
@@ -121,9 +104,15 @@ pub async fn tasks(
 
 pub async fn threads(
     client: &impl TaskCenterRead,
-    query: ThreadListQuery,
+    cursor: Option<String>,
 ) -> Result<Page<orkestr_v2_contracts::task_center::ThreadSummary>, Failure> {
-    let page = client.threads(query).await?;
+    let page = client
+        .threads(ThreadListQuery {
+            cursor,
+            limit: Some(50),
+            ..Default::default()
+        })
+        .await?;
     Ok(Page {
         rows: page.rows,
         next_cursor: page.next_cursor,
