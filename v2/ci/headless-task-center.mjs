@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { A, B } from './headless-workspace-mock.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { request } from './headless-needs-you.mjs';
+import { taskCenterGoals } from './headless-task-center-goals.mjs';
 
 const WATCH = '/api/v2/ledger/needs-you';
 const COUNTERS = '/api/v2/task-center/counters';
@@ -200,4 +201,25 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('[aria-label="By thread"]', 'No threads to show.');
   await view('#ledger/threads');
+
+  const coverage = '[aria-label="Task Center coverage"]';
+  const coverageTab = '.task-center-views a[href="#ledger/coverage"]';
+  await page.click(coverageTab);
+  await view('#ledger/coverage');
+  await page.waitForSelector(`${coverageTab}[aria-current="page"]`);
+  await text(coverage, '0 enrolled · 1 pending · 0 excluded');
+  await page.type(`${coverage} input`, '2');
+  await page.click(`${coverage} button[type="submit"]`);
+  await text(coverage, 'Eligible for wave 2');
+  await page.goBack();
+  await view('#ledger/threads');
+  await text('[aria-label="By thread"]', 'No threads to show.');
+  await page.goForward();
+  await view('#ledger/coverage');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text(coverage, 'Eligible for preview');
+  await noOverflow();
+  await page.click('.task-center-views a[href="#ledger/threads"]');
+  await text('[aria-label="By thread"]', 'No threads to show.');
+  await taskCenterGoals({ page, state, origin, phone });
 }

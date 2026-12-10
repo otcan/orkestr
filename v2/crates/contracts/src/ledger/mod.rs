@@ -14,11 +14,13 @@
 //! message), never by a field of the command.
 mod command;
 mod coordinator;
+mod goal;
 mod state;
 mod view;
 mod wait;
 pub use command::*;
 pub use coordinator::*;
+pub use goal::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;
@@ -40,7 +42,8 @@ ledger_id!(
     LedgerTaskId,
     LedgerRequestId,
     LedgerResponseId,
-    LedgerContinuationId
+    LedgerContinuationId,
+    LedgerGoalId
 );
 
 /// Largest `command_id`, `task_key` and `request_key` in bytes.

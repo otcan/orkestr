@@ -35,6 +35,15 @@ pub(super) async fn open(
     ctx: &Ctx<'_>,
     command: &RequestOpen,
 ) -> Result<LedgerReceipt> {
+    open_with_delivery(c, ctx, command, RequestDelivery::InReply).await
+}
+
+pub(super) async fn open_with_delivery(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &RequestOpen,
+    delivery: RequestDelivery,
+) -> Result<LedgerReceipt> {
     let (conversation, run, coordinator) = match ctx.caller {
         Caller::Agent {
             conversation,
@@ -75,8 +84,6 @@ pub(super) async fn open(
         Some(action) => (Some(&action.digest), Some(&action.summary)),
         None => (None, None),
     };
-    // An agent opens requests inside its run: the run's reply carries them.
-    let delivery = RequestDelivery::InReply;
     let id = match existing {
         None => {
             let id = Uuid::new_v4();
@@ -104,6 +111,9 @@ pub(super) async fn open(
         Some(existing) => {
             let id = Uuid::parse_str(&existing).map_err(unavailable)?;
             let request = load_request(c, &ctx.owner, id).await?;
+            if super::goals::is_goal_request(c, &request).await? {
+                return Err(ResourceError::Conflict("ledger_goal_request_managed"));
+            }
             if request.asked_by_coordinator != coordinator {
                 return Err(ResourceError::Conflict("ledger_request_origin_conflict"));
             }
@@ -150,6 +160,9 @@ pub(super) async fn cancel(
     let request = load_request(c, &ctx.owner, command.request_id.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
+    if !ctx.caller.is_owner() && super::goals::is_goal_request(c, &request).await? {
+        return Err(ResourceError::Conflict("ledger_goal_request_managed"));
+    }
     match ctx.caller {
         Caller::Coordinator { .. } if !request.asked_by_coordinator => {
             return Err(ResourceError::NotFound)

@@ -1,10 +1,12 @@
 """Offline custody, configuration and facade pin checks for the coordinator."""
+from contextlib import nullcontext
 import hashlib
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -82,3 +84,74 @@ class CoordinatorConfigTests(unittest.TestCase):
             hashlib.sha256((V2 / "compat" / "service_client.py").read_bytes()).hexdigest(),
             "6e4c8366b2b53f707e85431bff74ac54fbd648dd647fdfa45ff4b615a49489b3",
         )
+
+
+class FakePeerConnection:
+    def __init__(self, host, port, *, descriptor_path, owner, source, timeout):
+        self.descriptor = Path(descriptor_path).read_text()
+        self.connected = False
+        self.closed = False
+
+    def connect(self):
+        self.connected = True
+
+    def request(self, method, path, *, body, headers):
+        if not self.connected or self.closed:
+            raise RuntimeError("request requires an open peer connection")
+
+    def getresponse(self):
+        return nullcontext(SimpleNamespace(status=200, read=lambda size: b'{"ok":true}'))
+
+    def close(self):
+        self.closed = True
+
+
+class CoordinatorTransportTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.descriptor_path = Path(directory.name) / "peer.json"
+        self.descriptor_path.write_text('{"generation":1}')
+        self.connections = []
+
+        def peer_connection(*args, **kwargs):
+            connection = FakePeerConnection(*args, **kwargs)
+            self.connections.append(connection)
+            return connection
+
+        session = SimpleNamespace(host="127.0.0.1", port=8080, owner="example-owner", source="b" * 40,
+                                  authority="example.invalid", timeout_s=5,
+                                  peer_descriptor_path=str(self.descriptor_path))
+        config = {"credentials_path": "/etc/example/credential.json",
+                  "conversation_id": "00000000-0000-4000-8000-000000000002"}
+        runtime = SimpleNamespace(PeerConnection=peer_connection, RustSession=lambda **options: session,
+                                  credentials=lambda path: {"service_token": "fake-token"}, decode=json.loads)
+        with (
+            patch.object(coordinator.os, "geteuid", return_value=0),
+            patch.object(coordinator, "CREDENTIAL", config["credentials_path"]),
+            patch.object(coordinator, "read_config", return_value=config),
+            patch.object(coordinator.service_client, "protected"),
+            patch.object(coordinator.service_client, "runtime", return_value=(runtime, None)),
+        ):
+            self.client = coordinator.CoordinatorClient()
+
+    def test_connects_before_request_and_closes(self):
+        self.assertEqual(self.client.request("GET", "coordinator-answers"), {"ok": True})
+        connection, = self.connections
+        self.assertTrue(connection.connected)
+        self.assertTrue(connection.closed)
+
+    def test_rereads_descriptor_on_each_request(self):
+        self.client.request("GET", "coordinator-answers")
+        self.descriptor_path.write_text('{"generation":2}')
+        self.client.request("GET", "coordinator-answers")
+
+        self.assertEqual([json.loads(conn.descriptor) for conn in self.connections],
+                         [{"generation": 1}, {"generation": 2}])
+
+    def test_closes_when_connect_fails(self):
+        with patch.object(FakePeerConnection, "connect", side_effect=OSError("peer unavailable")):
+            with self.assertRaisesRegex(OSError, "peer unavailable"):
+                self.client.request("GET", "coordinator-answers")
+        connection, = self.connections
+        self.assertTrue(connection.closed)
