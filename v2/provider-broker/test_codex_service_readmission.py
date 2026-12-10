@@ -72,10 +72,13 @@ class Readmission(unittest.TestCase):
                        "expires_at_ms": retry["expires_at_ms"]}):
             with self.subTest(again=again["generation"]), self.assertRaisesRegex(Refused, "input_reused"):
                 ledger.admit(again)
-        # A second failed open leaves it admissible at the manager; Core alone
-        # decides it is released and never re-queued.
+        # Core can prove a bounded cut retry after two failed opens that ran
+        # nothing. The broker still checks the exact input and its own budget.
         self.fail_open(retry)
-        self.assertTrue(ledger.admit(self.request(3, retry["window_id"], uid(), source))[1])
+        cut_retry = self.request(3, retry["window_id"], f"cut-retry:{uid()}:{uid()}", source)
+        receipt, fresh = ledger.admit(cut_retry)
+        self.assertTrue(fresh)
+        self.assertEqual(ledger.admit(cut_retry), (receipt, False))
 
     def test_only_a_runless_failed_retirement_releases_an_input(self):
         ledger = self.open()

@@ -41,6 +41,8 @@ pub struct TimerInputRecord {
     pub held: bool,
     /// Server window intent for this input: queued, dispatched, withdrawn or none.
     pub window: Option<String>,
+    /// A guarded cut is holding a dispatched timer with exact failed-open evidence.
+    pub cut_retry_pending: bool,
 }
 
 fn valid_label(value: &str) -> bool {
@@ -170,6 +172,18 @@ impl Store {
         let mut result = Vec::with_capacity(rows.len());
         for row in rows {
             let window: Option<String> = row.get("window_state");
+            let held = row.get::<i64, _>("held") == 1;
+            let cut_retry_pending = held
+                && window.as_deref() == Some("dispatched")
+                && crate::production_runtime::cut_timer_retry::is_cut_retry_pending(
+                    &mut tx,
+                    owner,
+                    conversation,
+                    row.get("message_id"),
+                    row.get("event_id"),
+                )
+                .await
+                .map_err(unavailable)?;
             result.push(TimerInputRecord {
                 namespace: parse(row.get("namespace"))?,
                 claim_id: parse(row.get("claim_id"))?,
@@ -181,7 +195,8 @@ impl Store {
                 request_key: row.get("request_key"),
                 label: row.get("label"),
                 source_timer_id: row.get("source_timer_id"),
-                held: row.get::<i64, _>("held") == 1,
+                held,
+                cut_retry_pending,
                 window: window.or_else(|| {
                     (row.get::<i64, _>("windowed") == 1).then(|| "dispatched".to_owned())
                 }),

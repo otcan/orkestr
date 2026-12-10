@@ -98,6 +98,8 @@ pub struct Input {
     pub source_timer_id: String,
     pub held: bool,
     pub window: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut_retry_pending: bool,
 }
 #[derive(Serialize)]
 pub struct Inputs {
@@ -214,6 +216,7 @@ fn input(value: TimerInputRecord) -> Input {
         source_timer_id: value.source_timer_id,
         held: value.held,
         window: value.window,
+        cut_retry_pending: value.cut_retry_pending,
     }
 }
 
