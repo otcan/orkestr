@@ -1,57 +1,6 @@
-/* The temporary shell uses the Files grid column when Files is closed. */
-.conversation-pane.native-conversation:has(> .owner-task-panel) {
-    grid-template-areas: "tasks drawer" "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
-    grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
-}
-.conversation-pane.native-conversation:has(> .ledger-strip):has(> .owner-task-panel) {
-    grid-template-areas: "needs-you drawer" "tasks drawer" "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
-    grid-template-rows: auto auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
-}
-
-.owner-task-panel {
-    grid-area: tasks;
-    min-width: 0;
-    min-height: 0;
-    background: var(--surface);
-    border-block-end: 1px solid var(--border);
-}
-.owner-task-panel header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: .35rem;
-    padding: .2rem .65rem;
-}
-.owner-task-panel h2, .owner-task-group h3, .owner-task-dialog h3 { margin: 0; font-size: .9rem; }
-.owner-task-panel-content {
-    display: none;
-    overflow: auto;
-    max-height: 32dvh;
-    padding: .2rem .65rem .65rem;
-    overscroll-behavior: contain;
-}
-.owner-task-panel-new { display: none; }
-.owner-task-panel[data-expanded=true] :is(.owner-task-panel-content, .owner-task-panel-new) { display: block; }
-
-@container conversation-pane (min-width: 900px) {
-    .native-conversation > .owner-task-panel {
-        grid-area: drawer;
-        width: clamp(17rem, 27cqi, 23rem);
-        border-block-end: 0;
-        border-inline-start: 1px solid var(--border);
-        box-sizing: border-box;
-        display: flex;
-        flex-direction: column;
-    }
-    .owner-task-panel > header { padding-block-start: .8rem; }
-    .owner-task-panel .owner-task-panel-content { display: block; max-height: none; }
-    .owner-task-panel .owner-task-panel-new { display: block; }
-    .owner-task-panel .owner-task-panel-toggle { display: none; }
-}
-
-.owner-task-group { margin-block-start: .75rem; border-block-start: 1px solid var(--border); padding-block-start: .6rem; }
-.owner-task-group h3 { color: var(--accent-text); }
-.owner-task-group > p { margin: .25rem 0 .45rem; line-height: 1.35; overflow-wrap: anywhere; }
+/* Keep the No goal group available on narrow panes when it has task rows. */
+.chat-goal-panel .chat-goal-no-goal:has(.owner-task-row) { display: grid; }
+.owner-task-dialog h3 { margin: 0; font-size: .9rem; }
 .owner-task-rows, .owner-task-plan ul, .owner-task-links {
     list-style: none;
     padding: 0;
@@ -152,14 +101,16 @@
 .owner-task-message-option { width: 100%; text-align: start; }
 .owner-task-message-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .owner-task-evidence { margin: 0; }
-:is(.owner-task-panel, .owner-task-dialog, .owner-task-message-actions, .owner-task-registered, .owner-task-goal-list) button {
+:is(.owner-task-dialog, .owner-task-message-actions, .owner-task-registered) button,
+:is(.owner-task-row, .owner-task-primary, .owner-task-retry) {
     min-height: 44px;
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
 }
-:is(.owner-task-panel, .owner-task-dialog, .owner-task-message-actions, .owner-task-registered, .owner-task-goal-list)
-    :is(button, input, select, textarea):focus-visible {
+:is(.owner-task-dialog, .owner-task-message-actions, .owner-task-registered)
+    :is(button, input, select, textarea):focus-visible,
+:is(.owner-task-row, .owner-task-primary, .owner-task-retry):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }

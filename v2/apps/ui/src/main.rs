@@ -316,6 +316,7 @@ fn App() -> Element {
         style { "{include_str!(\"ledger.css\")}" }
         style { "{include_str!(\"operator_alerts.css\")}" }
         style { "{include_str!(\"task_center.css\")}" }
+        style { "{include_str!(\"owner_tasks.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }

@@ -2,6 +2,7 @@ use crate::{
     ledger_controller::LedgerState,
     ledger_post::Pending,
     task_api::{self, BrowserTasks, Chip, Command, Task, ThreadTasks},
+    task_center_controller::TaskCenterAccess,
     transport::Failure,
 };
 use dioxus::prelude::*;
@@ -14,6 +15,7 @@ pub struct TaskAccess {
     generation: u64,
     pub revision: Signal<u64>,
     pending: Pending,
+    pub active_open_count: Signal<Option<(String, usize)>>,
     onexpired: EventHandler<()>,
 }
 
@@ -78,6 +80,7 @@ pub fn provide_task_access(
 ) {
     let token = use_signal(|| csrf);
     let pending = use_signal(Default::default);
+    let active_open_count = use_signal(|| None);
     let generation = scope.peek().generation();
     use_context_provider(|| TaskAccess {
         csrf: token,
@@ -85,6 +88,7 @@ pub fn provide_task_access(
         generation,
         revision: ledger.write_revision,
         pending,
+        active_open_count,
         onexpired,
     });
 }
@@ -119,6 +123,7 @@ pub struct ThreadTaskState {
 
 pub fn use_thread_tasks(conversation: String, updates: Option<Signal<i64>>) -> ThreadTaskState {
     let access = use_context::<TaskAccess>();
+    let goals_revision = use_context::<TaskCenterAccess>().revision;
     let clock = use_context::<LedgerState>().clock;
     let mut available = use_signal(|| false);
     let mut snapshot = use_signal(|| None);
@@ -126,8 +131,22 @@ pub fn use_thread_tasks(conversation: String, updates: Option<Signal<i64>>) -> T
     let messages = use_signal(Vec::new);
     let dialog = use_signal(|| None);
     let mut retry = use_signal(|| 0_u64);
+    // The sidebar shares the open conversation's snapshot.
+    let mut active = access.active_open_count;
+    let active_id = conversation.clone();
+    use_drop(move || {
+        if updates.is_some()
+            && active
+                .peek()
+                .as_ref()
+                .is_some_and(|(id, _)| id == &active_id)
+        {
+            active.set(None);
+        }
+    });
     use_resource(move || {
         let _ = (access.revision)();
+        let _ = goals_revision();
         let _ = updates.map(|signal| signal());
         let _ = retry();
         let conversation = conversation.clone();
@@ -139,6 +158,12 @@ pub fn use_thread_tasks(conversation: String, updates: Option<Signal<i64>>) -> T
             }
             match result {
                 Ok(data) => {
+                    if updates.is_some() {
+                        let count = (conversation, data.open_count());
+                        if active.peek().as_ref() != Some(&count) {
+                            active.set(Some(count));
+                        }
+                    }
                     snapshot.set(Some(data));
                     available.set(true);
                     read_error.set(None);

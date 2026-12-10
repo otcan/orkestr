@@ -4,6 +4,9 @@ use crate::{
     task_center_controller::{use_pages, TaskCenterAccess},
     task_center_goal_editor::GoalEditor,
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
+    task_controller::{use_thread_tasks, Dialog, ThreadTaskState},
+    task_dialogs::TaskDialogs,
+    task_panel::{GoalOpenTasks, TaskReadError},
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
@@ -96,6 +99,8 @@ fn GoalResults(filter: GoalThreadFilter, search: String) -> Element {
 fn GoalThreadCard(row: ThreadSummary) -> Element {
     let total = row.goals.len();
     let name = conversation_title(&row.conversation);
+    let conversation = row.conversation.id.to_string();
+    let tasks = use_thread_tasks(conversation.clone(), None);
     rsx! {
         li { class: "task-center-goal-thread", "data-thread": "{row.conversation.id}",
             header { class: "task-center-row-heading",
@@ -111,12 +116,14 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
                 ol { class: "task-center-list",
                     for (index, goal) in row.goals.into_iter().enumerate() {
                         GoalItem { key: "{goal.id}", goal, priority: index + 1, total,
-                            enrolled: row.enrolled, conversation: row.conversation.id.clone() }
+                            enrolled: row.enrolled, conversation: row.conversation.id.clone(), tasks }
                     }
                 }
             } else {
                 p { class: "ledger-meta", "Agent goal updates are opt-in per thread." }
             }
+            TaskReadError { state: tasks }
+            TaskDialogs { state: tasks, conversation, thread_name: name }
         }
     }
 }
@@ -128,8 +135,11 @@ fn GoalItem(
     total: usize,
     enrolled: bool,
     conversation: ConversationId,
+    tasks: ThreadTaskState,
 ) -> Element {
     let access = use_context::<TaskCenterAccess>();
+    let snapshot = tasks.snapshot.read();
+    let mut dialog = tasks.dialog;
     let mut review = use_signal(|| false);
     let author = change_label(&goal, (access.ledger.clock)());
     let editor = enrolled.then(|| goal.clone());
@@ -159,7 +169,12 @@ fn GoalItem(
                         onclick: move |_| review.set(!review()), "Review" }
                 }
             }
-            div { "data-task-slot": "goal-open-tasks" }
+            div { "data-task-slot": "goal-open-tasks",
+                if let Some(snapshot) = snapshot.as_ref() {
+                    GoalOpenTasks { tasks: snapshot.for_goal(&goal.id.to_string()).to_vec(),
+                        onopen: move |task| dialog.set(Some(Dialog::Detail(task))) }
+                }
+            }
             if review() {
                 if let Some(request) = decision {
                     GoalDecisionCard { key: "{request.id}", request }

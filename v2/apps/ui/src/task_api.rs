@@ -170,6 +170,17 @@ pub struct ThreadTasks {
 }
 
 impl ThreadTasks {
+    pub fn for_goal(&self, goal_id: &str) -> &[Task] {
+        self.goals
+            .iter()
+            .find(|group| group.goal.id == goal_id)
+            .map_or(&[], |group| group.tasks.as_slice())
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.tasks().filter(|task| task.status.is_open()).count()
+    }
+
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {
         self.goals
             .iter()

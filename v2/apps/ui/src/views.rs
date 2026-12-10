@@ -407,11 +407,6 @@ pub fn Conversation(
                     }
                 }
             }
-            if !files_open && (task_state.available)() {
-                // Temporary shell. The goal-bar panel will supply the group
-                // headings and use task_panel::TaskRows and NewTaskButton.
-                crate::task_panel::TemporaryTaskPanel { state: task_state }
-            }
             crate::task_dialogs::TaskDialogs { state: task_state, conversation: id.clone(), thread_name }
             crate::scroll_pin::ScrollPin {}
             div { class: "composer-dock",
