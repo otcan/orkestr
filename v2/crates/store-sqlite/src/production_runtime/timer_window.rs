@@ -7,6 +7,32 @@ use crate::history_import::{
     unavailable, HistoryError,
 };
 
+// Keep the namespace cursor and ordering. The due index avoids scanning every
+// future timer for an empty page, even though the due rows may need sorting.
+const DUE_TIMERS: &str =
+    "SELECT t.namespace FROM dormant_timers t INDEXED BY dormant_timers_enabled_due
+    WHERE t.owner_id=? AND t.state='enabled' AND t.next_due_ms<=? AND t.namespace>?
+      AND (EXISTS(SELECT 1 FROM durable_timer_authorities a
+             WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation)
+        OR EXISTS(SELECT 1 FROM tracker_scan_authorities a
+             WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation))
+      AND NOT EXISTS(SELECT 1 FROM timer_policies p
+        WHERE p.owner_id=t.owner_id AND p.namespace=t.namespace AND p.pause_until_ms>?)
+      AND NOT EXISTS(SELECT 1 FROM conversation_timer_pauses c
+        WHERE c.owner_id=t.owner_id AND c.conversation_id=t.conversation_id AND c.pause_until_ms>?)
+    ORDER BY t.namespace LIMIT ?";
+
+#[cfg(test)]
+#[tokio::test]
+async fn periodic_reads_timer_scheduler_seeks_enabled_due_range() {
+    crate::query_plan_tests::assert_indexed(
+        DUE_TIMERS,
+        6,
+        &["dormant_timers_enabled_due (owner_id=? AND next_due_ms<?)"],
+    )
+    .await;
+}
+
 impl Store {
     /// Metadata-only discovery of enabled granted timers that are due now by the
     /// Store clock. Not-yet-due timers are not scanned, so a failure on a due
@@ -26,18 +52,16 @@ impl Store {
             .await
             .map_err(timer_context_error)?;
         let now = authority::store_clock(&mut tx).await?;
-        let namespaces: Vec<String> = sqlx::query_scalar(
-            "SELECT t.namespace FROM dormant_timers t WHERE t.owner_id=? AND (EXISTS(SELECT 1 FROM durable_timer_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation) OR EXISTS(SELECT 1 FROM tracker_scan_authorities a WHERE a.owner_id=t.owner_id AND a.namespace=t.namespace AND a.generation=t.generation)) AND t.state='enabled' AND t.next_due_ms<=? AND t.namespace>? AND NOT EXISTS(SELECT 1 FROM timer_policies p WHERE p.owner_id=t.owner_id AND p.namespace=t.namespace AND p.pause_until_ms>?) AND NOT EXISTS(SELECT 1 FROM conversation_timer_pauses c WHERE c.owner_id=t.owner_id AND c.conversation_id=t.conversation_id AND c.pause_until_ms>?) ORDER BY t.namespace LIMIT ?",
-        )
-        .bind(context.owner.to_string())
-        .bind(now)
-        .bind(after.map(|id| id.to_string()).unwrap_or_default())
-        .bind(now)
-        .bind(now)
-        .bind(i64::from(limit))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(unavailable)?;
+        let namespaces: Vec<String> = sqlx::query_scalar(DUE_TIMERS)
+            .bind(context.owner.to_string())
+            .bind(now)
+            .bind(after.map(|id| id.to_string()).unwrap_or_default())
+            .bind(now)
+            .bind(now)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(unavailable)?;
         let result = namespaces
             .into_iter()
             .map(|id| Uuid::parse_str(&id).map_err(|_| HistoryError::Unavailable))

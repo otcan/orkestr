@@ -46,6 +46,34 @@ const MEMBER: &str = "SELECT count(*) FROM production_runs r
         WHERE i.window_id=?4 AND i.owner_id=r.owner_id AND i.conversation_id=r.conversation_id
           AND i.message_id=r.message_id)";
 
+const DISCOVER: &str = "SELECT DISTINCT r.conversation_id
+    FROM production_runs r WHERE r.state='awaiting_acceptance' AND r.owner_id=?
+      AND NOT EXISTS (
+          SELECT 1 FROM conversation_settings s
+          WHERE s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
+            AND s.review_before_accepting=1
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM worker_provider_delegations d
+          JOIN production_runs child ON child.worker_delegation_id=d.id
+          WHERE d.parent_run_id=r.id AND child.state NOT IN ('cancelled','succeeded')
+      )";
+
+#[cfg(test)]
+#[tokio::test]
+async fn periodic_reads_discover_only_pending_proposals_and_their_workers() {
+    crate::query_plan_tests::assert_indexed(
+        DISCOVER,
+        1,
+        &[
+            "production_runs_pending_acceptance (owner_id=?)",
+            "worker_provider_delegations_parent_run (parent_run_id=?)",
+            "sqlite_autoindex_production_runs_2 (worker_delegation_id=?)",
+        ],
+    )
+    .await;
+}
+
 #[cfg(test)]
 #[tokio::test]
 async fn auto_acceptance_seeks_pending_runs_before_history() {
@@ -56,7 +84,7 @@ async fn auto_acceptance_seeks_pending_runs_before_history() {
         4,
         &[
             "production_runs_pending_acceptance (owner_id=? AND conversation_id=?)",
-            "sqlite_autoindex_production_observations_2 (run_id=?)",
+            "production_observations_pending_completion (run_id=?)",
             "sqlite_autoindex_events_1 (id=?)",
             membership,
         ],
@@ -142,34 +170,18 @@ impl AutoAuthority {
 
 impl Store {
     /// Discover proposals across the owner's local windows in one pass. The
-    /// existing partial index limits this to occupied sessions and avoids
-    /// traversing the event journal or runs that already succeeded.
+    /// partial index limits this to runs awaiting acceptance.
     /// Discovery grants no authority; the window store still selects and
     /// authorizes proposals in `auto_accept_window_proposals`.
     pub async fn pending_auto_accept_conversations(
         &self,
         owner: &OwnerId,
     ) -> Result<Vec<ConversationId>> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT r.conversation_id
-             FROM production_runs r INDEXED BY production_occupied_session
-             WHERE r.state NOT IN ('cancelled','succeeded')
-               AND r.state='awaiting_acceptance' AND r.owner_id=?
-               AND NOT EXISTS (
-                   SELECT 1 FROM conversation_settings s
-                   WHERE s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
-                     AND s.review_before_accepting=1
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM worker_provider_delegations d
-                   JOIN production_runs child ON child.worker_delegation_id=d.id
-                   WHERE d.parent_run_id=r.id AND child.state NOT IN ('cancelled','succeeded')
-               )",
-        )
-        .bind(owner.to_string())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db)?;
+        let rows: Vec<String> = sqlx::query_scalar(DISCOVER)
+            .bind(owner.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
         rows.into_iter()
             .map(|id| id.parse().map(ConversationId).map_err(db))
             .collect()

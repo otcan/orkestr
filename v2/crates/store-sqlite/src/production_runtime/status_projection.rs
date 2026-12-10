@@ -6,6 +6,12 @@ use orkestr_v2_contracts::{
 
 const QUEUED_INPUT: &str = "SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER) FROM reasoning_inbox i JOIN events e ON e.id=i.event_id WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) ORDER BY i.sequence LIMIT 1";
 
+// Start at the proposal for the exact run so a status refresh can seek its event.
+const PENDING_COMPLETIONS: &str = "SELECT o.event_id FROM production_observations o
+    CROSS JOIN events e ON e.id=o.event_id
+    WHERE o.run_id=? AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance'
+      AND e.owner_id=? AND e.conversation_id=? AND e.kind='provider_observed' AND e.schema_version=5";
+
 /// The failure class of a run's terminal failure. CROSS JOIN fixes the join
 /// order (the run's few classes, then each one's observation by key): left to
 /// choose, the planner walks every observation of every run, once per read of
@@ -129,9 +135,13 @@ impl Store {
         };
         let acceptance_candidate = if phase == ExecutionPhase::AwaitingAcceptance {
             let run = run_id.as_ref().ok_or(RuntimeStoreError::Unavailable)?;
-            let completions: Vec<String> = sqlx::query_scalar("SELECT o.event_id FROM production_observations o JOIN events e ON e.id=o.event_id WHERE o.run_id=? AND o.kind='completed_proposal' AND o.receipt_state='awaiting_acceptance' AND e.owner_id=? AND e.conversation_id=? AND e.kind='provider_observed' AND e.schema_version=5")
-                .bind(run.to_string()).bind(owner.to_string()).bind(conversation.to_string())
-                .fetch_all(&mut *tx).await.map_err(db)?;
+            let completions: Vec<String> = sqlx::query_scalar(PENDING_COMPLETIONS)
+                .bind(run.to_string())
+                .bind(owner.to_string())
+                .bind(conversation.to_string())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
             if completions.len() != 1 {
                 return Err(RuntimeStoreError::Unavailable);
             }
@@ -232,6 +242,19 @@ impl Store {
 mod tests {
     use super::*;
     use crate::production_runtime::tests::setup;
+
+    #[tokio::test]
+    async fn periodic_reads_status_seeks_proposal_evidence_before_events() {
+        crate::query_plan_tests::assert_indexed(
+            PENDING_COMPLETIONS,
+            3,
+            &[
+                "production_observations_pending_completion (run_id=?)",
+                "sqlite_autoindex_events_1 (id=?)",
+            ],
+        )
+        .await;
+    }
 
     #[tokio::test]
     async fn queued_status_seeks_active_rows_and_checks_holds_by_event() {
