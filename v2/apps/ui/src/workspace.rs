@@ -45,7 +45,7 @@ pub fn Workspace(
         _ => Tab::Chat,
     });
     let mut host_charts = use_signal(|| matches!(initial, Some(Route::Host { charts: true, .. })));
-    let mut host_range = use_signal(|| match &initial {
+    let host_range = use_signal(|| match &initial {
         Some(Route::Host { range, .. }) => *range,
         _ => HostMetricsRange::Hour1,
     });
@@ -139,108 +139,20 @@ pub fn Workspace(
     });
     // Published sites (ORK-834): the open chat's Site link and the Sites page.
     let sites = crate::sites_view::use_sites_catalog(session_scope);
-    // The URL follows the view: each change the owner makes is a history entry.
-    let mut shown = use_signal(|| None::<Route>);
-    use_effect(move || {
-        let route = match linked() {
-            Some(entry) => match entry.v1_thread_id {
-                Some(thread) => Route::V1Thread { thread },
-                None => return,
-            },
-            None if tab() == Tab::VirtualDesks => Route::VirtualDesks,
-            None if tab() == Tab::OrkestrSettings => Route::OrkestrSettings,
-            None if tab() == Tab::Credentials => Route::Credentials,
-            None if tab() == Tab::Sites => Route::Sites,
-            None if tab() == Tab::Apps => Route::Apps,
-            None if tab() == Tab::Ledger => ledger_route(),
-            None if tab() == Tab::Host => Route::Host {
-                charts: host_charts(),
-                range: host_range(),
-            },
-            None if current().is_empty() => return,
-            None => Route::Conversation {
-                id: current(),
-                tab: tab(),
-            },
-        };
-        if wanted.peek().is_some() {
-            return; // a V1 chat named by the URL is still being opened
-        }
-        if shown.peek().as_ref() != Some(&route) {
-            if shown.peek().is_some() {
-                crate::conversation_location::push(&route);
-            }
-            shown.set(Some(route));
-        }
-    });
-    // Back and forward restore the view the fragment names.
-    use_future(move || async move {
-        loop {
-            let Some(hash) = crate::conversation_location::next_navigation().await else {
-                return;
-            };
-            let Some(route) = Route::parse(&hash) else {
-                continue;
-            };
-            shown.set(Some(route.clone()));
-            match route {
-                Route::Conversation {
-                    id,
-                    tab: wanted_tab,
-                } => {
-                    linked.set(None);
-                    if *current.peek() != id {
-                        execution.write().select(&id, "");
-                        current.set(id);
-                        reload += 1;
-                    }
-                    tab.set(wanted_tab);
-                }
-                Route::VirtualDesks => {
-                    linked.set(None);
-                    tab.set(Tab::VirtualDesks);
-                }
-                page @ (Route::OrkestrSettings
-                | Route::Credentials
-                | Route::Sites
-                | Route::Apps) => {
-                    wanted.set(None);
-                    linked.set(None);
-                    tab.set(match page {
-                        Route::Credentials => Tab::Credentials,
-                        Route::Sites => Tab::Sites,
-                        Route::Apps => Tab::Apps,
-                        _ => Tab::OrkestrSettings,
-                    });
-                }
-                route @ (Route::Ledger | Route::LedgerAll(_) | Route::LedgerThreads) => {
-                    wanted.set(None);
-                    linked.set(None);
-                    ledger_route.set(route);
-                    tab.set(Tab::Ledger);
-                }
-                Route::Host { charts, range } => {
-                    linked.set(None);
-                    host_charts.set(charts);
-                    host_range.set(range);
-                    tab.set(Tab::Host);
-                }
-                Route::V1Thread { thread } => {
-                    match rows_seen
-                        .peek()
-                        .iter()
-                        .find(|row| row.key == format!("v1:{thread}"))
-                    {
-                        Some(row) => {
-                            tab.set(Tab::Chat);
-                            linked.set(Some(row.clone()));
-                        }
-                        None => wanted.set(Some(thread)),
-                    }
-                }
-            }
-        }
-    });
+    crate::workspace_navigation::use_workspace_navigation(
+        crate::workspace_navigation::WorkspaceNavigation {
+            current,
+            tab,
+            ledger_route,
+            host_charts,
+            host_range,
+            linked,
+            wanted,
+            rows_seen,
+            execution,
+            reload,
+        },
+    );
     let mut link_notice = use_signal(String::new);
     use_future(move || async move {
         let Some(crate::V1Link((instance, thread))) = v1_link.peek().clone() else {

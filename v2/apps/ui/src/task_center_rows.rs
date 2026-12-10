@@ -84,7 +84,7 @@ pub fn AllTasks(filters: TaskFilters) -> Element {
             let filters = filters.clone();
             async move { task_center_client::tasks(&BrowserTaskCenter, filters, cursor).await }
         },
-        |row| row.task_id.clone(),
+        |row| row.task_id,
     );
     let displayed = tasks.displayed.read();
     rsx! {
@@ -190,7 +190,7 @@ fn TaskItem(row: TaskRow) -> Element {
         let fetch = needs_fetch() || show_detail();
         let _ = retry();
         if fetch {
-            let _ = (ledger.task_center_revision)();
+            let _ = (access.revision)();
         }
         let session = access.session();
         let task_path = task_path.clone();

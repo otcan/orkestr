@@ -27,7 +27,7 @@ export function taskCenterApi(state, req, res, url, json) {
   const q = url.searchParams;
   switch (url.pathname) {
     case '/api/v2/task-center/counters':
-      json(res, 200, counter(current, open));
+      json(res, 200, { ...counter(current, open), snapshot_revision: `fixture-${state.taskCenterSequence}-${state.ledgerPosts.length}` });
       return true;
     case '/api/v2/task-center/tasks':
       (state.taskCenterQueries ??= []).push(Object.fromEntries(q));

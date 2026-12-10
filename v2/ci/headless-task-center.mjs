@@ -4,6 +4,7 @@ import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { request } from './headless-needs-you.mjs';
 
 const WATCH = '/api/v2/ledger/needs-you';
+const COUNTERS = '/api/v2/task-center/counters';
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const assistant = { id: A, title: 'Assistant' };
 const research = { id: B, title: 'Research notes' };
@@ -46,7 +47,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   };
   state.liveChannel = createLive();
   await page.evaluateOnNewDocument(() => {
-    globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30 };
+    globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30, maxWaitMs: 250 };
   });
 
   const text = (selector, value) => page.waitForFunction(
@@ -68,6 +69,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('.heading-title h2', 'Task Center');
+  await view('#ledger');
   await text('.task-center-counters', '7 total tasks');
   await text('.task-center-counter-grid a[href="#ledger"]', '3');
   await text(counter('working'), '3');
@@ -124,24 +126,38 @@ export async function taskCenter({ page, state, origin, phone }) {
     await noOverflow();
     await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   } else {
-    await page.evaluate(() => { document.body.style.zoom = '200%'; });
+    // Match the shell suite's CSS viewport at 200% desktop zoom.
+    await page.setViewport({ width: 640, height: 430 });
     await noOverflow();
-    await page.evaluate(() => { document.body.style.zoom = ''; });
+    await page.setViewport({ width: 1280, height: 860 });
   }
 
   await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector(`${card} textarea`);
+  await view('#ledger/all');
   await text(card, 'the sample checks passed');
   await page.type(`${card} textarea`, 'Sample review answer');
-  await page.waitForFunction(path => globalThis.orkestrLive?.current(path), { timeout: 10000 }, WATCH);
-  review.request.revision = 2;
-  review.request.question = 'Review the revised synthetic result?';
+  await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
+    globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);
+  const readCount = () => state.requests.filter(call => call === `GET ${COUNTERS}` || call === 'GET /api/v2/task-center/tasks').length;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const quietReads = readCount();
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(readCount(), quietReads, 'quiet Task Center watches do not poll');
+
+  state.taskCenter.rows[1].next_action = 'Check the synthetic result';
+  state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, COUNTERS) > 0);
+  await text(`[data-task="${id(2002)}"]`, 'Check the synthetic result');
   state.taskCenter.rows[5].state = 'working';
   state.taskCenterSequence += 1;
+  assert.ok(pushChanged(state, COUNTERS) > 0);
+  await page.waitForSelector(counter('unknown'), { hidden: true });
+  review.request.revision = 2;
+  review.request.question = 'Review the revised synthetic result?';
   assert.ok(pushChanged(state, WATCH) > 0);
   await text(card, 'This request changed');
-  await page.waitForSelector(counter('unknown'), { hidden: true });
   assert.equal(await page.$eval(`${card} textarea`, node => node.value), 'Sample review answer');
   assert.equal(await page.$eval(`${card} textarea`, node => document.activeElement === node), true);
   assert.equal(await page.$eval(`${card} [type=submit]`, node => node.disabled), true);
@@ -157,10 +173,12 @@ export async function taskCenter({ page, state, origin, phone }) {
   state.taskCenter.threads = [];
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, WATCH) > 0);
+  assert.ok(pushChanged(state, COUNTERS) > 0);
   await text('[aria-label="All tasks"]', 'No tasks match these filters.');
   await page.click('.task-center-views a[href="#ledger"]');
   await text('[aria-label="Open requests"]', 'Nothing needs you right now.');
   await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('[aria-label="By thread"]', 'No threads to show.');
+  await view('#ledger/threads');
 }

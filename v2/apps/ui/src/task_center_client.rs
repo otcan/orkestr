@@ -1,14 +1,16 @@
 use crate::transport::{self, Failure};
 use orkestr_v2_contracts::task_center::{
-    CountersResponse, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
+    TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
 };
 use orkestr_v2_ui::task_center::{Page, TaskFilters};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::fmt::Write;
 
+pub const COUNTERS_PATH: &str = "/api/v2/task-center/counters";
+
 pub trait TaskCenterRead {
-    async fn counters(&self) -> Result<CountersResponse, Failure>;
+    async fn counters(&self) -> Result<TaskCenterSnapshot, Failure>;
     async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure>;
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure>;
 }
@@ -17,8 +19,8 @@ pub trait TaskCenterRead {
 pub struct BrowserTaskCenter;
 
 impl TaskCenterRead for BrowserTaskCenter {
-    async fn counters(&self) -> Result<CountersResponse, Failure> {
-        get("/api/v2/task-center/counters").await
+    async fn counters(&self) -> Result<TaskCenterSnapshot, Failure> {
+        get(COUNTERS_PATH).await
     }
 
     async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
@@ -130,10 +132,13 @@ mod tests {
     struct Fixture;
 
     impl TaskCenterRead for Fixture {
-        async fn counters(&self) -> Result<CountersResponse, Failure> {
-            Ok(CountersResponse {
-                exact: true,
-                ..Default::default()
+        async fn counters(&self) -> Result<TaskCenterSnapshot, Failure> {
+            Ok(TaskCenterSnapshot {
+                counters: orkestr_v2_contracts::task_center::Counters {
+                    exact: true,
+                    ..Default::default()
+                },
+                snapshot_revision: "fixture".into(),
             })
         }
 

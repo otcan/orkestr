@@ -28,7 +28,7 @@ impl LedgerRequests {
 #[derive(Clone, Copy)]
 pub struct LedgerState {
     pub requests: LedgerRequests,
-    pub task_center_revision: Signal<u64>,
+    pub write_revision: Signal<u64>,
     pub scope: Signal<SessionScope>,
     pub clock: Signal<i64>,
     pub busy: Signal<BTreeSet<String>>,
@@ -57,7 +57,6 @@ pub fn use_ledger(
     onexpired: EventHandler<()>,
 ) -> LedgerState {
     let mut requests = use_context::<LedgerRequests>();
-    let mut task_center_revision = use_signal(|| 0_u64);
     let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
@@ -81,14 +80,10 @@ pub fn use_ledger(
         stop_wait();
     });
 
-    // Task Center shares this subscription with the header and both request
-    // surfaces. Timed fallback reads on old servers refresh the cards as
-    // before, but only a new sequence or a live wake invalidates Task Center.
+    // The header, the conversation strip and both Task Center request surfaces
+    // use the same Needs you snapshot.
     use_future(move || async move {
         let mut since = Some(0);
-        let mut sequence = None;
-        let mut live_wake = false;
-        let mut notified_revision = 0;
         loop {
             while document::eval("return document.hidden === true;")
                 .join::<bool>()
@@ -105,17 +100,10 @@ pub fn use_ledger(
             }
             match result {
                 Ok(snapshot) => {
-                    let changed = sequence.is_some_and(|last| last != snapshot.snapshot_sequence);
-                    sequence = Some(snapshot.snapshot_sequence);
                     requests
                         .snapshot
                         .set(Some(ledger::NeedsYou::from_snapshot(snapshot)));
                     requests.read_error.set(String::new());
-                    if changed || live_wake || revision != notified_revision {
-                        task_center_revision += 1;
-                        notified_revision = revision;
-                        live_wake = false;
-                    }
                 }
                 Err(e) if e.status == 401 => {
                     onexpired.call(());
@@ -139,7 +127,6 @@ pub fn use_ledger(
                     break;
                 };
                 since = Some(wake.version);
-                live_wake |= matches!(wake.reason.as_str(), "changed" | "recovered");
                 if wake.reason != "timeout" || retry {
                     break;
                 }
@@ -189,7 +176,7 @@ pub fn use_ledger(
 
     use_context_provider(|| LedgerState {
         requests,
-        task_center_revision,
+        write_revision: refresh,
         scope,
         clock,
         busy,

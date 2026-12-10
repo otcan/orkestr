@@ -108,7 +108,7 @@ fn paging_retains_unique_rows_and_replaces_the_server_total_and_cursor() {
             total: 9,
             truncated: true,
         },
-        |row| row.task_id.clone(),
+        |row| row.task_id,
     );
     assert_eq!(
         first
@@ -127,7 +127,7 @@ fn paging_retains_unique_rows_and_replaces_the_server_total_and_cursor() {
             total: 9,
             truncated: true,
         },
-        |row| row.task_id.clone(),
+        |row| row.task_id,
     );
     assert!(first.next_cursor.is_none());
     assert!(first.truncated);

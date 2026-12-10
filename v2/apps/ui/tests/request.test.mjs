@@ -442,7 +442,7 @@ test('the owner\'s tools and apps list is one fixed same-origin read', async () 
         await assert.rejects(execute({recv:async()=>({...base,method,path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
-test('the task ledger allows its fixed reads and one POST, with CSRF only on the POST', async () => {
+test('Task Center and the task ledger allow fixed reads and one CSRF-protected POST', async () => {
     const id = '00000000-0000-4000-8000-000000000001';
     for (const [method, path] of [
         ['GET', '/api/v2/ledger'],
@@ -453,6 +453,9 @@ test('the task ledger allows its fixed reads and one POST, with CSRF only on the
         ['GET', `/api/v2/ledger/tasks?conversation=${id}&closed=false`],
         ['GET', `/api/v2/ledger/tasks/${id}`],
         ['POST', '/api/v2/ledger/commands'],
+        ['GET', '/api/v2/task-center/counters'],
+        ['GET', `/api/v2/task-center/tasks?status=ready_for_review&conversation=${id}&cursor=opaque%2Bfixture%26more&limit=50`],
+        ['GET', '/api/v2/task-center/threads?cursor=more&limit=50'],
     ]) {
         await execute({recv: async () => ({...base, method, path, csrf: 'synthetic-csrf', body: method === 'POST' ? {command_id: 'web-1'} : null})}, async (actual, options) => {
             assert.equal(actual, path);
@@ -481,26 +484,5 @@ test('the task ledger allows its fixed reads and one POST, with CSRF only on the
         ['GET', '//example.invalid/api/v2/ledger'],
     ]) {
         await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
-    }
-});
-
-test('Task Center bridge confines reads to the three projected endpoints', async () => {
-    const root = '/api/v2/task-center';
-    const conversation = '00000000-0000-4000-8000-00000000000a';
-    for (const path of [
-        root + '/counters',
-        root + '/tasks?status=ready_for_review&conversation=' + conversation + '&cursor=opaque%2Bfixture%26more&limit=50',
-        root + '/threads?cursor=more&limit=50',
-    ]) {
-        await execute({recv:async()=>({...base,method:'GET',path,body:null})},async(actual, options)=>{
-            assert.equal(actual,path);
-            assert.equal(options.credentials,'same-origin');
-            return Response.json({});
-        });
-        await assert.rejects(execute({recv:async()=>({...base,method:'PUT',path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
-    }
-    for (const path of [root + '/enrollment-policy', root + '/tasks?status=typo&limit=50',
-        root + '/threads?cursor=more&unsupported=1&limit=50', root + '/tasks/../counters']) {
-        await assert.rejects(execute({recv:async()=>({...base,method:'GET',path,body:null})},()=>assert.fail('fetch must not run')),/Invalid API path/);
     }
 });

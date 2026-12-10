@@ -1,11 +1,18 @@
-use crate::{ledger_controller::LedgerState, transport::Failure};
+use crate::{
+    ledger_controller::LedgerState,
+    task_center_client::{BrowserTaskCenter, TaskCenterRead, COUNTERS_PATH},
+    transport::{self, Failure},
+};
 use dioxus::prelude::*;
+use orkestr_v2_contracts::task_center::TaskCenterSnapshot;
 use orkestr_v2_ui::task_center::Page;
+use serde_json::Value;
 use std::{future::Future, hash::Hash};
 
 #[derive(Clone, Copy)]
 pub struct TaskCenterAccess {
     pub ledger: LedgerState,
+    pub revision: Signal<u64>,
     pub onexpired: EventHandler<()>,
 }
 
@@ -27,6 +34,84 @@ impl TaskCenterAccess {
         } else {
             Some(error.message)
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct TaskCenterTotals {
+    pub snapshot: Signal<Option<TaskCenterSnapshot>>,
+    pub error: Signal<Option<String>>,
+    pub retry: Callback<()>,
+}
+
+pub fn use_task_center(ledger: LedgerState, onexpired: EventHandler<()>) -> TaskCenterTotals {
+    let mut revision = use_signal(|| 0_u64);
+    let access = use_context_provider(|| TaskCenterAccess {
+        ledger,
+        revision,
+        onexpired,
+    });
+    let mut snapshot = use_signal(|| None::<TaskCenterSnapshot>);
+    let mut error = use_signal(|| None::<String>);
+    let mut retry = use_signal(|| 0_u64);
+    let mut changed = use_signal(|| 0_u64);
+    let mut waiting = use_signal(|| None::<document::Eval>);
+    use_drop(move || {
+        if let Some(wait) = waiting.peek().as_ref() {
+            let _ = wait.send(Value::Null);
+        }
+    });
+    // The shared live connection already carries Needs you. Add the counters
+    // watch only while Task Center is open. Its revision includes status,
+    // fields and thread directory changes even when the totals stay the same.
+    use_future(move || async move {
+        const WAIT_MS: u32 = 60_000;
+        let mut since = Some(0);
+        loop {
+            let wait = crate::live::waiting(COUNTERS_PATH, since, WAIT_MS);
+            waiting.set(Some(wait));
+            let wake = wait.join::<crate::live::Wake>().await;
+            waiting.set(None);
+            if let Ok(wake) = wake {
+                since = Some(wake.version);
+                if matches!(wake.reason.as_str(), "changed" | "recovered" | "retry") {
+                    changed += 1;
+                }
+            } else {
+                transport::sleep(WAIT_MS).await;
+            }
+        }
+    });
+    let _load = use_resource(move || {
+        let _ = changed();
+        let _ = (ledger.write_revision)();
+        let _ = retry();
+        let session = access.session();
+        async move {
+            let result = BrowserTaskCenter.counters().await;
+            if !access.current(session) {
+                return;
+            }
+            match result {
+                Ok(value) => {
+                    let updated = snapshot.peek().as_ref().is_some_and(|previous| {
+                        previous.snapshot_revision != value.snapshot_revision
+                    });
+                    let recovered = error.peek().is_some();
+                    snapshot.set(Some(value));
+                    error.set(None);
+                    if updated || recovered {
+                        revision += 1;
+                    }
+                }
+                Err(failure) => error.set(access.read_error(failure)),
+            }
+        }
+    });
+    TaskCenterTotals {
+        snapshot,
+        error,
+        retry: use_callback(move |()| retry += 1),
     }
 }
 
@@ -59,7 +144,7 @@ where
     let mut requested = use_signal(|| 0_u64);
     let mut retry = use_signal(|| 0_u64);
     let _load = use_resource(move || {
-        let revision = (access.ledger.task_center_revision)();
+        let revision = (access.revision)();
         let request = requested();
         let _ = retry();
         let session = access.session();
@@ -81,9 +166,7 @@ where
                 match read(Some(cursor)).await {
                     // A snapshot changed between page reads. Start at its first
                     // page and retain the user's requested depth.
-                    Err(e) if matches!(e.status, 400 | 409 | 410) => {
-                        read_pages(&read, key, pages + 1).await
-                    }
+                    Err(e) if e.status == 409 => read_pages(&read, key, pages + 1).await,
                     result => result.map(|page| (page, pages + 1, true)),
                 }
             } else {

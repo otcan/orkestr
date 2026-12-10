@@ -111,6 +111,7 @@ mod worker_tasks_view;
 mod workers_view;
 mod workspace;
 mod workspace_files_view;
+mod workspace_navigation;
 use dioxus::prelude::*;
 use orkestr_v2_ui::{session_scope::SessionScope, Draft};
 use serde_json::Value;

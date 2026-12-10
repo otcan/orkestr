@@ -2,16 +2,12 @@
 use crate::{
     ledger_card::NeedsYouCard,
     ledger_controller::{LedgerFeedback, LedgerState},
-    task_center_client::{BrowserTaskCenter, TaskCenterRead},
-    task_center_controller::TaskCenterAccess,
+    task_center_controller::{use_task_center, TaskCenterTotals},
     task_center_rows::{AllTasks, TaskFiltersView},
     task_center_threads::ByThread,
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::{
-    task_center::{Counters, TaskCenterState},
-    SidebarEntry,
-};
+use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
@@ -26,10 +22,10 @@ pub fn Ledger(
     onexpired: EventHandler<()>,
 ) -> Element {
     let ledger = use_context::<LedgerState>();
-    use_context_provider(|| TaskCenterAccess { ledger, onexpired });
+    let totals = use_task_center(ledger, onexpired);
     rsx! {
         section { class: "ledger-page task-center", "aria-label": "Task Center",
-            CountersBar { route: route.clone() }
+            CountersBar { route: route.clone(), totals }
             nav { class: "task-center-views", "aria-label": "Task Center views",
                 a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
@@ -50,28 +46,7 @@ pub fn Ledger(
 }
 
 #[component]
-fn CountersBar(route: Route) -> Element {
-    let access = use_context::<TaskCenterAccess>();
-    let mut counters = use_signal(|| None::<Counters>);
-    let mut error = use_signal(|| None::<String>);
-    let mut retry = use_signal(|| 0_u64);
-    let _load = use_resource(move || {
-        let _ = (access.ledger.task_center_revision)();
-        let _ = retry();
-        let session = access.session();
-        async move {
-            let result = BrowserTaskCenter.counters().await;
-            if access.current(session) {
-                match result {
-                    Ok(value) => {
-                        counters.set(Some(value));
-                        error.set(None);
-                    }
-                    Err(failure) => error.set(access.read_error(failure)),
-                }
-            }
-        }
-    });
+fn CountersBar(route: Route, totals: TaskCenterTotals) -> Element {
     let selected = match &route {
         Route::Ledger => Some(TaskCenterState::NeedsYou),
         Route::LedgerAll(filters) => filters.status,
@@ -83,13 +58,13 @@ fn CountersBar(route: Route) -> Element {
     };
     rsx! {
         section { class: "task-center-counters", "aria-label": "Task Center totals",
-            if let Some(message) = error() {
+            if let Some(message) = (totals.error)() {
                 p { class: "ledger-error", role: "alert", "{message}" }
-                button { r#type: "button", onclick: move |_| retry += 1, "Retry totals" }
+                button { r#type: "button", onclick: move |_| totals.retry.call(()), "Retry totals" }
             }
-            if let Some(value) = counters.read().as_ref() {
+            if let Some(snapshot) = totals.snapshot.read().as_ref() {
                 ul { class: "task-center-counter-grid",
-                    for (state, count) in counts(value) {
+                    for (state, count) in counts(&snapshot.counters) {
                         li { key: "{state_slug(state)}",
                             a { href: counter_route(state, conversation.clone()).hash(),
                                 "aria-current": if selected == Some(state) && (state != TaskCenterState::NeedsYou || conversation.is_none()) { "true" },
@@ -101,9 +76,9 @@ fn CountersBar(route: Route) -> Element {
                     }
                 }
                 p { class: "ledger-meta",
-                    if value.exact { "{value.total} total tasks" } else { "{value.total}+ total tasks" }
+                    if snapshot.counters.exact { "{snapshot.counters.total} total tasks" } else { "{snapshot.counters.total} total tasks reported" }
                 }
-            } else if error.read().is_none() {
+            } else if totals.error.read().is_none() {
                 p { class: "ledger-status", role: "status", "Loading totals…" }
             }
         }
