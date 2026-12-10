@@ -98,7 +98,7 @@ impl ConsumedProviderDispatch {
 }
 
 /// Largest turn input both provider brokers accept (bytes).
-const PROVIDER_INPUT_MAX: usize = 32_768;
+pub(super) const PROVIDER_INPUT_MAX: usize = 32_768;
 pub enum ExecutionConsumption {
     Dispatch(Box<ConsumedProviderDispatch>),
     ReconciliationRequired,

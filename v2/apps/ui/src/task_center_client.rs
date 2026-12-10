@@ -110,6 +110,7 @@ pub async fn threads(
         .threads(ThreadListQuery {
             cursor,
             limit: Some(50),
+            ..Default::default()
         })
         .await?;
     Ok(Page {

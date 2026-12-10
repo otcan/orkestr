@@ -8,6 +8,8 @@ use orkestr_v2_contracts::{
 
 #[path = "tests_task_center/counters.rs"]
 mod counters;
+#[path = "tests_task_center/goals.rs"]
+mod goals;
 
 pub(super) async fn seed_tasks(
     case: &LedgerCase,
@@ -187,6 +189,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
         let n = number as i64 + 1;
         seed_tasks(&case, conversation, n, n).await;
         seed_requests(&case, conversation, n, n).await;
+        goals::seed(&case, conversation).await;
     }
     store
         .set_sidebar_hidden(browser, owner, &SidebarKey::V2(hidden.clone()), true, None)
@@ -215,8 +218,11 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
     .await
     .unwrap();
     for index in 0..55 {
-        case.conversation(&format!("Visible-fixture-{index}")).await;
+        let conversation = case.conversation(&format!("Visible-fixture-{index}")).await;
+        goals::seed(&case, &conversation).await;
     }
+
+    goals::verify_visibility(&case, &visible, [&hidden, &archived, &descendant]).await;
 
     let sidebar = store.sidebar_conversations(browser, owner).await.unwrap();
     let tasks = store

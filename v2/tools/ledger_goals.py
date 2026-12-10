@@ -5,6 +5,7 @@ ACTIONS = ('goal-update', 'goal-propose', 'goal-event')
 
 HINTS = {
     'ledger_goals_disabled': 'Goals are off for this conversation.',
+    'ledger_goal_owner_authored': 'The owner sets the title, objective and status. Update progress, blockers or the next step.',
     'ledger_goal_paused': 'The goal is paused. Record progress without changing its status.',
     'ledger_goal_invalid_as_of': 'Use a current observation time for changed facts.',
     'ledger_goal_decision_pending': 'The owner already has an open decision for this goal.',
@@ -22,6 +23,7 @@ def add_parsers(mutation):
     update.add_argument('--owner', choices=('owner', 'agent', 'coordinator', 'unknown'))
     update.add_argument('--as-of-ms', type=int)
     update.add_argument('--progress')
+    update.add_argument('--next-step', help='current concrete milestone for the thread goal')
     for field in ('blockers', 'evidence', 'linked-task-ids'):
         update.add_argument(f'--{field}', type=json.loads, metavar='JSON_ARRAY',
                             help='replace this list, use [] to clear it')
@@ -40,7 +42,7 @@ def add_parsers(mutation):
 def build(args, uuid_arg):
     command = {'kind': args.action.replace('-', '.'), 'goal_id': uuid_arg(args.goal_id, 'invalid_goal_id')}
     fields = {
-        'goal-update': ('title', 'status', 'owner', 'as_of_ms', 'progress', 'evidence', 'blockers', 'linked_task_ids'),
+        'goal-update': ('title', 'status', 'owner', 'as_of_ms', 'progress', 'next_step', 'evidence', 'blockers', 'linked_task_ids'),
         'goal-propose': ('objective', 'next_recommendation'),
         'goal-event': ('event_kind', 'run_id', 'tool_ref', 'reason_code'),
     }
@@ -59,8 +61,8 @@ def snapshot_lines(snapshot):
     out = [f'Goals: {snapshot.get("goals_total", len(goals))} ({status})']
     if run_id := snapshot.get('run_id'):
         out.append(f'Current run: {run_id}')
-    for goal in goals:
-        out.append(f'{goal["title"]} [{goal["status"]}] (goal id {goal["id"]})')
+    for priority, goal in enumerate(goals, 1):
+        out.append(f'{goal.get("priority", priority)}. {goal["title"]} [{goal["status"]}] (goal id {goal["id"]})')
         out.append(f'    objective: {goal.get("objective") or "unknown"}')
         out.append(f'    owner: {goal["owner"]} | as_of_ms: {goal.get("as_of_ms") or "unknown"}')
         for field in ('progress', 'blockers', 'evidence', 'linked_task_ids', 'source_failure', 'next_recommendation'):
