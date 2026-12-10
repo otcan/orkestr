@@ -71,5 +71,7 @@ pub(super) async fn counters_at(
     owner: &OwnerId,
     now: i64,
 ) -> Result<orkestr_v2_contracts::task_center::Counters> {
-    snapshot::scan(c, &owner.to_string(), now, |_| {}).await.map(|(counters, _)| counters)
+    snapshot::scan(c, &owner.to_string(), now, |_| {})
+        .await
+        .map(|(counters, _)| counters)
 }

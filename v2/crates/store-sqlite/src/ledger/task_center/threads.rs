@@ -83,13 +83,13 @@ pub(super) async fn list(
                     }
                 }
                 if matches!(task.facts.lifecycle.as_str(), "active" | "planned") {
-                    let key = tasks::Key::from(&task);
+                    let key = tasks::Key::from(task);
                     if thread
                         .objective
                         .as_ref()
                         .is_none_or(|(best, _)| key < *best)
                     {
-                        thread.objective = Some((key, task.id));
+                        thread.objective = Some((key, task.id.clone()));
                     }
                 }
             }

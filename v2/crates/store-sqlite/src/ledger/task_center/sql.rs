@@ -47,8 +47,9 @@ pub(super) fn task_scan() -> String {
               AND s.state='scheduled' AND s.cause='dependency_satisfied' AND s.deferral IS NULL)) AS queued,
           (SELECT c.hold FROM ledger_continuations c INDEXED BY ledger_continuations_by_task WHERE c.task_id=t.id AND c.owner_id=t.owner_id
               AND c.state='held' ORDER BY c.updated_ms DESC,c.rowid DESC LIMIT 1) AS hold,
-          EXISTS(SELECT 1 FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled WHERE s.task_id=t.id AND s.owner_id=t.owner_id
-              AND s.state='scheduled' AND s.deferral IS NOT NULL) AS system_wait,
+          (SELECT s.deferral FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
+              WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
+              ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
           EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
               AND w.state='waiting') AS dependency,
           coalesce(json_extract(t.completion,'$.completed_ms'),(
@@ -65,9 +66,7 @@ pub(super) fn task_scan() -> String {
 
 pub(super) fn request_scan() -> String {
     visible(&format!(
-        "SELECT r.conversation_id,r.number,r.revision,
-            r.state='open' AND {UNEXPIRED} AS actionable,
-            r.state='response_received' AND {UNEXPIRED} AS validating
+        "SELECT r.conversation_id,r.number,r.revision,r.state,NOT {UNEXPIRED} AS expired
          FROM ledger_requests r
          WHERE r.owner_id=?1 AND r.number>?3 AND r.state IN ('open','response_received')
             AND r.conversation_id IN (SELECT conversation_id FROM visible)

@@ -1,5 +1,6 @@
 use super::{sql, state, Conn, Result};
-use crate::conversation_resources::unavailable;
+use crate::conversation_resources::{unavailable, ResourceError};
+use orkestr_v2_contracts::ledger::RequestState;
 use orkestr_v2_contracts::task_center::{Counters, TaskCenterConversation, TaskCenterState};
 use orkestr_v2_contracts::ConversationId;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,7 @@ impl Directory {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub(super) struct Task {
     pub id: String,
     pub number: i64,
@@ -43,13 +44,13 @@ struct Request {
     conversation_id: String,
     number: i64,
     revision: i64,
-    actionable: bool,
-    validating: bool,
+    state: String,
+    expired: bool,
 }
 
 pub(super) enum Entry<'a> {
     Conversation(&'a Directory),
-    Task(Task, state::Status),
+    Task(&'a Task, state::Status),
     Card(&'a str),
 }
 
@@ -164,7 +165,7 @@ async fn tasks(
             }
             hash.update([0]);
             after = row.number;
-            visit(Entry::Task(row, status));
+            visit(Entry::Task(&row, status));
         }
         if done {
             return Ok(());
@@ -194,8 +195,8 @@ async fn requests(
         let done = rows.len() < BATCH as usize;
         for row in rows {
             let status = state::derive_status(state::Subject::Request {
-                actionable: row.actionable,
-                validating: row.validating,
+                state: RequestState::parse(&row.state).ok_or(ResourceError::Unavailable)?,
+                expired: row.expired,
             });
             if status.state == TaskCenterState::NeedsYou {
                 counters.needs_you += 1;
