@@ -5,7 +5,9 @@ use super::observation_tests::input;
 use super::tests::{setup, Case};
 use super::thread_asks::tests::{conversation, finish, grant, next_turn};
 use crate::Store;
-use orkestr_v2_application::runtime::{ProviderAdmission, ProviderEvent, RuntimeStore};
+use orkestr_v2_application::runtime::{
+    NativeSessionConfirmation, ProviderAdmission, ProviderEvent, RuntimeStore,
+};
 use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, MessageRequest, OwnerId};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
@@ -117,6 +119,23 @@ impl LedgerCase {
         sqlx::query("UPDATE session_bindings SET state='retired' WHERE id=? AND state='busy'")
             .bind(turn.binding.session_id.to_string())
             .execute(&self.case.store.pool)
+            .await
+            .unwrap();
+        let handle = &self.case.handle;
+        let binding = handle
+            .ensure_role_bindings(&self.case.owner, c)
+            .await
+            .unwrap()
+            .deep;
+        let native_session_id = format!("synthetic-recovery-{}", binding.session_id);
+        handle
+            .confirm_native_session(NativeSessionConfirmation {
+                session_id: binding.session_id,
+                expected_generation: binding.generation,
+                native_session_id,
+                protocol_version: "codex-rpc-1".into(),
+                source_event_key: format!("synthetic-recovery:{}", turn.run.run_id),
+            })
             .await
             .unwrap();
     }

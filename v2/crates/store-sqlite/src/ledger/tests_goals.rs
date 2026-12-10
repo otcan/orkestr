@@ -282,6 +282,22 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
             .await,
         Err(ResourceError::Conflict("ledger_goal_paused"))
     ));
+    let observed = lab
+        .agent(
+            "paused-tool-failed",
+            LedgerCommand::GoalEvent(GoalEvent {
+                goal_id,
+                run_id: lab.run,
+                event_kind: GoalEventKind::Failed,
+                tool_ref: Some("example-sample-check".into()),
+                reason_code: "sample_unavailable".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(observed.applied && observed.request.is_none());
+    assert_eq!(page(&lab).await.goals[0].state.status, GoalStatus::Paused);
+
     let new_direction = proposal(goal_id, "Compare two synthetic capture feeds");
     let opened = lab.agent("propose", new_direction.clone()).await.unwrap();
     assert!(opened.applied && opened.continuation.is_none());
