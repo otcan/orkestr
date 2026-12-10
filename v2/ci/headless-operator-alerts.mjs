@@ -27,6 +27,7 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.waitForSelector(tab + '[aria-current="page"]');
     assert.equal(await page.evaluate(() => location.hash), '#ledger/alerts');
   };
+  const chatCounts = () => page.$$eval('.chat-needs-you', nodes => nodes.map(node => node.textContent).sort());
   const watch = () => page.waitForFunction(path => globalThis.orkestrLive?.current(path), { timeout: 10000 }, PATH);
   const publish = snapshot => {
     state.operatorAlerts = snapshot;
@@ -37,6 +38,8 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await badge(2);
     await watch();
+    await page.waitForSelector('.chat-needs-you');
+    const priorChatCounts = await chatCounts();
     await page.click('.global-needs-you');
     await page.waitForSelector('.ledger-thread .ledger-card');
     await counter(2);
@@ -86,12 +89,12 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     assert.equal(await page.evaluate(() => globalThis.syntheticAlertExecuted), undefined);
     assert.equal(await page.$eval('.operator-alert a', node => node.href), 'https://example.invalid/alert');
     assert.equal(await page.$eval('.operator-alert a', node => node.relList.contains('noopener')), true);
-    assert.equal(await page.$$eval('.operator-alert a', nodes => nodes.filter(node => node.getClientRects().length).length), 2);
+    assert.equal(await page.$eval('.operator-alert-badge[data-severity="info"]',
+      node => node.closest('.operator-alert').querySelector('a') === null), true, 'HTTP links are omitted');
     assert.match(await page.$eval('.operator-alert-meta', node => node.textContent), /action item.*× 3.*Last seen/);
     assert.equal(await page.$eval('.operator-alert-meta', node => getComputedStyle(node).display),
       'flex', 'the Alerts stylesheet is applied to alert metadata');
-    const chatCounts = await page.$$eval('.chat-needs-you', nodes => nodes.map(node => node.textContent).sort());
-    assert.deepEqual(chatCounts, ['1', '1']);
+    assert.deepEqual(await chatCounts(), priorChatCounts);
     const summary = '.operator-alerts-resolved summary';
     assert.equal(await page.$eval(summary, node => node.textContent), 'Resolved (1)');
     assert.equal(await page.$('.operator-alerts-resolved[open]'), null);
