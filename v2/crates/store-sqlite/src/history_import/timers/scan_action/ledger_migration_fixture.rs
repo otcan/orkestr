@@ -12,7 +12,10 @@ pub(crate) async fn downgrade_ledger_system(store: &Store) {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(used, 0, "historical fixture must not erase enrollment policy");
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
     sqlx::raw_sql(ROLLBACK_0114_DDL)
         .execute(&mut *tx)
         .await
