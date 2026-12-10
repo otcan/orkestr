@@ -87,12 +87,13 @@ async fn exclusion_matrix_uses_owner_classifications_and_durable_visibility() {
         )
         .await
         .unwrap();
+    let archive_request = Uuid::new_v4().to_string();
     case.store()
         .begin_whatsapp_chat(
             case.browser(),
             case.owner(),
             &crate::WhatsAppChatIdentity {
-                request_key: "archived-fixture".into(),
+                request_key: archive_request.clone(),
                 conversation_id: archive.clone(),
                 name: "Synthetic chat".into(),
                 v1_thread_id: "synthetic-archived".into(),
@@ -103,7 +104,7 @@ async fn exclusion_matrix_uses_owner_classifications_and_durable_visibility() {
         .await
         .unwrap();
     case.store()
-        .archive_whatsapp_chat(case.browser(), case.owner(), "archived-fixture")
+        .archive_whatsapp_chat(case.browser(), case.owner(), &archive_request)
         .await
         .unwrap();
     sqlx::query("INSERT INTO conversation_lineage
