@@ -735,6 +735,10 @@ change even when the displayed totals agree.
 It uses the same commit signals, coalescing and 60-second periodic expiry check
 as the Needs you watch.
 
+The Coverage tab previews enrollment waves and Chat Settings exposes opt-out and
+WhatsApp footer controls. Migration `0114_task_center_enrollment.sql` stores the
+policy and batch receipts. The owner apply route is off by default.
+
 Core assigns one Task Center state per task. Recorded completion with evidence
 wins. Cancellation or an unverifiable completion is unknown. A pause is a
 recorded wait. Ordinary actionable requests take precedence over a review with

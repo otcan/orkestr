@@ -37,7 +37,7 @@ impl Store {
         if !adapter {
             return Err(ResourceError::Unauthorized);
         }
-        let footer = if enrolled(&mut tx, &owner, &conversation).await? {
+        let footer = if enrollment::footer_enabled(&mut tx, &owner, &conversation).await? {
             let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND state='open' AND (expires_ms IS NULL OR expires_ms>?) ORDER BY number")
                 .bind(&owner).bind(&conversation).bind(now_ms())
                 .fetch_all(&mut *tx).await.map_err(unavailable)?;

@@ -14,6 +14,9 @@ pub(super) struct Directory {
     pub name: String,
     pub row_sequence: i64,
     pub enrolled: bool,
+    pub enrollment_source: Option<String>,
+    pub excluded_reason: Option<String>,
+    pub policy_revision: Option<String>,
 }
 
 impl Directory {
@@ -111,6 +114,15 @@ async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
             hash.update((row.name.len() as u64).to_le_bytes());
             hash.update(row.name.as_bytes());
             hash.update([u8::from(row.enrolled)]);
+            for value in [
+                &row.enrollment_source,
+                &row.excluded_reason,
+                &row.policy_revision,
+            ] {
+                let text = value.as_deref().unwrap_or("");
+                hash.update((text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
             after = row.row_sequence;
         }
         if done {

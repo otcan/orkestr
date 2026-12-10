@@ -341,7 +341,7 @@ async function api(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: id, provider: 'codex', role: 'deep',
       controls: { stop: true, steer: true, accept: true }, limits: LIMITS, window: state.window[id] });
   }
-  if (taskCenterApi(state, req, res, url, json)) return;
+  if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
     const open = state.ledgerItems.filter(({ request }) => ['open', 'response_received'].includes(request.state));

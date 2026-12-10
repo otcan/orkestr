@@ -52,3 +52,12 @@ ALTER TABLE ledger_requests DROP COLUMN asked_by_coordinator;
 ALTER TABLE service_credentials DROP COLUMN conversation_scope;
 ALTER TABLE service_credentials DROP COLUMN purpose;
 DELETE FROM _sqlx_migrations WHERE version=112;";
+
+/// Test in the same BEGIN IMMEDIATE transaction as the inverse.
+pub const ROLLBACK_0114_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_enrollment_policy)
+ +(SELECT count(*) FROM ledger_enrollment_batches)";
+/// Refuse the down-step unless the check returned zero.
+pub const ROLLBACK_0114_DDL: &str = "DROP TABLE ledger_enrollment_batches;
+DROP TABLE ledger_enrollment_policy;
+DELETE FROM _sqlx_migrations WHERE version=114;";

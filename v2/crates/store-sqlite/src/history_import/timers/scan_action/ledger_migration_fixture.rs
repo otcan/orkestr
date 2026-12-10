@@ -1,14 +1,25 @@
 //! Empty-only down-steps for historical Task Ledger and browser-device fixtures.
 use crate::Store;
 
-/// Migrations 113 through 110 down for a historical fixture without retry
-/// decisions, chat source markers, ledger waits, dependencies or system continuations.
+/// Remove the later ledger additions from a historical fixture in reverse order.
 pub(crate) async fn downgrade_ledger_system(store: &Store) {
     use crate::ledger::{
         ROLLBACK_0110_CHECK, ROLLBACK_0110_DDL, ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL,
-        ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL,
+        ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL, ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     crate::test_template::downgrade_cut_retry(&mut tx).await;
     let coordinator: i64 = sqlx::query_scalar(ROLLBACK_0112_CHECK)
         .fetch_one(&mut *tx)

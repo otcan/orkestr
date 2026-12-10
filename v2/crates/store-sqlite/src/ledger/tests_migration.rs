@@ -96,6 +96,18 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     crate::test_template::downgrade_cut_retry(&mut tx).await;
     tx.commit().await.unwrap();
     assert_eq!(versions(case.store()).await, (112, 1, 112));
@@ -103,7 +115,7 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
 
     let reopened = Store::open(&case.database()).await.unwrap();
     let recorded: Vec<(i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT version, checksum FROM _sqlx_migrations WHERE version >= 112 ORDER BY version",
+        "SELECT version, checksum FROM _sqlx_migrations WHERE version BETWEEN 112 AND 113 ORDER BY version",
     )
     .fetch_all(&reopened.pool)
     .await
@@ -148,6 +160,18 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     crate::test_template::downgrade_cut_retry(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
@@ -176,7 +200,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 13);
+    assert_eq!(tables, 15);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -211,6 +235,18 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0114_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase enrollment policy"
+    );
+    sqlx::raw_sql(ROLLBACK_0114_DDL)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     crate::test_template::downgrade_cut_retry(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),

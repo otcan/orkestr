@@ -307,10 +307,7 @@ impl Store {
         // task ledger tool. A failed lookup (for example a database from
         // before the ledger) counts as not enrolled.
         let ledger_enrolled = claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?)")
-                .bind(row.get::<String, _>("owner_id"))
-                .bind(row.get::<String, _>("conversation_id"))
-                .fetch_one(&mut *tx)
+            && crate::ledger::enrolled(&mut tx, row.get("owner_id"), row.get("conversation_id"))
                 .await
                 .unwrap_or(false);
         let capability = ConsumedProviderDispatch {
