@@ -260,7 +260,14 @@ impl Store {
             .await
             .map_err(OpenError::db)?;
         if migrate {
-            if let Err(error) = migrate_without_temp_files(options).await {
+            let initialized = async {
+                migrate_without_temp_files(options).await?;
+                Self::backfill_task_links(&pool)
+                    .await
+                    .map_err(OpenError::db)
+            }
+            .await;
+            if let Err(error) = initialized {
                 pool.close().await;
                 return Err(error);
             }

@@ -120,8 +120,14 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
             ..GoalState::default()
         },
     };
+    let membership_change = if let Some(reported) = &cmd.linked_task_ids {
+        let assigned = task_ids_for_goal(c, &ctx.owner, cmd.goal_id).await?;
+        canonical(reported) != canonical(&assigned)
+    } else {
+        false
+    };
     if old.owner_authored {
-        owner::check_agent_update(&old, cmd)?;
+        owner::check_agent_update(&old, cmd, membership_change)?;
     }
     if cmd.title.as_ref().is_some_and(|title| *title != old.title) {
         return Err(ResourceError::Conflict("ledger_goal_title_fixed"));
@@ -149,21 +155,9 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         state.evidence = canonical(evidence);
         verify_evidence(c, &ctx.owner, &conversation, &state.evidence).await?;
     }
-    if let Some(tasks) = &cmd.linked_task_ids {
-        state.linked_task_ids = canonical(tasks);
-        for id in &state.linked_task_ids {
-            let task = super::rows::load_task(c, &ctx.owner, id.0).await?;
-            if task.conversation_id.to_string() != conversation {
-                return Err(ResourceError::NotFound);
-            }
-        }
-    }
     let mut receipt = ctx.receipt("goal.update");
-    if let Some(reported) = &cmd.linked_task_ids {
-        let assigned = super::task_links::task_ids_for_goal(c, &ctx.owner, cmd.goal_id).await?;
-        if canonical(reported) != canonical(&assigned) {
-            receipt.note = Some("linked_task_ids records reported metadata; authoritative task assignments are unchanged. Use task.set_goal with each task's current expected_revision to change membership.".into());
-        }
+    if membership_change {
+        receipt.note = Some("Use task.set_goal with each task's current expected_revision to change membership. The linked_task_ids field is accepted for compatibility.".into());
     }
     if stored.is_some() && state == old {
         if receipt.note.is_none() {
@@ -222,11 +216,24 @@ async fn save(
         .map(serde_json::to_string)
         .transpose()
         .map_err(unavailable)?;
-    sqlx::query_scalar("UPDATE ledger_goals SET state=?,source_failure=?,revision=revision+1,last_actor=?,last_agent_run_id=? WHERE id=? AND owner_id=? RETURNING revision")
-        .bind(serde_json::to_string(state).map_err(unavailable)?).bind(failure)
-        .bind(ctx.caller.actor().as_str()).bind(ctx.caller.run().map(|id| id.to_string()))
-        .bind(&goal.id).bind(&ctx.owner)
-        .fetch_one(c).await.map_err(unavailable)
+    // Older readers require the array. Only persist its frozen pre-cutover
+    // contents (empty for new goals), along with the backfill marker.
+    sqlx::query_scalar(
+        "UPDATE ledger_goals SET state=json_patch(json_remove(?,'$.linked_task_ids'),json_object(
+             'linked_task_ids',json_extract(state,'$.linked_task_ids'),
+             'task_links_backfilled',json_extract(state,'$.task_links_backfilled'))),
+         source_failure=?,revision=revision+1,last_actor=?,last_agent_run_id=?
+         WHERE id=? AND owner_id=? RETURNING revision",
+    )
+    .bind(serde_json::to_string(state).map_err(unavailable)?)
+    .bind(failure)
+    .bind(ctx.caller.actor().as_str())
+    .bind(ctx.caller.run().map(|id| id.to_string()))
+    .bind(&goal.id)
+    .bind(&ctx.owner)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 pub(super) async fn append(

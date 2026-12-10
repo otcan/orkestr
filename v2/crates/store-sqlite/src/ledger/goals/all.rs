@@ -81,7 +81,7 @@ async fn list(
         query.limit,
         query.cursor.as_deref(),
         owner,
-        "goals:priority:v1",
+        "goals:priority:v2",
     )?;
     if let Some(key) = &page.after {
         let (rank, id) = key.split_once(':').ok_or(STALE)?;
