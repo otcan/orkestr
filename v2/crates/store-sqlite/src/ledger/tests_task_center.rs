@@ -44,7 +44,7 @@ async fn seed_requests(case: &LedgerCase, conversation: &ConversationId, start: 
 async fn task_center_counts_past_legacy_caps_and_pages_priority_ties() {
     let case = LedgerCase::new().await;
     let (store, browser, owner) = (case.store(), case.browser(), case.owner());
-    let conversation = case.conversation("Synthetic tasks").await;
+    let conversation = case.conversation("Synthetic-tasks").await;
     seed_tasks(&case, &conversation, 1, 5_017).await;
     seed_requests(&case, &conversation, 1, 221).await;
     sqlx::query("UPDATE ledger_tasks SET priority=3 WHERE number=1")
@@ -136,7 +136,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
     let visible = case.conversation("Visible").await;
     let hidden = case.conversation("Hidden").await;
     let archived = case.conversation("Archived").await;
-    let descendant = case.conversation("Archived descendant").await;
+    let descendant = case.conversation("Archived-descendant").await;
     for (number, conversation) in [&visible, &hidden, &archived, &descendant]
         .into_iter()
         .enumerate()
@@ -172,7 +172,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
     .await
     .unwrap();
     for index in 0..55 {
-        case.conversation(&format!("Visible fixture {index}")).await;
+        case.conversation(&format!("Visible-fixture-{index}")).await;
     }
 
     let sidebar = store.sidebar_conversations(browser, owner).await.unwrap();
