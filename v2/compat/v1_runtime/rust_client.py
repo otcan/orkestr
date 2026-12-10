@@ -163,7 +163,7 @@ class RustSession:
         self._lock = threading.RLock()
 
     def _wire(self, method, path, body=None, allowed=(200,), events=False,
-              max_request=32768, timeout_s=None, frames=1, revoke=True):
+              max_request=32768, timeout_s=None, frames=1, revoke=True, verified_generation=None):
         try:
             data = None if body is None else json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
         except (TypeError, ValueError, UnicodeError):
@@ -177,8 +177,15 @@ class RustSession:
         # The login state is read once under the session lock; the exchange
         # itself runs without it (see `_lock` on RustClient), so one binding's
         # event wait never stalls every other binding's requests.
-        with self._lock:
+        # An optional footer read skips a session that is being refreshed.
+        require(self._lock.acquire(blocking=verified_generation is None), "session_busy")
+        try:
+            require(verified_generation is None or (verified_generation == self.generation and
+                    self._verified_at is not None and time.monotonic() - self._verified_at < READ_RECHECK_S),
+                    "session_changed")
             cookie, csrf, revoked = self._cookie, self._csrf, self._revoked
+        finally:
+            self._lock.release()
         if not cookie and path not in ("/api/v2/health", SESSION, SERVICE_SESSION):
             # Another binding's renewal failed or its 401 revoked the session
             # after this binding's login check. Never send it unauthenticated:
@@ -291,7 +298,8 @@ class RustSession:
             require(response.length in (None, 0), "response_incomplete")
             return response.status, decode(raw), response.getheaders()
         except PeerError as error:
-            self._verified_at = None
+            if verified_generation is None:
+                self._verified_at = None
             offered = bool(connection is not None and getattr(connection,'offered_bytes',False))
             reason = str(error)
             if not re.fullmatch(r"peer_[a-z_]{1,100}", reason):
@@ -303,8 +311,9 @@ class RustSession:
         except ClientError:
             raise
         except (OSError, http.client.HTTPException, ValueError, TypeError):
-            # A lost or restarted server is checked again before the next read.
-            self._verified_at = None
+            # A lost or restarted server is checked again before the next main-path read.
+            if verified_generation is None:
+                self._verified_at = None
             if self.peer_descriptor_path is not None and not (connection is not None and getattr(connection,'offered_bytes',False)):
                 raise ClientError('peer_connection_refused',outcome='refused') from None
             raise ClientError("transport_outcome_unknown" if method == "POST" else "transport_failed") from None
@@ -493,7 +502,8 @@ class RustClient:
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
                 "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": (),
                 "/timer-digests": ("limit",), "/posts": ("pending", "limit"),
-                "/thread-ask-inputs": ("after_sequence", "limit")}
+                "/thread-ask-inputs": ("after_sequence", "limit"),
+                "/ledger/whatsapp/goals": (), "/ledger/whatsapp/tasks": ()}
         payload = path.path.startswith("/payloads/") and identity(path.path[10:])
         digest_ack = (method == "POST" and path.path.startswith("/timer-digests/") and
                       path.path.endswith("/delivered") and identity(path.path[15:-10]))
@@ -511,6 +521,7 @@ class RustClient:
         require((method == "GET" and (path.path in read or payload or steering or agent_attachment)) or
                 digest_ack or post_ack or retire or revision or
                 (method == "POST" and path.path in ("/messages", "/window", "/accept", "/settings/render", "/ledger/whatsapp-footer",
+                                                    "/ledger/whatsapp/goals/commands", "/ledger/whatsapp/tasks/commands",
                                                     "/timer-outcomes", "/timer-triggers", "/steer")), "route_refused")
         try:
             query = parse_qsl(path.query, strict_parsing=True, max_num_fields=3)
@@ -540,10 +551,22 @@ class RustClient:
             require(urlsplit(suffix).path != "/events", "use_read_events")
             self.ensure_login(mutation=method != "GET")
             status, value, _ = self._wire(method, path, body, allowed)
-            if isinstance(value, dict):
-                require(value.get("conversation_id", self.conversation) == self.conversation and
-                        value.get("owner_id", self.owner) == self.owner, "response_scope_mismatch")
-            return status, value
+            return status, self._scoped_response(value)
+
+    def _scoped_response(self, value):
+        if isinstance(value, dict):
+            require(value.get("conversation_id", self.conversation) == self.conversation and
+                    value.get("owner_id", self.owner) == self.owner, "response_scope_mismatch")
+        return value
+
+    def read_whatsapp_ledger_hint(self, suffix, timeout_s):
+        """A background hint can use an already verified session without renewing it."""
+        require(suffix in ("/ledger/whatsapp/goals", "/ledger/whatsapp/tasks"), "route_refused")
+        generation = self._verified
+        require(generation is not None and not self._scope_refused, "conversation_scope_unverified")
+        _, value, _ = self._wire("GET", self._path("GET", suffix), timeout_s=min(timeout_s, self.session.timeout_s),
+                                 revoke=False, verified_generation=generation)
+        return self._scoped_response(value)
 
     def import_attachments(self, request):
         """Copy staged V1 bytes into this conversation's attachment store (idempotent by request_key)."""

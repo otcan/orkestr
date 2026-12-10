@@ -165,6 +165,8 @@ class Ledger:
         self.owner_only = False
         # Stored adapter commands may wait (a restart re-checks them once).
         self.commands_due = True
+        self.goal_footer = True
+        self.goal_footer_cache = None
         # Set by the registry (`registry.scrubs_paths`) for every chat not marked
         # `owner_only_verified`: it never sees server-local paths. The owner
         # alone, in a verified owner-only chat, works with paths on this host.
@@ -362,10 +364,11 @@ class Ledger:
             needs_you.capture(db, data)
             if command:
                 data.update(phase="completed", command=dict(command, state="queued"))
-                self.commands_due = True
             notices.remember(db, body.get("text"), (author or {}).get("role"))
             db.execute("INSERT INTO inputs VALUES (?,?,?,?)", (body["publicMessageId"], digest, remote_id, json.dumps(data)))
-            return data, False
+        if command:
+            self.commands_due = True
+        return data, False
 
     def enqueue_timer(self, record):
         """Adopt one V2 timer occurrence already admitted in this binding's conversation.
@@ -856,6 +859,9 @@ class Ledger:
 
     def _export(self, db, data, kind, source_key, message, group_footer=None):
         attach_scope(message, data)
+        if kind == "final" and self.goal_footer and self.goal_footer_cache is not None:
+            from . import goals_footer
+            goals_footer.append_final(self.goal_footer_cache, data, message)
         self.scrub(message)
         inserted = db.execute("INSERT OR IGNORE INTO exports(export_id,input_id,kind,source_key,message) VALUES (?,?,?,?,?)",
                               (message["id"], data["remote_id"], kind, source_key, json.dumps(message)))

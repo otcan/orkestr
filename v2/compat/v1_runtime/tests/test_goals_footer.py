@@ -1,0 +1,236 @@
+"""The summary uses a bounded background read and the normal final exports."""
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from v2.compat.v1_runtime import config, goals_footer, needs_you
+from v2.compat.v1_runtime.goals_tasks_client import GOALS, TASKS, GoalsTasksClient
+from v2.compat.v1_runtime.rust_client import ClientError, RustClient, RustSession
+
+from test_ledger_server import Harness, OWNER, binding_doc
+
+SUMMARY = dict(main_goal=dict(n=1, title="Publish the draft"), extra_goals=2, open_tasks=4, open_decisions=1)
+LINE = "Goal 1: Publish the draft · +2 goals · Open: 4 tasks · 1 decision"
+
+
+class FooterCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 10
+        self.summary = dict(SUMMARY)
+        self.calls, self.refreshes = [], []
+        self.failure = None
+
+    def read(self, route, remaining):
+        self.calls.append((route, remaining))
+        if self.failure:
+            raise self.failure
+        return {"summary": self.summary} if route == GOALS else {"open_count": 4}
+
+    def cache(self):
+        return goals_footer.FooterCache(GoalsTasksClient(None), self.read, clock=lambda: self.now)
+
+    def fake_threads(self):
+        def thread(target, args, **_):
+            return type("Thread", (), {"start": lambda _: self.refreshes.append(lambda: target(*args))})()
+        return patch.object(goals_footer.threading, "Thread", side_effect=thread)
+
+    def test_composition_and_omissions(self):
+        self.assertEqual(goals_footer.compose(SUMMARY), LINE)
+        self.assertEqual(goals_footer.compose({}), "")
+        self.assertEqual(goals_footer.compose(dict(main_goal=None, extra_goals=0, open_tasks=0, open_decisions=0)), "")
+        self.assertEqual(goals_footer.compose(dict(open_tasks=1, open_decisions=2)), "Open: 1 task · 2 decisions")
+        line = goals_footer.compose(dict(main_goal=dict(n=1, title=" " + "x" * 60 + "\nextra"), extra_goals=1))
+        self.assertEqual(line, "Goal 1: " + "x" * 54 + "… · +1 goal")
+
+    def test_ttl_single_flight_stale_on_transient_error_and_omit_on_unavailable(self):
+        cache = self.cache()
+        with self.fake_threads():
+            self.assertIsNone(cache.line())
+            self.assertIsNone(cache.line())
+            self.assertEqual(len(self.refreshes), 1)
+            self.refreshes.pop()()
+            self.assertEqual(self.calls, [(GOALS, 1.5)])
+            self.assertEqual(cache.line(), LINE)
+            self.now += 44
+            self.assertEqual(cache.line(), LINE)
+            self.assertEqual(self.refreshes, [])
+            self.now += 1
+            self.failure = ClientError("transport_failed")
+            self.assertEqual(cache.line(), LINE)
+            self.refreshes.pop()()
+            self.assertEqual(cache.line(), LINE)
+            self.now += 45
+            self.failure = ClientError("unexpected_status", 404)
+            self.assertEqual(cache.line(), LINE)
+            self.refreshes.pop()()
+            self.assertIsNone(cache.line())
+            self.assertEqual(self.refreshes, [])
+
+    def test_fallback_task_count_shares_a_hard_deadline_and_late_data_is_discarded(self):
+        del self.summary["open_tasks"]
+
+        def read(route, remaining):
+            response = self.read(route, remaining)
+            self.now += 1
+            return response
+
+        cache = goals_footer.FooterCache(GoalsTasksClient(None), read, clock=lambda: self.now)
+        with self.fake_threads():
+            self.assertIsNone(cache.line())
+            self.refreshes.pop()()
+            self.assertEqual(self.calls, [(GOALS, 1.5), (TASKS, 0.5)])
+            self.assertIsNone(cache.line())
+            self.assertEqual(self.refreshes, [])
+            self.calls.clear()
+            self.now += 45
+            del self.summary["main_goal"]
+            self.summary["open_tasks"] = 2
+            cache.line()
+            self.refreshes.pop()()
+            self.assertEqual(self.calls, [(GOALS, 1.5)])
+            self.assertEqual(cache.line(), "+2 goals · Open: 2 tasks · 1 decision")
+
+    def test_cold_missing_route_and_failed_fallback_omit_the_footer(self):
+        cache = self.cache()
+        with self.fake_threads():
+            self.failure = ClientError("unexpected_status", 404)
+            cache.line()
+            self.refreshes.pop()()
+            self.assertIsNone(cache.line())
+            self.now += 45
+            del self.summary["open_tasks"]
+            cache.read = lambda route, rem: {"summary": self.summary} if route == GOALS else {"open_count": -1}
+            cache.line()
+            self.refreshes.pop()()
+            self.assertIsNone(cache.line())
+
+    def test_a_real_background_thread_cannot_hold_up_a_reply(self):
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def read(_route, _remaining):
+            entered.set()
+            release.wait(5)
+            finished.set()
+            return {"summary": SUMMARY}
+
+        cache = goals_footer.FooterCache(GoalsTasksClient(None), read, clock=lambda: self.now)
+        try:
+            self.assertIsNone(cache.line())
+            self.assertTrue(entered.wait(2))
+            self.now += 2
+            self.assertIsNone(cache.line())
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+        self.assertTrue(finished.wait(2))
+
+
+class FooterExportTests(Harness):
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.binding(1).ledger.goal_footer_cache = self
+        self.binding(2).ledger.goal_footer_cache = self
+
+    def line(self):
+        self.calls.append(True)
+        return LINE
+
+    def test_boolean_switch_defaults_and_hot_reloads_per_binding(self):
+        self.assertTrue(self.binding(1).ledger.goal_footer)
+        for false_value in (0, "false", None):
+            with self.assertRaisesRegex(ValueError, "config_activation"):
+                config.binding(binding_doc(1, goal_footer=false_value), OWNER)
+        worker = self.binding(1).worker
+        self.write(binding_doc(1, goal_footer=False))
+        self.registry.reload()
+        self.assertIs(self.binding(1).worker, worker)
+        self.finish(1)
+        self.finish(2)
+        self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep")
+        self.assertEqual(self.listing(2)["messages"][-1]["text"], "deep\n\n" + LINE)
+        self.assertEqual(len(self.calls), 1)
+        self.write(binding_doc(1, goal_footer=True))
+        self.registry.reload()
+        self.finish(1, public_id="another")
+        self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep\n\n" + LINE)
+
+    def test_export_after_needs_you_for_web_final_and_untouched_progress(self):
+        ledger = self.binding(1).ledger
+        watch = {"message_id": "web-input", "excerpt": "Question"}
+        ledger.web_progress(watch, "payload", "Checking this now")
+        self.assertEqual(ledger.messages()[-1]["text"], "Checking this now")
+        self.assertEqual(self.calls, [])
+        footer = {"text": "—\n*Needs you here (4)*\n1 · A\n2 · B\n3 · C\nAll open: app.example.test",
+                  "items": [{"number": 1, "revision": 1}]}
+        ledger.complete_web(watch, "Draft ready.", footer=footer)
+        export = ledger.messages()[-1]
+        self.assertEqual(export["text"].splitlines()[-6:], footer["text"].splitlines()[-5:] + [LINE])
+        with ledger.connect() as db:
+            row = db.execute("SELECT message FROM exports WHERE export_id=?", (export["id"],)).fetchone()
+        self.assertEqual(json.loads(row[0])[needs_you.KEY], footer)
+        self.finish(1, public_id="silent", text="NO_REPLY", noReply=True)
+        self.assertEqual(ledger.messages()[-1]["text"], "NO_REPLY")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_pseudo_timer_progress_envelopes_do_not_gain_the_line(self):
+        for data in ({"deep_update": {}}, {"activity_notice": {}}, {"first_response_for": {}},
+                     {"web": {"kind": "message"}}, {"web": {"kind": "progress"}},
+                     {"post": {"author": "assistant_question"}}, {"post": {"author": "operator"}}):
+            with self.subTest(data=data):
+                message = {"text": "Still working."}
+                goals_footer.append_final(self, data, message)
+                self.assertEqual(message["text"], "Still working.")
+        self.assertEqual(self.calls, [])
+
+    def test_only_the_group_copy_of_a_local_final_has_the_line(self):
+        ledger = self.binding(1).ledger
+        data, _ = ledger.enqueue(self.body(1), author=dict(role="v1_agent", id="agent", label="Example",
+                                                         source="cli", group_mirror=True))
+        reply = dict(id="final-local", parentMessageId=data["remote_id"], role="assistant", state="completed",
+                     phase="final_answer", text="Report ready.")
+        ledger.complete(data, reply, group_footer={"text": "Existing footer", "items": []})
+        messages = ledger.messages()
+        self.assertEqual(next(row["text"] for row in messages if row["id"] == "final-local"), "Report ready.")
+        self.assertEqual(messages[-1]["text"].splitlines()[-3:], ["", "Existing footer", LINE])
+        self.assertEqual(len(self.calls), 1)
+
+
+class TransportTests(unittest.TestCase):
+    def test_allowlist_and_hint_use_the_conversation_verified_session(self):
+        with tempfile.TemporaryDirectory() as root:
+            session = RustSession(origin="https://example.test", loopback_url="http://127.0.0.1:1234",
+                                  credentials_path=str(Path(root) / "fake-credential.json"), expected_owner=OWNER,
+                                  expected_source="a" * 40)
+            client = RustClient(conversation_id=binding_doc(1)["conversation_id"], session=session)
+            for route in (GOALS, TASKS):
+                self.assertEqual(client._path("GET", route), client.prefix + route)
+                self.assertEqual(client._path("POST", route + "/commands"), client.prefix + route + "/commands")
+                for method, suffix in (("PUT", route), ("GET", route + "/commands"), ("GET", route + "?limit=1"),
+                                       ("POST", route + "/commands?limit=1"), ("POST", route)):
+                    with self.assertRaises(ClientError):
+                        client._path(method, suffix)
+            with self.assertRaisesRegex(ClientError, "conversation_scope_unverified"):
+                client.read_whatsapp_ledger_hint(GOALS, 1.25)
+            client._verified = 3
+            with patch.object(session, "_wire", return_value=(200, {"summary": SUMMARY}, [])) as wire:
+                self.assertEqual(client.read_whatsapp_ledger_hint(GOALS, 1.25), {"summary": SUMMARY})
+                wire.assert_called_once_with("GET", client.prefix + GOALS, timeout_s=1.25,
+                                             revoke=False, verified_generation=3)
+                wire.return_value = (200, {"conversation_id": "other"}, [])
+                with self.assertRaisesRegex(ClientError, "response_scope_mismatch"):
+                    client.read_whatsapp_ledger_hint(GOALS, 1.25)
+
+    def test_hint_session_check_does_not_log_in_or_send_on_a_mismatched_generation(self):
+        session = RustSession(origin="https://example.test", loopback_url="http://127.0.0.1:1234",
+                              credentials_path="/nonexistent/fake.json", expected_owner=OWNER, expected_source="a" * 40)
+        session.generation = 4
+        session._verified_at = time.monotonic()
+        client = RustClient(conversation_id=binding_doc(1)["conversation_id"], session=session)
+        client._verified = 3
+        with self.assertRaisesRegex(ClientError, "session_changed"):
+            client.read_whatsapp_ledger_hint(GOALS, 1.25)
