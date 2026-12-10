@@ -9,9 +9,13 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/task-center/counters", get(counters))
         .route("/api/v2/task-center/tasks", get(tasks))
         .route("/api/v2/task-center/threads", get(threads))
+        .route("/api/v2/task-center/goals", get(goals).put(set_goals))
 }
 
-async fn session(state: &AppState, headers: &HeaderMap) -> Result<(OwnerId, String), Error> {
+pub(super) async fn session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(OwnerId, String), Error> {
     let owner = browser::owner(state, headers).await?;
     Ok((owner, browser::credential(headers)?))
 }
@@ -27,6 +31,11 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::NotFound => {
             Error(StatusCode::NOT_FOUND, "task_center_not_found", "Not found")
         }
+        ResourceError::Conflict("ledger_not_enrolled") => Error(
+            StatusCode::CONFLICT,
+            "ledger_not_enrolled",
+            "The conversation must be enrolled before enabling goals",
+        ),
         ResourceError::Conflict(code) => Error(
             StatusCode::CONFLICT,
             code,
@@ -40,7 +49,7 @@ fn failure(error: ResourceError) -> Error {
     }
 }
 
-fn output(value: impl serde::Serialize) -> Response {
+pub(super) fn output(value: impl serde::Serialize) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
@@ -82,4 +91,55 @@ async fn threads(
         .await
         .map(output)
         .map_err(failure)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalConversation {
+    conversation: ConversationId,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalSetting {
+    goals_enabled: bool,
+}
+
+async fn goals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GoalConversation>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_goals(&credential, &owner, &query.conversation)
+        .await
+        .map(output)
+        .map_err(failure)
+}
+
+async fn set_goals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GoalConversation>, QueryRejection>,
+    setting: Result<Json<GoalSetting>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let Json(setting) = setting.map_err(|_| failure(ResourceError::Invalid))?;
+    let changed = state
+        .store
+        .set_task_center_goals(
+            &credential,
+            &owner,
+            &query.conversation,
+            setting.goals_enabled,
+        )
+        .await
+        .map_err(failure)?;
+    Ok(output(
+        serde_json::json!({"goals_enabled": setting.goals_enabled, "changed": changed}),
+    ))
 }

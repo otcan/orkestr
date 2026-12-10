@@ -235,7 +235,15 @@ pub struct LedgerTaskDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerAgentSnapshot {
     pub conversation_id: uuid::Uuid,
+    #[serde(default)]
+    pub run_id: Option<uuid::Uuid>,
     pub enrolled: bool,
+    #[serde(default)]
+    pub goals_enabled: bool,
+    #[serde(default)]
+    pub goals: Vec<LedgerGoal>,
+    #[serde(default)]
+    pub goals_total: u64,
     pub tasks: Vec<LedgerTask>,
     /// Unresolved requests plus requests answered since they were last seen.
     pub requests: Vec<LedgerRequest>,

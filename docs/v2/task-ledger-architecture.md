@@ -735,6 +735,10 @@ change even when the displayed totals agree.
 It uses the same commit signals, coalescing and 60-second periodic expiry check
 as the Needs you watch.
 
+The Coverage tab previews enrollment waves and Chat Settings exposes opt-out and
+WhatsApp footer controls. Migration `0114_task_center_enrollment.sql` stores the
+policy and batch receipts. The owner apply route is off by default.
+
 Core assigns one Task Center state per task. Recorded completion with evidence
 wins. Cancellation or an unverifiable completion is unknown. A pause is a
 recorded wait. Ordinary actionable requests take precedence over a review with
@@ -752,6 +756,61 @@ checkpoint events have timestamps but lack prior checkpoint text, so a repeated
 checkpoint is indistinguishable from a new checkpoint. Responsibility is
 exposed only when an actionable request identifies the owner as addressee.
 P0.1 uses existing indexes and exposes owner-browser reads.
+
+## 17. Conversation goals
+
+Task Center's By thread view and the agent's ledger snapshot show the same
+persisted goals, with up to 32 per conversation. A goal starts with an
+explicit status and owner of `unknown` when the agent supplies neither.
+The approved objective is unknown until the owner approves one. Evidence is
+stored as message, run or pull request pointers. Message and run evidence must
+belong to the goal's conversation, as must any linked tasks. Goal status and
+recommendations do not create tasks.
+
+Goals default off. An interactive owner can use
+`PUT /api/v2/task-center/goals?conversation=<uuid>` with
+`{"goals_enabled":true}` to opt in a visible and already enrolled thread.
+Use `false` to stop agent writes and retain the history. Unenrolling removes
+the opt-in and retains goals, proposals and audit events. An open decision card
+remains answerable while goals are off. Re-enrolling leaves goals off until the
+owner opts in again. The owner-only `GET` at the same path returns the complete bounded
+list and its exact total. By thread includes the same goals and shows linked
+task pauses. The existing Task Center watch includes the goal audit sequence.
+
+During an opted-in Deep turn, use `ledger.py snapshot` to get goal IDs and
+the authenticated run ID. Before the final reply, use `goal-update GOAL_ID`
+with only changed facts. A first update also needs a title. Explicit lists
+replace their prior values. An unchanged update, including an as-of-only
+refresh, returns a quiet receipt. Changed facts default to Core's clock and
+can include an explicit observation time. Goal writes reuse the agent grant
+and command receipt. Without `--command-id`, each `goal-update` is a fresh
+command. Save the command ID for retries.
+
+Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
+a change of objective or to propose a new direction under the same objective.
+One pending choice per goal appears in Needs you and
+in its By thread detail panel. Only an interactive owner's revision-checked
+`request.respond` can apply the objective. Approval and decline are
+recorded in the existing request and response ledger without scheduling a
+continuation. Approval of a goal is a scope record. Any external action
+still requires its own existing approval. The goal choice is web-only.
+
+Use `goal-event GOAL_ID --event-kind failed|completed --run-id … --reason-code …`
+for a terminal run result that Core can verify in the conversation.
+`--tool-ref` records an agent-reported tool outcome with a stable invocation
+reference in the authenticated run. The first event with the same goal,
+kind, source run and tool reference records the result. A failure records
+a blocker and an advisory next move. A retry that fails with the same reason
+for the same goal leaves the prior failure unchanged until it is resolved.
+Completion records evidence of the
+run or tool result without establishing that the goal is done. Goal and
+linked task pauses survive observations and scope approvals.
+
+Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
+verify the pinned migration and schema, then run `ROLLBACK_0115_CHECK`
+and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
+`BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
+forward recovery or an authorized checkpoint.
 
 ## Source register
 

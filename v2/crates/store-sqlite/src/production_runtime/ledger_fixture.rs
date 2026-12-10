@@ -5,7 +5,9 @@ use super::observation_tests::input;
 use super::tests::{setup, Case};
 use super::thread_asks::tests::{conversation, finish, grant, next_turn};
 use crate::Store;
-use orkestr_v2_application::runtime::{ProviderAdmission, ProviderEvent, RuntimeStore};
+use orkestr_v2_application::runtime::{
+    NativeSessionConfirmation, ProviderAdmission, ProviderEvent, RuntimeStore,
+};
 use orkestr_v2_contracts::{ConversationId, InputAuthor, MessageInput, MessageRequest, OwnerId};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
@@ -115,6 +117,42 @@ impl LedgerCase {
         finish(&self.case, c, &turn, "done", &format!("{key}-done")).await;
         let next = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), next);
+    }
+    pub(crate) async fn fail_turn(&self, c: &ConversationId) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        self.case
+            .handle
+            .append_provider_event(
+                &self.case.owner,
+                &turn,
+                &input(&turn, 1, ProviderEvent::Failed),
+            )
+            .await
+            .unwrap();
+        // This fixture has no window to retire the failed native binding.
+        // Leave the verified run failure intact and allow a fresh binding.
+        sqlx::query("UPDATE session_bindings SET state='retired' WHERE id=? AND state='busy'")
+            .bind(turn.binding.session_id.to_string())
+            .execute(&self.case.store.pool)
+            .await
+            .unwrap();
+        let handle = &self.case.handle;
+        let binding = handle
+            .ensure_role_bindings(&self.case.owner, c)
+            .await
+            .unwrap()
+            .deep;
+        let native_session_id = format!("synthetic-recovery-{}", binding.session_id);
+        handle
+            .confirm_native_session(NativeSessionConfirmation {
+                session_id: binding.session_id,
+                expected_generation: binding.generation,
+                native_session_id,
+                protocol_version: "codex-rpc-1".into(),
+                source_event_key: format!("synthetic-recovery:{}", turn.run.run_id),
+            })
+            .await
+            .unwrap();
     }
     /// Finish the running turn of `c` (accepted, its run succeeded) without
     /// starting another one.

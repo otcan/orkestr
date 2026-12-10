@@ -58,7 +58,7 @@ fn should_log(class: &'static str, operation: Option<Operation>) -> bool {
 
 fn allow_log(last: &mut HashMap<LogKey, Instant>, key: LogKey, now: Instant) -> bool {
     if last
-        .get(key)
+        .get(&key)
         .is_some_and(|previous| now.duration_since(*previous) < LOG_INTERVAL)
     {
         return false;

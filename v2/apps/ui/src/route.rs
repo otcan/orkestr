@@ -163,6 +163,7 @@ pub enum Route {
     Ledger,
     LedgerAll(TaskFilters),
     LedgerThreads,
+    LedgerCoverage,
     Conversation {
         id: String,
         tab: Tab,
@@ -203,7 +204,7 @@ impl Route {
     pub fn is_task_center(&self) -> bool {
         matches!(
             self,
-            Self::Ledger | Self::LedgerAll(_) | Self::LedgerThreads
+            Self::Ledger | Self::LedgerAll(_) | Self::LedgerThreads | Self::LedgerCoverage
         )
     }
 
@@ -230,6 +231,7 @@ impl Route {
             ["ledger"] => Some(Route::Ledger),
             ["ledger", "all"] => Some(Route::LedgerAll(TaskFilters::from_query(query))),
             ["ledger", "threads"] => Some(Route::LedgerThreads),
+            ["ledger", "coverage"] => Some(Route::LedgerCoverage),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::from_slug(slug)?,
@@ -271,6 +273,7 @@ impl Route {
                 }
             }
             Route::LedgerThreads => "#ledger/threads".into(),
+            Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
             Route::V1Thread { thread } => format!("#v1/{thread}"),
