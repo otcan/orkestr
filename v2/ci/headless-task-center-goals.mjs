@@ -116,6 +116,7 @@ export async function allGoals({ page, state, origin, phone }) {
       goal(4107, { title: 'Another goal under review', status: 'active', pending_decision: decline.request }),
     ]),
   ];
+  threads.push({ ...thread(id(4099), 'Unenrolled sample', []), enrolled: false });
   state.taskCenter = { rows: [], threads, goalPageSize: 1 };
   state.ledgerItems = [approve, decline];
   state.liveChannel = createLive();
@@ -138,7 +139,17 @@ export async function allGoals({ page, state, origin, phone }) {
   await page.click(tab);
   await page.waitForSelector(`${tab}[aria-current="page"]`);
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
-  await expectText(list, '2 threads');
+  await expectText(list, '3 threads');
+  const filters = '.task-center-goal-filters button';
+  const filterCounts = (all, goals, needed, empty) => page.waitForFunction((selector, expected) =>
+    [...document.querySelectorAll(selector)].map(button => button.textContent.trim()).join('|') === expected.join('|'),
+  {}, filters, [`All threads ${all}`, `With goals ${goals}`, `Decision needed ${needed}`, `No goal yet ${empty}`]);
+  const filter = index => page.click(`${filters}:nth-child(${index})`);
+  await filterCounts(3, 2, 2, 1);
+  await filter(4);
+  await expectText('[data-thread]:first-child', 'Enroll this thread in Task Center to set a goal.');
+  await filterCounts(3, 2, 2, 1);
+  await filter(1);
   await ordered([4101, 4102, 4103]);
   await page.click(`${list} button[aria-disabled=false]`);
   await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
@@ -173,8 +184,15 @@ export async function allGoals({ page, state, origin, phone }) {
     assert.deepEqual(command.response, { kind: 'choice', option });
   };
   await choose(4103, approve, 'approve');
-  await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
+  await filterCounts(3, 2, 1, 1);
+  await page.waitForSelector(`${list} li[data-thread="${B}"]:first-child`);
+  await filter(3);
+  await ordered([4104, 4105, 4106, 4107]);
   await choose(4107, decline, 'decline');
+  await filterCounts(3, 2, 0, 1);
+  await filter(2);
+  await ordered([4101, 4102, 4103]);
+  await page.click(`${list} button[aria-disabled=false]`);
   await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '0');
 
@@ -183,6 +201,13 @@ export async function allGoals({ page, state, origin, phone }) {
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0, 'Goals uses the Task Center live watch');
   await expectText(`${row(4106)} dl`, 'Four samples verified');
+
+  const search = '[aria-label="Search threads and goals"]';
+  const before = state.goalThreadQueries.length;
+  await page.type(search, 'Research');
+  await filterCounts(1, 1, 0, 0);
+  assert.deepEqual(state.goalThreadQueries.slice(before).map(query => query.search).filter(Boolean), ['Research']);
+  await expectText(`${list} [data-thread]`, 'Research notes');
 
   state.taskCenter = { rows: [], threads: [] };
   state.taskCenterSequence += 1;

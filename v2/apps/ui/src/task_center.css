@@ -187,3 +187,7 @@
 .task-center-goal-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .task-center-goal-editor label.task-center-goal-check { display: flex; gap: .45rem; align-items: center; }
 .task-center-goal-check input { width: auto; min-height: auto; }
+
+.task-center-row > [data-task-slot]:empty, .task-center-row > [hidden] { display: none; }
+
+.task-center-goal-dialog .ledger-error { white-space: pre-wrap; overflow-wrap: anywhere; }

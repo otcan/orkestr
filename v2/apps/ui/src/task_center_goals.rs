@@ -4,6 +4,7 @@ use crate::{
     task_center_controller::{use_pages, TaskCenterAccess},
     task_center_goal_editor::GoalEditor,
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
+    transport,
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
@@ -11,7 +12,7 @@ use orkestr_v2_contracts::{
         GoalEvidence, GoalOwner, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest,
         NeedsYouRequest, RequestState,
     },
-    task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary},
+    task_center::{GoalThreadCounts, GoalThreadFilter, ThreadListQuery, ThreadSummary},
     ConversationId,
 };
 use orkestr_v2_ui::ledger;
@@ -20,33 +21,76 @@ use orkestr_v2_ui::ledger;
 pub fn AllGoals() -> Element {
     let mut filter = use_signal(GoalThreadFilter::default);
     let mut search = use_signal(String::new);
+    let mut debounced = use_signal(String::new);
+    let mut search_change = use_signal(|| 0u64);
+    let mut facets = use_signal(|| None::<(String, GoalThreadCounts)>);
     let modes = [
         (GoalThreadFilter::All, "All threads"),
         (GoalThreadFilter::WithGoals, "With goals"),
         (GoalThreadFilter::DecisionNeeded, "Decision needed"),
         (GoalThreadFilter::NoGoalYet, "No goal yet"),
     ];
-    let term = search.read().trim().to_owned();
+    let term = debounced();
+    let counts = facets
+        .read()
+        .as_ref()
+        .filter(|(search, _)| search == &term)
+        .map(|(_, counts)| counts.clone());
     rsx! {
         section { class: "ledger-section task-center-results", "aria-label": "Goals",
             input { class: "task-center-goal-search", r#type: "search",
                 "aria-label": "Search threads and goals", placeholder: "Search threads and goals",
-                maxlength: 200, value: search(), oninput: move |event| search.set(event.value())
+                maxlength: 200, value: search(), oninput: move |event| {
+                    let value = event.value();
+                    search.set(value.clone());
+                    search_change += 1;
+                    let latest = *search_change.peek();
+                    spawn(async move {
+                        transport::sleep(250).await;
+                        if *search_change.peek() == latest {
+                            debounced.set(value.trim().chars().scan(0, |bytes, ch| {
+                                *bytes += ch.len_utf8();
+                                (*bytes <= 200).then_some(ch)
+                            }).collect());
+                        }
+                    });
+                }
             }
             div { class: "task-center-goal-filters", "aria-label": "Filter goal threads",
                 for (value, label) in modes {
                     button { key: "{label}", class: "task-center-more", r#type: "button",
                         "aria-pressed": filter() == value, onclick: move |_| filter.set(value), "{label}"
+                        if let Some(count) = counts.as_ref().map(|counts| goal_filter_count(counts, value)) {
+                            " {count}"
+                        }
                     }
                 }
             }
-            GoalResults { key: "{filter():?}-{term}", filter: filter(), search: term }
+            GoalResults { key: "{filter():?}-{term}", filter: filter(), search: term,
+                oncounts: move |next: (String, GoalThreadCounts)| {
+                    if facets.peek().as_ref() != Some(&next) { facets.set(Some(next)); }
+                },
+            }
         }
     }
 }
 
+fn goal_filter_count(counts: &GoalThreadCounts, filter: GoalThreadFilter) -> u64 {
+    match filter {
+        GoalThreadFilter::All => counts.all,
+        GoalThreadFilter::WithGoals => counts.with_goals,
+        GoalThreadFilter::DecisionNeeded => counts.decision_needed,
+        GoalThreadFilter::NoGoalYet => counts.no_goal_yet,
+    }
+}
+
 #[component]
-fn GoalResults(filter: GoalThreadFilter, search: String) -> Element {
+fn GoalResults(
+    filter: GoalThreadFilter,
+    search: String,
+    oncounts: EventHandler<(String, GoalThreadCounts)>,
+) -> Element {
+    let term = search.clone();
     let threads = use_pages(
         move |cursor| {
             let search = search.clone();
@@ -65,11 +109,26 @@ fn GoalResults(filter: GoalThreadFilter, search: String) -> Element {
         },
         |row| row.conversation.id.clone(),
     );
+    let count_term = term.clone();
+    use_effect(move || {
+        let displayed = threads.displayed.read();
+        if let Some(counts) = displayed
+            .as_ref()
+            .and_then(|value| value.page.goal_counts.clone())
+        {
+            oncounts.call((count_term.clone(), counts));
+        }
+    });
     let displayed = threads.displayed.read();
     rsx! {
         if let Some(value) = displayed.as_ref() {
             if value.page.rows.is_empty() {
-                p { class: "ledger-status", "No matching threads" }
+                if term.is_empty() && filter == GoalThreadFilter::WithGoals {
+                    p { class: "ledger-status", "No goals yet" }
+                    p { class: "ledger-meta", "Goals are opt-in per thread. See By thread to get started." }
+                } else {
+                    p { class: "ledger-status", "No matching threads" }
+                }
             } else {
                 p { class: "ledger-meta", role: "status",
                     if value.page.total == 1 { "1 thread" } else { "{value.page.total} threads" }
@@ -114,8 +173,10 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
                             enrolled: row.enrolled, conversation: row.conversation.id.clone() }
                     }
                 }
+            } else if row.enrolled {
+                p { class: "ledger-meta", "Set a goal to give this thread a long-term outcome." }
             } else {
-                p { class: "ledger-meta", "Agent goal updates are opt-in per thread." }
+                p { class: "ledger-meta", "Enroll this thread in Task Center to set a goal." }
             }
         }
     }
@@ -131,6 +192,7 @@ fn GoalItem(
 ) -> Element {
     let access = use_context::<TaskCenterAccess>();
     let mut review = use_signal(|| false);
+    let review_id = format!("goal-review-{}", goal.id);
     let author = change_label(&goal, (access.ledger.clock)());
     let editor = enrolled.then(|| goal.clone());
     let state = goal.state;
@@ -156,13 +218,13 @@ fn GoalItem(
                 }
                 if decision.is_some() {
                     button { r#type: "button", class: "task-center-more", "aria-expanded": review(),
-                        onclick: move |_| review.set(!review()), "Review" }
+                        "aria-controls": "{review_id}", onclick: move |_| review.set(!review()), "Review" }
                 }
             }
             div { "data-task-slot": "goal-open-tasks" }
-            if review() {
-                if let Some(request) = decision {
-                    GoalDecisionCard { key: "{request.id}", request }
+            if let Some(request) = decision {
+                div { id: "{review_id}", hidden: !review(),
+                    if review() { GoalDecisionCard { key: "{request.id}", request } }
                 }
             }
         }

@@ -24,7 +24,7 @@ export async function goalAuthoring({ page, state, origin, phone }) {
     assert.ok(handle.asElement(), `Found ${label} in ${container}`);
     await handle.asElement().click();
   };
-  const draft = async (label, title, objective, next, status = 'active') => {
+  const draft = async (label, title, objective, status = 'active') => {
     const editor = form(label);
     await page.waitForSelector(editor, { visible: true });
     const set = async (selector, value) => {
@@ -42,7 +42,7 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   const byThread = '.task-center-thread:first-child';
   await text(byThread, 'Set goal');
   await button(byThread, 'Set goal');
-  await draft('Set goal', 'Publish <sample> coverage', 'Two reports appear in the catalog.', 'Check the first report');
+  await draft('Set goal', 'Publish <sample> coverage', 'Two reports appear in the catalog.');
   await button(form('Set goal'), 'Save goal');
   await text(`${byThread} [data-state=owner-set]`, 'Owner-set');
   assert.match(a.goals[0].title, /<sample>/);
@@ -52,17 +52,43 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   const empty = `[data-thread="${B}"]`;
   await text(empty, 'Research notes');
   await button(empty, 'Set goal');
-  await draft('Set goal', 'Publish an independent catalog', 'Two independent reports are visible.', 'Review a sample');
+  await draft('Set goal', 'Publish an independent catalog', 'Two independent reports are visible.');
   await button(form('Set goal'), 'Save goal');
   await text(empty, '1 goal');
   const row = `.task-center-row[data-goal="${b.goals[0].id}"]`;
   await text(`${row} [data-state=owner-set]`, 'Owner-set');
   await button(row, 'Edit goal');
-  await draft('Edit goal', 'Publish the verified independent catalog', 'Two report receipts are visible.', 'Check receipts', 'paused');
+  const dialog = `${row} dialog[open]`;
+  await page.waitForSelector(`${dialog}[aria-modal=true]`);
+  assert.equal(await page.$eval(`${dialog} textarea`, el => document.activeElement === el), true);
+  await button(dialog, 'History');
+  await text(`${dialog} [aria-label="Goal history"]`, 'Goal set');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(dialog, { hidden: true });
+  await page.waitForFunction(selector =>
+    document.activeElement === document.querySelector(`${selector} button[aria-haspopup=dialog]`), {}, row);
+  await page.keyboard.press('Enter');
+  await draft('Edit goal', 'Publish the verified independent catalog', 'Two report receipts are visible.', 'paused');
   assert.ok(await page.evaluate(() => {
     const pane = document.querySelector('.workspace-page');
     return document.documentElement.scrollWidth <= innerWidth && pane.scrollWidth <= pane.clientWidth;
   }), 'the goal form fits its viewport');
+  b.goals[0].revision += 1;
+  b.goals[0].progress = 'A newer observation from the thread';
+  await button(form('Edit goal'), 'Save goal');
+  await text(`${row} [role=alert]`, 'Reload latest');
+  assert.equal(await page.$eval(`${form('Edit goal')} [type=submit]`, el => el.disabled), true);
+  await button(dialog, 'Reload latest');
+  await text(`${dialog} dl`, 'A newer observation from the thread');
+  assert.equal(await page.$eval(`${dialog} textarea`, el => el.value), 'Publish the verified independent catalog');
+  if (!phone) {
+    await page.setViewport({ width: 640, height: 430 });
+    assert.ok(await page.$eval(dialog, el => {
+      const area = el.getBoundingClientRect();
+      return area.left >= 0 && area.right <= innerWidth && area.top >= 0 && area.bottom <= innerHeight;
+    }), 'the modal fits the equivalent 200% desktop zoom viewport');
+    await page.setViewport({ width: 1280, height: 860 });
+  }
   state.taskCenter.failGoalWrite = true;
   await button(form('Edit goal'), 'Save goal');
   await text(`${row} [role=alert]`, 'unavailable');
@@ -72,16 +98,31 @@ export async function goalAuthoring({ page, state, origin, phone }) {
 
   await text(`${row} [data-state=paused]`, 'Paused');
   assert.equal(state.taskCenter.goalWrites.length, 3);
+  assert.equal(state.taskCenter.goalWrites.at(-1).expected_revision, 2);
+  assert.equal(b.goals[0].progress, 'A newer observation from the thread');
   assert.equal(state.taskCenter.goalAttempts.at(-1).command_id, state.taskCenter.goalAttempts.at(-2).command_id);
 
   await button(empty, 'Add goal');
-  await draft('Add goal', 'Publish independent test cases', 'The test cases are checked in.', '');
+  await draft('Add goal', 'Publish independent test cases', 'The test cases are checked in.');
   await page.click(`${form('Add goal')} input[type=checkbox]`);
   await button(form('Add goal'), 'Save goal');
   await text(empty, '2 goals');
   const main = `${empty} .task-center-row:first-child`;
   await text(main, 'Publish independent test cases');
   assert.equal(await page.$eval(`${main} [data-priority]`, el => el.textContent), '1');
+
+  await button(row, 'Edit goal');
+  await page.waitForSelector(dialog, { visible: true });
+  await page.select(`${dialog} select`, 'done');
+  await button(dialog, 'Move up');
+  // Check the tell-thread control by its label without relying on dialog ordering.
+  const tell = await page.evaluateHandle(selector => [...document.querySelectorAll(`${selector} label`)]
+    .find(label => label.textContent.includes('Tell the thread now'))?.querySelector('input'), dialog);
+  await tell.asElement().click();
+  await button(form('Edit goal'), 'Save goal');
+  await text(`${main} [data-state=done]`, 'Done');
+  assert.equal(state.taskCenter.goalWrites.at(-1).position, 1);
+  assert.equal(state.taskCenter.goalWrites.at(-1).tell_thread, true);
 
   const update = fields => fetch(`${origin}/api/v2/conversations/${B}/ledger/commands`, {
     method: 'POST',
