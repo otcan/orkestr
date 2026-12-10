@@ -136,6 +136,7 @@ export async function allGoals({ page, state, origin, phone }) {
 
   await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(tab, { visible: true });
   await page.click(tab);
   await page.waitForSelector(`${tab}[aria-current="page"]`);
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
@@ -147,7 +148,7 @@ export async function allGoals({ page, state, origin, phone }) {
   const filter = index => page.click(`${filters}:nth-child(${index})`);
   await filterCounts(3, 2, 2, 1);
   await filter(4);
-  await expectText('[data-thread]:first-child', 'Enroll this thread in Task Center to set a goal.');
+  await expectText(`${list} [data-thread="${id(4099)}"]`, 'Enroll this thread in Task Center to set a goal.');
   await filterCounts(3, 2, 2, 1);
   await filter(1);
   await ordered([4101, 4102, 4103]);
