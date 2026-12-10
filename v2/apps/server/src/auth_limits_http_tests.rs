@@ -57,21 +57,35 @@ impl Fixture {
             attempt_window: Duration::from_secs(10),
             failure_window: Duration::from_secs(10),
         };
-        let limits = |client, source, server| {
+        let limits = |rules| {
             Arc::new(AuthLimits {
-                rules: Rules {
-                    client: rule(client),
-                    source: rule(source),
-                    server: rule(server),
-                },
+                rules,
                 ..AuthLimits::default()
             })
         };
         let mut state = AppState::new(store.clone(), BOOTSTRAP.into(), ORIGIN.into()).unwrap();
         state.auth_limits = AuthBudgets {
-            setup_probe: limits(1, 2, probe_cap),
-            password: limits(4, 2, 4),
-            service: limits(2, 2, 3),
+            setup_probe: limits(Rules {
+                client: rule(1),
+                source: rule(2),
+                server: rule(probe_cap),
+            }),
+            password: limits(Rules {
+                client: Rule {
+                    attempts: 8,
+                    ..rule(4)
+                },
+                source: Rule {
+                    attempts: 3,
+                    ..rule(2)
+                },
+                server: rule(8),
+            }),
+            service: limits(Rules {
+                client: rule(2),
+                source: rule(2),
+                server: rule(3),
+            }),
             ..budgets
         };
         Self {
@@ -192,6 +206,56 @@ async fn setup_probes_and_password_failures_leave_other_authentication_capacity(
         .await;
     assert_eq!(reply.status(), StatusCode::OK);
     assert!(reply.headers().contains_key(header::SET_COOKIE));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn only_the_previously_verified_source_can_sign_in_during_the_account_limit() {
+    let budgets = AuthBudgets::configured(|name| match name {
+        "ORKESTR_TRUST_PROXY_HEADERS" => Some("1".into()),
+        "ORKESTR_TRUSTED_PROXY_IPS" => Some("127.0.0.1".into()),
+        _ => None,
+    });
+    let fixture = Fixture::with_budgets(true, 3, budgets).await;
+    let browser = [("origin", ORIGIN)];
+    let response = fixture
+        .request(B, BROWSER, &browser, owner_password(PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    for client in 3..=6 {
+        let peer = format!("192.0.2.{client}:10000");
+        let reply = fixture
+            .request(
+                &peer,
+                MACHINE,
+                &[],
+                owner_password("synthetic-wrong-password"),
+            )
+            .await;
+        assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    }
+    let spoofed = [("origin", ORIGIN), ("x-forwarded-for", "192.0.2.2")];
+    let response = fixture
+        .request(
+            "192.0.2.7:10000",
+            BROWSER,
+            &spoofed,
+            owner_password(PASSWORD),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let response = fixture
+        .request(B, MACHINE, &[], owner_password("synthetic-wrong-password"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = fixture
+        .request(B, BROWSER, &browser, owner_password(PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = fixture
+        .request(B, BROWSER, &browser, owner_password(PASSWORD))
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     fixture.close().await;
 }
 

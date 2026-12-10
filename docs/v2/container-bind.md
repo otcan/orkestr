@@ -43,3 +43,15 @@ the client it observes. Keep the upstream listener inaccessible to untrusted
 clients that can connect from a listed address. Use the actual immediate
 proxy address in the allowlist if running a different topology. Enabling
 proxy headers with an empty allowlist still uses the TCP peer.
+
+Password verification normally allows ten failures per username across all
+sources in a 15-minute window. An address that successfully verified that
+username in the past 24 hours can still attempt verification when only the
+account-wide budget is exhausted. This history lives in the server process.
+Clients sharing an address can share its history and remain subject to the
+source and server limits.
+
+The service-session exchange has a separate global cap of 600 requests per
+minute per server process, across all sources and service credentials. This
+cap is checked before querying the credential store, so distributed requests
+cannot bypass the lookup budget.

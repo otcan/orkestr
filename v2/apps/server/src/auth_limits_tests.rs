@@ -62,6 +62,36 @@ fn distributed_password_failures_share_the_account_budget() {
     assert!(limits.begin_at(now + QUARTER_HOUR, &owner).is_ok());
 }
 
+#[tokio::test(start_paused = true)]
+async fn password_verification_is_remembered_for_one_day_only_for_an_attributed_source() {
+    let budgets = AuthBudgets::configured(|name| match name {
+        "ORKESTR_TRUST_PROXY_HEADERS" => Some("1".into()),
+        "ORKESTR_TRUSTED_PROXY_IPS" => Some("127.0.0.1".into()),
+        _ => None,
+    });
+    let verified = address("192.0.2.20");
+    let shared = [Peer::default(), address("127.0.0.1")];
+    for peer in [verified, shared[0], shared[1]] {
+        budgets.begin_password(peer, "owner").unwrap().verified();
+    }
+
+    tokio::time::advance(VERIFIED_SOURCE_TTL - MINUTE).await;
+    for index in 1..=CLIENT.failures {
+        let peer = address(&format!("192.0.2.{index}"));
+        drop(budgets.begin_password(peer, "owner").unwrap());
+    }
+    for peer in shared {
+        assert!(budgets.begin_password(peer, "owner").is_err());
+    }
+    // Returning a reservation after a backend error does not renew trust.
+    budgets.begin_password(verified, "owner").unwrap().cleared();
+    tokio::time::advance(MINUTE).await;
+    assert!(matches!(
+        budgets.begin_password(verified, "owner"),
+        Err(AuthError::Limited(840))
+    ));
+}
+
 #[test]
 fn failures_are_counted_more_strictly_than_successes() {
     let limits = limits();

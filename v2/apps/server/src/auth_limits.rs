@@ -32,6 +32,7 @@ impl Rule {
 
 const MINUTE: Duration = Duration::from_secs(60);
 const QUARTER_HOUR: Duration = Duration::from_secs(15 * 60);
+const VERIFIED_SOURCE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CLIENT: Rule = Rule {
     attempts: 60,
     attempt_window: MINUTE,
@@ -74,6 +75,17 @@ impl AuthBudgets {
             trusted_proxies: Arc::new(trusted_proxies(&enabled, &addresses)),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn begin_password(&self, peer: Peer, username: &str) -> Result<Attempt, AuthError> {
+        // A missing address or a proxy's own address can represent unrelated
+        // clients when attribution is unavailable.
+        let remember_source = peer.0.is_some_and(|ip| !self.trusted_proxies.contains(&ip));
+        self.password.admit(
+            &Key::password_attempt(peer, username),
+            remember_source,
+            Instant::now,
+        )
     }
 }
 
@@ -181,6 +193,7 @@ impl Window {
 struct Bucket {
     attempts: Window,
     failures: Window,
+    verified_until: Option<Instant>,
 }
 
 impl Bucket {
@@ -194,7 +207,12 @@ impl Bucket {
                 started: now,
                 used: 0,
             },
+            verified_until: None,
         }
+    }
+
+    fn recently_verified(&self, now: Instant) -> bool {
+        self.verified_until.is_some_and(|until| now < until)
     }
 
     fn blocked_until(&self, now: Instant, rule: Rule) -> Option<Instant> {
@@ -209,6 +227,7 @@ impl Bucket {
     fn idle(&self, now: Instant, rule: Rule) -> bool {
         now >= self.attempts.started + rule.attempt_window
             && (self.failures.used == 0 || now >= self.failures.started + rule.failure_window)
+            && !self.recently_verified(now)
     }
 }
 
@@ -255,17 +274,18 @@ pub(crate) struct AuthLimits {
 
 impl AuthLimits {
     pub(crate) fn begin(self: &Arc<Self>, keys: &[Key]) -> Result<Attempt, AuthError> {
-        self.admit(keys, Instant::now)
+        self.admit(keys, false, Instant::now)
     }
 
     #[cfg(test)]
     fn begin_at(self: &Arc<Self>, now: Instant, keys: &[Key]) -> Result<Attempt, AuthError> {
-        self.admit(keys, || now)
+        self.admit(keys, false, || now)
     }
 
     fn admit(
         self: &Arc<Self>,
         keys: &[Key],
+        remember_source: bool,
         time: impl FnOnce() -> Instant,
     ) -> Result<Attempt, AuthError> {
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -276,12 +296,27 @@ impl AuthLimits {
                 .retain(|key, bucket| !bucket.idle(now, self.rules.for_key(key)));
             buckets.next_prune = Some(now + MINUTE);
         }
+        // An unauthenticated caller can exhaust the account-wide budget.
+        // Keep password verification available from a source that proved
+        // this account's password in the last day. A shared IP can benefit
+        // from that history, so source and server limits still apply. The
+        // account counter still records these attempts for unfamiliar sources.
+        let recently_verified = remember_source
+            && keys.iter().any(|key| {
+                matches!(key, Key::UsernameSource(..))
+                    && buckets
+                        .entries
+                        .get(key)
+                        .is_some_and(|bucket| bucket.recently_verified(now))
+            });
         let mut fresh = 0;
         let mut blocked_until = None;
         for key in keys {
             if let Some(bucket) = buckets.entries.get(key) {
-                blocked_until =
-                    blocked_until.max(bucket.blocked_until(now, self.rules.for_key(key)));
+                if !(recently_verified && matches!(key, Key::Username(_))) {
+                    blocked_until =
+                        blocked_until.max(bucket.blocked_until(now, self.rules.for_key(key)));
+                }
             } else {
                 fresh += 1;
             }
@@ -309,6 +344,7 @@ impl AuthLimits {
         Ok(Attempt {
             limits: self.clone(),
             held,
+            remember_source,
         })
     }
 }
@@ -318,11 +354,24 @@ impl AuthLimits {
 pub(crate) struct Attempt {
     limits: Arc<AuthLimits>,
     held: Vec<(Key, Instant)>,
+    remember_source: bool,
 }
 
 impl Attempt {
     /// Return the failure reservation on success or an unavailable backend.
     pub(crate) fn cleared(self) {
+        self.finish(None);
+    }
+
+    /// Remember the source only after the password was actually verified.
+    pub(crate) fn verified(self) {
+        let deadline = self
+            .remember_source
+            .then(|| Instant::now() + VERIFIED_SOURCE_TTL);
+        self.finish(deadline);
+    }
+
+    fn finish(self, verified_until: Option<Instant>) {
         let mut buckets = self
             .limits
             .buckets
@@ -332,6 +381,9 @@ impl Attempt {
             if let Some(bucket) = buckets.entries.get_mut(key) {
                 if bucket.failures.started == *started {
                     bucket.failures.used = bucket.failures.used.saturating_sub(1);
+                    if matches!(key, Key::UsernameSource(..)) {
+                        bucket.verified_until = bucket.verified_until.max(verified_until);
+                    }
                 }
             }
         }

@@ -136,6 +136,18 @@ class Selected(unittest.TestCase):
                 self.assertIn('broker/'+name,package.manifest['files'])
                 self.assertEqual(package.manifest['files']['broker/'+name],sha(root/'broker'/name))
 
+    def test_selected_loopback_proxy_reaches_the_sealed_server_environment(self):
+        source = self.current_source()
+        self.plan['trusted_loopback_proxy'] = True
+        selected.prepare(self.plan)
+        root = self.root/'release/package'
+        with authority(REPO, source) as (_, manager, _):
+            package = manager.Package(root, sha(root/'manifest.json'))
+            self.assertIs(package.runtime['trusted_loopback_proxy'], True)
+            environment = package.environment()
+            self.assertEqual(environment['ORKESTR_TRUST_PROXY_HEADERS'], '1')
+            self.assertEqual(environment['ORKESTR_TRUSTED_PROXY_IPS'], '127.0.0.1')
+
     def test_root_maintenance_marker_is_emitted_only_as_external_beta_configuration(self):
         self.current_source()
         parent=self.root/'maintenance';parent.mkdir(mode=0o755)

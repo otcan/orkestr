@@ -128,10 +128,7 @@ pub(crate) async fn verify_credentials(
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<(OwnerId, String), AuthError> {
     let c = credentials(body)?;
-    let attempt = state
-        .auth_limits
-        .password
-        .begin(&Key::password_attempt(peer, &c.username))?;
+    let attempt = state.auth_limits.begin_password(peer, &c.username)?;
     let record = match state.store.credentials(&c.username).await {
         Ok(record) => record,
         Err(error) => {
@@ -159,7 +156,7 @@ pub(crate) async fn verify_credentials(
     };
     // A wrong password or an unknown username drops the attempt: a failure.
     let record = record.filter(|_| valid).ok_or_else(unauthorized)?;
-    attempt.cleared();
+    attempt.verified();
     Ok(record)
 }
 
