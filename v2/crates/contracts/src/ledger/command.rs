@@ -41,6 +41,8 @@ pub enum LedgerCommand {
     /// Agent only: a recorded dependency is met (with evidence and reason).
     #[serde(rename = "dependency.satisfy")]
     DependencySatisfy(DependencySatisfy),
+    #[serde(rename = "goal.set")]
+    GoalSet(GoalSet),
     #[serde(rename = "goal.update")]
     GoalUpdate(GoalUpdate),
     #[serde(rename = "goal.propose")]
@@ -62,6 +64,7 @@ impl LedgerCommand {
             Self::TaskWait(_) => "task.wait",
             Self::DependencyRecord(_) => "dependency.record",
             Self::DependencySatisfy(_) => "dependency.satisfy",
+            Self::GoalSet(_) => "goal.set",
             Self::GoalUpdate(_) => "goal.update",
             Self::GoalPropose(_) => "goal.propose",
             Self::GoalEvent(_) => "goal.event",
@@ -85,6 +88,7 @@ impl LedgerCommand {
             Self::TaskWait(c) => c.is_valid(),
             Self::DependencyRecord(c) => c.is_valid(),
             Self::DependencySatisfy(c) => c.is_valid(),
+            Self::GoalSet(c) => c.is_valid(),
             Self::GoalUpdate(c) => c.is_valid(),
             Self::GoalPropose(c) => c.is_valid(),
             Self::GoalEvent(c) => c.is_valid(),
@@ -413,6 +417,8 @@ pub struct LedgerReceipt {
     pub event_sequence: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

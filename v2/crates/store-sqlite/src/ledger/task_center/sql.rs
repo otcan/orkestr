@@ -1,14 +1,57 @@
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 
 /// All owner-global reads begin with the very same native sidebar exclusion.
-pub(super) fn visible(select: &str) -> String {
+pub(in crate::ledger) fn visible(select: &str) -> String {
+    visible_where(select, "")
+}
+
+fn visible_where(select: &str, filter: &str) -> String {
     format!(
         "{UNLISTED_CONVERSATIONS},
          visible AS (
             SELECT d.conversation_id,d.name,d.row_sequence FROM conversation_directory d
             WHERE d.owner_id=?1 AND d.conversation_id NOT IN (SELECT id FROM unlisted)
+            {filter}
          )
          {select}"
+    )
+}
+
+pub(super) fn goal_less_threads(select: &str) -> String {
+    let enrolled = goal_enrollment("d");
+    visible_where(
+        select,
+        &format!(
+            "AND {enrolled} AND NOT EXISTS(SELECT 1 FROM ledger_goals g
+            WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id)"
+        ),
+    )
+}
+
+pub(super) fn goal_threads(select: &str) -> String {
+    visible_where(select, "AND (
+        ?4='' OR instr(lower(d.name),lower(?4))>0 OR EXISTS(
+            SELECT 1 FROM ledger_goals g WHERE g.owner_id=d.owner_id
+            AND g.conversation_id=d.conversation_id
+            AND instr(lower(json_extract(g.state,'$.title')),lower(?4))>0)
+        ) AND CASE ?5
+            WHEN 'decision_needed' THEN EXISTS(
+                SELECT 1 FROM ledger_goals g JOIN ledger_goal_proposals p ON p.goal_id=g.id
+                JOIN ledger_requests r ON r.id=p.request_id
+                WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id
+                AND r.state='open' AND (r.expires_ms IS NULL OR r.expires_ms>?6))
+            WHEN 'with_goals' THEN EXISTS(
+                SELECT 1 FROM ledger_goals g WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id)
+            WHEN 'no_goal_yet' THEN NOT EXISTS(
+                SELECT 1 FROM ledger_goals g WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id)
+            ELSE 1 END")
+}
+
+pub(in crate::ledger) fn goal_enrollment(row: &str) -> String {
+    let participating = super::super::enrollment::PARTICIPATING;
+    format!(
+        "EXISTS(SELECT 1 FROM ledger_enrollments n WHERE n.owner_id={row}.owner_id
+         AND n.conversation_id={row}.conversation_id AND {participating})"
     )
 }
 
