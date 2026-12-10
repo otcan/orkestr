@@ -26,5 +26,8 @@ jiff = { version = "=0.2.37", default-features = false, features = ["std", "tzdb
 age = { version = "=0.11.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+# Use the same SQLite VFS and lock tracking as SQLx.
+libsqlite3-sys = { version = "=0.39.1", default-features = false }
+url = "=2.5.9"
 # Open installation-local coordinator files without following symlinks.
 rustix = { version = "=1.1.6", features = ["fs"] }

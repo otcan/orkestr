@@ -420,4 +420,5 @@ async fn populated_observation_prefix_upgrade_preserves_rows_and_issued_history(
 }
 
 mod schema36_edges;
+mod startup;
 mod upgrade;

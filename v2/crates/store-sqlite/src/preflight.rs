@@ -1,5 +1,5 @@
-//! Inspect an expendable DB/WAL copy before SQLite can touch an existing source.
-//! Caller controls the directory; this is not a concurrent backup or filesystem sandbox.
+//! Inspect a consistent, expendable DB/WAL snapshot before opening an existing source.
+//! The caller controls the database directory.
 use super::{db, Result, StoreError};
 use sqlx::{migrate::Migrate, sqlite::SqliteConnectOptions, Connection, Row, SqliteConnection};
 use std::{
@@ -8,6 +8,28 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+#[cfg(unix)]
+mod snapshot;
+
+async fn snapshot(path: &Path) -> Result<Scratch> {
+    #[cfg(unix)]
+    {
+        let path = path.to_owned();
+        let operation = crate::store_diagnostics::operation();
+        tokio::task::spawn_blocking(move || match operation {
+            Some(operation) => operation.sync_scope(|| snapshot::take(&path)),
+            None => snapshot::take(&path),
+        })
+        .await
+        .map_err(db)?
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(StoreError::Unavailable)
+    }
+}
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -75,26 +97,12 @@ pub(super) async fn current(path: &Path) -> Result<()> {
 /// sidecars or any recovery state. Any doubt answers `None`.
 pub(super) async fn newer_schema(path: &Path) -> Option<(usize, usize)> {
     let known = sqlx::migrate!("./migrations").iter().count();
-    // Only plain files: never follow an alias or open a FIFO/device (a copy
-    // from a FIFO would block startup).
-    let regular = |p: &Path| fs::symlink_metadata(p).map(|m| m.file_type().is_file());
-    if !regular(path).ok()? || sidecar(path, "-journal").try_exists().ok()? {
+    crate::paths::validate(path).ok()?;
+    if !path.try_exists().ok()? || sidecar(path, "-journal").try_exists().ok()? {
         return None;
     }
-    let wal = sidecar(path, "-wal");
-    match regular(&wal) {
-        Ok(true) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        _ => return None,
-    }
-    let scratch = Scratch::new(path.parent()?).ok()?;
+    let scratch = snapshot(path).await.ok()?;
     let copied = scratch.0.join("probe.sqlite3");
-    fs::copy(path, &copied).ok()?;
-    match fs::copy(&wal, sidecar(&copied, "-wal")) {
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return None,
-    }
     let mut probe = SqliteConnection::connect_with(&crate::migration_options(
         SqliteConnectOptions::new()
             .filename(&copied)
@@ -116,16 +124,8 @@ async fn inspect(path: &Path, current_only: bool) -> Result<()> {
     if sidecar(path, "-journal").try_exists().map_err(db)? {
         return Err(StoreError::Invalid);
     }
-    let scratch = Scratch::new(path.parent().ok_or(StoreError::Invalid)?)?;
+    let scratch = snapshot(path).await?;
     let copied = scratch.0.join("probe.sqlite3");
-    fs::copy(path, &copied).map_err(db)?;
-    match fs::copy(sidecar(path, "-wal"), sidecar(&copied, "-wal")) {
-        Ok(_) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(db(error)),
-    }
-    // Rebuild SHM only on the expendable copy. read_only on the source alone is
-    // insufficient: SQLite may create or modify source sidecars on a refused open.
     // The rehearsal migrates like Store::open does: temporary storage in memory.
     let mut probe = SqliteConnection::connect_with(&crate::migration_options(
         SqliteConnectOptions::new()

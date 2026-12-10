@@ -4183,6 +4183,7 @@ version = "2.0.0-beta.6"
 dependencies = [
  "age",
  "jiff",
+ "libsqlite3-sys",
  "orkestr-v2-application",
  "orkestr-v2-contracts",
  "orkestr-v2-domain",
@@ -4192,6 +4193,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "url",
  "uuid",
 ]
 

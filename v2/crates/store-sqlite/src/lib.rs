@@ -84,7 +84,7 @@ mod source_intake;
 mod source_receipts;
 #[cfg(test)]
 mod sqlite_security_tests;
-mod store_diagnostics;
+pub mod store_diagnostics;
 #[cfg(test)]
 mod test_template;
 pub use production_runtime::{
@@ -183,10 +183,36 @@ fn parse(s: String) -> Result<Uuid> {
     Uuid::parse_str(&s).map_err(db)
 }
 impl Store {
+    /// Open or initialize Core, allowing up to four attempts for transient
+    /// availability failures. The 15-second retry window governs new attempts;
+    /// an in-progress migration keeps its ordinary SQLite timeouts.
     pub async fn open(path: &Path) -> Result<Self> {
-        paths::validate(path)?;
-        let created = preflight::prepare(path).await?;
-        Self::connect_validated(path, created, true).await
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut delays = [2, 4, 8].into_iter();
+        let mut created = false;
+        loop {
+            let result = async {
+                paths::validate(path)?;
+                if !created {
+                    created = preflight::prepare(path).await?;
+                }
+                // Retry initialization of the file we created, including when
+                // the previous attempt stopped before its first migration.
+                Self::connect_validated(path, created, true).await
+            }
+            .await;
+            let Err(StoreError::Unavailable) = result else {
+                return result;
+            };
+            let Some(delay) = delays.next() else {
+                return result;
+            };
+            let next_attempt = tokio::time::Instant::now() + Duration::from_secs(delay);
+            if next_attempt >= deadline {
+                return result;
+            }
+            tokio::time::sleep_until(next_attempt).await;
+        }
     }
     /// After `open` failed: `Some((recorded, known))` when the database records
     /// more schema migrations than this version knows, so it was written by a
@@ -219,7 +245,10 @@ impl Store {
             .await
             .map_err(db)?;
         if migrate {
-            migrate_without_temp_files(options).await?;
+            if let Err(error) = migrate_without_temp_files(options).await {
+                pool.close().await;
+                return Err(error);
+            }
         }
         Ok(Self {
             pool,
