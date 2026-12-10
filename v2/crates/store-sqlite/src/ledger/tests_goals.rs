@@ -373,6 +373,12 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         .unwrap()
         .request
         .unwrap();
+    let pending = page(&lab).await.goals.remove(0);
+    assert_eq!(pending.state.objective, state.state.objective);
+    assert_eq!(
+        pending.state.next_recommendation.as_deref(),
+        Some("Review one synthetic feed first.")
+    );
     let declined = lab
         .owner("decline", respond(new.id, 1, choose("decline")))
         .await

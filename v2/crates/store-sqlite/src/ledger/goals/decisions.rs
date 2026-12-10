@@ -72,7 +72,9 @@ pub(in crate::ledger) async fn propose(
         }
     }
     let objective_unchanged = state.objective.as_deref() == Some(&cmd.objective);
-    if objective_unchanged && state.next_recommendation.as_deref() == Some(&cmd.next_recommendation) {
+    if objective_unchanged
+        && state.next_recommendation.as_deref() == Some(&cmd.next_recommendation)
+    {
         receipt.note = Some("unchanged".into());
         return Ok(receipt);
     }
