@@ -6,7 +6,7 @@ use super::ledger_fixture::{Cut, LedgerCase};
 use crate::source_context::ReleasedContinuation;
 use crate::{CutPassRule, CutReleasePass};
 use orkestr_v2_contracts::{
-    ConversationId, EventId, ExecutionWindowRequest, InputAuthor, MessageId, MessageInput,
+    ConversationId, EventId, ExecutionWindowRequest, InputAuthor, MessageId, MessageRequest,
     OwnerInputRetirementRequest, QueuedWindowState, QueuedWindowWithdrawal, RunId,
 };
 use std::collections::HashSet;
@@ -125,26 +125,28 @@ fn ids(inputs: &[Uuid]) -> Vec<String> {
     inputs.iter().map(Uuid::to_string).collect()
 }
 
-/// The train's resume of the cut turn (ORK-792): a fenced continuation of
-/// `run` with its release grant, admitted after the cut.
+/// The adapter's retry of its owner input with a recorded release grant.
 async fn resume(case: &LedgerCase, c: &ConversationId, run: Uuid) -> Uuid {
     let grant = ReleasedContinuation {
         source_run_id: RunId(run),
         provider_generation: 0,
     };
     case.store()
-        .admit_authenticated_attributed(
-            case.token(),
+        .admit_message_request(
+            case.adapter(),
             case.owner(),
             c,
-            &MessageInput {
+            MessageRequest {
                 client_message_id: "release-resume-1".into(),
                 text: "Continue the turn the release interrupted.".into(),
+                reply_to: None,
+                expected_provider_generation: Some(0),
+                continuation_source_run_id: Some(RunId(run)),
+                author: Some(InputAuthor::Owner),
+                retry_of: None,
+                whatsapp_ledger_reply: None,
+                owner_input_source: None,
             },
-            None,
-            Some(0),
-            Some(&RunId(run)),
-            Some(InputAuthor::V1Agent),
             Some(&grant),
         )
         .await
@@ -152,6 +154,37 @@ async fn resume(case: &LedgerCase, c: &ConversationId, run: Uuid) -> Uuid {
         .receipt
         .message_id
         .0
+}
+
+#[tokio::test]
+async fn owner_retry_still_runs_after_a_released_group_member_input() {
+    let (case, c, run) = busy().await;
+    let member = input_by(&case, &c, "held-member", InputAuthor::Member).await;
+    case.stop_turn(&c, &release_key(run), Cut::Guarded).await;
+    let cut = boundary(&case, run).await;
+    assert!(held(&case, member).await);
+    assert_eq!(messages(&pass(&case, &cut, false).await), ids(&[member]));
+    case.start_turn(&c, "member-first").await;
+    assert_eq!(case.running_run(&c).await.1, member);
+    let resumed = resume(&case, &c, run).await;
+    case.finish_turn(&c, "member-first").await;
+    let (request_key, _) = intent(&case, resumed).await;
+    let queued = ExecutionWindowRequest {
+        request_key,
+        input_message_id: MessageId(resumed),
+        input_event_id: EventId(event_of(&case, resumed).await.parse().unwrap()),
+        input_request_key: "release-resume-1".into(),
+        expected_generation: 0,
+        window_id: None,
+        predecessor_window_id: None,
+    };
+    case.store()
+        .inspect_execution_window_request_authenticated(case.browser(), &c, &queued)
+        .await
+        .unwrap();
+    case.start_turn(&c, "owner-retry").await;
+    assert_eq!(case.running_run(&c).await.1, resumed);
+    case.finish().await;
 }
 
 #[tokio::test]

@@ -79,3 +79,36 @@ class ProviderContinuationTests(Case):
         self.assertEqual(pending["continuation_review"]["coreCode"], "provider_generation_changed")
         self.assertEqual(pending["keys"], frozen)
         self.assertNotIn("intake", pending)
+
+    def test_server_pause_requeue_respects_the_exact_runs_cancellation(self):
+        self.peer.deep_phase = "cancelled"
+        request = self.peer.request
+
+        def pause(method, route, body=None, allowed=(200,)):
+            reply = request(method, route, body=body, allowed=allowed)
+            if method == "POST" and route == "/window":
+                self.peer.current = dict(window_id="window", state="reconciliation_required",
+                                         work_deadline_ms=int(time.time() * 1000) + 600_000)
+            return reply
+
+        read_events = self.peer.read_events
+
+        def events(after, maximum, timeout_s=None):
+            batch = read_events(after, maximum, timeout_s)
+            if after < 4 and len(batch) < maximum:
+                intake = self.data["intake"]
+                batch.append(dict(sequence=4, schema_version=6, source_message_id=intake["message_id"],
+                                  source_event_id=intake["event_id"], payload_ref_or_safe_payload={
+                                      "kind": "cancellation_requested", "run_id": "deep-run",
+                                  }))
+            return batch
+
+        self.peer.request = pause
+        self.peer.read_events = events
+        with self.assertRaisesRegex(Refused, "deep_run_cancelled"):
+            self.settle_terminal(self.data)
+        pending = self.ledger.next_input()
+        self.assertEqual(pending["cancellation_requested_runs"], ["deep-run"])
+        self.assertNotIn("continued", pending)
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(len([r for r, _ in self.peer.mutations if r == "/messages"]), 1)

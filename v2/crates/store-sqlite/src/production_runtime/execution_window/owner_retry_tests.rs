@@ -7,9 +7,16 @@ use orkestr_v2_contracts::{
 };
 use serde_json::json;
 
-async fn service_session(w: &Window) -> String {
+#[path = "owner_retry_guard_tests.rs"]
+mod guard_tests;
+
+async fn new_service_session(w: &Window) -> (String, String) {
     let service = format!("synthetic-service-{}", Uuid::new_v4());
-    let credential = format!("browser:{}", "ab".repeat(32));
+    let credential = format!(
+        "browser:{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
     let id =
         w.f.store
             .create_service_credential(
@@ -26,6 +33,11 @@ async fn service_session(w: &Window) -> String {
         .await
         .unwrap()
         .unwrap();
+    (credential, id)
+}
+
+async fn service_session(w: &Window) -> String {
+    let (credential, id) = new_service_session(w).await;
     // The deployed adapter recorded the service session and owner author,
     // before Core also started writing the explicit owner_input_source.
     let message = w.source.input_message_id.to_string();
@@ -41,7 +53,15 @@ async fn service_session(w: &Window) -> String {
 }
 
 async fn start(w: &Window) -> ProviderAdmission {
-    w.activate().await;
+    w.bound
+        .activate_execution_window(
+            w.credential.credential(),
+            w.status.window_id,
+            w.status.generation,
+            "role-test-boot",
+        )
+        .await
+        .unwrap();
     let deep = &w.roles.deep;
     let claim = w
         .bound
@@ -57,7 +77,12 @@ async fn start(w: &Window) -> ProviderAdmission {
     assert_eq!(claim.message_id, w.source.input_message_id);
     let admitted = w
         .bound
-        .admit_run(&claim, &deep.session_id, deep.generation, "test-run")
+        .admit_run(
+            &claim,
+            &deep.session_id,
+            deep.generation,
+            &w.source.input_request_key,
+        )
         .await
         .unwrap();
     let source = w.consume(&admitted).await.provider().clone();
@@ -65,11 +90,17 @@ async fn start(w: &Window) -> ProviderAdmission {
     source
 }
 
-async fn observe(w: &Window, run: &ProviderAdmission, sequence: u64, event: ProviderEvent) {
+async fn observe(
+    w: &Window,
+    run: &ProviderAdmission,
+    sequence: u64,
+    event: ProviderEvent,
+) -> EventId {
     w.bound
         .append_provider_event(&w.f.owner, run, &observation(run, sequence, event))
         .await
-        .unwrap();
+        .unwrap()
+        .event_id
 }
 
 fn request(key: &str, run: &RunId, author: InputAuthor) -> MessageRequest {
@@ -112,6 +143,7 @@ async fn lapse(w: &Window, source: &ProviderAdmission) {
         .await
         .unwrap();
     let window = w.status.window_id;
+    let generation = w.status.generation;
     sqlx::query("UPDATE execution_windows SET opened_at_ms=opened_at_ms-900001,work_deadline_ms=work_deadline_ms-900001,expires_at_ms=expires_at_ms-900001 WHERE id=?")
         .bind(window.to_string()).execute(&w.f.store.pool).await.unwrap();
     let fresh = Store::open(&w.f.root.join("core.sqlite3")).await.unwrap();
@@ -120,7 +152,7 @@ async fn lapse(w: &Window, source: &ProviderAdmission) {
             &w.browser_credential,
             &w.f.conversation,
             window,
-            1,
+            generation,
         )
         .await
         .unwrap();
@@ -130,7 +162,7 @@ async fn lapse(w: &Window, source: &ProviderAdmission) {
                 &w.browser_credential,
                 &w.f.conversation,
                 window,
-                1,
+                generation,
                 Actor::Startup
             )
             .await
@@ -144,7 +176,7 @@ async fn lapse(w: &Window, source: &ProviderAdmission) {
             &w.browser_credential,
             &w.f.conversation,
             window,
-            1,
+            generation,
             decision,
             actor,
         )
@@ -238,6 +270,12 @@ async fn owner_retry_outage_single_progress() {
     ));
     lapse(&w, &source).await;
     verify_single_retry(&w, &token, run, None).await;
+    let (request, next) = open_retry_window(&w).await;
+    assert_eq!(next.input_message_id, request.input_message_id);
+    assert_eq!(next.input_event_id, request.input_event_id);
+}
+
+async fn open_retry_window(w: &Window) -> (ExecutionWindowRequest, ExecutionWindowStatus) {
     let (queue, _) =
         w.f.store
             .execution_window_dispatch_queue_authenticated(&w.browser_credential)
@@ -247,25 +285,22 @@ async fn owner_retry_outage_single_progress() {
         .into_iter()
         .find(|row| row.input_request_key == "test-owner-retry")
         .unwrap();
-    let next =
-        w.f.store
-            .admit_execution_window_authenticated(
-                &w.browser_credential,
-                &w.f.conversation,
-                &ExecutionWindowRequest {
-                    request_key: row.request_key,
-                    input_message_id: row.input_message_id.clone(),
-                    input_event_id: row.input_event_id.clone(),
-                    input_request_key: row.input_request_key,
-                    expected_generation: w.status.generation,
-                    window_id: None,
-                    predecessor_window_id: Some(w.status.window_id),
-                },
-            )
-            .await
-            .unwrap();
-    assert_eq!(next.status.input_message_id, row.input_message_id);
-    assert_eq!(next.status.input_event_id, row.input_event_id);
+    let request = ExecutionWindowRequest {
+        request_key: row.request_key,
+        input_message_id: row.input_message_id,
+        input_event_id: row.input_event_id,
+        input_request_key: row.input_request_key,
+        expected_generation: w.status.generation,
+        window_id: None,
+        predecessor_window_id: Some(w.status.window_id),
+    };
+    let next = w
+        .f
+        .store
+        .admit_execution_window_authenticated(&w.browser_credential, &w.f.conversation, &request)
+        .await
+        .unwrap();
+    (request, next.status)
 }
 
 #[tokio::test]
@@ -398,33 +433,4 @@ async fn owner_retry_recorded_release_cut_reserves_the_slot_from_a_racing_host_r
         Err(StoreError::SourceSuperseded),
     ));
     verify_single_retry(&w, &token, run, Some(&grant)).await;
-}
-
-#[tokio::test]
-async fn owner_retry_never_reexecutes_a_final_proposal() {
-    let w = Window::open().await;
-    let token = service_session(&w).await;
-    let source = start(&w).await;
-    let run = &source.run.run_id;
-    observe(
-        &w,
-        &source,
-        2,
-        ProviderEvent::CompletedProposal { synthetic: false },
-    )
-    .await;
-    let grant = crate::ReleasedContinuation {
-        source_run_id: run.clone(),
-        provider_generation: 0,
-    };
-    assert!(matches!(
-        post(
-            &w,
-            &token,
-            request("already-produced-final", run, InputAuthor::Owner),
-            Some(&grant)
-        )
-        .await,
-        Err(StoreError::SourceSuperseded),
-    ));
 }

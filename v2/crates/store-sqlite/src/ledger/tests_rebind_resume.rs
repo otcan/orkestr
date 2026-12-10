@@ -5,37 +5,9 @@
 use super::tests_continue_control::inbox;
 use super::tests_fixture::*;
 use super::tests_rebind::*;
-use super::tests_rebind_release::{fenced_to, in_turn_order, resume};
+use super::tests_rebind_release::{fenced_to, in_turn_order, resume, try_resume};
 use super::*;
 use crate::production_runtime::ledger_fixture::Cut;
-use crate::source_context::ReleasedContinuation;
-use orkestr_v2_contracts::{InputAuthor, MessageInput, RunId};
-
-/// The train's resume of `run`, or the store's refusal.
-async fn try_resume(lab: &Lab, run: Uuid, key: &str) -> std::result::Result<Uuid, String> {
-    let grant = ReleasedContinuation {
-        source_run_id: RunId(run),
-        provider_generation: 0,
-    };
-    lab.store()
-        .admit_authenticated_attributed(
-            lab.case.token(),
-            lab.case.owner(),
-            &lab.c,
-            &MessageInput {
-                client_message_id: key.into(),
-                text: "Continue the turn the release interrupted.".into(),
-            },
-            None,
-            Some(0),
-            Some(&RunId(run)),
-            Some(InputAuthor::V1Agent),
-            Some(&grant),
-        )
-        .await
-        .map(|a| a.receipt.message_id.0)
-        .map_err(|e| format!("{e:?}"))
-}
 
 /// A conversation whose asking turn the train cut before the owner answered.
 async fn cut_before_the_answer() -> (Lab, LedgerTaskId, RequestRef, Uuid) {
