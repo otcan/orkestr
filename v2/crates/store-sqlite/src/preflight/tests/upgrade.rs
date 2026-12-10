@@ -143,6 +143,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_requests",
         "ledger_responses",
         "ledger_task_runs",
+        "ledger_run_plans",
         "ledger_continuations",
         "ledger_events",
         "ledger_command_receipts",
