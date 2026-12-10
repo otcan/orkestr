@@ -203,6 +203,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('[aria-label="By thread"]', 'No threads to show.');
   await view('#ledger/threads');
+  await page.waitForSelector('.task-center-views a[href="#ledger/goals"]', { visible: true });
 
   const coverage = '[aria-label="Task Center coverage"]';
   const coverageTab = '.task-center-views a[href="#ledger/coverage"]';
