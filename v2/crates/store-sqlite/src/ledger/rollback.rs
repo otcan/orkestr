@@ -78,32 +78,32 @@ DELETE FROM _sqlx_migrations WHERE version=115;";
 
 /// Check the pinned version, checksum and expected schema inside the same
 /// BEGIN IMMEDIATE transaction before running this zero-loss guard.
-pub const ROLLBACK_0116_CHECK: &str = "SELECT
+pub const ROLLBACK_0120_CHECK: &str = "SELECT
  (SELECT count(*) FROM ledger_work_fields)
  +(SELECT count(*) FROM ledger_evidence_refs)
  +(SELECT count(*) FROM ledger_progress_marks)
  +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN
    ('work.fields.update','work.evidence.record','work.progress.record'))";
 /// Refuse the DDL-only down-step unless the guard returned zero.
-pub const ROLLBACK_0116_DDL: &str = "DROP TABLE ledger_progress_marks;
+pub const ROLLBACK_0120_DDL: &str = "DROP TABLE ledger_progress_marks;
 DROP TABLE ledger_evidence_refs;
 DROP TABLE ledger_work_fields;
 DROP INDEX ledger_goals_by_owner_id;
-DELETE FROM _sqlx_migrations WHERE version=116;";
+DELETE FROM _sqlx_migrations WHERE version=120;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_task_center_fields(tx: &mut super::Conn) {
     use sha2::{Digest, Sha384};
 
     let checksum: Vec<u8> =
-        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=116 AND success=1")
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=120 AND success=1")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
     assert_eq!(
         checksum,
         Sha384::digest(include_bytes!(
-            "../../migrations/0116_task_center_fields.sql"
+            "../../migrations/0120_task_center_fields.sql"
         ))
         .to_vec()
     );
@@ -116,7 +116,7 @@ pub(crate) async fn downgrade_task_center_fields(tx: &mut super::Conn) {
         schema, 4,
         "historical fixture must match the reviewed inverse"
     );
-    let used: i64 = sqlx::query_scalar(ROLLBACK_0116_CHECK)
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0120_CHECK)
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -124,5 +124,5 @@ pub(crate) async fn downgrade_task_center_fields(tx: &mut super::Conn) {
         used, 0,
         "historical fixture must not erase Task Center fields"
     );
-    sqlx::raw_sql(ROLLBACK_0116_DDL).execute(tx).await.unwrap();
+    sqlx::raw_sql(ROLLBACK_0120_DDL).execute(tx).await.unwrap();
 }

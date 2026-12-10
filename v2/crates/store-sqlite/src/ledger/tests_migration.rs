@@ -389,7 +389,7 @@ async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    let rows: i64 = sqlx::query_scalar(ROLLBACK_0116_CHECK)
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0120_CHECK)
         .fetch_one(&mut *tx)
         .await
         .unwrap();

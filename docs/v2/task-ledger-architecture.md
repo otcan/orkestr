@@ -934,10 +934,10 @@ the latest verified progress mark and the earliest open subject's recorded
 advisory date. Explicit no-check and no-blocker assertions are projected
 separately from unknowns.
 
-Migration `0116_task_center_fields.sql` is provisional. For its reviewed
+Migration `0120_task_center_fields.sql` is provisional. For its reviewed
 inverse, verify the pinned migration version and SQLx checksum, confirm the
-expected schema, and run `ROLLBACK_0116_CHECK` inside the same
-`BEGIN IMMEDIATE` transaction. Run `ROLLBACK_0116_DDL` and commit only
+expected schema, and run `ROLLBACK_0120_CHECK` inside the same
+`BEGIN IMMEDIATE` transaction. Run `ROLLBACK_0120_DDL` and commit only
 when the guard returns zero. The guard counts new rows and immutable command
 receipts, including no-op receipts. Use forward recovery or an authorized
 checkpoint if the migration has been used.
