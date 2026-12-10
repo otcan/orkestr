@@ -94,12 +94,13 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
         .await
         .map_err(unavailable)?;
     hash.update(last_event.to_le_bytes());
-    let last_goal_event: i64 =
-        sqlx::query_scalar("SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1")
-            .bind(owner)
-            .fetch_one(c)
-            .await
-            .map_err(unavailable)?;
+    let last_goal_event: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1",
+    )
+    .bind(owner)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
     hash.update(last_goal_event.to_le_bytes());
     Ok((counters, format!("{:x}", hash.finalize())))
 }

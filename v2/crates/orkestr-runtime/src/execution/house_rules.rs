@@ -305,6 +305,18 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
     }
 
     #[test]
+    fn the_goal_note_is_inside_the_ledger_note_before_the_turn() {
+        let rules = with_ledger();
+        let input = format!("{CHAT_RULES_LINE}\n\nhello");
+        let ledger = ledger_note(&rules, CONVERSATION).unwrap();
+        let prefix = ledger.strip_suffix(']').unwrap();
+        assert_eq!(
+            deep_text(Some(&rules), CONVERSATION, &input, true, true),
+            format!("{prefix}{GOAL_NOTE}]\n\n{input}")
+        );
+    }
+
+    #[test]
     fn the_ledger_note_never_pushes_a_turn_over_the_provider_bound() {
         let input = format!("{CHAT_RULES_LINE}\n\n");
         let note =

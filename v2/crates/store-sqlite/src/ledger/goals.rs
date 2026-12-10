@@ -68,6 +68,38 @@ fn canonical<T: Ord + Clone>(items: &[T]) -> Vec<T> {
     items
 }
 
+async fn verify_evidence(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    evidence: &[GoalEvidence],
+) -> Result<()> {
+    for item in evidence {
+        let (id, query) = match item {
+            GoalEvidence::Message { id } => (
+                id,
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND owner_id=? AND conversation_id=?)",
+            ),
+            GoalEvidence::Run { id } => (
+                id,
+                "SELECT EXISTS(SELECT 1 FROM production_runs WHERE id=? AND owner_id=? AND conversation_id=?)",
+            ),
+            GoalEvidence::PullRequest { .. } => continue,
+        };
+        let belongs: bool = sqlx::query_scalar(query)
+            .bind(id.to_string())
+            .bind(owner)
+            .bind(conversation)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        if !belongs {
+            return Err(ResourceError::Conflict("ledger_goal_evidence_out_of_scope"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Result<LedgerReceipt> {
     let conversation = agent_conversation(ctx)?;
     let stored = goal(c, &ctx.owner, &conversation, cmd.goal_id).await?;
@@ -99,6 +131,7 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
     }
     if let Some(evidence) = &cmd.evidence {
         state.evidence = canonical(evidence);
+        verify_evidence(c, &ctx.owner, &conversation, &state.evidence).await?;
     }
     if let Some(tasks) = &cmd.linked_task_ids {
         state.linked_task_ids = canonical(tasks);

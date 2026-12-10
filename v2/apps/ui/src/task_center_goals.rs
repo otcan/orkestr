@@ -80,7 +80,9 @@ fn GoalPanel(goal: LedgerGoal) -> Element {
                         div {
                             dt { "Blockers" }
                             dd { ul {
-                                for blocker in state.blockers { li { key: "{blocker}", "{blocker}" } }
+                                for (index, blocker) in state.blockers.into_iter().enumerate() {
+                                    li { key: "{index}", "{blocker}" }
+                                }
                             } }
                         }
                     }

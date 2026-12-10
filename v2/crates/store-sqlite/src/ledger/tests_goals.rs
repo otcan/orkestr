@@ -2,6 +2,9 @@ use super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::ThreadListQuery;
 use serde_json::{json, Value};
 
+#[path = "tests_goals/review.rs"]
+mod review;
+
 fn command(value: Value) -> LedgerCommand {
     serde_json::from_value(value).unwrap()
 }

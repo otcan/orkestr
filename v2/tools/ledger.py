@@ -11,6 +11,8 @@ command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 
 The command id defaults to a hash of the subcommand and its arguments, so a
 retried call is recorded once. Goal commands default to a fresh id.
+Each goal-update without --command-id is a fresh command. An update with
+unchanged facts is a no-op.
 After a failure or a lost response, rerun the
 SAME command with --command-id ID (the id printed first).
 

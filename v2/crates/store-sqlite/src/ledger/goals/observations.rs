@@ -57,8 +57,16 @@ pub(in crate::ledger) async fn record_event(
             return Err(ResourceError::Conflict("ledger_goal_run_result_unverified"));
         }
     }
-    let mut state = stored.state()?;
     let previous = stored.failure()?;
+    if cmd.event_kind == GoalEventKind::Failed
+        && previous
+            .as_ref()
+            .is_some_and(|failure| failure.reason_code == cmd.reason_code)
+    {
+        receipt.note = Some("unchanged".into());
+        return Ok(receipt);
+    }
+    let mut state = stored.state()?;
     let failure = match cmd.event_kind {
         GoalEventKind::Failed => {
             if !matches!(state.status, GoalStatus::Paused | GoalStatus::Done) {
