@@ -95,7 +95,10 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
             | C::RequestBindMessage(_)
             | C::TaskWait(_)
             | C::DependencyRecord(_)
-            | C::DependencySatisfy(_),
+            | C::DependencySatisfy(_)
+            | C::GoalUpdate(_)
+            | C::GoalPropose(_)
+            | C::GoalEvent(_),
         ) => Err(ResourceError::Invalid),
         _ => Ok(()),
     }
@@ -158,19 +161,24 @@ pub(super) async fn apply_unstored(
     }
     permitted(caller, &envelope.command)?;
     let c: &mut Conn = tx;
-    let owner = caller.owner().to_string();
-    let scope = caller.scope();
-    let digest = command_digest(&envelope.command)?;
-    if let Some(receipt) = replay(c, &owner, &scope, &envelope.command_id, &digest).await? {
-        return Ok(Applied::Replay(receipt));
-    }
     let ctx = Ctx {
         caller,
         command_id: &envelope.command_id,
-        owner,
+        owner: caller.owner().to_string(),
         now: now_ms(),
     };
     use LedgerCommand as C;
+    if matches!(
+        &envelope.command,
+        C::GoalUpdate(_) | C::GoalPropose(_) | C::GoalEvent(_)
+    ) {
+        super::goals::check_enabled(c, &ctx).await?;
+    }
+    let scope = caller.scope();
+    let digest = command_digest(&envelope.command)?;
+    if let Some(receipt) = replay(c, &ctx.owner, &scope, ctx.command_id, &digest).await? {
+        return Ok(Applied::Replay(receipt));
+    }
     if matches!(
         (caller, &envelope.command),
         (Caller::Coordinator { .. }, C::RequestOpen(_))
@@ -205,6 +213,9 @@ pub(super) async fn apply_unstored(
         C::TaskWait(command) => super::wait::task_wait(c, &ctx, command).await,
         C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
         C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
+        C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
+        C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
+        C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,
     }?;
     let now = ctx.now;
     Ok(Applied::Fresh(Fresh {

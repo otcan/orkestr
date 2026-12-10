@@ -126,3 +126,12 @@
     .task-center { padding-inline: .65rem; }
     .task-center-row .task-center-fields { display: grid; }
 }
+.task-center-goals { display: grid; gap: .35rem; min-width: 0; justify-self: stretch; }
+.task-center-goals h4 { margin: 0; }
+.task-center-goal { min-width: 0; border-top: 1px solid var(--border); }
+.task-center-goal summary { cursor: pointer; min-height: 44px; align-content: center; }
+.task-center-goal summary:focus-visible { outline: 2px solid var(--accent); }
+.task-center-goal summary .task-center-chip { margin-inline-start: .4rem; }
+.task-center-goal-detail { display: grid; gap: .55rem; min-width: 0; padding-block-end: .55rem; }
+.task-center-goal-detail .task-center-fields { display: grid; }
+.task-center-goal-detail .ledger-card { min-width: 0; }

@@ -16,6 +16,7 @@ pub struct Create {
 #[serde(rename_all = "snake_case")]
 enum CredentialPurpose {
     Coordinator,
+    Alerts,
 }
 
 pub async fn create(
@@ -24,16 +25,17 @@ pub async fn create(
     headers: HeaderMap,
     Json(input): Json<Create>,
 ) -> Result<impl IntoResponse, Error> {
-    let scope = match (input.purpose, input.conversation_scope) {
-        (None, None) => None,
+    let (scope, alerts) = match (input.purpose, input.conversation_scope) {
+        (None, None) => (None, false),
+        (Some(CredentialPurpose::Alerts), None) => (None, true),
         (Some(CredentialPurpose::Coordinator), Some(id)) if !id.is_nil() => {
-            Some(ConversationId(id))
+            (Some(ConversationId(id)), false)
         }
         _ => {
             return Err(Error(
                 StatusCode::BAD_REQUEST,
                 "invalid_service_scope",
-                "A coordinator credential requires one conversation",
+                "Only coordinator credentials require a conversation scope",
             ))
         }
     };
@@ -51,17 +53,19 @@ pub async fn create(
         return Err(unauthorized());
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let id = state
-        .store
-        .create_scoped_service_credential(
-            &browser::credential(&headers)?,
-            &hash,
-            &input.label,
-            &token,
-            scope.as_ref(),
-        )
-        .await?
-        .ok_or_else(unauthorized)?;
+    let browser = browser::credential(&headers)?;
+    let issued = if alerts {
+        state
+            .store
+            .create_alerts_service_credential(&browser, &hash, &input.label, &token)
+            .await?
+    } else {
+        state
+            .store
+            .create_scoped_service_credential(&browser, &hash, &input.label, &token, scope.as_ref())
+            .await?
+    };
+    let id = issued.ok_or_else(unauthorized)?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({"id":id,"service_token":token,"expires_in":2592000})),
@@ -159,6 +163,24 @@ pub async fn exchange(
         browser::body(&state, &owner, &token).await?,
     )
         .into_response())
+}
+
+pub(crate) fn scoped_bearer(headers: &HeaderMap) -> Result<&str, Error> {
+    machine_request(headers)?;
+    if headers.contains_key(header::COOKIE) || headers.contains_key(AGENT_TIMER_GRANT_HEADER) {
+        return Err(unauthorized());
+    }
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let token = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(unauthorized)?;
+    if values.next().is_some() {
+        return Err(unauthorized());
+    }
+    Ok(token)
 }
 
 #[cfg(test)]

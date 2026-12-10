@@ -32,6 +32,20 @@ pub(super) async fn bind_checks(
     }
     let conversation = request.conversation_id.to_string();
     let found = relayed_message(c, ctx.caller, &conversation, message).await?;
+    let before_enrollment: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_enrollment_policy p JOIN messages m
+         ON m.owner_id=p.owner_id AND m.conversation_id=p.conversation_id
+         WHERE p.owner_id=? AND p.conversation_id=? AND m.id=? AND m.sequence<=p.binding_floor)",
+    )
+    .bind(&ctx.owner)
+    .bind(&conversation)
+    .bind(message.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if before_enrollment {
+        return Err(ResourceError::Conflict("ledger_source_too_old"));
+    }
     // A compact WhatsApp candidate belongs to the owner binder. The agent
     // cannot turn a refused or ambiguous candidate into an implicit answer.
     if matches!(

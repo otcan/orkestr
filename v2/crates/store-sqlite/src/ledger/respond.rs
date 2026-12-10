@@ -33,6 +33,7 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, answer.request.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
+    let goal_decision = super::goals::verify_answer_route(c, ctx, &request).await?;
     let (kind, recorder) = match (ctx.caller, answer.bound_message) {
         (
             Caller::Owner {
@@ -132,7 +133,8 @@ pub(super) async fn respond(
                     decision: ApprovalDecision::Decline,
                     ..
                 }
-            );
+            ) || (goal_decision
+                && matches!(answer.value, ResponseValue::Choice { option, .. } if option == "decline"));
             let state = if declined {
                 RequestState::Declined
             } else {
@@ -162,15 +164,20 @@ pub(super) async fn respond(
                 &event,
             )
             .await?;
-            let (continuation, remaining) = continue_after(
-                c,
-                &log,
-                &request,
-                task.as_ref(),
-                response_id,
-                recorder.source_message,
-            )
-            .await?;
+            let (continuation, remaining) = if goal_decision {
+                super::goals::apply_answer(c, ctx, &request, declined).await?;
+                (None, Vec::new())
+            } else {
+                continue_after(
+                    c,
+                    &log,
+                    &request,
+                    task.as_ref(),
+                    response_id,
+                    recorder.source_message,
+                )
+                .await?
+            };
             receipt.applied = true;
             receipt.continuation = continuation;
             receipt.remaining_blockers = remaining;

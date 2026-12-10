@@ -1187,3 +1187,8 @@ observations older than five seconds cannot authorize a working acknowledgement.
 The response contains no message text, credentials, provider session or run IDs.
 This read never starts, steers, acknowledges or sends anything; readiness is not
 proof that a reply reached its recipient.
+
+### WhatsApp group read receipts
+
+See [WhatsApp bridge read receipts](../../../docs/whatsapp-read-receipts.md) for
+the binding field, consumption rules, and attached-watcher client.

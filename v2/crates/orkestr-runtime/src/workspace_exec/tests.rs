@@ -45,6 +45,7 @@ impl Fixture {
                 &WorkerCancellation::default(),
                 Box::new(Retained(retained.clone())),
                 CommandKind::Command,
+                None,
             )
             .unwrap();
         assert!(!retained.load(Ordering::Acquire));

@@ -14,6 +14,9 @@ pub(super) struct Directory {
     pub name: String,
     pub row_sequence: i64,
     pub enrolled: bool,
+    pub enrollment_source: Option<String>,
+    pub excluded_reason: Option<String>,
+    pub policy_revision: Option<String>,
 }
 
 impl Directory {
@@ -87,10 +90,18 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
     requests(c, owner, now, &mut hash, &mut counters).await?;
     let last_event: i64 = sqlx::query_scalar(sql::OWNER_EVENT)
         .bind(owner)
-        .fetch_one(c)
+        .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;
     hash.update(last_event.to_le_bytes());
+    let last_goal_event: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1",
+    )
+    .bind(owner)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
+    hash.update(last_goal_event.to_le_bytes());
     Ok((counters, format!("{:x}", hash.finalize())))
 }
 
@@ -111,6 +122,15 @@ async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
             hash.update((row.name.len() as u64).to_le_bytes());
             hash.update(row.name.as_bytes());
             hash.update([u8::from(row.enrolled)]);
+            for value in [
+                &row.enrollment_source,
+                &row.excluded_reason,
+                &row.policy_revision,
+            ] {
+                let text = value.as_deref().unwrap_or("");
+                hash.update((text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
             after = row.row_sequence;
         }
         if done {

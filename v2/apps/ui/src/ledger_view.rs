@@ -2,6 +2,7 @@
 use crate::{
     ledger_card::NeedsYouCard,
     ledger_controller::{LedgerFeedback, LedgerState},
+    operator_alerts_view::Alerts,
     task_center_controller::{use_task_center, TaskCenterTotals},
     task_center_rows::{AllTasks, TaskFiltersView},
     task_center_threads::ByThread,
@@ -11,6 +12,7 @@ use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
+    session_scope::SessionScope,
     task_center::{counter_unit, counts, state_label, state_slug, TaskFilters},
 };
 
@@ -18,6 +20,8 @@ use orkestr_v2_ui::{
 pub fn Ledger(
     route: Route,
     sidebar: Signal<Vec<SidebarEntry>>,
+    csrf: String,
+    session_scope: Signal<SessionScope>,
     onroute: EventHandler<Route>,
     onexpired: EventHandler<()>,
 ) -> Element {
@@ -31,6 +35,8 @@ pub fn Ledger(
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
                     "aria-current": if matches!(route, Route::LedgerAll(_)) { "page" }, "All tasks" }
                 a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
+                a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
+                a { href: Route::LedgerCoverage.hash(), "aria-current": if route == Route::LedgerCoverage { "page" }, "Coverage" }
             }
             LedgerFeedback { thread: None }
             if let Route::LedgerAll(filters) = &route {
@@ -39,6 +45,12 @@ pub fn Ledger(
             match &route {
                 Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
                 Route::LedgerThreads => rsx! { ByThread {} },
+                Route::LedgerAlerts => rsx! { Alerts { now_ms: (ledger.clock)() } },
+                Route::LedgerCoverage => rsx! {
+                    crate::enrollment_view::Coverage {
+                        key: "coverage-{session_scope.read().generation()}", csrf, session_scope, onexpired,
+                    }
+                },
                 _ => rsx! { NeedsYou {} },
             }
         }
@@ -47,6 +59,7 @@ pub fn Ledger(
 
 #[component]
 fn CountersBar(route: Route, totals: TaskCenterTotals) -> Element {
+    let needs_you = use_context::<LedgerState>().requests.needs_you_count();
     let selected = match &route {
         Route::Ledger => Some(TaskCenterState::NeedsYou),
         Route::LedgerAll(filters) => filters.status,
@@ -64,13 +77,19 @@ fn CountersBar(route: Route, totals: TaskCenterTotals) -> Element {
             }
             if let Some(snapshot) = totals.snapshot.read().as_ref() {
                 ul { class: "task-center-counter-grid",
-                    for (state, count) in counts(&snapshot.counters) {
+                    for (state, count, unit) in counts(&snapshot.counters).map(|(state, count)| {
+                        if state == TaskCenterState::NeedsYou {
+                            (state, needs_you, if needs_you == 1 { "item" } else { "items" })
+                        } else {
+                            (state, count, counter_unit(state, count))
+                        }
+                    }) {
                         li { key: "{state_slug(state)}",
                             a { href: counter_route(state, conversation.clone()).hash(),
                                 "aria-current": if selected == Some(state) && (state != TaskCenterState::NeedsYou || conversation.is_none()) { "true" },
                                 span { "{state_label(state)}" }
                                 strong { "{count}" }
-                                small { "{counter_unit(state, count)}" }
+                                small { "{unit}" }
                             }
                         }
                     }
@@ -141,6 +160,5 @@ fn NeedsYou() -> Element {
             },
         }
     }
-        // Alerts from PR #796 are composed here alongside the request list.
     }
 }

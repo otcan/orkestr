@@ -58,7 +58,7 @@ class CoordinatorClient:
         }}
         self.session = client.RustSession(**options)
         service_client.require(self.session.peer_descriptor_path is not None, "service_peer_descriptor_required")
-        self.connect = client.PeerConnection
+        self.peer_connection = client.PeerConnection
         self.decode = client.decode
         self.base = f"/api/v2/conversations/{conversation}/ledger/"
 
@@ -66,9 +66,11 @@ class CoordinatorClient:
         session = self.session
         data = None if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
         service_client.require(data is None or len(data) <= 64 * 1024, "request_too_large")
-        connection = self.connect(session.host, session.port, descriptor_path=session.peer_descriptor_path,
-                                  owner=session.owner, source=session.source, timeout=session.timeout_s)
+        # A fresh PeerConnection reads and validates the descriptor for each request.
+        connection = self.peer_connection(session.host, session.port, descriptor_path=session.peer_descriptor_path,
+                                          owner=session.owner, source=session.source, timeout=session.timeout_s)
         try:
+            connection.connect()
             headers = {"Host": session.authority, "Authorization": "Bearer " + self.token,
                        "Accept": "application/json", "Connection": "close"}
             if data is not None:

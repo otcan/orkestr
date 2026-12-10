@@ -132,6 +132,12 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "desktop_reservations",
         "browser_devices",
         "browser_device_sessions",
+        "ledger_enrollment_batches",
+        "ledger_enrollment_policy",
+        "ledger_goal_events",
+        "ledger_goal_proposals",
+        "ledger_goal_settings",
+        "ledger_goals",
         "ledger_enrollments",
         "ledger_tasks",
         "ledger_requests",
@@ -147,6 +153,8 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_system_continuations",
         "ledger_system_limits",
         "cut_timer_retry_dispositions",
+        "operator_alerts",
+        "operator_alert_receipts",
     ] {
         expected.insert(table.into(), Vec::new());
     }

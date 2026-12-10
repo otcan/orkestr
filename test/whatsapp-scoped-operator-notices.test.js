@@ -58,14 +58,20 @@ test('operator notification config must list configured groups', () => {
     assert.throws(() => validateOperatorNotifications({groups, operatorNotifications: bad}), /operator_notifications_configuration_invalid/);
 });
 
-test('the native worker policy admits only a well-formed operator notice body', t => {
+test('the native worker keeps operator notice authorization separate from manual seen authorization', t => {
   const config = {workerAccountId: 'sender', ownChatId: own, activatedAt: new Date(Date.now() - 1000).toISOString(),
     groups: [{chatId: group, threadId: 'thread-1'}], routeControl: {threadIds: ['thread-1'], routeId: 'r', dbPath: ':memory:'},
-    operatorNotifications: {enabled: true, chatIds: [group]}};
+    journalPath: ':memory:', operatorNotifications: {enabled: true, chatIds: [group]}};
   const policy = createScopedNativeWorkerPolicy(config, {createTransport: () => ({close() {}, hasGroup: () => false})});
+  t.after(() => policy.close());
   const url = new URL('http://x/send-text');
   const ok = {accountId: 'sender', to: group, text: 'hi', requestId: 'opnotice:abcdefgh1', operatorNotice: true};
   assert.doesNotThrow(() => policy.checkRequest('POST', url, ok));
   for (const patch of [{to: other}, {requestId: 'abcdefgh1'}, {parentId: 'p'}, {accountId: 'main'}, {text: ' '}, {mentions: ['x']}])
     assert.throws(() => policy.checkRequest('POST', url, {...ok, ...patch}), /scoped_worker_operation_denied/);
+
+  const seenUrl = new URL(`http://x/accounts/sender/chats/${encodeURIComponent(group)}/seen`);
+  assert.throws(() => policy.checkRequest('POST', seenUrl, {}), /scoped_worker_operation_denied/);
+  assert.throws(() => policy.checkRequest('POST', seenUrl, {}, undefined, 'other'), /scoped_worker_operation_denied/);
+  assert.deepEqual(policy.checkRequest('POST', seenUrl, {}, undefined, 'root-cli'), {chatId: group, consumed: null});
 });

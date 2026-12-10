@@ -1,7 +1,7 @@
 //! One owned tool job per ordinary Worker. No provider wait holds a scheduling
 //! lock, and abort retains the physical sandbox reaper's resource ownership.
 use crate::offline_python::{
-    offline_python_controls, OfflinePythonDispatcher, OfflinePythonResult,
+    offline_python_controls, OfflinePythonDispatcher, OfflinePythonResult, QueueRefusal,
 };
 use crate::owned_children::ChildSet;
 use orkestr_v2_store_sqlite::{
@@ -96,10 +96,13 @@ impl WorkerTools {
                 return Err("Worker tool replay requires reconciliation");
             };
             let (_, signals) = offline_python_controls();
-            let OfflinePythonResult::Prepared(reservation) =
-                dispatcher.run_native(grant, signals, retained).await
-            else {
-                return Err("Worker tool execution requires reconciliation");
+            let reservation = match dispatcher.run_native(grant, signals, retained).await {
+                OfflinePythonResult::Prepared(reservation) => reservation,
+                OfflinePythonResult::NotDispatched {
+                    reason: QueueRefusal::InsufficientGrantLifetime,
+                    ..
+                } => return Err("Worker tool grant has insufficient lifetime"),
+                _ => return Err("Worker tool execution requires reconciliation"),
             };
             match store
                 .consume_offline_python_result(&credential, reservation)
