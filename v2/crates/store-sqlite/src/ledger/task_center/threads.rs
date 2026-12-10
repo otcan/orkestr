@@ -2,8 +2,8 @@ use super::{page::Page, snapshot, sql, tasks, unavailable, Conn, ResourceError, 
 use orkestr_v2_contracts::{
     ledger::LedgerTaskId,
     task_center::{
-        GoalThreadCounts, GoalThreadFilter, TaskCenterProgress, TaskCenterState, ThreadListPage,
-        ThreadListQuery, ThreadSummary,
+        GoalThreadCounts, GoalThreadFilter, TaskCenterConversation, TaskCenterProgress,
+        TaskCenterState, ThreadListPage, ThreadListQuery, ThreadSummary,
     },
 };
 use std::collections::BTreeSet;
@@ -22,6 +22,7 @@ pub(super) async fn list(
     owner: &str,
     now: i64,
     query: &ThreadListQuery,
+    cuts: &str,
 ) -> Result<ThreadListPage> {
     let search = query.search.as_deref().unwrap_or("").trim();
     if search.len() > 200 || search.contains('\0') {
@@ -69,16 +70,35 @@ pub(super) async fn list(
             .map_err(unavailable)?;
         (total as u64, None, candidates)
     };
+    let mut previews = super::signals::previews(
+        c,
+        owner,
+        now,
+        candidates
+            .iter()
+            .take(page.candidates() - 1)
+            .filter(|row| row.enrolled && row.excluded_reason.is_none())
+            .map(|row| row.conversation_id.as_str())
+            .collect(),
+        None,
+        cuts,
+    )
+    .await?;
     let mut rows = Vec::new();
     let mut last = None;
     let mut next_cursor = None;
-    for directory in candidates {
-        if rows.len() == page.candidates() - 1 {
+    for (index, directory) in candidates.into_iter().enumerate() {
+        if index == page.candidates() - 1 {
             next_cursor = last.map(|last| page.next(last));
             break;
         }
         let ordinal = directory.row_sequence;
-        let row = project(c, owner, now, directory, grouped).await?;
+        let Ok(conversation) = directory.conversation() else {
+            last = Some(ordinal);
+            continue;
+        };
+        let mut row = project(c, owner, now, directory, conversation, grouped).await?;
+        row.signals = previews.remove(&row.conversation.id.0).unwrap_or_default();
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -142,11 +162,12 @@ async fn project(
     owner: &str,
     now: i64,
     row: snapshot::Directory,
+    conversation: TaskCenterConversation,
     goals_only: bool,
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
-            conversation: row.conversation()?,
+            conversation,
             counters: snapshot::exact_counters(),
             objective: None,
             blockers: Vec::new(),
@@ -159,6 +180,7 @@ async fn project(
             dependencies: Default::default(),
             last_verified_progress: None,
             next_check: Default::default(),
+            signals: Default::default(),
         },
         objective: None,
         blockers: BTreeSet::new(),
@@ -210,12 +232,12 @@ async fn project(
         .fetch_optional(&mut *c)
         .await
         .map_err(unavailable)?;
-    if let Some((task, Some(occurred_ms))) = latest {
-        summary.latest_progress = Some(TaskCenterProgress {
-            occurred_ms,
-            task_id: LedgerTaskId(Uuid::parse_str(&task).map_err(unavailable)?),
-        });
-    }
+    summary.latest_progress = latest.and_then(|(task, occurred_ms)| {
+        Some(TaskCenterProgress {
+            occurred_ms: occurred_ms?,
+            task_id: LedgerTaskId(Uuid::parse_str(&task).ok()?),
+        })
+    });
     if summary.counters.total > 0 || summary.counters.needs_you > 0 {
         summary.blockers = sqlx::query_scalar(&sql::blockers())
             .bind(owner)

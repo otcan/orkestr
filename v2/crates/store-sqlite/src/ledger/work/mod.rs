@@ -8,7 +8,7 @@ mod thread;
 
 pub(super) use evidence::record_evidence;
 pub(super) use progress::record_progress;
-pub(super) use reads::{load_fields, progress_on_subject};
+pub(super) use reads::{load_fields, progress_on_subject, summary_fields};
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Target {
@@ -214,7 +214,7 @@ pub(super) fn subject_column(subject: WorkSubject) -> &'static str {
     }
 }
 
-pub(super) use reads::{evidence_page, local_evidence};
+pub(super) use reads::evidence_page;
 
 pub(super) use dependencies::hash_ask_receipts;
 pub(super) use thread::summary as thread_summary;

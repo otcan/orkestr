@@ -61,6 +61,9 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                     if summary.enrolled { "Enrolled" } else { "Not enrolled" }
                 }
             }
+            if let Some(signal) = summary.signals.rows.first() {
+                p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
+            }
             dl { class: "task-center-thread-counts",
                 for (state, count) in counts(&summary.counters) {
                     div { key: "{state_slug(state)}",

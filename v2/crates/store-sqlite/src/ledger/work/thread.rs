@@ -27,7 +27,7 @@ pub(in crate::ledger) async fn summary(
          ORDER BY json_extract(next_check,'$.date'),json_extract(next_check,'$.timezone'),id LIMIT 1"
     )).bind(owner).bind(conversation).fetch_optional(&mut *c).await.map_err(unavailable)?;
     let next_check = match raw {
-        Some(value) => serde_json::from_str(&value).map_err(unavailable)?,
+        Some(value) => serde_json::from_str(&value).unwrap_or_default(),
         None if subjects > 0 && subjects == no_check => AdvisoryCheck::NoCheckNeeded,
         None => AdvisoryCheck::Unknown,
     };
@@ -40,11 +40,11 @@ pub(in crate::ledger) async fn summary(
 
 const FIELDS: &str = "
  WITH active(id,next_check,wait) AS (
-   SELECT t.id,json_extract(f.fields,'$.next_check'),json_extract(f.fields,'$.wait.kind')
+   SELECT t.id,CASE WHEN json_valid(f.fields) THEN f.fields -> '$.next_check' END,json_extract(CASE WHEN json_valid(f.fields) THEN f.fields END,'$.wait.kind')
    FROM ledger_tasks t LEFT JOIN ledger_work_fields f ON f.owner_id=t.owner_id AND f.task_id=t.id
    WHERE t.owner_id=?1 AND t.conversation_id=?2 AND t.lifecycle IN ('active','planned')
    UNION ALL
-   SELECT g.id,json_extract(f.fields,'$.next_check'),json_extract(f.fields,'$.wait.kind')
+   SELECT g.id,CASE WHEN json_valid(f.fields) THEN f.fields -> '$.next_check' END,json_extract(CASE WHEN json_valid(f.fields) THEN f.fields END,'$.wait.kind')
    FROM ledger_goals g LEFT JOIN ledger_work_fields f ON f.owner_id=g.owner_id AND f.goal_id=g.id
    WHERE g.owner_id=?1 AND g.conversation_id=?2 AND json_extract(g.state,'$.status') NOT IN ('done','failed')
  )";

@@ -69,7 +69,7 @@ impl GoalRead {
             },
         );
         let subject = WorkSubject::Goal { id };
-        let work_fields = work::load_fields(c, owner, subject).await?;
+        let work_fields = work::summary_fields(c, owner, subject).await?;
         let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
         Ok(LedgerGoal {
             id,
@@ -129,9 +129,12 @@ pub(in crate::ledger) async fn list(
     }
     let total = rows.len() as u64;
     let mut goals = Vec::with_capacity(rows.len());
-    for (index, row) in rows.into_iter().enumerate() {
+    for row in rows {
+        if Uuid::parse_str(&row.goal.id).is_err() {
+            continue;
+        }
         let mut goal = row.project(c, owner, now).await?;
-        goal.state.priority = Some(index as u32 + 1);
+        goal.state.priority = Some(goals.len() as u32 + 1);
         goals.push(goal);
     }
     Ok(GoalPage {

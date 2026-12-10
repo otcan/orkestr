@@ -72,7 +72,9 @@ async fn project(
         .map_err(unavailable)?;
     let mut projected = Vec::with_capacity(rows.len());
     for row in rows {
-        projected.push(decode(c, owner, &row).await?);
+        if let Some(dependency) = decode(c, owner, &row).await? {
+            projected.push(dependency);
+        }
     }
     Ok(WorkDependencies {
         blockers: if blocking {
@@ -140,10 +142,11 @@ field_subjects AS (
    ON f.owner_id=?1 AND f.goal_id=s.id WHERE s.kind='goal'
 ),
 conditions AS (
- SELECT f.kind,f.id,f.id,json_extract(j.value,'$.condition'),
-    'waiting',json_extract(j.value,'$.reason'),1,'recorded',2,j.key,NULL,
+ SELECT f.kind,f.id,f.id,json_extract(CASE WHEN j.type='object' THEN j.value END,'$.condition'),
+    'waiting',json_extract(CASE WHEN j.type='object' THEN j.value END,'$.reason'),1,'recorded',2,j.key,NULL,
     j.value,NULL,NULL
- FROM field_subjects f JOIN json_each(f.fields,'$.wait.conditions') j
+ FROM field_subjects f JOIN json_each(CASE WHEN json_valid(f.fields) THEN f.fields END,'$.wait.conditions') j
+ WHERE j.type='object' AND json_type(CASE WHEN j.type='object' THEN j.value END,'$.condition')='text'
  UNION ALL
  SELECT 'goal',s.id,s.id,j.value,'reported','Reported in goal state',0,
     'recorded',3,j.key,NULL,NULL,NULL,NULL
@@ -198,11 +201,13 @@ async fn decode(
     c: &mut Conn,
     owner: &str,
     row: &sqlx::sqlite::SqliteRow,
-) -> Result<WorkDependency> {
+) -> Result<Option<WorkDependency>> {
     let get = |col| row.try_get::<String, _>(col).map_err(unavailable);
     let optional = |col| row.try_get::<Option<String>, _>(col).map_err(unavailable);
     let uuid = |value: &str| Uuid::parse_str(value).map_err(unavailable);
-    let subject_id = uuid(&get("subject_id")?)?;
+    let Ok(subject_id) = Uuid::parse_str(&get("subject_id")?) else {
+        return Ok(None);
+    };
     let subject = match get("subject_kind")?.as_str() {
         "task" => DependencySubject::Task {
             id: LedgerTaskId(subject_id),
@@ -254,17 +259,18 @@ async fn decode(
         },
         "recorded" => {
             if let Some(raw) = optional("aux")? {
-                let condition: RecordedCondition =
-                    serde_json::from_str(&raw).map_err(unavailable)?;
+                let Ok(condition) = serde_json::from_str::<RecordedCondition>(&raw) else {
+                    return Ok(None);
+                };
                 actor = condition.actor;
                 for id in condition.evidence_ids {
-                    evidence.push(dependency_evidence(c, owner, &subject, id).await?);
+                    evidence.extend(dependency_evidence(c, owner, &subject, id).await?);
                 }
             }
             WorkDependencySource::Recorded
         }
         "thread_ask" => {
-            evidence.push(dependency_evidence(c, owner, &subject, uuid(&get("aux")?)?).await?);
+            evidence.extend(dependency_evidence(c, owner, &subject, uuid(&get("aux")?)?).await?);
             let (reply_message_id, collected_run_id) =
                 serde_json::from_str(&get("other")?).map_err(unavailable)?;
             WorkDependencySource::ThreadAsk {
@@ -276,7 +282,7 @@ async fn decode(
         }
         _ => return Err(ResourceError::Unavailable),
     };
-    Ok(WorkDependency {
+    Ok(Some(WorkDependency {
         subject,
         condition: get("condition")?,
         reason: optional("reason")?,
@@ -285,7 +291,7 @@ async fn decode(
         inferred: matches!(source, WorkDependencySource::ThreadAsk { .. }),
         evidence,
         source,
-    })
+    }))
 }
 
 async fn dependency_evidence(
@@ -293,13 +299,13 @@ async fn dependency_evidence(
     owner: &str,
     subject: &DependencySubject,
     id: Uuid,
-) -> Result<EvidenceRef> {
+) -> Result<Option<EvidenceRef>> {
     let subject = match *subject {
         DependencySubject::Task { id } => WorkSubject::Task { id },
         DependencySubject::Goal { id } => WorkSubject::Goal { id },
         DependencySubject::Thread { .. } => return Err(ResourceError::Unavailable),
     };
-    local_evidence(c, owner, subject, id).await
+    reads::summary_evidence(c, owner, subject, id).await
 }
 
 pub(in crate::ledger) async fn hash_ask_receipts(

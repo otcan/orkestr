@@ -6,7 +6,7 @@ use axum::extract::{
 };
 use orkestr_v2_contracts::{
     ledger::{GoalSetTarget, LedgerCommandEnvelope, LedgerGoalId, LedgerTaskId, WorkSubject},
-    task_center::{GoalListQuery, GoalWrite, TaskListQuery, ThreadListQuery},
+    task_center::{GoalListQuery, GoalWrite, SignalListQuery, TaskListQuery, ThreadListQuery},
 };
 use orkestr_v2_store_sqlite::ResourceError;
 
@@ -14,6 +14,7 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/task-center/counters", get(counters))
         .route("/api/v2/task-center/tasks", get(tasks))
+        .route("/api/v2/task-center/signals", get(signals))
         .route("/api/v2/task-center/threads", get(threads))
         .route(
             "/api/v2/task-center/goals",
@@ -91,7 +92,7 @@ async fn counters(State(state): State<AppState>, headers: HeaderMap) -> Result<R
     let (owner, credential) = session(&state, &headers).await?;
     state
         .store
-        .task_center_counters(&credential, &owner)
+        .task_center_counters_with_cuts(&credential, &owner, &state.cut_releases.accepted_cuts())
         .await
         .map(output)
         .map_err(failure)
@@ -106,7 +107,32 @@ async fn tasks(
     let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
     state
         .store
-        .task_center_tasks(&credential, &owner, &query)
+        .task_center_tasks_with_cuts(
+            &credential,
+            &owner,
+            &query,
+            &state.cut_releases.accepted_cuts(),
+        )
+        .await
+        .map(output)
+        .map_err(failure)
+}
+
+async fn signals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<SignalListQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_signals(
+            &credential,
+            &owner,
+            &query,
+            &state.cut_releases.accepted_cuts(),
+        )
         .await
         .map(output)
         .map_err(failure)
@@ -121,7 +147,12 @@ async fn threads(
     let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
     state
         .store
-        .task_center_threads(&credential, &owner, &query)
+        .task_center_threads_with_cuts(
+            &credential,
+            &owner,
+            &query,
+            &state.cut_releases.accepted_cuts(),
+        )
         .await
         .map(output)
         .map_err(failure)

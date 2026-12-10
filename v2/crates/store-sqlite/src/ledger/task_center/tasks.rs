@@ -80,6 +80,7 @@ pub(super) async fn list(
     owner: &str,
     now: i64,
     query: &TaskListQuery,
+    cuts: &str,
 ) -> Result<TaskListPage> {
     if query.conversation.as_ref().is_some_and(|id| id.0.is_nil()) {
         return Err(ResourceError::Invalid);
@@ -153,12 +154,50 @@ pub(super) async fn list(
             .collect();
         (total as u64, rows)
     };
+    let mut previews = super::signals::previews(
+        c,
+        owner,
+        now,
+        matches
+            .iter()
+            .map(|(_, (task, _))| task.conversation_id.as_str())
+            .collect(),
+        Some(
+            matches
+                .iter()
+                .map(|(_, (task, _))| task.id.as_str())
+                .collect(),
+        ),
+        cuts,
+    )
+    .await?;
     let mut rows = Vec::new();
     let mut last = None;
     let mut next_cursor = None;
     let mut truncated = false;
-    for (key, (task, status)) in matches {
-        let (row, requests_truncated) = project(c, owner, now, task, status).await?;
+    for (index, (key, (task, status))) in matches.into_iter().enumerate() {
+        if index == page.candidates() - 1 {
+            next_cursor = last.map(|last| page.next(last));
+            break;
+        }
+        let (Ok(task_id), Ok(conversation_id)) = (
+            Uuid::parse_str(&task.id),
+            Uuid::parse_str(&task.conversation_id),
+        ) else {
+            last = Some(key);
+            continue;
+        };
+        let (mut row, requests_truncated) = project(
+            c,
+            owner,
+            now,
+            task,
+            status,
+            LedgerTaskId(task_id),
+            ConversationId(conversation_id),
+        )
+        .await?;
+        row.signals = previews.remove(&row.task_id.0).unwrap_or_default();
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -195,6 +234,8 @@ async fn project(
     now: i64,
     task: snapshot::Task,
     status: Status,
+    task_id: LedgerTaskId,
+    conversation_id: ConversationId,
 ) -> Result<(TaskRow, bool)> {
     let details: Details = sqlx::query_as(&sql::task_details())
         .bind(owner)
@@ -245,15 +286,14 @@ async fn project(
             .then(|| status.reason.map(str::to_owned))
             .flatten()
         });
-    let task_id = LedgerTaskId(Uuid::parse_str(&task.id).map_err(unavailable)?);
     let subject = orkestr_v2_contracts::ledger::WorkSubject::Task { id: task_id };
-    let work_fields = super::super::work::load_fields(c, owner, subject).await?;
+    let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
         super::super::work::progress_on_subject(c, owner, subject, true).await?;
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
-                id: ConversationId(Uuid::parse_str(&task.conversation_id).map_err(unavailable)?),
+                id: conversation_id,
                 title: Some(details.conversation_title),
             },
             task_id,
@@ -275,6 +315,7 @@ async fn project(
             completion_criteria: Some(details.acceptance),
             work_fields,
             last_verified_progress,
+            signals: Default::default(),
         },
         requests.len() > LEDGER_PAGE_MAX as usize,
     ))

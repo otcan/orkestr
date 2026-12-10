@@ -992,3 +992,64 @@ when the guard returns zero. The guard counts new rows and immutable command
 receipts, including no-op receipts. Roll back 0120 before checking or running
 the 0115 down-step. Use forward recovery or an authorized
 checkpoint if the migration has been used.
+
+### Task Center neglect signals
+
+The owner browser can read `GET /api/v2/task-center/signals` with optional
+`conversation`, `limit` and `cursor` query parameters. The default page
+contains 50 signals, with a maximum of 200 and a 3 MiB row budget. The
+total includes raised and suppressed signals in the same SQLite snapshot.
+The cursor is scoped to the owner, conversation filter and signal
+revision. Time-driven changes, including suppression expiring during
+pagination, can return 409 even when no records were written. Restart
+from the first page after a 409. A conversation filter returns 404
+when that conversation is ineligible.
+
+Task and thread summaries include an exact count and up to four raised
+signals when applicable. Each page evaluates signal queries as a batch
+over its eligible conversations. The existing Task Center watch
+refreshes the summaries when raised signals change. Its counters read
+can reuse the raised-signal digest for up to 10 seconds for the same
+owner, accepted cuts and store change revision. Signal rows carry scope,
+reason, rationale, typed evidence pointers and a suggested next action
+in text.
+The key combines owner, scope, signal kind and source generation. Repeated
+reads produce the same key. Recovery removes the row from the live
+projection. The projection creates no requests, messages, tasks or
+continuations.
+
+| Signal | Evidence used for the projection |
+| --- | --- |
+| `agent_finished_objective_open` | A Core-accepted linked Deep result with an open task or owner-approved goal and no accounted next step. |
+| `owner_request_without_card` | An explicit owner condition with a verified P1.1 evidence reference and no exact matching request or recorded answer. |
+| `waiting_on_agent` | An open M2 agent dependency or an exact thread ask without an outcome. A reply can add evidence to an M2 dependency while the required condition remains outstanding. |
+| `external_response_overdue` | An external fact with an elapsed advisory date in its IANA zone, or an overdue M2 timed wait. Core checks timer pause and exact pending claims where the task and due time correlate. |
+| `running_without_verified_progress` | A linked Deep run with a current lease, no recent verified progress mark and two separated lease observations beyond the workload threshold. Core checks accepted results and live workers. |
+| `no_active_task_objective_open` | An owner-approved open goal without a task, live run, runnable input, active continuation or live timer occurrence. |
+| `execution_failed` | A run failure or lapse, failed window opening, withdrawn intent or held continuation. Release-cut retry refusals have distinct evidence from recorded replacement intents and run failures. |
+| `state_unverifiable` | A missing or conflicting receipt, unmatched run, unverified objective or older archive with a coverage gap. |
+
+The scope must be enrolled, visible and unrestricted. Task and objective
+pauses, a valid intentional wait, runnable input, active continuations and
+release cuts suppress applicable signals. Intentional Stops, retired
+inputs and superseded attempts are excluded from failure detection.
+Unlinked Worker failures clear when a later Worker, their own parent,
+or a newer Deep run in the conversation has an acceptance receipt
+dated at or after the failure. They expire after 24 hours. An unreadable
+signal candidate reports `state_unverifiable` for a valid scope or is
+omitted when its scope or row cannot be decoded. Existing M1 and M2
+notices retain their current lifecycle.
+
+Thresholds are Core constants in `ledger/task_center/signals.rs`. Starting
+runs get 30 minutes. Running Deep work gets 2 hours for Codex and 3 hours for
+Claude. Two lease observations must be separated by at least 2 minutes
+after the threshold. Renewals are evidence of repeated observation.
+Verified progress comes from the existing P1.1 marks. A timed wait gets
+15 minutes of grace after its due time. Finished results get the same
+grace after acceptance, or after linking to the task if the link comes
+later. Owner conditions get 15 minutes after the latest work fields
+update or the recording of verified evidence, whichever is later.
+Advisory dates are inclusive through the end of the recorded local day. Objective gaps wait 30 minutes after
+enrollment and approval. The archive coverage check uses a 7-day age
+threshold. Guarded release Stops use the runtime's existing 6-hour slack
+and the server's accepted-cut state.
