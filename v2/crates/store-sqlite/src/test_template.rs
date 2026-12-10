@@ -53,12 +53,8 @@ pub(crate) fn real_migrations() -> RealMigrations {
     RealMigrations(())
 }
 
-/// Restore schema 112 in an empty historical fixture, from newest to oldest.
-pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
-    use crate::ledger::{
-        ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
-    };
-
+/// Drop the scheduling indexes before any historical fixture rolls back alerts.
+pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
     for (version, ddl) in [
         (119_i64, "DROP INDEX restricted_approvals_pending_scan;"),
         (
@@ -76,7 +72,15 @@ pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx
             .unwrap();
         assert_eq!(removed.rows_affected(), 1, "migration {version}");
     }
+}
 
+/// Restore schema 112 in an empty historical fixture, from newest to oldest.
+pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
+    use crate::ledger::{
+        ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
+    };
+
+    downgrade_read_indexes(tx).await;
     crate::operator_alerts::rollback::downgrade(tx).await;
     for (check, ddl, data) in [
         (ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL, "goal records"),
