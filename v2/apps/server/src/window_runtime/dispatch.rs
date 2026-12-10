@@ -9,9 +9,14 @@
 mod backoff;
 #[path = "deploy_drain_step.rs"]
 mod deploy_drain_step;
+#[path = "dispatch_round.rs"]
+mod round;
+#[path = "dispatch_store_retry.rs"]
+mod store_retry;
 #[path = "dispatch_task.rs"]
 mod task;
 use self::backoff::{PolicyBackoff, PolicySleep};
+use self::store_retry::StoreRetry;
 use super::controller::{operator_provider_policy::PolicyRoute, Controller};
 use orkestr_v2_application::runtime::RuntimeStoreError;
 use orkestr_v2_contracts::{
@@ -64,6 +69,7 @@ pub(crate) struct QueueState {
     credential: Mutex<Option<String>>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     policy_backoff: Mutex<PolicyBackoff>,
+    store_retry: Mutex<StoreRetry>,
     #[cfg(test)]
     dispatch_passes: std::sync::atomic::AtomicUsize,
     wake: Arc<Notify>,
@@ -80,6 +86,7 @@ impl Default for QueueState {
             credential: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
             policy_backoff: Mutex::default(),
+            store_retry: Mutex::default(),
             #[cfg(test)]
             dispatch_passes: std::sync::atomic::AtomicUsize::new(0),
             wake: Arc::default(),
@@ -331,199 +338,6 @@ impl Controller {
         self.queue.swept.store(complete, Ordering::Release);
     }
 
-    /// Admit queued intents in FIFO order while live capacity allows. Only the
-    /// earliest row of each conversation is eligible, preserving its order.
-    /// Caller holds `opening`, so no other fresh window can race the count.
-    pub(super) async fn drain_locked(&self, browser: &str) -> Option<PolicySleep> {
-        for _ in 0..MAX_ROUNDS {
-            match self.drain_round(browser).await {
-                Ok((true, _)) => continue,
-                Ok((false, sleep)) => return sleep,
-                Err(RuntimeStoreError::Unauthorized) => {
-                    self.queue.forget(browser);
-                    return None;
-                }
-                Err(_) => {
-                    eprintln!("window dispatch deferred: store unavailable");
-                    return None;
-                }
-            }
-        }
-        None
-    }
-
-    async fn drain_round(
-        &self,
-        browser: &str,
-    ) -> Result<(bool, Option<PolicySleep>), RuntimeStoreError> {
-        self.recover_policy_steering(browser).await?;
-        // Consume the wake before taking the snapshot. A producer racing an
-        // empty read then leaves its newer wake armed.
-        let was_pending = self.queue.begin_scan();
-        let snapshot = self
-            .store
-            .execution_window_dispatch_queue_authenticated(browser)
-            .await;
-        self.queue.keep_scanning(
-            was_pending,
-            !matches!(&snapshot, Ok((rows, _)) if rows.is_empty()),
-        );
-        let (rows, truncated) = snapshot?;
-        if let Some(sleep) = self
-            .queue
-            .policy_backoff
-            .lock()
-            .unwrap()
-            .schedule(&rows, truncated)
-        {
-            return Ok((false, Some(sleep)));
-        }
-        if rows.is_empty() {
-            return Ok((false, None));
-        }
-        let mut live = self
-            .store
-            .live_execution_windows_authenticated(browser)
-            .await?;
-        let queued: HashSet<_> = rows.iter().map(|row| row.conversation_id.clone()).collect();
-        // Held by the owner's terminal: neither open nor join (`native_attach_gate`).
-        let held = self.native_attach_held_rows(&rows);
-        let mut seen = HashSet::new();
-        let mut progressed = false;
-        for row in &rows {
-            // ORK-902: a release cut's hold kept for the cut turn's resume.
-            // Its intent waits, neither admitted nor withdrawn, and the
-            // conversation's next row (that resume, or a newer input) may run.
-            if self.cut_releases.is_parked(&row.input_event_id.to_string()) {
-                continue;
-            }
-            if !seen.insert(row.conversation_id.clone()) {
-                continue;
-            }
-            let conversation = &row.conversation_id;
-            // Do not run even status/source SQL for a deferred policy head.
-            let retry_key = row.input_event_id.to_string();
-            if self
-                .queue
-                .policy_backoff
-                .lock()
-                .unwrap()
-                .is_waiting(&retry_key)
-                || held.contains(conversation)
-            {
-                continue;
-            }
-            let status = self
-                .store
-                .execution_window_status_authenticated(browser, conversation)
-                .await?;
-            let lifetime = self.config.window_max_lifetime_ms_for(conversation);
-            let request = match plan(row, status.as_ref(), now_ms(), lifetime) {
-                Plan::Wait => continue,
-                Plan::Withdraw(reason) => {
-                    self.withdraw(browser, row, reason).await?;
-                    progressed = true;
-                    continue;
-                }
-                Plan::Admit(request) => request,
-            };
-            let fresh = request.window_id.is_none();
-            if fresh && live >= self.capacity {
-                if !self.reclaim_idle(browser, &queued).await {
-                    continue;
-                }
-                live = live.saturating_sub(1);
-            }
-            // Source still eligible (not held, consumed or admitted elsewhere)?
-            match self
-                .store
-                .inspect_execution_window_request_authenticated(browser, conversation, &request)
-                .await
-            {
-                Ok(_) => {}
-                Err(RuntimeStoreError::Unauthorized) => {
-                    return Err(RuntimeStoreError::Unauthorized)
-                }
-                Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {
-                    self.withdraw(browser, row, QueuedWindowWithdrawal::InputUnavailable)
-                        .await?;
-                    progressed = true;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            // Event identity is owner-wide; request keys may repeat across conversations.
-            if !self.queue.retry_due(&retry_key) {
-                continue;
-            }
-            let changes = self
-                .config
-                .provider_routing
-                .as_ref()
-                .map(|_| self.queue.changes.subscribe_inbox(conversation));
-            let route = self
-                .route_operator_policy(browser, &self.config.owner_id, conversation, &request)
-                .await;
-            let request = match route {
-                Ok(PolicyRoute::Admit(request)) => {
-                    self.queue.policy_backoff.lock().unwrap().clear(&retry_key);
-                    request
-                }
-                Ok(PolicyRoute::Changed) => {
-                    self.queue.policy_backoff.lock().unwrap().clear(&retry_key);
-                    continue;
-                }
-                Ok(PolicyRoute::Waiting) | Err(_) => {
-                    let reason = route.err();
-                    let alert = self.queue.policy_backoff.lock().unwrap().defer(
-                        retry_key,
-                        changes.expect("policy routes without configuration admit"),
-                        reason.is_some(),
-                    );
-                    if let Some(reason) = reason {
-                        eprintln!("window dispatch deferred: {reason}");
-                        if alert {
-                            eprintln!("{}", deferred_alert(row, "provider_policy_refused"));
-                        }
-                    }
-                    continue;
-                }
-            };
-            let Some(entry) = self.entry_unless_held(conversation) else {
-                continue;
-            };
-            let owner = self.config.owner_id.clone();
-            let result = entry.process(browser, &owner, conversation, &request).await;
-            if let Err(reason) = &result {
-                // Static local diagnostics only; never provider text or tokens.
-                eprintln!("window dispatch refused: {reason}");
-                self.close_refused_admission(browser, conversation, &entry)
-                    .await;
-            }
-            match result {
-                Ok(_) => {
-                    self.queue.settled(&retry_key);
-                    live += u32::from(fresh);
-                    progressed = true;
-                }
-                Err(_) if self.queue.failed(&retry_key) == 3 => {
-                    // The occurrence already advanced its timer. Withdrawing it
-                    // here silently loses the only durable execution intent.
-                    eprintln!("{}", deferred_alert(row, "admission_refused"));
-                }
-                Err(_) => {}
-            }
-        }
-        Ok((
-            progressed,
-            self.queue
-                .policy_backoff
-                .lock()
-                .unwrap()
-                .schedule(&rows, truncated),
-        ))
-    }
-
     /// Free one slot by retiring the oldest idle live window: every role
     /// accepted, nothing pending in Core. Conversations in `keep` (the caller's
     /// own, or any with queued intents) are never reclaimed. Caller holds
@@ -555,33 +369,6 @@ impl Controller {
             }
         }
         false
-    }
-
-    async fn withdraw(
-        &self,
-        browser: &str,
-        row: &ExecutionWindowQueued,
-        reason: QueuedWindowWithdrawal,
-    ) -> Result<(), RuntimeStoreError> {
-        self.queue.settled(&row.input_event_id.to_string());
-        let result = self
-            .store
-            .withdraw_queued_execution_window_authenticated(
-                browser,
-                &row.conversation_id,
-                &row.request_key,
-                reason,
-            )
-            .await?;
-        if result.state == orkestr_v2_contracts::QueuedWindowState::Withdrawn {
-            let cause = match reason {
-                QueuedWindowWithdrawal::InputUnavailable => "input_unavailable",
-                QueuedWindowWithdrawal::ReconciliationRequired => "reconciliation_required",
-                QueuedWindowWithdrawal::AdmissionRefused => "admission_refused",
-            };
-            eprintln!("ALERT orkestr-v2-server window_queue_withdrawn conversation={} event={} cause={cause}", row.conversation_id, row.input_event_id);
-        }
-        Ok(())
     }
 }
 
