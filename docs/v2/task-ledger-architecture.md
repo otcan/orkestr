@@ -855,11 +855,51 @@ run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
-apply the guarded 0121 and 0120 down-steps in that order if installed. Verify the pinned
+apply the guarded 0129, 0121 and 0120 down-steps in descending order if installed. Verify the pinned
 migration and schema, then run `ROLLBACK_0115_CHECK` and, only if it
 returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
 forward recovery or an authorized checkpoint.
+
+### WhatsApp adapter goals API
+
+`GET /api/v2/conversations/{id}/ledger/whatsapp/goals` reads an enrolled
+conversation by explicit ID, including hidden and archived conversations.
+It returns `goals` in dense, 1-based priority order, `goals_enabled`, and a
+`footer` containing goal 1 or null, the number of additional goals, all open
+unexpired request cards in the conversation with their `R-n` references,
+and an open-task count reserved for the Tasks projection. Goal directions
+are ordinary request cards and count once, including web-only directions.
+The main goal's progress and individual goal text fields can be unknown.
+
+`POST /api/v2/conversations/{id}/ledger/whatsapp/goals/commands` accepts
+`command_id`, the Core `source_message_id`, and a structured `command` of
+kind `add`, `edit`, `pause`, `done`, `make_main` or `reorder`. The
+adapter owns slash-command parsing and rendering. Both routes require an
+active `service_browser` session exchanged from the adapter credential via
+the existing service-session protocol. Owner browser sessions, machine
+bearers, agent grants, coordinator credentials and alerts credentials have
+no access. The write also verifies that intake attributed the source to the
+owner in this conversation and recorded adapter provenance.
+
+Owner mutations use the same goal authoring and history rules as Task Center.
+Enrollment is required and `goals_enabled` can be false. A goal number is
+resolved against the current order inside the write transaction. An exact goal
+UUID can be used instead. `reorder` expects a complete permutation of current
+numbers or IDs. `make_main` preserves the relative order of the other goals.
+A successful command records its affected goal IDs, titles and resulting
+priority in the receipt. Goal history records `channel: "whatsapp"`.
+
+One successful command is recorded per source message. The owner-scoped
+command ID and source message ID are checked before resolving priority
+numbers. An identical retry returns the saved receipt with
+`duplicate: true`, even after subsequent goal changes. Reusing the key or
+source for a different mutation returns a conflict. Goal writes, their events,
+and the receipt commit together. The API does not enqueue a turn.
+
+Migration `0129_whatsapp_goal_commands.sql` stores the receipt keys and event
+channel. Use `ROLLBACK_0129_CHECK` and `ROLLBACK_0129_DDL` in the same
+`BEGIN IMMEDIATE` transaction only while the check returns zero.
 
 ## Read-only agent plan
 

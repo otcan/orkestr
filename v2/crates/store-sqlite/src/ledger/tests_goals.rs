@@ -520,8 +520,8 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .await
         .unwrap();
     assert_eq!(
-        count, 2,
-        "The 0121 and 0120 inverses must run before the 0115 inverse"
+        count, 3,
+        "The 0129, 0121 and 0120 inverses must run before the 0115 inverse"
     );
     crate::test_template::downgrade_read_indexes(&mut tx).await;
     crate::operator_alerts::rollback::downgrade(&mut tx).await;
@@ -544,8 +544,8 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .await
         .unwrap();
     assert_eq!(
-        count, 4,
-        "The installed 0121 and 0120 and both goal settings audit rows prevent rollback"
+        count, 5,
+        "The installed 0129, 0121 and 0120 and both goal settings audit rows prevent rollback"
     );
     lab.finish().await;
 }

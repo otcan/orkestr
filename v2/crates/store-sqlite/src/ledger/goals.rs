@@ -9,6 +9,7 @@ mod order;
 mod owner;
 mod read;
 mod sidebar;
+mod whatsapp;
 
 pub(super) use decisions::{apply_answer, is_goal_request, propose, verify_answer_route};
 pub(super) use observations::record_event;
@@ -16,6 +17,7 @@ pub(crate) use order::take_notice;
 pub(super) use owner::{authorize_set, set};
 pub(crate) use read::enabled;
 pub(super) use read::{list, write_setting, LINKED_PAUSE};
+pub(super) use whatsapp::apply as apply_whatsapp;
 
 const DISABLED: ResourceError = ResourceError::Conflict("ledger_goals_disabled");
 
@@ -234,11 +236,12 @@ pub(super) async fn append(
     event: &str,
     source: Option<(&str, &str)>,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO ledger_goal_events(owner_id,conversation_id,goal_id,goal_revision,event,command_id,actor,agent_run_id,occurred_ms,source_key,source_fact) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO ledger_goal_events(owner_id,conversation_id,goal_id,goal_revision,event,command_id,actor,agent_run_id,occurred_ms,source_key,source_fact,channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&ctx.owner).bind(conversation).bind(goal.map(|(id, _)| id.to_string()))
         .bind(goal.map_or(0, |(_, rev)| rev)).bind(event).bind(ctx.command_id)
         .bind(ctx.caller.actor().as_str()).bind(ctx.caller.run().map(|id| id.to_string()))
         .bind(ctx.now).bind(source.map(|(key, _)| key)).bind(source.map(|(_, fact)| fact))
+        .bind(ctx.caller.channel().as_str())
         .execute(c).await.map_err(unavailable)?;
     Ok(())
 }

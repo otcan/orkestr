@@ -174,6 +174,7 @@ mod unassigned_work;
 mod wait;
 mod whatsapp;
 mod whatsapp_binding;
+mod whatsapp_goals;
 pub(crate) mod whatsapp_turn;
 mod work;
 pub(crate) mod work_turn;

@@ -48,6 +48,8 @@ mod operator_alerts;
 mod request_context;
 #[path = "ledger_task_http.rs"]
 mod task_registration;
+#[path = "ledger_whatsapp_goals_http.rs"]
+mod whatsapp_goals;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -91,6 +93,7 @@ pub(crate) fn router() -> Router<AppState> {
         .merge(coordinator::router())
         .merge(task_registration::router())
         .merge(request_context::router())
+        .merge(whatsapp_goals::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }
@@ -457,17 +460,7 @@ async fn whatsapp_footer(
             &request.text,
         )
         .await
-        .map_err(|error| {
-            if matches!(error, ResourceError::Unauthorized) {
-                Error(
-                    StatusCode::FORBIDDEN,
-                    "adapter_required",
-                    "Adapter session required",
-                )
-            } else {
-                failure(error)
-            }
-        })?;
+        .map_err(whatsapp_goals::adapter_failure)?;
     Ok(Json(serde_json::json!({"footer": footer})).into_response())
 }
 

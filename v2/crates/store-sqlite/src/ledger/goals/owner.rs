@@ -62,75 +62,122 @@ pub(in crate::ledger) async fn set(
         return Err(ResourceError::Conflict("ledger_not_enrolled"));
     }
 
-    let mut receipt = ctx.receipt("goal.set");
     let order = order::normalize(c, &ctx.owner, &conversation).await?;
-    let (id, revision) = if let Some((id, expected_revision)) = editing {
+    if let Some((id, expected_revision)) = editing {
         let stored = goal(c, &ctx.owner, &conversation, id)
             .await?
             .ok_or(ResourceError::NotFound)?;
         super::super::command::check_revision(Some(expected_revision), stored.revision)?;
-        let old = stored.state()?;
-        let mut state = authored(&cmd.fields, old.clone());
+        let mut state = authored(&cmd.fields, stored.state()?);
         state.priority =
             Some(order::arrange(c, ctx, &conversation, order, id, cmd.position).await?);
-        if state == old && !cmd.tell_thread {
-            receipt.note = Some("unchanged".into());
-            receipt.goal = Some(GoalRef {
-                id,
-                revision: stored.revision,
-            });
-            return Ok(receipt);
-        }
-        if state.title != old.title || state.objective != old.objective {
-            cancel_previous_proposal(c, ctx, id).await?;
-        }
-        if cmd.tell_thread {
-            state.notify_revision = Some(stored.revision + 1);
-        }
-        state.as_of_ms = Some(ctx.now);
-        let failure = stored.failure()?;
-        (id, save(c, ctx, &stored, &state, failure.as_ref()).await?)
+        edit(c, ctx, &conversation, &stored, state, cmd.tell_thread).await
     } else {
-        if order.len() >= GOALS_PER_CONVERSATION {
-            return Err(ResourceError::Conflict("ledger_goal_limit"));
-        }
-        let id = LedgerGoalId(Uuid::new_v4());
-        let priority = order::arrange(c, ctx, &conversation, order, id, cmd.position).await?;
-        let state = authored(
+        create(
+            c,
+            ctx,
+            &conversation,
+            order,
             &cmd.fields,
-            GoalState {
-                as_of_ms: Some(ctx.now),
-                priority: Some(priority),
-                notify_revision: cmd.tell_thread.then_some(1),
-                ..Default::default()
-            },
-        );
-        sqlx::query(
-            "INSERT INTO ledger_goals(id,owner_id,conversation_id,state,revision,last_actor)
-             VALUES(?,?,?,?,1,'owner')",
+            cmd.position,
+            cmd.tell_thread,
         )
-        .bind(id.to_string())
-        .bind(&ctx.owner)
-        .bind(&conversation)
-        .bind(serde_json::to_string(&state).map_err(unavailable)?)
-        .execute(&mut *c)
         .await
-        .map_err(unavailable)?;
-        (id, 1)
-    };
+    }
+}
+
+pub(super) async fn create(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    order: Vec<LedgerGoalId>,
+    fields: &GoalFields,
+    position: Option<u32>,
+    tell_thread: bool,
+) -> Result<LedgerReceipt> {
+    if !fields.is_valid() {
+        return Err(ResourceError::Invalid);
+    }
+    if order.len() >= GOALS_PER_CONVERSATION {
+        return Err(ResourceError::Conflict("ledger_goal_limit"));
+    }
+    let id = LedgerGoalId(Uuid::new_v4());
+    let priority = order::arrange(c, ctx, conversation, order, id, position).await?;
+    let state = authored(
+        fields,
+        GoalState {
+            as_of_ms: Some(ctx.now),
+            priority: Some(priority),
+            notify_revision: tell_thread.then_some(1),
+            ..Default::default()
+        },
+    );
+    sqlx::query(
+        "INSERT INTO ledger_goals(id,owner_id,conversation_id,state,revision,last_actor)
+         VALUES(?,?,?,?,1,'owner')",
+    )
+    .bind(id.to_string())
+    .bind(&ctx.owner)
+    .bind(conversation)
+    .bind(serde_json::to_string(&state).map_err(unavailable)?)
+    .execute(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    record(c, ctx, conversation, id, 1, tell_thread).await
+}
+
+pub(super) async fn edit(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    stored: &StoredGoal,
+    mut state: GoalState,
+    tell_thread: bool,
+) -> Result<LedgerReceipt> {
+    let old = stored.state()?;
+    let id = LedgerGoalId(Uuid::parse_str(&stored.id).map_err(unavailable)?);
+    state.owner = GoalOwner::Owner;
+    state.owner_authored = true;
+    if state == old && !tell_thread {
+        let mut receipt = ctx.receipt("goal.set");
+        receipt.note = Some("unchanged".into());
+        receipt.goal = Some(GoalRef {
+            id,
+            revision: stored.revision,
+        });
+        return Ok(receipt);
+    }
+    if state.title != old.title || state.objective != old.objective {
+        cancel_previous_proposal(c, ctx, id).await?;
+    }
+    if tell_thread {
+        state.notify_revision = Some(stored.revision + 1);
+    }
+    state.as_of_ms = Some(ctx.now);
+    let revision = save(c, ctx, stored, &state, stored.failure()?.as_ref()).await?;
+    record(c, ctx, conversation, id, revision, tell_thread).await
+}
+
+async fn record(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    id: LedgerGoalId,
+    revision: i64,
+    tell_thread: bool,
+) -> Result<LedgerReceipt> {
     let notice_key = format!("owner_notice:{revision}");
-    let notice = cmd
-        .tell_thread
-        .then_some((notice_key.as_str(), r#"{"tell_thread":true}"#));
+    let notice = tell_thread.then_some((notice_key.as_str(), r#"{"tell_thread":true}"#));
     append(
         c,
         ctx,
-        &conversation,
+        conversation,
         Some((id, revision)),
         "goal.set",
         notice,
     )
     .await?;
+    let mut receipt = ctx.receipt("goal.set");
     receipt.applied = true;
     receipt.goal = Some(GoalRef { id, revision });
     Ok(receipt)

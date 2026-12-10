@@ -4,7 +4,7 @@ use super::*;
 use crate::intake::ReplyContext;
 use sqlx::Row;
 
-const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
+pub(super) const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
 
 /// A message attributed to the owner, including generic API inputs.
 pub(super) struct OwnerMessage {
@@ -69,7 +69,7 @@ pub(super) struct OwnerInput {
     pub accepted_ms: Option<i64>,
 }
 
-fn check_adapter_input(found: &OwnerMessage) -> Result<()> {
+pub(super) fn check_adapter_input(found: &OwnerMessage) -> Result<()> {
     if !found.adapter_input || note_header(&found.text, true) {
         return Err(NOT_OWNER);
     }

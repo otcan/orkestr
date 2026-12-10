@@ -32,8 +32,8 @@ impl Store {
         if !exists {
             return Err(ResourceError::NotFound);
         }
-        let rows: Vec<(i64, i64, String, String, i64)> = sqlx::query_as(
-            "SELECT sequence,goal_revision,event,actor,occurred_ms FROM ledger_goal_events
+        let rows: Vec<(i64, i64, String, String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT sequence,goal_revision,event,actor,occurred_ms,channel FROM ledger_goal_events
              WHERE owner_id=?1 AND goal_id=?2 AND (?3 IS NULL OR sequence<?3)
              ORDER BY sequence DESC LIMIT ?4",
         )
@@ -48,13 +48,14 @@ impl Store {
         let events: Vec<GoalHistoryEntry> = rows
             .into_iter()
             .take(LIMIT)
-            .map(|(sequence, revision, event, actor, occurred_ms)| {
+            .map(|(sequence, revision, event, actor, occurred_ms, channel)| {
                 let actor = LedgerActor::parse(&actor).ok_or(ResourceError::Unavailable)?;
                 Ok(GoalHistoryEntry {
                     sequence,
                     revision,
                     event,
                     actor,
+                    channel: channel.as_deref().and_then(LedgerChannel::parse),
                     occurred_ms,
                 })
             })

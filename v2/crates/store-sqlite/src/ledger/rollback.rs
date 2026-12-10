@@ -62,10 +62,10 @@ pub const ROLLBACK_0114_DDL: &str = "DROP TABLE ledger_enrollment_batches;
 DROP TABLE ledger_enrollment_policy;
 DELETE FROM _sqlx_migrations WHERE version=114;";
 
-/// Run the 0121 and 0120 down-steps first. Their tables reference goals.
+/// Run the 0129, 0121 and 0120 down-steps first.
 /// Test within the same BEGIN IMMEDIATE transaction as the 0115 down-step.
 pub const ROLLBACK_0115_CHECK: &str = "SELECT
- (SELECT count(*) FROM _sqlx_migrations WHERE version IN (121,120))
+ (SELECT count(*) FROM _sqlx_migrations WHERE version IN (129,121,120))
  +(SELECT count(*) FROM ledger_goal_settings)
  +(SELECT count(*) FROM ledger_goals)
  +(SELECT count(*) FROM ledger_goal_proposals)
@@ -139,6 +139,7 @@ DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_whatsapp_goals(c).await;
     downgrade_run_plans(c).await;
     downgrade_continuous_goals(c).await;
     crate::steering_rollback::downgrade_steering_context_limit(c).await;
@@ -225,4 +226,36 @@ async fn downgrade_run_plans(c: &mut sqlx::SqliteConnection) {
         .unwrap();
     assert_eq!(rows, 0, "historical fixture must not erase run plans");
     sqlx::raw_sql(ROLLBACK_0128_DDL).execute(c).await.unwrap();
+}
+
+/// Count owner records in the same BEGIN IMMEDIATE transaction as the inverse.
+pub const ROLLBACK_0129_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_whatsapp_goal_receipts)
+ +(SELECT count(*) FROM ledger_goal_events WHERE channel IS NOT NULL)";
+/// Refuse the DDL-only down-step unless the check returned zero.
+pub const ROLLBACK_0129_DDL: &str = "DROP TABLE ledger_whatsapp_goal_receipts;
+ALTER TABLE ledger_goal_events DROP COLUMN channel;
+DELETE FROM _sqlx_migrations WHERE version=129;";
+
+#[cfg(test)]
+pub(super) async fn downgrade_whatsapp_goals(c: &mut super::Conn) {
+    use sha2::{Digest, Sha384};
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(version, 129, "undo later migrations first");
+    let expected = Sha384::digest(include_bytes!("../../migrations/0129_whatsapp_goal_commands.sql"));
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0129_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must preserve WhatsApp goal receipts and event channels"
+    );
+    sqlx::raw_sql(ROLLBACK_0129_DDL).execute(c).await.unwrap();
 }
