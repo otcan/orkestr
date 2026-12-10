@@ -170,6 +170,7 @@ mod tests {
         async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
             assert!(query.cursor.is_none());
             Ok(ThreadListPage {
+                goal_counts: None,
                 rows: vec![],
                 next_cursor: None,
                 total: 0,

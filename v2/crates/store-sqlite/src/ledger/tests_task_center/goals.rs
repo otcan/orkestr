@@ -67,3 +67,80 @@ pub(super) async fn verify_visibility(
         Err(ResourceError::Unauthorized)
     );
 }
+
+#[tokio::test]
+async fn goal_thread_facets_are_search_scoped_and_decisions_page_first() {
+    use orkestr_v2_contracts::task_center::{GoalThreadCounts, GoalThreadFilter};
+
+    let case = LedgerCase::new().await;
+    let ordinary = case.conversation("Synthetic ordinary").await;
+    let urgent = case.conversation("Synthetic urgent").await;
+    let empty = case.conversation("Synthetic empty").await;
+    let hidden = case.conversation("Synthetic hidden").await;
+    for conversation in [&ordinary, &urgent, &hidden] {
+        seed(&case, conversation).await;
+    }
+    super::seed_requests(&case, &urgent, 1, 1).await;
+    sqlx::query(
+        "INSERT INTO ledger_goal_proposals(request_id,goal_id,objective,recommendation)
+         SELECT r.id,g.id,'Synthetic outcome','Verify the sample'
+         FROM ledger_goals g JOIN ledger_requests r USING (owner_id,conversation_id)
+         WHERE g.conversation_id=?",
+    )
+    .bind(urgent.to_string())
+    .execute(&case.store().pool)
+    .await
+    .unwrap();
+    let (store, browser, owner) = (case.store(), case.browser(), case.owner());
+    store
+        .set_sidebar_hidden(browser, owner, &SidebarKey::V2(hidden), true, None)
+        .await
+        .unwrap();
+    let mut query = ThreadListQuery {
+        goals: Some(GoalThreadFilter::All),
+        search: Some("synthetic".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let counts = GoalThreadCounts {
+        all: 3,
+        with_goals: 2,
+        decision_needed: 1,
+        no_goal_yet: 1,
+    };
+    for conversation in [&urgent, &ordinary, &empty] {
+        let page = store
+            .task_center_threads(browser, owner, &query)
+            .await
+            .unwrap();
+        assert_eq!(page.total, counts.all);
+        assert_eq!(page.goal_counts.as_ref(), Some(&counts));
+        assert_eq!(&page.rows[0].conversation.id, conversation);
+        query.cursor = page.next_cursor;
+    }
+    assert!(query.cursor.is_none());
+    query.goals = Some(GoalThreadFilter::NoGoalYet);
+    let page = store
+        .task_center_threads(browser, owner, &query)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.goal_counts.as_ref(), Some(&counts));
+    assert_eq!(page.rows[0].conversation.id, empty);
+    query.search = Some("urgent".into());
+    let page = store
+        .task_center_threads(browser, owner, &query)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 0);
+    assert_eq!(
+        page.goal_counts.unwrap(),
+        GoalThreadCounts {
+            all: 1,
+            with_goals: 1,
+            decision_needed: 1,
+            no_goal_yet: 0,
+        }
+    );
+    case.finish().await;
+}
