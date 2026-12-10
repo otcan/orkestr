@@ -2,12 +2,8 @@
 use crate::ledger_post::{self, Pending, Send};
 use crate::transport::{self, Failure};
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{
-    LedgerOverview, LedgerTask, LedgerTaskDetail, NeedsYouSnapshot,
-};
-use orkestr_v2_ui::{ledger, route::Tab, session_scope::SessionScope};
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use orkestr_v2_contracts::ledger::NeedsYouSnapshot;
+use orkestr_v2_ui::{ledger, session_scope::SessionScope};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -32,26 +28,13 @@ impl LedgerRequests {
 #[derive(Clone, Copy)]
 pub struct LedgerState {
     pub requests: LedgerRequests,
-    pub tasks: Signal<Option<TaskList>>,
-    pub selected: Signal<Option<String>>,
-    pub detail: Signal<Option<LedgerTaskDetail>>,
-    pub task_error: Signal<String>,
+    pub task_center_revision: Signal<u64>,
+    pub scope: Signal<SessionScope>,
     pub clock: Signal<i64>,
     pub busy: Signal<BTreeSet<String>>,
     pub send: Callback<(Option<String>, Send)>,
     pub jump_to: Signal<Option<String>>,
-    pub refresh: Signal<u64>,
     feedback: Signal<Vec<Feedback>>,
-}
-
-pub struct TaskList {
-    pub overview: LedgerOverview,
-    pub tasks: Vec<LedgerTask>,
-}
-
-#[derive(Deserialize)]
-struct Tasks {
-    tasks: Vec<LedgerTask>,
 }
 
 #[derive(Clone)]
@@ -59,18 +42,6 @@ struct Feedback {
     thread: Option<String>,
     text: String,
     error: bool,
-}
-
-async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
-    transport::request("GET", path, Value::Null, "", "").await
-}
-
-async fn read_tasks() -> Result<TaskList, Failure> {
-    let overview = get("/api/v2/ledger").await?;
-    let tasks = get::<Tasks>("/api/v2/ledger/tasks?closed=false")
-        .await?
-        .tasks;
-    Ok(TaskList { overview, tasks })
 }
 
 fn read_error(error: Failure) -> String {
@@ -81,16 +52,12 @@ fn read_error(error: Failure) -> String {
 }
 
 pub fn use_ledger(
-    tab: Signal<Tab>,
     csrf: String,
     scope: Signal<SessionScope>,
     onexpired: EventHandler<()>,
 ) -> LedgerState {
     let mut requests = use_context::<LedgerRequests>();
-    let mut tasks = use_signal(|| None::<TaskList>);
-    let mut selected = use_signal(|| None::<String>);
-    let mut detail = use_signal(|| None::<LedgerTaskDetail>);
-    let mut task_error = use_signal(String::new);
+    let mut task_center_revision = use_signal(|| 0_u64);
     let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
@@ -114,21 +81,14 @@ pub fn use_ledger(
         stop_wait();
     });
 
-    let show_tasks = use_memo(move || tab() == Tab::Ledger);
-    use_effect(move || {
-        if !show_tasks() {
-            selected.set(None);
-            detail.set(None);
-            tasks.set(None);
-            task_error.set(String::new());
-        }
-        refresh += 1;
-    });
-
-    // Both request views share one watch. The snapshot's event sequence also
-    // wakes task details, which are fetched only while the Ledger page is open.
+    // Task Center shares this subscription with the header and both request
+    // surfaces. Timed fallback reads on old servers refresh the cards as
+    // before, but only a new sequence or a live wake invalidates Task Center.
     use_future(move || async move {
         let mut since = Some(0);
+        let mut sequence = None;
+        let mut live_wake = false;
+        let mut notified_revision = 0;
         loop {
             while document::eval("return document.hidden === true;")
                 .join::<bool>()
@@ -138,16 +98,24 @@ pub fn use_ledger(
                 transport::wait_for_wake(FALLBACK_MS).await;
             }
             let revision = *refresh.peek();
-            let result = get::<NeedsYouSnapshot>(SNAPSHOT).await;
+            let result =
+                transport::request::<NeedsYouSnapshot>("GET", SNAPSHOT, Value::Null, "", "").await;
             if !scope.peek().is_current(generation) {
                 return;
             }
             match result {
                 Ok(snapshot) => {
+                    let changed = sequence.is_some_and(|last| last != snapshot.snapshot_sequence);
+                    sequence = Some(snapshot.snapshot_sequence);
                     requests
                         .snapshot
                         .set(Some(ledger::NeedsYou::from_snapshot(snapshot)));
                     requests.read_error.set(String::new());
+                    if changed || live_wake || revision != notified_revision {
+                        task_center_revision += 1;
+                        notified_revision = revision;
+                        live_wake = false;
+                    }
                 }
                 Err(e) if e.status == 401 => {
                     onexpired.call(());
@@ -156,47 +124,8 @@ pub fn use_ledger(
                 Err(e) => requests.read_error.set(read_error(e)),
             }
 
-            if *show_tasks.peek() {
-                let task_id = selected.peek().clone();
-                let result = read_tasks().await;
-                let task_detail = match task_id.as_ref() {
-                    Some(id) => Some(get(&format!("/api/v2/ledger/tasks/{id}")).await),
-                    None => None,
-                };
-                if !scope.peek().is_current(generation) {
-                    return;
-                }
-                if result.as_ref().err().is_some_and(|e| e.status == 401)
-                    || matches!(&task_detail, Some(Err(e)) if e.status == 401)
-                {
-                    onexpired.call(());
-                    return;
-                }
-                if *show_tasks.peek() {
-                    match result {
-                        Ok(list) => {
-                            tasks.set(Some(list));
-                            task_error.set(String::new());
-                        }
-                        Err(e) => task_error.set(read_error(e)),
-                    }
-                    if *selected.peek() == task_id {
-                        match task_detail {
-                            Some(Ok(value)) => detail.set(Some(value)),
-                            Some(Err(e)) if e.status == 404 => {
-                                selected.set(None);
-                                detail.set(None);
-                            }
-                            Some(Err(e)) => task_error.set(read_error(e)),
-                            None => detail.set(None),
-                        }
-                    }
-                }
-            }
-
             while *refresh.peek() == revision {
-                let retry = !requests.read_error.peek().is_empty()
-                    || (*show_tasks.peek() && !task_error.peek().is_empty());
+                let retry = !requests.read_error.peek().is_empty();
                 let wait = if retry {
                     crate::live::waiting_with_retry(SNAPSHOT, since, FALLBACK_MS)
                 } else {
@@ -210,6 +139,7 @@ pub fn use_ledger(
                     break;
                 };
                 since = Some(wake.version);
+                live_wake |= matches!(wake.reason.as_str(), "changed" | "recovered");
                 if wake.reason != "timeout" || retry {
                     break;
                 }
@@ -259,15 +189,12 @@ pub fn use_ledger(
 
     use_context_provider(|| LedgerState {
         requests,
-        tasks,
-        selected,
-        detail,
-        task_error,
+        task_center_revision,
+        scope,
         clock,
         busy,
         send,
         jump_to,
-        refresh,
         feedback,
     })
 }

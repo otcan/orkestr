@@ -80,6 +80,10 @@ mod sidebar_resize;
 mod sites_view;
 mod steering_view;
 mod stop_button;
+mod task_center_client;
+mod task_center_controller;
+mod task_center_rows;
+mod task_center_threads;
 mod timer_bridge;
 mod timer_card_view;
 mod timer_detail_view;
@@ -294,6 +298,7 @@ fn App() -> Element {
         style { "{include_str!(\"shell_layout.css\")}" }
         style { "{include_str!(\"message_marks.css\")}" }
         style { "{include_str!(\"ledger.css\")}" }
+        style { "{include_str!(\"task_center.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }

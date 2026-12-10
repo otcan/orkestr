@@ -9,6 +9,7 @@ import { mkdir } from 'node:fs/promises';
 import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
+import { taskCenter } from './headless-task-center.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
 assert.ok(process.env.UI_BUNDLE_DIR, 'UI_BUNDLE_DIR is required');
@@ -495,6 +496,8 @@ try {
     if (label === '1280' || label === '390') {
       stage = `${label}:needs-you`;
       await needsYou({ page, state, origin, phone });
+      stage = `${label}:task-center`;
+      await taskCenter({ page, state, origin, phone });
     }
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;

@@ -27,6 +27,12 @@ pub fn Workspace(
     let mut seen_metrics = use_signal(|| *open_metrics.peek());
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
     let mut title = use_signal(|| "Assistant".to_string());
+    let mut ledger_route = use_signal(|| {
+        initial
+            .clone()
+            .filter(Route::is_task_center)
+            .unwrap_or(Route::Ledger)
+    });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
         Some(Route::Host { .. }) => Tab::Host,
@@ -35,7 +41,7 @@ pub fn Workspace(
         Some(Route::Credentials) => Tab::Credentials,
         Some(Route::Sites) => Tab::Sites,
         Some(Route::Apps) => Tab::Apps,
-        Some(Route::Ledger) => Tab::Ledger,
+        Some(route) if route.is_task_center() => Tab::Ledger,
         _ => Tab::Chat,
     });
     let mut host_charts = use_signal(|| matches!(initial, Some(Route::Host { charts: true, .. })));
@@ -115,8 +121,11 @@ pub fn Workspace(
     });
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
-    use_page_request(global_views.ledger, move || open_page(Tab::Ledger));
-    let ledger = crate::ledger_controller::use_ledger(tab, csrf.clone(), session_scope, onexpired);
+    use_page_request(global_views.ledger, move || {
+        ledger_route.set(Route::Ledger);
+        open_page(Tab::Ledger);
+    });
+    let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
     let mut jump_to = ledger.jump_to;
     use_effect(move || {
         let Some(target) = jump_to() else { return };
@@ -143,7 +152,7 @@ pub fn Workspace(
             None if tab() == Tab::Credentials => Route::Credentials,
             None if tab() == Tab::Sites => Route::Sites,
             None if tab() == Tab::Apps => Route::Apps,
-            None if tab() == Tab::Ledger => Route::Ledger,
+            None if tab() == Tab::Ledger => ledger_route(),
             None if tab() == Tab::Host => Route::Host {
                 charts: host_charts(),
                 range: host_range(),
@@ -194,17 +203,21 @@ pub fn Workspace(
                 page @ (Route::OrkestrSettings
                 | Route::Credentials
                 | Route::Sites
-                | Route::Apps
-                | Route::Ledger) => {
+                | Route::Apps) => {
                     wanted.set(None);
                     linked.set(None);
                     tab.set(match page {
                         Route::Credentials => Tab::Credentials,
                         Route::Sites => Tab::Sites,
                         Route::Apps => Tab::Apps,
-                        Route::Ledger => Tab::Ledger,
                         _ => Tab::OrkestrSettings,
                     });
+                }
+                route @ (Route::Ledger | Route::LedgerAll(_) | Route::LedgerThreads) => {
+                    wanted.set(None);
+                    linked.set(None);
+                    ledger_route.set(route);
+                    tab.set(Tab::Ledger);
                 }
                 Route::Host { charts, range } => {
                     linked.set(None);
@@ -348,7 +361,7 @@ pub fn Workspace(
                     if global {
                         // An owner-wide view: named as such, with no conversation tabs.
                         div { class: "heading-title",
-                            h2 { "{tab().label()}" }
+                            h2 { if tab() == Tab::Ledger { "Task Center" } else { "{tab().label()}" } }
                             p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
                         }
                         button { class: "back-to-chat", r#type: "button", title: "Back to {title}",
@@ -450,8 +463,10 @@ pub fn Workspace(
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
                         } else if tab() == Tab::Ledger {
-                            // Owner-wide: requests waiting for the owner, never under a chat (ORK-889).
-                            crate::ledger_view::Ledger {}
+                            crate::ledger_view::Ledger {
+                                route: ledger_route(), sidebar: rows_seen, onexpired,
+                                onroute: move |route| ledger_route.set(route),
+                            }
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
                             crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
