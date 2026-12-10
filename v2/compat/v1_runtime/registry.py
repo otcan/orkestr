@@ -29,7 +29,8 @@ WORKER_HEALTHY_S = 300
 
 MUTABLE_KEYS = ("enabled", "revoked", "progress_updates", "attachments", "max_outstanding_inputs", "max_input_age_seconds",
                 "participants", "owner_label", "instructions_path", "fast_reply_policy", "auto_steer",
-                "owner_only_verified", "deep_heartbeat", "local_reply_mirror", "connected_assistant_label", "deep_updates")
+                "owner_only_verified", "deep_heartbeat", "local_reply_mirror", "connected_assistant_label", "deep_updates",
+                "read_receipts")
 
 
 class Binding:
@@ -99,6 +100,10 @@ class Registry:
     def get(self, remote_thread_id):
         with self._lock:
             return self.bindings.get(remote_thread_id)
+
+    def receipt_bindings(self):
+        with self._lock:
+            return tuple(self.bindings.values())
 
     def wake_conversations(self, conversations):
         """The watch saw these conversations change: their enabled workers

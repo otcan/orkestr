@@ -9,6 +9,7 @@ import {SCOPED_SEND_MAX_TEXT_LENGTH, validQuotedMessageId, validReplyDocument} f
 import {validReplyFileShape} from './whatsapp-scoped-reply-files.js';
 import {validateOperatorNotifications, operatorNoticeBodyValid} from './whatsapp-scoped-operator-notices.js';
 import {createScopedGroupCreator, scopedGroupCreateRequest, validateScopedGroupCreate} from './whatsapp-scoped-group-create.js';
+import {createScopedGroupSeen, isScopedGroupSeenPost} from './whatsapp-scoped-group-seen.js';
 const loaded=new Map();
 const fail=()=>{throw Object.assign(new Error('scoped_worker_operation_denied'),{statusCode:403});};
 // Inbound events are fire-and-forget, so a failing journal (for example a build
@@ -31,6 +32,7 @@ export function createScopedNativeWorkerPolicy(config,{createTransport=createSco
  // Owner-authorized operator notices to listed groups (optional, validated up front).
  const operator=validateOperatorNotifications(config);
  let groupCreator;
+ const getGroupCreator=()=>groupCreator ||= createGroupCreator({config,now});
  let transport,directSender,started=false;
  const reported=new Map(),failures={total:0,last:null};
  const pairing=createScopedPairingPermit(config);
@@ -38,6 +40,10 @@ export function createScopedNativeWorkerPolicy(config,{createTransport=createSco
   if(accountId!==config.workerAccountId)fail();
   return transport ||= createTransport({config,token:'native-private-socket-policy',base:{},now,readRecoveryGrant});
  };
+ // Static groups, or groups registered at runtime (dynamicGroups) in the journal.
+ const groupAllowed=chatId=>chats.has(chatId) || (Boolean(config.dynamicGroups) && get(config.workerAccountId).hasGroup?.(chatId)===true);
+ const seen=createScopedGroupSeen({config,now,groupAllowed:chatId=>groupAllowed(chatId)
+  || (Boolean(groupCreate) && getGroupCreator().hasCreatedGroup(chatId))});
  return {
   accountId:config.workerAccountId,
   pairingAllowed:()=>pairing.allowsAuthentication(),
@@ -49,13 +55,12 @@ export function createScopedNativeWorkerPolicy(config,{createTransport=createSco
    const st=fs.lstatSync(profile);if(!st.isDirectory() || st.isSymbolicLink())throw new Error('scoped_worker_existing_session_required');
    started=true;
   },
-  checkRequest(method,url,body) {
+  checkRequest(method,url,body,seenHeader,seenOperator) {
+   if(isScopedGroupSeenPost(method,url.pathname))return seen.request(url,body,seenHeader,seenOperator);
    if(pairing.requestAllowed(method,url,body))return;
    body ||= {};
    if(method==='GET' && ['/health','/accounts'].includes(url.pathname))return;
    const a=encodeURIComponent(config.workerAccountId);
-   // Static groups, or groups registered at runtime (dynamicGroups) in the journal.
-   const groupAllowed=chatId=>chats.has(chatId) || (Boolean(config.dynamicGroups) && get(config.workerAccountId).hasGroup?.(chatId)===true);
    const historyChat=(()=>{
     const prefix=`/accounts/${a}/chats/`,suffix='/history';
     if(!url.pathname.startsWith(prefix) || !url.pathname.endsWith(suffix))return null;
@@ -141,12 +146,13 @@ export function createScopedNativeWorkerPolicy(config,{createTransport=createSco
    if(accountId!==config.workerAccountId)fail();
    const request=scopedGroupCreateRequest(groupCreate,config.workerAccountId,body);
    if(!request)fail();
-   groupCreator ||= createGroupCreator({config,now});
-   return groupCreator.create(client,request,config.workerAccountId);
+   return getGroupCreator().create(client,request,config.workerAccountId);
   },
   sendDocument(accountId,client,chatId,document,request,createMedia){return get(accountId).sendDocument(client,chatId,document,'main',request,createMedia);},
   sendFile(accountId,client,chatId,file,request,createMedia){return get(accountId).sendFile(client,chatId,file,'main',request,createMedia);},
-  close(){transport?.close();directSender?.close();groupCreator?.close();},
+  seenGroup:seen.mark,
+  seenGroupUnavailable:seen.notReady,
+  close(){transport?.close();directSender?.close();groupCreator?.close();seen.close();},
  };
 }
 export function scopedNativeWorker(env=process.env) {

@@ -819,3 +819,42 @@ test('a remote rebind after listing is refused immediately before the late send'
   assert.equal(status.ok, false);assert.ok(status.errors.includes('group_remote_final_binding_changed'));
   assert.equal(f.state.sent.length, 1);assert.equal(f.state.reports.length, 0);
 });
+
+test('V1 group read receipts require the exact runtime delivery or a silent final', async t => {
+  const {relay, state, relayDb} = fixture(t);
+  const parent = {id: 'input-thread-1', role: 'user', source: 'whatsapp_group_relay', state: 'queued'};
+  const page = state.pages['/api/threads/thread-1/messages?limit=200'] = {messages: [parent]};
+  const rows = () => relayDb.prepare('SELECT * FROM group_read_receipts').all().map(row => ({...row}));
+  await relay.tick();
+  assert.equal(state.posts.length, 1);
+  assert.deepEqual(rows(), []);
+  const silent = {id: 'silent', parentMessageId: 'unrelated', role: 'assistant', state: 'completed', phase: 'final', text: 'NO_REPLY'};
+  page.messages.unshift(silent);
+  await relay.tick();
+  assert.deepEqual(rows(), []);
+  silent.parentMessageId = parent.id;
+  await relay.tick();
+  await relay.tick();
+  assert.deepEqual(rows(), [{id: 'wa-1', chat_id: 'group-1', thread_id: 'thread-1', message_id: parent.id}]);
+  assert.deepEqual(state.sent, []);
+});
+
+test('V1 runtime dispatch records a receipt independently of a reply and honours binding policy', async t => {
+  const {relay, state, relayDb} = fixture(t);
+  const parent = {id: 'input-thread-1', role: 'user', source: 'whatsapp_group_relay',
+    deliveryState: 'delivered', state: 'completed', deliveredAt: '2026-01-02T00:00:00Z'};
+  state.pages['/api/threads/thread-1/messages?limit=200'] = {messages: [parent]};
+  const count = () => relayDb.prepare('SELECT count(*) n FROM group_read_receipts').get().n;
+  state.bindingOverride.read_receipts = false;
+  await relay.tick();
+  assert.equal(count(), 0);
+  state.bindingOverride.read_receipts = true;
+  state.bindingOverride.remoteThreadId = 'delegated';
+  await relay.tick();
+  assert.equal(count(), 0);
+  state.bindingOverride.remoteRuntimeEnabled = false;
+  await relay.tick();
+  assert.equal(count(), 1);
+  assert.equal(state.posts.length, 1);
+  assert.deepEqual(state.sent, []);
+});
