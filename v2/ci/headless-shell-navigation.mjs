@@ -10,6 +10,7 @@ import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 import { taskCenter } from './headless-task-center.mjs';
+import { ownerTasks } from './headless-owner-tasks.mjs';
 import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
@@ -449,6 +450,8 @@ try {
       await needsYou({ page, state, origin, phone });
       stage = `${label}:task-center`;
       await taskCenter({ page, state, origin, phone });
+      stage = `${label}:owner-tasks`;
+      await ownerTasks({ page, state, origin, phone });
     }
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;

@@ -13,9 +13,7 @@ use orkestr_v2_contracts::{
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
-    task_center::{
-        conversation_id, groups, state_from_slug, state_label, state_slug, TaskFilters, STATES,
-    },
+    task_center::{conversation_id, state_from_slug, state_label, state_slug, TaskFilters, STATES},
 };
 use std::collections::BTreeMap;
 
@@ -90,7 +88,7 @@ pub fn AllTasks(filters: TaskFilters) -> Element {
             let filters = filters.clone();
             async move { task_center_client::tasks(&BrowserTaskCenter, filters, cursor).await }
         },
-        |row| row.task_id,
+        |row| row.ledger.task_id,
     );
     let displayed = tasks.displayed.read();
     rsx! {
@@ -100,12 +98,15 @@ pub fn AllTasks(filters: TaskFilters) -> Element {
                 if value.page.rows.is_empty() {
                     p { class: "ledger-status", "No tasks match these filters." }
                 }
-                for (state, rows) in groups(&value.page.rows) {
+                for (state, rows) in STATES.into_iter().filter_map(|state| {
+                    let rows: Vec<_> = value.page.rows.iter().filter(|row| row.ledger.state == state).collect();
+                    (!rows.is_empty()).then_some((state,rows))
+                }) {
                     section { key: "{state_slug(state)}", class: "task-center-group",
                         h3 { "{state_label(state)}" }
                         ul { class: "task-center-list",
                             for row in rows {
-                                TaskItem { key: "{row.task_id}", row: row.clone() }
+                                TaskItem { key: "{row.ledger.task_id}", row: row.ledger.clone(), short_ref: row.short_ref() }
                             }
                         }
                     }
@@ -148,7 +149,7 @@ pub fn PageControls(
 }
 
 #[component]
-fn TaskItem(row: TaskRow) -> Element {
+fn TaskItem(row: TaskRow, short_ref: String) -> Element {
     let access = use_context::<TaskCenterAccess>();
     let ledger = access.ledger;
     let mut show_detail = use_signal(|| false);
@@ -177,7 +178,7 @@ fn TaskItem(row: TaskRow) -> Element {
                     cards.push(NeedsYouRequest {
                         request: request.clone(),
                         task_title: row.current_task.clone(),
-                        task_short_ref: Some(format!("T-{}", row.task_number)),
+                        task_short_ref: Some(short_ref.clone()),
                         conversation_title: row.conversation.title.clone(),
                     });
                 }
@@ -223,7 +224,7 @@ fn TaskItem(row: TaskRow) -> Element {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
             div { class: "task-center-row-heading",
                 h4 { class: if row.current_task.is_none() { "task-center-unknown" },
-                    "T-{row.task_number} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
+                    "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
                 span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
             }

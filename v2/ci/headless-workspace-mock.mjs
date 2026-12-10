@@ -13,6 +13,7 @@ import { pushApi, pushMockState } from './headless-push-mock.mjs';
 import { sitesApi } from './headless-sites-mock.mjs';
 import { appLinksApi } from './headless-apps-mock.mjs';
 import { taskCenterApi } from './headless-task-center-mock.mjs';
+import { ownerTasksApi } from './headless-owner-tasks-mock.mjs';
 
 import { A, B, C, LIMITS, V1_GROUP, body, json, missing, names, uuid } from './headless-workspace-fixtures.mjs';
 import { conversationApi } from './headless-workspace-conversation-mock.mjs';
@@ -275,6 +276,7 @@ async function api(state, req, res, url) {
     res.setHeader('etag', snapshotTag(state, path));
     return json(res, 200, state.operatorAlerts);
   }
+  if (await ownerTasksApi(state, req, res, url, json, body)) return;
   if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });

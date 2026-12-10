@@ -320,6 +320,31 @@ pub fn AcceptedReplies(
         .and_then(|status| orkestr_v2_ui::live_answer::working_line(status.phase));
     let times_now = times.read();
     let input_csrf = live.as_ref().map(|context| context.csrf.clone());
+    let task_state =
+        try_use_context::<crate::task_controller::ThreadTaskState>().filter(|_| inline);
+    let task_entries: Vec<_> = task_state
+        .and_then(|_| rows.as_ref().ok())
+        .into_iter()
+        .flatten()
+        .filter(|row| !row.is_silenced(&silent.read()))
+        .filter_map(|row| {
+            let text = match row {
+                Row::Reply(reply) => answers.get(&reply.acceptance_sequence),
+                Row::Update(update) => update_answers.get(&update.sequence),
+                _ => None,
+            };
+            crate::task_chips::timeline_entry(row, text, &times_now).map(|entry| (row.key(), entry))
+        })
+        .collect();
+    let task_lookup = crate::task_chips::use_message_tasks(
+        id.clone(),
+        task_state,
+        &task_entries
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect::<Vec<_>>(),
+    );
+    let task_entries: BTreeMap<_, _> = task_entries.into_iter().collect();
     rsx! { section { class: if inline { "chat-transcript" } else { "accepted-history" }, "aria-label":"Accepted replies",
         if !inline { h2 { "Accepted replies" } }
         if let Ok(rows) = rows {
@@ -343,6 +368,9 @@ pub fn AcceptedReplies(
                             crate::message_time_view::MessageTime { at_ms: update.observed_at_ms, now_ms: now() }
                         } else if let (false, Some(time)) = (row.is_notice(), times_now.get(&row.sequence())) {
                             crate::message_time_view::MessageTime { at_ms: time.at_ms, now_ms: now(), receipts: time.receipts.clone() }
+                        }
+                        if let (Some(state), Some(entry)) = (task_state, task_entries.get(&row.key())) {
+                            crate::task_chips::MessageTaskActions { conversation: id.clone(), entry: entry.clone(), state, lookup: task_lookup }
                         }
                     }
                 }

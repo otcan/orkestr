@@ -122,6 +122,7 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
 #[component]
 pub fn Conversation(
     id: String,
+    thread_name: String,
     csrf: String,
     session_scope: Signal<SessionScope>,
     execution: Signal<orkestr_v2_ui::execution::Execution>,
@@ -145,6 +146,8 @@ pub fn Conversation(
     let mut opened = use_signal(|| false);
     let mut status = use_signal(|| "Loading history…".to_string());
     let mut accepted_revision = use_signal(|| 0_i64);
+    let task_state = crate::task_controller::use_thread_tasks(id.clone(), Some(accepted_revision));
+    use_context_provider(|| task_state);
     // Default auto-accept (V1): no Accept prompt unless the owner asked to review.
     let mut auto_accept = use_signal(|| false);
     let settings_path = format!("/api/v2/conversations/{id}/settings");
@@ -404,6 +407,12 @@ pub fn Conversation(
                     }
                 }
             }
+            if !files_open && (task_state.available)() {
+                // Temporary shell. The goal-bar panel will supply the group
+                // headings and use task_panel::TaskRows and NewTaskButton.
+                crate::task_panel::TemporaryTaskPanel { state: task_state }
+            }
+            crate::task_dialogs::TaskDialogs { state: task_state, conversation: id.clone(), thread_name }
             crate::scroll_pin::ScrollPin {}
             div { class: "composer-dock",
                 crate::execution_panel::ExecutionPanel { execution, now_ms: now(), parent_tasks: false, csrf: csrf.clone(), session_scope, onexpired, compact: true, auto_accept: auto_accept(), onaccepted: Some(EventHandler::new(move |_revision| { let next = *accepted_revision.peek() + 1; accepted_revision.set(next); })) }

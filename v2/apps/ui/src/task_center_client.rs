@@ -1,6 +1,9 @@
-use crate::transport::{self, Failure};
+use crate::{
+    task_api::{SnapshotPage, SnapshotRow},
+    transport::{self, Failure},
+};
 use orkestr_v2_contracts::task_center::{
-    TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
+    TaskCenterSnapshot, TaskListQuery, ThreadListPage, ThreadListQuery,
 };
 use orkestr_v2_ui::task_center::{Page, TaskFilters};
 use serde::de::DeserializeOwned;
@@ -11,7 +14,7 @@ pub const COUNTERS_PATH: &str = "/api/v2/task-center/counters";
 
 pub trait TaskCenterRead {
     async fn counters(&self) -> Result<TaskCenterSnapshot, Failure>;
-    async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure>;
+    async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure>;
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure>;
 }
 
@@ -23,7 +26,7 @@ impl TaskCenterRead for BrowserTaskCenter {
         get(COUNTERS_PATH).await
     }
 
-    async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
+    async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure> {
         let filters = TaskFilters {
             status: query.status,
             conversation: query.conversation,
@@ -69,7 +72,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
     transport::request("GET", path, Value::Null, "", "").await
 }
 
-fn escaped(value: &str) -> String {
+pub(crate) fn escaped(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -102,7 +105,7 @@ pub async fn tasks(
     client: &impl TaskCenterRead,
     filters: TaskFilters,
     cursor: Option<String>,
-) -> Result<Page<orkestr_v2_contracts::task_center::TaskRow>, Failure> {
+) -> Result<Page<SnapshotRow>, Failure> {
     let page = client
         .tasks(TaskListQuery {
             status: filters.status,
@@ -154,12 +157,12 @@ mod tests {
             })
         }
 
-        async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
+        async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure> {
             assert_eq!(query.status, Some(TaskCenterState::Unknown));
             assert!(query.conversation.is_some());
             assert_eq!(query.cursor.as_deref(), Some("old+cursor&value"));
             assert_eq!(query.limit, Some(50));
-            Ok(TaskListPage {
+            Ok(SnapshotPage {
                 rows: vec![],
                 next_cursor: None,
                 total: 0,

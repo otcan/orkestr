@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[component]
 pub(super) fn SelectedConversation(
     id: String,
+    thread_name: String,
     csrf: String,
     session_scope: Signal<SessionScope>,
     execution: Signal<orkestr_v2_ui::execution::Execution>,
@@ -18,7 +19,7 @@ pub(super) fn SelectedConversation(
     let mut retry = use_signal(|| 0_u64);
     rsx! {
         if ready() {
-            crate::views::Conversation { id, csrf, session_scope, execution, drafts, files_open, onfiles, onexpired }
+            crate::views::Conversation { id, thread_name, csrf, session_scope, execution, drafts, files_open, onfiles, onexpired }
         } else {
             div { class: "conversation-loading",
                 crate::beta_discovery::BetaDiscoveryGate {
