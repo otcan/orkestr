@@ -78,11 +78,11 @@ async fn repeated_retry_failure_stays_quiet_until_the_failure_is_resolved() {
     lab.case.fail_turn(&lab.c).await;
     lab.case.running_turn(&lab.c, "turn-2").await;
     let (retry, _) = lab.case.running_run(&lab.c).await;
-    assert!(lab
+    let recorded = lab
         .agent("failure", failed(lab.run, "input_unavailable"))
         .await
-        .unwrap()
-        .applied);
+        .unwrap();
+    assert!(recorded.applied);
     let first = page(&lab).await;
     let events = lab.count("SELECT count(*) FROM ledger_goal_events").await;
 
@@ -104,36 +104,36 @@ async fn repeated_retry_failure_stays_quiet_until_the_failure_is_resolved() {
     lab.case.fail_turn(&lab.c).await;
     lab.case.running_turn(&lab.c, "turn-4").await;
     let (recovery, _) = lab.case.running_run(&lab.c).await;
-    assert!(lab
+    let recorded = lab
         .agent("different-failure", failed(different, "access_denied"))
         .await
-        .unwrap()
-        .applied);
+        .unwrap();
+    assert!(recorded.applied);
     let changed = page(&lab).await.goals.remove(0);
     assert_eq!(changed.source_failure.unwrap().reason_code, "access_denied");
     assert_eq!(changed.revision, first.goals[0].revision + 1);
 
     lab.case.finish_turn(&lab.c, "recovery").await;
     lab.case.running_turn(&lab.c, "turn-5").await;
-    assert!(lab
+    let recorded = lab
         .agent(
             "recovered",
             observation(recovery, GoalEventKind::Completed, "input_ready"),
         )
         .await
-        .unwrap()
-        .applied);
+        .unwrap();
+    assert!(recorded.applied);
     let recovered = page(&lab).await.goals.remove(0);
     assert!(recovered.source_failure.is_none());
     assert_eq!(recovered.state.status, GoalStatus::Unknown);
     let (later, _) = lab.case.running_run(&lab.c).await;
     lab.case.fail_turn(&lab.c).await;
     lab.case.running_turn(&lab.c, "turn-6").await;
-    assert!(lab
+    let recorded = lab
         .agent("new-failure", failed(later, "access_denied"))
         .await
-        .unwrap()
-        .applied);
+        .unwrap();
+    assert!(recorded.applied);
     lab.finish().await;
 }
 
