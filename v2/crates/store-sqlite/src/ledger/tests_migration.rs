@@ -86,6 +86,47 @@ async fn versions(store: &Store) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
+async fn cut_retry_migration_upgrades_the_coordinator_schema() {
+    use sha2::{Digest, Sha384};
+
+    let case = LedgerCase::new().await;
+    let mut tx = case
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
+    tx.commit().await.unwrap();
+    assert_eq!(versions(case.store()).await, (112, 1, 112));
+    case.store().close().await;
+
+    let reopened = Store::open(&case.database()).await.unwrap();
+    let recorded: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT version, checksum FROM _sqlx_migrations WHERE version BETWEEN 112 AND 113 ORDER BY version",
+    )
+    .fetch_all(&reopened.pool)
+    .await
+    .unwrap();
+    let coordinator = include_bytes!("../../migrations/0112_ledger_coordinator.sql");
+    let cut_retry = include_bytes!("../../migrations/0113_cut_retry_disposition.sql");
+    assert_eq!(
+        recorded,
+        vec![
+            (112, Sha384::digest(coordinator).to_vec()),
+            (113, Sha384::digest(cut_retry).to_vec()),
+        ]
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    reopened.close().await;
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     // With a ledger row the check refuses (nothing is dropped).
     let lab = Lab::new().await;
@@ -95,7 +136,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .unwrap();
     assert_eq!(found, 1, "the enrollment");
     lab.finish().await;
-    // Empty: the DDL drops four migrations, and a reopen reapplies them.
+    // Empty: the DDL restores schema 108, and a reopen reapplies the migrations.
     let case = LedgerCase::new().await;
     let migrator = sqlx::migrate!("./migrations");
     let known = migrator.iter().count() as i64;
@@ -107,6 +148,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),
@@ -124,7 +166,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
             .await
             .unwrap();
     assert_eq!(left, 0);
-    assert_eq!(versions(case.store()).await, (known - 4, 1, 108));
+    assert_eq!(versions(case.store()).await, (108, 1, 108));
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
@@ -134,7 +176,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 13);
+    assert_eq!(tables, 19);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -169,6 +211,7 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
+    crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
         (ROLLBACK_0111_CHECK, ROLLBACK_0111_DDL),

@@ -2,6 +2,13 @@
 mod binding;
 #[path = "ledger_coordinator_http_tests.rs"]
 mod coordinator;
+#[path = "ledger_goals_http_tests.rs"]
+mod goals;
+#[path = "ledger_owner_goals_http_tests.rs"]
+mod owner_goals;
+
+#[path = "task_center_enrollment_http_tests.rs"]
+mod enrollment;
 
 use crate::conversation_resources_http::tests::{send, Case};
 use crate::timer_capabilities_http::tests::fixture;
@@ -137,6 +144,34 @@ async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
         send(&case.state, "GET", path, &[&cookie], "").await.1,
         snapshot
     );
+
+    let visibility = browser(&case);
+    let headers: Vec<&str> = visibility.iter().map(String::as_str).collect();
+    for (hidden, expected) in [(true, 0), (false, LEDGER_PAGE_MAX + 1)] {
+        let body = json!({"key": format!("v2:{conversation}"), "hidden": hidden});
+        let (status, reply) = send(
+            &case.state,
+            "PUT",
+            "/api/v2/sidebar/visibility",
+            &headers,
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply}");
+        let (status, visible) = send(&case.state, "GET", path, &[&cookie], "").await;
+        assert_eq!(status, 200, "{visible}");
+        assert_eq!(visible["total"], expected);
+        assert_eq!(visible["truncated"], !hidden);
+        assert_eq!(
+            shown_ids(&visible).len(),
+            if hidden { 0 } else { LEDGER_PAGE_MAX as usize }
+        );
+        if hidden {
+            assert_eq!(visible["by_conversation"], json!({}));
+        } else {
+            assert_eq!(visible, snapshot);
+        }
+    }
 
     let answer = respond("answer", &ids[0], 1, "Use the address on file.");
     assert_eq!(

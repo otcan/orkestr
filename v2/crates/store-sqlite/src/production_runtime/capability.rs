@@ -26,6 +26,8 @@ pub struct ConsumedProviderDispatch {
     /// dispatch transaction (false on any lookup error and for other roles).
     /// Context only: it decides whether the turn learns the ledger tool.
     pub(super) ledger_enrolled: bool,
+    pub(super) goals_enabled: bool,
+    pub(super) goal_notice: bool,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -66,6 +68,14 @@ impl ConsumedProviderDispatch {
     pub fn ledger_enrolled(&self) -> bool {
         self.ledger_enrolled
     }
+    /// Whether this enrolled Deep turn opted into the goal reporting note.
+    pub fn goals_enabled(&self) -> bool {
+        self.goals_enabled
+    }
+    /// An owner goal change was claimed for this Deep turn.
+    pub fn goal_notice(&self) -> bool {
+        self.goal_notice
+    }
     /// Record the ceiling the window's Deep writer extends the work deadline
     /// to while this turn works (only the server knows it). The current
     /// deadline alone can be seconds away for an input that joins an idle
@@ -93,7 +103,7 @@ impl ConsumedProviderDispatch {
 }
 
 /// Largest turn input both provider brokers accept (bytes).
-const PROVIDER_INPUT_MAX: usize = 32_768;
+pub(super) const PROVIDER_INPUT_MAX: usize = 32_768;
 pub enum ExecutionConsumption {
     Dispatch(Box<ConsumedProviderDispatch>),
     ReconciliationRequired,

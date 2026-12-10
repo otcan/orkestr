@@ -28,9 +28,9 @@
 //!   phone may already show it. Such an approval is retried, so the owner
 //!   can see the alert twice but never loses it. Nothing here promises
 //!   exactly-once delivery to the phone.
-//! - At most one accepted push per owner per quiet period. An approval that
-//!   arrives during it is deferred to the end of the period, not dropped; if
-//!   the owner resolved it by then, nothing is sent.
+//! - Each delivery attempt starts a quiet period for its owner, including
+//!   attempts with an ambiguous or unsuccessful outcome. Approvals that
+//!   arrive during it wait until the period ends or the owner resolves them.
 //! - Decided or expired approvals leave the state at the next round.
 //!
 //! After a tap the app asks `GET /api/v2/push/needs-you` (signed in) which
@@ -59,7 +59,7 @@ pub const STATE_FILE: &str = "push-notifier.json";
 pub const BATCH: i64 = 200;
 /// Pages read per round; the next round continues after the last one.
 pub const PAGES: usize = 10;
-/// At most one accepted push per owner in this period (milliseconds).
+/// Minimum time between delivery attempts for an owner (milliseconds).
 pub const OWNER_QUIET_MS: i64 = 60_000;
 /// Waits after the 1st, 2nd, ... unsuccessful attempt (milliseconds).
 pub const BACKOFF_MS: [i64; 6] = [30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
@@ -101,10 +101,10 @@ pub enum Entry {
     GaveUp { last: Option<Unsent> },
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct State {
     approvals: BTreeMap<String, Entry>,
-    /// When each owner last had a push accepted.
+    /// When each owner last started a delivery attempt.
     owners: BTreeMap<String, i64>,
     /// Where the next round's scan continues (creation time, id); none: from
     /// the start.
@@ -208,9 +208,21 @@ impl Notifier {
             .mode(0o600)
             .open(&temporary)
             .map_err(failed)?;
-        file.write_all(&bytes).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        fs::rename(&temporary, self.home.join(STATE_FILE)).map_err(failed)
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let replaced = written.and_then(|()| fs::rename(&temporary, self.home.join(STATE_FILE)));
+        if replaced.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        replaced.map_err(failed)
+    }
+
+    fn save_if_changed(&self, state: &State, saved: &mut State) -> Result<(), &'static str> {
+        if state != saved {
+            self.save(state)?;
+            saved.clone_from(state);
+        }
+        Ok(())
     }
 
     /// The durable state of one approval (for tests and diagnostics).
@@ -220,9 +232,19 @@ impl Notifier {
 
     /// One round at `now` (milliseconds since the epoch).
     pub async fn round(&self, push: &Push, store: &Store, now: i64) -> Result<Round, &'static str> {
+        self.round_with_clock(push, store, || now).await
+    }
+
+    async fn round_with_clock(
+        &self,
+        push: &Push,
+        store: &Store,
+        clock: impl Fn() -> i64,
+    ) -> Result<Round, &'static str> {
         let _one = self.lock.lock().await;
         let unavailable = |_| "push notifier: approvals unavailable";
-        let mut state = self.load()?;
+        let mut saved = self.load()?;
+        let mut state = saved.clone();
         // Page through the pending approvals from where the last round stopped.
         let mut seen: Vec<PendingApproval> = Vec::new();
         let mut after = state.scan_after.clone();
@@ -267,6 +289,7 @@ impl Notifier {
         let mut round = Round::default();
         // Due approvals, grouped by owner: one push covers all of them. The
         // attempt budget is checked before any send.
+        let now = clock();
         let mut due: HashMap<String, Vec<&PendingApproval>> = HashMap::new();
         for approval in &seen {
             let entry = state
@@ -297,13 +320,13 @@ impl Notifier {
                     .push(approval);
             }
         }
-        self.save(&state)?;
+        self.save_if_changed(&state, &mut saved)?;
         for (owner, approvals) in due {
             let quiet_until = state
                 .owners
                 .get(&owner)
                 .map_or(i64::MIN, |at| at + OWNER_QUIET_MS);
-            if now < quiet_until {
+            if clock() < quiet_until {
                 for approval in approvals {
                     if let Some(Entry::Waiting { next_ms, .. }) =
                         state.approvals.get_mut(&approval.id)
@@ -312,7 +335,7 @@ impl Notifier {
                     }
                     round.deferred.push(approval.id.clone());
                 }
-                self.save(&state)?;
+                self.save_if_changed(&state, &mut saved)?;
                 continue;
             }
             // Still pending right now? An approval decided meanwhile is not alerted.
@@ -329,11 +352,14 @@ impl Notifier {
                 }
             }
             if current.is_empty() {
-                self.save(&state)?;
+                self.save_if_changed(&state, &mut saved)?;
                 continue;
             }
-            // Count the attempt before sending: a crash mid-send still uses
-            // up an attempt, so the retries stay bounded.
+            // Persist the attempt and quiet period before sending. A crash
+            // mid-send may have left an alert on the phone.
+            // NoTarget and KeyUnavailable also start the 60-second quiet period.
+            let now = clock();
+            state.owners.insert(owner, now);
             for approval in &current {
                 if let Some(Entry::Waiting {
                     attempts, next_ms, ..
@@ -341,10 +367,10 @@ impl Notifier {
                 {
                     let index = (*attempts as usize).min(BACKOFF_MS.len() - 1);
                     *attempts += 1;
-                    *next_ms = now + BACKOFF_MS[index];
+                    *next_ms = now + BACKOFF_MS[index].max(OWNER_QUIET_MS);
                 }
             }
-            self.save(&state)?;
+            self.save_if_changed(&state, &mut saved)?;
             let owner_id = &current[0].owner_id;
             let results = match self
                 .sender
@@ -361,13 +387,12 @@ impl Notifier {
                             *last = Some(Unsent::Unavailable);
                         }
                     }
-                    self.save(&state)?;
+                    self.save_if_changed(&state, &mut saved)?;
                     return Err("push notifier: subscriptions unavailable");
                 }
             };
             match classify(&results) {
                 Ok(()) => {
-                    state.owners.insert(owner.clone(), now);
                     for approval in current {
                         state
                             .approvals
@@ -393,7 +418,7 @@ impl Notifier {
                     }
                 }
             }
-            self.save(&state)?;
+            self.save_if_changed(&state, &mut saved)?;
         }
         Ok(round)
     }
@@ -403,7 +428,7 @@ impl Notifier {
     pub async fn run(self: Arc<Self>, push: Arc<Push>, store: Store) {
         let mut swept = tokio::time::Instant::now();
         loop {
-            if let Err(reason) = self.round(&push, &store, now_ms()).await {
+            if let Err(reason) = self.round_with_clock(&push, &store, now_ms).await {
                 eprintln!("{reason}");
             }
             // Subscriptions of devices that expired meanwhile (hourly).

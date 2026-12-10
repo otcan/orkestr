@@ -14,13 +14,21 @@ impl LedgerCase {
         self.dispatch_next(c, key).await.ledger_enrolled()
     }
 
+    pub(crate) async fn start_turn_goals_enabled(&self, c: &ConversationId, key: &str) -> bool {
+        self.dispatch_next(c, key).await.goals_enabled()
+    }
+
     /// `start_turn`, returning its consumed Deep dispatch's turn text as Core
     /// assembled it (grouping and update notes included).
     pub(crate) async fn start_turn_text(&self, c: &ConversationId, key: &str) -> String {
         self.dispatch_next(c, key).await.text().to_owned()
     }
 
-    async fn dispatch_next(&self, c: &ConversationId, key: &str) -> Box<ConsumedProviderDispatch> {
+    pub(crate) async fn dispatch_next(
+        &self,
+        c: &ConversationId,
+        key: &str,
+    ) -> Box<ConsumedProviderDispatch> {
         let (handle, owner) = (&self.case.handle, &self.case.owner);
         let deep = handle.ensure_role_bindings(owner, c).await.unwrap().deep;
         let deep = if deep.native_session_id.is_some() {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
 import { createLive, pushChangedAndWait } from './headless-live-channel-mock.mjs';
+import { operatorAlerts } from './headless-operator-alerts.mjs';
 
 const APPROVAL_DIGEST = 'd'.repeat(64);
 const requestId = n => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
@@ -129,6 +130,7 @@ export async function needsYou({ page, state, origin, phone }) {
     kind: 'request.respond', request_id: requestId(1), expected_request_revision: 1,
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
+  await operatorAlerts({ page, state, origin, phone });
 }
 
 export async function needsYouTablet({ page, state, origin }) {
@@ -137,6 +139,7 @@ export async function needsYouTablet({ page, state, origin }) {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
   const watch = () => page.waitForFunction(url => globalThis.orkestrLive?.current(url), { timeout: 10000 }, path);
+  const push = (step, verify) => pushChangedAndWait(state, path, `needs-you-live-and-truncated (${step})`, verify);
 
   // An authenticated viewer with no retention namespace, at the tablet width.
   state.browserGlobal = undefined;
@@ -167,11 +170,10 @@ export async function needsYouTablet({ page, state, origin }) {
     `orkestr.v2.needsYouHidden.viewer.${A}`);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await badge(3);
-  await watch();
   await page.waitForSelector('#composer');
   assert.equal(await page.$('#needs-you-here'), null, 'the generic storage key restores Hide');
   state.ledgerItems.push(request(4, A, 'Assistant', 'information', 'What is the fourth title?'));
-  await pushChangedAndWait(state, path, 'Needs you badge update', () => badge(4));
+  await push('badge update', () => badge(4));
   await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
   assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
 
@@ -187,8 +189,8 @@ export async function needsYouTablet({ page, state, origin }) {
 
   const outage = '.global-needs-you .ledger-update-error';
   state.ledgerOffline = true;
-  await pushChangedAndWait(state, path, 'Needs you outage', () => page.waitForSelector(outage, { visible: true }));
+  await push('outage', () => page.waitForSelector(outage, { visible: true }));
   await badge(4);
   state.ledgerOffline = false;
-  await pushChangedAndWait(state, path, 'Needs you recovery', () => page.waitForSelector(outage, { hidden: true }));
+  await push('recovery', () => page.waitForSelector(outage, { hidden: true }));
 }

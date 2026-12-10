@@ -100,6 +100,8 @@ pub(crate) fn turn_text(
     conversation: &str,
     text: &str,
     ledger_enrolled: bool,
+    goals_enabled: bool,
+    goal_notice: bool,
 ) -> String {
     match role {
         orkestr_v2_contracts::runtime::Role::Fast => format!("{FAST_TURN_NOTE}\n\n{text}"),
@@ -108,6 +110,8 @@ pub(crate) fn turn_text(
             conversation,
             text,
             ledger_enrolled,
+            goals_enabled,
+            goal_notice,
         ),
         orkestr_v2_contracts::runtime::Role::Worker => text.to_owned(),
     }
@@ -122,6 +126,8 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         &binding.conversation_id.to_string(),
         capability.text(),
         capability.ledger_enrolled(),
+        capability.goals_enabled(),
+        capability.goal_notice(),
     );
     match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
@@ -245,12 +251,15 @@ mod fast_contract_tests {
         assert!(FAST_TURN_NOTE.starts_with('[') && FAST_TURN_NOTE.ends_with(']'));
         assert!(FAST_TURN_NOTE.len() + 2 <= orkestr_v2_store_sqlite::FAST_NOTE_RESERVE);
         let input = "x".repeat(orkestr_v2_store_sqlite::FAST_INPUT_BUDGET);
-        let fast = turn_text(Role::Fast, C, &input, false);
+        let fast = turn_text(Role::Fast, C, &input, false, false, false);
         assert!(fast.len() <= 32_768);
         let prefix = format!("{FAST_TURN_NOTE}\n\n");
         assert_eq!(fast.strip_prefix(&prefix), Some(input.as_str()));
-        assert_eq!(turn_text(Role::Deep, C, &input, false), input);
-        assert_eq!(turn_text(Role::Worker, C, &input, false), input);
+        assert_eq!(turn_text(Role::Deep, C, &input, false, false, false), input);
+        assert_eq!(
+            turn_text(Role::Worker, C, &input, false, false, false),
+            input
+        );
     }
 
     #[test]
@@ -259,8 +268,8 @@ mod fast_contract_tests {
 [WhatsApp attachments imported into this conversation's attachment store, manifest 00000000-0000-4000-8000-000000000001:\n\
 - image.jpg (image/jpeg, 1024 bytes, reference 00000000-0000-4000-8000-000000000002, local file /synthetic/media/0000.jpg)\n\
 Open the local file to see an attachment (for an image use your image viewing tool).]";
-        let deep = turn_text(Role::Deep, C, input, false);
-        let fast = turn_text(Role::Fast, C, input, false);
+        let deep = turn_text(Role::Deep, C, input, false, false, false);
+        let fast = turn_text(Role::Fast, C, input, false, false, false);
         assert_eq!(deep, input);
         assert_eq!(fast, format!("{FAST_TURN_NOTE}\n\n{input}"));
         // The whole input, including every attachment reference, follows the
@@ -270,6 +279,9 @@ Open the local file to see an attachment (for an image use your image viewing to
             deep
         );
         assert!(fast.contains("local file /synthetic/media/0000.jpg"));
-        assert_eq!(turn_text(Role::Worker, C, input, false), input);
+        assert_eq!(
+            turn_text(Role::Worker, C, input, false, false, false),
+            input
+        );
     }
 }

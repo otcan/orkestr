@@ -8,6 +8,7 @@ import puppeteer from 'puppeteer';
 import {createManifest,prepareSnapshot} from '../apps/ui/scripts/ui_release.mjs';
 import {A,startMock} from './headless-workspace-mock.mjs';
 import {latch,proxyFixture} from './headless-ui-release-fixture.mjs';
+import {uiBuildNotice} from './headless-ui-build-notice.mjs';
 
 assert.equal(process.env.CI,'true','Synthetic browser acceptance only');
 assert.ok(process.env.UI_BUNDLE_DIR,'UI_BUNDLE_DIR required');
@@ -99,6 +100,7 @@ try{
   assert.equal((await fetch(proxy.origin,{headers:{'if-none-match':tag}})).status,304);
   const asset=await fetch(proxy.origin+snapshots[1].plan.asset_prefix+'encrypted_upload.js');assert.match(asset.headers.get('cache-control'),/immutable/);assert.equal(asset.headers.get('x-content-type-options'),'nosniff');
   assert.equal((await fetch(proxy.origin+'/_ui/'+('0'.repeat(64))+'/missing.js')).status,404);
+  await uiBuildNotice({page:last,proxy,loaded:snapshots[0].plan.release_id,next:snapshots[1].plan.release_id});
   if(process.env.SCREENSHOT_DIR){await mkdir(process.env.SCREENSHOT_DIR,{recursive:true});await first.screenshot({path:join(process.env.SCREENSHOT_DIR,'ui-release-old-A-after-rollback.png')});await second.screenshot({path:join(process.env.SCREENSHOT_DIR,'ui-release-retained-B.png')});}
   assert.deepEqual(errors,[]);
   console.log('Mounted UI A -> B -> rollback passed; retained imports/upload and one synthetic API input; fixed fixture process');

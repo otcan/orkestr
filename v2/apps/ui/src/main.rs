@@ -29,6 +29,7 @@ mod desk_sharing_view;
 mod desktop_open_view;
 mod desktop_resource_row;
 mod devices_view;
+mod enrollment_view;
 mod execution_panel;
 mod execution_poll;
 mod held_inputs_poll;
@@ -60,6 +61,7 @@ mod message_actions_view;
 mod message_time_view;
 mod model_settings_view;
 mod new_whatsapp_chat;
+mod operator_alerts_view;
 mod orkestr_settings_view;
 mod outbox_driver;
 mod outbox_view;
@@ -72,6 +74,7 @@ mod provider_handoff_view;
 mod provider_quota_panel;
 mod provider_sign_in_view;
 mod push_optin_view;
+mod reply_quote_view;
 mod restricted_view;
 mod rich_text_view;
 mod run_updates_view;
@@ -82,6 +85,7 @@ mod steering_view;
 mod stop_button;
 mod task_center_client;
 mod task_center_controller;
+mod task_center_goals;
 mod task_center_rows;
 mod task_center_threads;
 mod timer_bridge;
@@ -99,6 +103,7 @@ mod tracker_source_view;
 mod tracker_table_view;
 mod tracker_view;
 mod transport;
+mod ui_build_notice;
 mod upload_progress_view;
 mod v1_manage_view;
 mod v1_thread_view;
@@ -179,6 +184,8 @@ fn App() -> Element {
     let ledger_requests = use_context_provider(|| ledger_controller::LedgerRequests {
         snapshot: Signal::new(None),
         read_error: Signal::new(String::new()),
+        alerts: Signal::new(None),
+        alerts_error: Signal::new(String::new()),
     });
     let global_views = use_context_provider(|| GlobalViews {
         desks: Signal::new(0),
@@ -299,6 +306,7 @@ fn App() -> Element {
         style { "{include_str!(\"shell_layout.css\")}" }
         style { "{include_str!(\"message_marks.css\")}" }
         style { "{include_str!(\"ledger.css\")}" }
+        style { "{include_str!(\"operator_alerts.css\")}" }
         style { "{include_str!(\"task_center.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
@@ -320,8 +328,8 @@ fn App() -> Element {
                             "Apps"
                         }
                         {
-                            let count = ledger_requests.snapshot.read().as_ref().map_or(0, |list| list.total());
-                            let unavailable = !ledger_requests.read_error.read().is_empty();
+                            let count = ledger_requests.needs_you_count();
+                            let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
@@ -390,6 +398,7 @@ fn App() -> Element {
                     }, if logging_out() { "Signing out…" } else { "Sign out" } }
                 }
             }
+            ui_build_notice::UiBuildNotice {}
             if csrf().is_empty() || notice().contains("not confirmed") {
                 p { class: "app-notice", role: "status", "{notice}" }
             }

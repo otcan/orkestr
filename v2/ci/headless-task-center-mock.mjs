@@ -15,7 +15,35 @@ function cursorPage(rows, query, max) {
     total: rows.length, truncated: next < rows.length };
 }
 
-export function taskCenterApi(state, req, res, url, json) {
+function projectedGoals(state, thread) {
+  return (thread.goals ?? []).map(goal => {
+    const request = goal.pending_decision;
+    if (!request) return goal;
+    const answer = state.ledgerPosts.find(({ command }) =>
+      command.kind === 'request.respond' && command.request_id === request.id);
+    if (!answer) return goal;
+    const approved = answer.command.response.option === 'approve';
+    return { ...goal,
+      objective: approved ? request.context : goal.objective,
+      pending_decision: null,
+      latest_decision: { id: request.id, short_ref: request.short_ref, revision: 1,
+        state: approved ? 'satisfied' : 'declined' },
+    };
+  });
+}
+
+export async function taskCenterApi(state, req, res, url, json, body) {
+  if (req.method === 'POST' && url.pathname === '/api/v2/task-center/enrollment-plan') {
+    const { wave } = JSON.parse(await body(req));
+    const reason = wave === null ? 'Eligible for preview' : `Eligible for wave ${wave}`;
+    json(res, 200, {
+      coverage: { enrolled: 0, pending: 1, excluded: 0 },
+      items: [{ conversation: { id: '00000000-0000-4000-8000-00000000000a', title: 'Assistant' },
+        wave: wave ?? 1, action: 'enroll', reason }],
+      total: 1, truncated: false,
+    });
+    return true;
+  }
   if (req.method !== 'GET') return false;
   const checkpoint = state.taskCenter?.checkpoints?.[url.pathname];
   if (checkpoint) {
@@ -42,7 +70,7 @@ export function taskCenterApi(state, req, res, url, json) {
         (!q.has('conversation') || row.conversation.id === q.get('conversation'))), q, pageSize));
       return true;
     case '/api/v2/task-center/threads':
-      json(res, 200, cursorPage(threads.map(thread => ({ ...thread,
+      json(res, 200, cursorPage(threads.map(thread => ({ ...thread, goals: projectedGoals(state, thread),
         counters: counter(current.filter(row => row.conversation.id === thread.conversation.id),
           open.filter(({ request }) => request.conversation_id === thread.conversation.id)) })), q, 50));
       return true;

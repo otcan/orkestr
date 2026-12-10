@@ -19,12 +19,17 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+hmac = "=0.12.1"
 uuid = { workspace = true, features = ["v4"] }
+url = "=2.5.9"
 # IANA zone rules are bundled so timer DST arithmetic never depends on host tzdata.
 jiff = { version = "=0.2.37", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # age file format (X25519 recipients) for attachment objects at rest.
 age = { version = "=0.11.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
+# Use the same SQLite VFS and lock tracking as SQLx.
+libsqlite3-sys = { version = "=0.39.1", default-features = false }
+url = "=2.5.9"
 # Open installation-local coordinator files without following symlinks.
 rustix = { version = "=1.1.6", features = ["fs"] }

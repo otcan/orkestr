@@ -86,7 +86,9 @@ pub(crate) fn floor(path: &str) -> Option<Duration> {
     }
     if matches!(
         path,
-        "/api/v2/ledger/needs-you" | "/api/v2/task-center/counters"
+        "/api/v2/ledger/needs-you"
+            | "/api/v2/task-center/counters"
+            | orkestr_v2_contracts::operator_alerts::PATH
     ) {
         return Some(Duration::from_secs(60));
     }

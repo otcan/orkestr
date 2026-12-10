@@ -3,7 +3,14 @@
 // so the page falls back to the event stream). The test pushes `changed`
 // frames and can stall the channel (no hello, no heartbeat).
 export function createLive() {
-  return { streams: new Set(), opens: [], openListeners: new Set(), stalled: false };
+  return { streams: new Set(), opens: [], openListeners: new Set(), stalled: false, snapshotRevisions: new Map() };
+}
+
+const versionedSnapshots = new Set(['/api/v2/ledger/needs-you', '/api/v2/operator-alerts']);
+
+export function snapshotTag(state, path) {
+  const revision = state.liveChannel?.snapshotRevisions.get(path) ?? 0;
+  return `W/"synthetic-snapshot-${revision}"`;
 }
 
 const frame = (res, value) => res.write(`event: ${value.t}\ndata: ${JSON.stringify(value)}\n\n`);
@@ -18,11 +25,17 @@ export function liveChannelMock(state) {
       fallback_polls: Number(url.searchParams.get('fallback_polls') ?? 0) });
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform' });
     res.write(`: ${' '.repeat(2048)}\n\n`);
-    const stream = { res, paths, send: value => frame(res, value) };
+    const stream = { res, paths, watching: !channel.stalled, send: value => frame(res, value) };
     channel.streams.add(stream);
-    if (!channel.stalled) {
+    if (stream.watching) {
       stream.send({ t: 'hello', v: 1, channel: 'synthetic', transport: 'sse', heartbeat_ms: 400, max_paths: 32 });
-      stream.send({ t: 'watching', paths: paths.map(path => ({ path, fp: '~synthetic' })), recent: false });
+      for (const path of paths) {
+        const versioned = versionedSnapshots.has(path);
+        // A reopened stream observes the latest snapshot even when no stream
+        // was connected at the moment that the fixture changed.
+        stream.send({ t: 'watching', paths: [{ path, fp: versioned ? snapshotTag(state, path) : '~synthetic' }],
+          recent: versioned && channel.snapshotRevisions.has(path) });
+      }
     }
     const beat = setInterval(() => { if (!channel.stalled) stream.send({ t: 'hb', at_ms: Date.now() }); }, 400);
     res.once('close', () => { clearInterval(beat); channel.streams.delete(stream); });
@@ -31,17 +44,26 @@ export function liveChannelMock(state) {
   };
 }
 
-function sendChanged(stream, path) {
-  if (stream.res.destroyed || stream.res.writableEnded || !stream.paths.includes(path)) return false;
-  stream.send({ t: 'changed', paths: [{ path, fp: `~${Date.now()}` }] });
-  return true;
+function subscribed(stream, path) {
+  const { res } = stream;
+  return stream.watching && stream.paths.includes(path) && res.writable && !res.destroyed && !res.writableEnded;
 }
 
-/** Tells every open stream watching `path` that its answer changed. */
+function changedFrame(state, path) {
+  if (!versionedSnapshots.has(path)) return { t: 'changed', paths: [{ path, fp: `~${Date.now()}` }] };
+  const { snapshotRevisions } = state.liveChannel;
+  snapshotRevisions.set(path, (snapshotRevisions.get(path) ?? 0) + 1);
+  return { t: 'changed', paths: [{ path, fp: snapshotTag(state, path) }] };
+}
+
+/** Publishes a new snapshot and tells every open stream watching `path`. */
 export function pushChanged(state, path) {
+  const change = changedFrame(state, path);
   let sent = 0;
   for (const stream of state.liveChannel.streams) {
-    if (sendChanged(stream, path)) sent += 1;
+    if (!subscribed(stream, path)) continue;
+    stream.send(change);
+    sent += 1;
   }
   return sent;
 }
@@ -54,8 +76,13 @@ export async function pushChangedAndWait(state, path, step, verify) {
   const timeout = setTimeout(() => reject(new Error(
     `${step}: no SSE subscriber watching ${path} within ${timeoutMs} ms`,
   )), timeoutMs);
+  let change;
   const send = stream => {
-    if (sendChanged(stream, path)) resolve();
+    if (!subscribed(stream, path)) return;
+    // Every replacement stream sees the same revision for this change.
+    change ??= changedFrame(state, path);
+    stream.send(change);
+    resolve();
   };
   openListeners.add(send);
   try {
