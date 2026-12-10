@@ -30,7 +30,7 @@ WORKER_HEALTHY_S = 300
 MUTABLE_KEYS = ("enabled", "revoked", "progress_updates", "attachments", "max_outstanding_inputs", "max_input_age_seconds",
                 "participants", "owner_label", "instructions_path", "fast_reply_policy", "auto_steer",
                 "owner_only_verified", "deep_heartbeat", "local_reply_mirror", "connected_assistant_label", "deep_updates",
-                "read_receipts")
+                "read_receipts", "goal_footer")
 
 
 class Binding:
@@ -227,6 +227,7 @@ class Registry:
                                        and binding.config["progress_updates"] is True
                                        and not scrubs_paths(binding.config))
         binding.ledger.work_notices = binding.worker.work_notices and binding.config.get("deep_heartbeat", True)
+        binding.ledger.goal_footer = binding.config.get("goal_footer", True)
         binding.worker.deep_heartbeat = binding.config.get("deep_heartbeat", True) is not False
         binding.worker.owner_label = binding.config.get("owner_label")
         binding.worker.deep_updates = deep_updates_enabled(binding.config)

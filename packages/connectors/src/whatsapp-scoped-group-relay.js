@@ -235,7 +235,7 @@ export function createScopedGroupRelay({config, api, send, log = () => {}, inbox
     if (answer.remoteMessageId && !db.prepare('SELECT 1 FROM remote_delivery_reports WHERE id=?').get(payloadId)) {
       const requestIds = chunks.map((_, index) => `reply:${key(`${input.id}:${answer.id}:${index}`)}`);
       await api(`/api/threads/${encodeURIComponent(group.threadId)}/messages/${encodeURIComponent(answer.id)}/scoped-relay-delivery`,
-        {method: 'POST', body: scopedNeedsYouDeliveryReport(db, requestIds, chunks, answer.text)});
+        {method: 'POST', body: scopedNeedsYouDeliveryReport(db, requestIds, chunks, answer.text, answer.remoteLedgerFooter)});
       db.prepare('INSERT OR IGNORE INTO remote_delivery_reports VALUES(?,?)').run(payloadId, new Date().toISOString());
       log({event: 'remote_delivery_reported', threadId: group.threadId, messageId: answer.id});
     }

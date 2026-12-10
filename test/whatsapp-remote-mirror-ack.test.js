@@ -224,13 +224,15 @@ test("only explicitly remote progress changes mirror policy", () => {
   assert.equal(remoteAttachmentMediaType("not a type"), "application/octet-stream");
 });
 
-test("a mirrored reply keeps the remote provider and model for the debug footer", async t => {
+test("a mirrored reply keeps its ledger footer and remote model metadata", async t => {
   const f = await fixture(t);
   await f.route();
-  f.exportRow({ id: "example-model-final", phase: "final_answer", text: "Answer.", provider: "codex", model: "example-model-1", identitySource: "run", observedReasoningEffort: "low", sourceInputId: "example-remote-user", runId: "example-run",
+  f.exportRow({ id: "example-model-final", phase: "final_answer", text: "Answer.\n\nOpen: 4 tasks", ledgerFooter: "Open: 4 tasks",
+    provider: "codex", model: "example-model-1", identitySource: "run", observedReasoningEffort: "low", sourceInputId: "example-remote-user", runId: "example-run",
     quickProvider: "codex", quickModel: "example-mini", quickObservedReasoningEffort: "low" });
   await deliver(f);
   const reply = (await listThreadMessages("example-thread", f.env)).find((row) => row.role === "assistant");
+  assert.equal(reply.remoteLedgerFooter, "Open: 4 tasks");
   assert.equal(reply.remoteProvider, "codex");
   assert.equal(reply.remoteModel, "example-model-1");
   assert.equal(reply.remoteLayer, "deep");

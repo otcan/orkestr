@@ -1,7 +1,7 @@
 //! Task Center conversation reads and WhatsApp adapter status commands.
 use super::*;
 use orkestr_v2_contracts::{
-    ledger::WhatsappTaskCommand,
+    ledger::{WhatsappTaskCommand, WhatsappTaskSource},
     task_center::{TaskListQuery, TasksForMessagesQuery},
 };
 use serde::de::DeserializeOwned;
@@ -24,6 +24,30 @@ pub(super) fn router() -> Router<AppState> {
             "/api/v2/conversations/{id}/ledger/whatsapp/tasks/commands",
             post(whatsapp_command),
         )
+        .route(
+            "/api/v2/conversations/{id}/ledger/whatsapp/tasks/sources",
+            post(whatsapp_source),
+        )
+}
+
+async fn whatsapp_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<WhatsappTaskSource>, JsonRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let (message_id, duplicate) = state
+        .store
+        .ledger_whatsapp_task_source(&credential, &owner, &conversation(&id)?, &json(request)?)
+        .await
+        .map_err(adapter_failure)?;
+    let status = if duplicate {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(serde_json::json!({"message_id": message_id}))).into_response())
 }
 
 fn json<T: DeserializeOwned>(request: Result<Json<T>, JsonRejection>) -> Result<T, Error> {

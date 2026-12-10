@@ -282,6 +282,8 @@ async function appendRemoteAssistantMessage({ thread, remote, remoteMessage, par
     ...(remoteMessage.workDeadlineMs !== undefined
       ? { remoteWorkDeadline: String(Number.isSafeInteger(remoteMessage.workDeadlineMs) ? remoteMessage.workDeadlineMs : 0) }
       : {}),
+    ...(typeof remoteMessage.ledgerFooter === "string" && remoteMessage.ledgerFooter.length <= 360
+      ? { remoteLedgerFooter: remoteMessage.ledgerFooter } : {}),
     ...(Number.isSafeInteger(remoteMessage.exportSequence) ? { remoteExportSequence: String(remoteMessage.exportSequence) } : {}),
     ...(pickString(remoteMessage.kind).toLowerCase() === "progress" ? { remoteKind: "progress" } : {}),
     remoteSyncedAt: new Date().toISOString(),

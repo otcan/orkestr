@@ -248,6 +248,15 @@ pub struct WhatsappTaskCommand {
     pub task_n: i64,
 }
 
+/// Register one adapter-verified WhatsApp task action without starting a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappTaskSource {
+    pub command_id: Uuid,
+    pub kind: WhatsappTaskCommandKind,
+    pub task_n: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

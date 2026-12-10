@@ -76,6 +76,27 @@ test('a longer reply within the budget is numbered parts cut at paragraphs, in o
   assert.deepEqual(chunk(text, {replyPrefix: 'agent:'}), entries, 'the same reply always splits the same way');
 });
 
+test('the ledger suffix stays on the visible last part or attachment preview', () => {
+  const body = 'Draft ready. '.repeat(450).trim();
+  const ledger = 'Open: 4 tasks';
+  const needsYou = '—\n*Needs you here (4)*\n1 · A\n2 · B\n3 · C\nAll open: app.example.test';
+  const format = (text, maxReplyChars) => scopedGroupReplyChunks({text, message: {id: 'sample', remoteLedgerFooter: ledger},
+    config: {maxReplyChars}, env: {}});
+
+  const text = `${body}\n\n${ledger}`;
+  const chunks = format(text, 1000);
+  assert.ok(chunks[0].endsWith(`${marker}\n\n${ledger}`));
+  assert.equal(chunks[1].document.text, body);
+  assert.equal(needsYouReplyPart(chunks, text, ledger), null);
+
+  const withQuestions = `${body}\n\n${needsYou}\n\n${ledger}`;
+  for (const [limit, footerPart] of [[1000, 0], [10000, 1]]) {
+    const parts = format(withQuestions, limit);
+    assert.ok(parts[footerPart].endsWith(`\n\n${needsYou}\n\n${ledger}`));
+    assert.equal(needsYouReplyPart(parts, withQuestions, ledger), footerPart);
+  }
+});
+
 test('a whole 32 KiB reply (two-byte letters) is numbered parts, never a document', () => {
   const sentence = 'Çalışma planı güncellendi; bütçe, iş paketleri ve ölçütler şöyle sıralandı. ';
   let text = '';

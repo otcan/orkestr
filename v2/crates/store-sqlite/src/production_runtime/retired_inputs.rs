@@ -5,6 +5,8 @@ use orkestr_v2_contracts::{
     OwnerInputRetirementRequest,
 };
 
+pub(crate) const WHATSAPP_TASK_SOURCE: &str = "whatsapp_task_source";
+
 impl Store {
     pub async fn retire_owner_input_for_browser(
         &self,
@@ -20,6 +22,7 @@ impl Store {
             || message.0.is_nil()
             || !request.is_valid()
             || request.reason == InputDisposition::COORDINATOR_ATTACHED
+            || request.reason == WHATSAPP_TASK_SOURCE
             || request.request_key.starts_with("coordinator_attached:")
             || request
                 .request_key

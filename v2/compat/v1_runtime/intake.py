@@ -119,6 +119,10 @@ def admit(worker, data, merge_burst=True):
             worker.ledger.finish_silently(data, "coordinator_attached")
             return False
         worker.ledger.save(data)
+        # Warm the optional cache while the conversation is working, after
+        # Core has verified this binding. The lookup never waits here.
+        if worker.ledger.goal_footer and worker.ledger.goal_footer_cache is not None:
+            worker.ledger.goal_footer_cache.line()
     worker.fire_trigger(data)
     return True
 
