@@ -55,6 +55,20 @@ pub(crate) fn real_migrations() -> RealMigrations {
 
 /// Restore schema 112 in a historical fixture, inside its write transaction.
 pub(crate) async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
+    sqlx::raw_sql(
+        "DROP INDEX production_observations_pending_completion;
+         DROP INDEX worker_provider_delegations_parent_run;
+         DROP INDEX dormant_timers_enabled_due;",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=118")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cut_timer_retry_dispositions")
         .fetch_one(&mut *connection)
         .await
