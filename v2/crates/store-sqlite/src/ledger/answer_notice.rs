@@ -1,7 +1,7 @@
 //! Non-blocking Needs you notices for web answers that could not run.
 use super::rows::{load_request, load_task};
 use super::system_limits::{insert_direction, Direction};
-use super::*;
+use super::{enrollment::PARTICIPATING, *};
 use crate::production_runtime::cut_release::{occurred_ms, release_stop, CUT_RELEASE_SLACK_MS};
 
 const GRACE_MS: i64 = 10 * 60 * 1000;
@@ -34,6 +34,7 @@ fn candidates_sql() -> String {
  JOIN reasoning_inbox i ON i.message_id=m.id AND i.conversation_id=m.conversation_id
  LEFT JOIN ledger_message_links l ON l.owner_id=m.owner_id AND l.message_id=m.id
  WHERE k.owner_id=(SELECT id FROM owners WHERE singleton=1)
+  AND {PARTICIPATING}
   AND k.state='held' AND k.hold='source_superseded' AND k.updated_ms<=?
   AND (k.response_id IS NOT NULL OR l.response_id IS NOT NULL)
   AND substr(m.request_key,1,7)='ledger:'
@@ -143,7 +144,7 @@ pub(super) async fn notice_cut(c: &mut Conn, answer: &Answer, now: i64) -> Resul
         "SELECT EXISTS(
         SELECT 1 FROM ledger_continuations k
         JOIN ledger_enrollments n ON n.owner_id=k.owner_id AND n.conversation_id=k.conversation_id
-        WHERE k.id=? AND NOT {NOTICE_EXISTS})"
+        WHERE k.id=? AND {PARTICIPATING} AND NOT {NOTICE_EXISTS})"
     ))
     .bind(&answer.id)
     .fetch_one(&mut *c)

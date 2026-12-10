@@ -332,11 +332,16 @@ impl Store {
             .bind(&me).bind(&here).bind(now_ms() - AGENT_REQUEST_WINDOW_MS).bind(i64::from(LEDGER_PAGE_MAX))
             .fetch_all(&mut *c).await.map_err(unavailable)?;
         let requests = requests_with_answers(c, &me, &rows).await?;
+        let goals = super::goals::list(c, &me, &here, now_ms()).await?;
         let snapshot_sequence = event_sequence(c, &me).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(LedgerAgentSnapshot {
             conversation_id: conversation.0,
+            run_id: caller.run(),
             enrolled,
+            goals_enabled: goals.goals_enabled,
+            goals: goals.goals,
+            goals_total: goals.total,
             tasks,
             requests,
             snapshot_sequence,

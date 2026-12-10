@@ -284,6 +284,10 @@ async fn a_refused_restore_keeps_the_hold_and_is_reported_then_skipped() {
         .unwrap();
     assert_eq!(messages(&over), ids(&[later]));
     assert_eq!(over.skipped[0].message_id, timer.to_string());
+    assert_eq!(
+        over.skipped[0].disposition,
+        Some("intent restore was still backing off at the cut deadline")
+    );
     assert!(over.parked.is_empty() && over.blocked.is_none());
     assert_eq!(over.remaining, 0);
     assert!(held(&case, timer).await && !held(&case, later).await);

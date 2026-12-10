@@ -1,20 +1,21 @@
 use super::{read_attachment, ConversationId, Path, Uuid};
 use crate::production_runtime::ledger_fixture::LedgerCase;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     fs,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn write_pin(config: &Path, conversation: &ConversationId, session: Uuid, uid: Option<u32>) {
+fn write_pin(config: &Path, conversation: &ConversationId, session: Uuid, uid: Option<Value>) {
     let mut pin = json!({
         "conversation_id": conversation, "session": session, "display": "Coordinator · Example"
     });
     if let Some(uid) = uid {
-        pin["heartbeat_uid"] = json!(uid);
+        pin["heartbeat_uid"] = uid;
     }
     fs::write(config, pin.to_string()).unwrap();
+    fs::set_permissions(config, fs::Permissions::from_mode(0o640)).unwrap();
 }
 
 #[tokio::test]
@@ -36,18 +37,40 @@ async fn coordinator_validates_heartbeat_file_next_to_a_custom_pin() {
     .unwrap();
     fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o644)).unwrap();
     let uid = fs::metadata(&heartbeat).unwrap().uid();
-    let attachment = || read_attachment(&config, case.home());
-
     write_pin(&config, case.home(), session, None);
-    assert!(attachment().is_some(), "legacy pin");
+    let pin_uid = fs::metadata(&config).unwrap().uid();
+    let attachment = || read_attachment(&config, case.home(), pin_uid);
+
+    assert!(attachment().is_none(), "missing heartbeat_uid");
+    for invalid_uid in [json!(null), json!("123"), json!(-1), json!(1.5)] {
+        write_pin(&config, case.home(), session, Some(invalid_uid));
+        assert!(attachment().is_none(), "invalid heartbeat_uid");
+    }
+    write_pin(&config, case.home(), session, Some(json!(uid)));
+    assert!(attachment().is_some(), "valid pin and heartbeat");
+    assert!(read_attachment(&config, case.home(), pin_uid ^ 1).is_none());
+    let store = case
+        .store()
+        .clone()
+        .with_coordinator_config(Some(config.clone()));
+    assert_eq!(
+        store.coordinator_label(case.home()).await.is_some(),
+        pin_uid == 0,
+        "normal configuration requires a root-owned pin"
+    );
+    for mode in [0o660, 0o642] {
+        fs::set_permissions(&config, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(attachment().is_none(), "unsafe pin mode {mode:o}");
+    }
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o640)).unwrap();
     for mode in [0o664, 0o646] {
         fs::set_permissions(&heartbeat, fs::Permissions::from_mode(mode)).unwrap();
         assert!(attachment().is_none(), "unsafe heartbeat mode {mode:o}");
     }
     fs::set_permissions(&heartbeat, fs::Permissions::from_mode(0o600)).unwrap();
-    write_pin(&config, case.home(), session, Some(uid ^ 1));
+    write_pin(&config, case.home(), session, Some(json!(uid ^ 1)));
     assert!(attachment().is_none(), "owner mismatch");
-    write_pin(&config, case.home(), session, Some(uid));
+    write_pin(&config, case.home(), session, Some(json!(uid)));
     assert!(attachment().is_some(), "matching owner and stricter mode");
 
     let original = config_dir.join("original.json");
@@ -70,13 +93,14 @@ async fn coordinator_heartbeat_fifo_is_rejected_without_blocking() {
     let config = case.database().with_file_name("coordinator-pin.json");
     let heartbeat = config.with_file_name("coordinator-attached.json");
     let conversation = case.home().clone();
-    write_pin(&config, &conversation, Uuid::new_v4(), None);
+    let uid = fs::metadata(config.parent().unwrap()).unwrap().uid();
+    write_pin(&config, &conversation, Uuid::new_v4(), Some(json!(uid)));
     mkfifoat(CWD, &heartbeat, Mode::RUSR | Mode::WUSR).unwrap();
 
     // Test the synchronous read so the public async timeout cannot hide a blocked open.
     let (result, completed) = mpsc::channel();
     let reader = thread::spawn(move || {
-        let _ = result.send(read_attachment(&config, &conversation));
+        let _ = result.send(read_attachment(&config, &conversation, uid));
     });
     assert!(completed
         .recv_timeout(Duration::from_secs(2))

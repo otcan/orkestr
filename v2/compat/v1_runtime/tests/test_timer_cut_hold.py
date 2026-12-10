@@ -285,6 +285,24 @@ class ReleaseCutHoldTests(CutHoldCase):
                 self.assertEqual(len(self.finals()), 1)
                 self.assertEqual(self.windows(), [])
 
+    def test_proven_failed_open_waits_for_the_cut_retry(self):
+        row = self.queued()
+        self.cut(row)
+        row.update(window="dispatched", cut_retry_pending=True)
+        self.pass_once()
+        data = self.ledger.next_input()
+        self.assertEqual(data["phase"], timer_cut_hold.PHASE)
+        # An adapter that had already observed a dispatch waits too.
+        self.assertTrue(timer_cut_hold.retry_wait(self.new_worker(), data))
+        self.release(row)
+        row.update(window="queued", cut_retry_pending=False)
+        self.pass_once()
+        self.assertEqual(self.ledger.next_input()["phase"], "waiting_for_timer_dispatch")
+        row["window"] = "dispatched"
+        self.pass_once()
+        self.assertEqual(len(self.finals()), 1)
+        self.assertEqual(self.windows(), [])
+
     def test_core_retiring_a_waiting_occurrence_closes_it_with_an_alert(self):
         # Its Stop hold is gone yet Core lists it held: retired or disabled.
         row = self.queued()

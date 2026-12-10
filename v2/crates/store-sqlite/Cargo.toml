@@ -7,6 +7,8 @@ license.workspace = true
 [features]
 # Explicit offline harness only; never enabled by server bootstrap.
 fixture-test-controls = []
+# Allows unprivileged coordinator fixtures in dependent crates' tests.
+coordinator-test-fixtures = []
 
 [dependencies]
 orkestr-v2-contracts = { path = "../contracts" }
@@ -17,6 +19,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+hmac = "=0.12.1"
 uuid = { workspace = true, features = ["v4"] }
 # IANA zone rules are bundled so timer DST arithmetic never depends on host tzdata.
 jiff = { version = "=0.2.37", default-features = false, features = ["std", "tzdb-bundle-always"] }

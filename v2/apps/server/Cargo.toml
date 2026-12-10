@@ -38,6 +38,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 webpki-roots = "=1.0.10"
 
 [dev-dependencies]
+orkestr-v2-store-sqlite = { path = "../../crates/store-sqlite", features = ["coordinator-test-fixtures"] }
 sqlx.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # Synthetic browser identities for the sealed-attachment HTTP tests.

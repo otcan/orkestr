@@ -49,6 +49,7 @@ export function createState() {
     execution: {},
     ledgerItems: [], ledgerPosts: [], ledgerLoseNext: false, ledgerOffline: false,
     ledgerLimit: 200, browserGlobal: A, liveChannel: null,
+    taskCenter: null, taskCenterSequence: 0, taskCenterQueries: [], taskCenterContinuation: undefined,
     // ORK-797: this many payload reads of Queued errands answer 503 first.
     payloadBusy: 0,
     // "New WhatsApp chat": the first attempt stops at the adapter binding.

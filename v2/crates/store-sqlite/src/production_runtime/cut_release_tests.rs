@@ -329,3 +329,6 @@ async fn a_resume_that_comes_after_the_wait_still_runs_once_after_the_released_i
 
 #[path = "cut_release_rules_tests.rs"]
 mod rules;
+
+#[path = "cut_retry_tests.rs"]
+mod retry;

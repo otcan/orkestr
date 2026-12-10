@@ -62,9 +62,11 @@ impl Case {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn coordinator_heading_settings_are_opt_in_and_expire() {
     use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     let mut case = case().await;
     let pin_dir = case.root.join("pin");
@@ -77,30 +79,32 @@ async fn coordinator_heading_settings_are_opt_in_and_expire() {
         .unwrap()
         .as_secs();
     let label = "Coordinator · Example";
-    std::fs::write(
+    let uid = rustix::process::geteuid().as_raw();
+    let write = |path: &std::path::Path, value: serde_json::Value| {
+        fs::write(path, value.to_string()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    write(
         &config,
         serde_json::json!({
-            "conversation_id": case.conversation, "session": session, "display": label
-        })
-        .to_string(),
-    )
-    .unwrap();
+            "conversation_id": case.conversation, "session": session, "display": label,
+            "heartbeat_uid": uid
+        }),
+    );
     let beat = |expiry| {
-        std::fs::write(
+        write(
             &heartbeat,
             serde_json::json!({
                 "session": session, "refreshed_at": now, "live_until": expiry
-            })
-            .to_string(),
-        )
-        .unwrap()
+            }),
+        );
     };
     beat(now + 120);
     case.state.store = case
         .state
         .store
         .clone()
-        .with_coordinator_config(Some(config));
+        .with_coordinator_fixture(config, uid);
     let auth = case.auth();
     for suffix in ["/settings", "/settings?include_default_model=true"] {
         let (status, value) = send(&case.state, "GET", &case.path(suffix), &[&auth], "").await;

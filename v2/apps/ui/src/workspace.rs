@@ -9,6 +9,11 @@ use orkestr_v2_ui::{
 };
 use std::collections::BTreeMap;
 
+#[path = "workspace_conversation.rs"]
+mod conversation;
+pub use conversation::Chevron;
+use conversation::{ConversationNav, SelectedConversation};
+
 const SIDEBAR_COLLAPSED_KEY: &str = "orkestr.v2.sidebarCollapsed";
 
 /// Navigation changes presentation only. Work admission remains an explicit action.
@@ -27,6 +32,12 @@ pub fn Workspace(
     let mut seen_metrics = use_signal(|| *open_metrics.peek());
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
     let mut title = use_signal(|| "Assistant".to_string());
+    let mut ledger_route = use_signal(|| {
+        initial
+            .clone()
+            .filter(Route::is_task_center)
+            .unwrap_or(Route::Ledger)
+    });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
         Some(Route::Host { .. }) => Tab::Host,
@@ -35,11 +46,11 @@ pub fn Workspace(
         Some(Route::Credentials) => Tab::Credentials,
         Some(Route::Sites) => Tab::Sites,
         Some(Route::Apps) => Tab::Apps,
-        Some(Route::Ledger) => Tab::Ledger,
+        Some(route) if route.is_task_center() => Tab::Ledger,
         _ => Tab::Chat,
     });
     let mut host_charts = use_signal(|| matches!(initial, Some(Route::Host { charts: true, .. })));
-    let mut host_range = use_signal(|| match &initial {
+    let host_range = use_signal(|| match &initial {
         Some(Route::Host { range, .. }) => *range,
         _ => HostMetricsRange::Hour1,
     });
@@ -115,8 +126,11 @@ pub fn Workspace(
     });
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
-    use_page_request(global_views.ledger, move || open_page(Tab::Ledger));
-    let ledger = crate::ledger_controller::use_ledger(tab, csrf.clone(), session_scope, onexpired);
+    use_page_request(global_views.ledger, move || {
+        ledger_route.set(Route::Ledger);
+        open_page(Tab::Ledger);
+    });
+    let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
     let mut jump_to = ledger.jump_to;
     use_effect(move || {
         let Some(target) = jump_to() else { return };
@@ -130,104 +144,20 @@ pub fn Workspace(
     });
     // Published sites (ORK-834): the open chat's Site link and the Sites page.
     let sites = crate::sites_view::use_sites_catalog(session_scope);
-    // The URL follows the view: each change the owner makes is a history entry.
-    let mut shown = use_signal(|| None::<Route>);
-    use_effect(move || {
-        let route = match linked() {
-            Some(entry) => match entry.v1_thread_id {
-                Some(thread) => Route::V1Thread { thread },
-                None => return,
-            },
-            None if tab() == Tab::VirtualDesks => Route::VirtualDesks,
-            None if tab() == Tab::OrkestrSettings => Route::OrkestrSettings,
-            None if tab() == Tab::Credentials => Route::Credentials,
-            None if tab() == Tab::Sites => Route::Sites,
-            None if tab() == Tab::Apps => Route::Apps,
-            None if tab() == Tab::Ledger => Route::Ledger,
-            None if tab() == Tab::Host => Route::Host {
-                charts: host_charts(),
-                range: host_range(),
-            },
-            None if current().is_empty() => return,
-            None => Route::Conversation {
-                id: current(),
-                tab: tab(),
-            },
-        };
-        if wanted.peek().is_some() {
-            return; // a V1 chat named by the URL is still being opened
-        }
-        if shown.peek().as_ref() != Some(&route) {
-            if shown.peek().is_some() {
-                crate::conversation_location::push(&route);
-            }
-            shown.set(Some(route));
-        }
-    });
-    // Back and forward restore the view the fragment names.
-    use_future(move || async move {
-        loop {
-            let Some(hash) = crate::conversation_location::next_navigation().await else {
-                return;
-            };
-            let Some(route) = Route::parse(&hash) else {
-                continue;
-            };
-            shown.set(Some(route.clone()));
-            match route {
-                Route::Conversation {
-                    id,
-                    tab: wanted_tab,
-                } => {
-                    linked.set(None);
-                    if *current.peek() != id {
-                        execution.write().select(&id, "");
-                        current.set(id);
-                        reload += 1;
-                    }
-                    tab.set(wanted_tab);
-                }
-                Route::VirtualDesks => {
-                    linked.set(None);
-                    tab.set(Tab::VirtualDesks);
-                }
-                page @ (Route::OrkestrSettings
-                | Route::Credentials
-                | Route::Sites
-                | Route::Apps
-                | Route::Ledger) => {
-                    wanted.set(None);
-                    linked.set(None);
-                    tab.set(match page {
-                        Route::Credentials => Tab::Credentials,
-                        Route::Sites => Tab::Sites,
-                        Route::Apps => Tab::Apps,
-                        Route::Ledger => Tab::Ledger,
-                        _ => Tab::OrkestrSettings,
-                    });
-                }
-                Route::Host { charts, range } => {
-                    linked.set(None);
-                    host_charts.set(charts);
-                    host_range.set(range);
-                    tab.set(Tab::Host);
-                }
-                Route::V1Thread { thread } => {
-                    match rows_seen
-                        .peek()
-                        .iter()
-                        .find(|row| row.key == format!("v1:{thread}"))
-                    {
-                        Some(row) => {
-                            tab.set(Tab::Chat);
-                            linked.set(Some(row.clone()));
-                        }
-                        None => wanted.set(Some(thread)),
-                    }
-                }
-            }
-        }
-    });
+    crate::workspace_navigation::use_workspace_navigation(
+        crate::workspace_navigation::WorkspaceNavigation {
+            current,
+            tab,
+            ledger_route,
+            host_charts,
+            host_range,
+            linked,
+            wanted,
+            rows_seen,
+            execution,
+            reload,
+        },
+    );
     let mut link_notice = use_signal(String::new);
     use_future(move || async move {
         let Some(crate::V1Link((instance, thread))) = v1_link.peek().clone() else {
@@ -348,7 +278,7 @@ pub fn Workspace(
                     if global {
                         // An owner-wide view: named as such, with no conversation tabs.
                         div { class: "heading-title",
-                            h2 { "{tab().label()}" }
+                            h2 { if tab() == Tab::Ledger { "Task Center" } else { "{tab().label()}" } }
                             p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
                         }
                         button { class: "back-to-chat", r#type: "button", title: "Back to {title}",
@@ -450,8 +380,10 @@ pub fn Workspace(
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
                         } else if tab() == Tab::Ledger {
-                            // Owner-wide: requests waiting for the owner, never under a chat (ORK-889).
-                            crate::ledger_view::Ledger {}
+                            crate::ledger_view::Ledger {
+                                route: ledger_route(), sidebar: rows_seen, csrf, session_scope, onexpired,
+                                onroute: move |route| ledger_route.set(route),
+                            }
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
                             crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
@@ -461,100 +393,6 @@ pub fn Workspace(
                     }
                 }
             }
-        }
-    }
-}
-
-/// Runs `open` each time `requests` is bumped after mount (a page opened
-/// from a button elsewhere in the app).
-#[component]
-fn SelectedConversation(
-    id: String,
-    csrf: String,
-    session_scope: Signal<SessionScope>,
-    execution: Signal<orkestr_v2_ui::execution::Execution>,
-    drafts: Signal<BTreeMap<String, Draft>>,
-    files_open: bool,
-    onfiles: EventHandler<bool>,
-    onexpired: EventHandler<()>,
-) -> Element {
-    let mut ready = use_signal(|| false);
-    let mut retry = use_signal(|| 0_u64);
-    rsx! {
-        if ready() {
-            crate::views::Conversation { id, csrf, session_scope, execution, drafts, files_open, onfiles, onexpired }
-        } else {
-            div { class: "conversation-loading",
-                crate::beta_discovery::BetaDiscoveryGate {
-                    key: "{retry}", conversation: Some(id), session_scope, onexpired,
-                    onready: move |_| ready.set(true)
-                }
-                button { onclick: move |_| retry += 1, "Check conversation again" }
-            }
-        }
-    }
-}
-
-/// A conversation's destinations (ORK-786): Chat, Work and Files, and the
-/// rest under "More". A disclosure, not an ARIA menu: Tab moves through the
-/// items, Escape closes and returns to "More", and picking closes it. The
-/// items stay in the document while closed (hidden), so every destination
-/// keeps one stable control.
-#[component]
-fn ConversationNav(tab: Tab, onpick: EventHandler<Tab>) -> Element {
-    let mut open = use_signal(|| false);
-    let in_more = tab.in_more();
-    let mut close = move |refocus: bool| {
-        open.set(false);
-        if refocus {
-            let _ =
-                document::eval("document.getElementById('more-tabs-toggle')?.focus();return null;");
-        }
-    };
-    rsx! {
-        nav { class: "conversation-nav", "aria-label": "Conversation",
-            onkeydown: move |event| {
-                if event.key() == Key::Escape && open() {
-                    close(true);
-                }
-            },
-            for name in Tab::PRIMARY {
-                button { r#type: "button", id: "conversation-tab-{name.slug()}", class: "nav-tab", "aria-current": if tab == name { "page" } else { "false" },
-                    onclick: move |_| { close(false); onpick.call(name); },
-                    "{name.label()}"
-                }
-            }
-            div { class: "more-tabs",
-                button { id: "more-tabs-toggle", r#type: "button", class: "nav-tab more-toggle",
-                    "aria-expanded": "{open}", "aria-controls": "more-tabs-list",
-                    "aria-current": if in_more { "page" } else { "false" },
-                    onclick: move |_| open.set(!open()),
-                    "More"
-                    if in_more { span { class: "more-current", ": {tab.label()}" } }
-                    Chevron {}
-                }
-                ul { id: "more-tabs-list", class: "more-list", hidden: !open(),
-                    for name in Tab::MORE {
-                        li { key: "{name.slug()}",
-                            button { r#type: "button", class: "more-item", "aria-current": if tab == name { "page" } else { "false" },
-                                onclick: move |_| { close(false); onpick.call(name); },
-                                "{name.label()}"
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if open() { div { class: "menu-scrim", "aria-hidden": "true", onclick: move |_| close(false) } }
-    }
-}
-
-/// A small down chevron drawn as SVG (font-independent).
-#[component]
-pub fn Chevron() -> Element {
-    rsx! {
-        svg { class: "chevron", "aria-hidden": "true", view_box: "0 0 10 10", width: "10", height: "10",
-            path { d: "M2 3.5l3 3 3-3", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round" }
         }
     }
 }

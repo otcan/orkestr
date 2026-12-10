@@ -1,7 +1,9 @@
 //! One "Needs you" card: the request and the answer form for its kind.
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{ApprovalDecision, NeedsYouRequest, RequestKind, RequestState};
+use orkestr_v2_contracts::ledger::{
+    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestKind, RequestState,
+};
 use orkestr_v2_ui::ledger;
 
 #[component]
@@ -39,6 +41,13 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
     let request_for_approval = request.clone();
+    let checkpoint_task = request.task_id.filter(|_| {
+        request.kind == RequestKind::Review
+            && request
+                .context
+                .as_deref()
+                .is_none_or(|context| context.trim().is_empty())
+    });
     rsx! {
         li { class: "ledger-card", "data-request": "{request.short_ref}",
             p { class: "ledger-card-ref",
@@ -50,7 +59,9 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                 if request.asked_by_coordinator { "Asked by coordinator · " }
                 "{heading} · {age}"
             }
-            if let Some(context) = request.context.as_deref() {
+            if let Some(task) = checkpoint_task {
+                ReviewCheckpoint { key: "{task}", task }
+            } else if let Some(context) = request.context.as_deref() {
                 p { class: "ledger-context", "{context}" }
             }
             if let Some(recommended) = request.recommended.as_deref() {
@@ -128,4 +139,48 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
             }
         }
     }
+}
+
+// Core can mark a review ready based on the task checkpoint when the request
+// itself carries no result text. Read that checkpoint through task detail.
+#[component]
+fn ReviewCheckpoint(task: LedgerTaskId) -> Element {
+    let ledger = use_context::<LedgerState>();
+    let sequence = use_memo(move || {
+        ledger
+            .requests
+            .snapshot
+            .read()
+            .as_ref()
+            .map(ledger::NeedsYou::sequence)
+    });
+    let checkpoint = use_resource(move || {
+        let _ = sequence();
+        let generation = ledger.scope.peek().generation();
+        async move {
+            let path = format!("/api/v2/ledger/tasks/{task}");
+            let result = crate::task_center_client::get::<CheckpointDetail>(&path).await;
+            if !ledger.scope.peek().is_current(generation) {
+                return None;
+            }
+            result.ok().and_then(|detail| detail.task.checkpoint)
+        }
+    });
+    rsx! {
+        match checkpoint.read().as_ref() {
+            Some(Some(result)) => rsx! { p { class: "ledger-context", strong { "Result " } "{result}" } },
+            Some(None) => rsx! { p { class: "ledger-meta", "Result unknown." } },
+            None => rsx! { p { class: "ledger-status", role: "status", "Loading review result…" } },
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CheckpointDetail {
+    task: Checkpoint,
+}
+
+#[derive(serde::Deserialize)]
+struct Checkpoint {
+    checkpoint: Option<String>,
 }

@@ -116,6 +116,10 @@ mod source_receipts_http;
 mod steering_http;
 mod steering_registry;
 pub mod stop_execution;
+mod task_center_enrollment_http;
+mod task_center_http;
+#[cfg(test)]
+mod task_center_http_tests;
 mod thread_asks_http;
 pub mod thread_icons;
 pub mod timer_bootstrap;
@@ -868,6 +872,8 @@ pub fn router_with_google_catalog(
         .merge(local_files_waiting_http::router())
         .merge(agent_timers_http::router())
         .merge(ledger_http::router())
+        .merge(task_center_http::router())
+        .merge(task_center_enrollment_http::router())
         .merge(agent_attachments_http::router())
         .merge(timer_capabilities_http::router())
         .merge(v1_links::router())

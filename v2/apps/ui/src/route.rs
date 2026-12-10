@@ -13,14 +13,15 @@
 //!   opened from Orkestr settings.
 //! - `#sites`: the sites and apps the owner's chats published (ORK-834),
 //!   opened from Orkestr settings, a chat's Site link or the Apps page.
-//! - `#ledger`: the Task Ledger, "Needs you": requests waiting for the owner
-//!   and the tasks they belong to (ORK-889), opened from the header.
+//! - `#ledger`, `#ledger/all` and `#ledger/threads`: Task Center views,
+//!   opened from the header. All tasks supports status and conversation filters.
 //! - `#apps`: the owner's tools and apps the host lists (for example the
 //!   credential store's own UI) and his live sites, opened from the header.
 //!
 //! Navigation groups (ORK-786): a conversation shows [`Tab::PRIMARY`] and
 //! keeps the rest under "More" ([`Tab::MORE`]); [`Tab::GLOBAL`] views belong
 //! to the app header and never take a conversation's scope.
+use crate::task_center::TaskFilters;
 use orkestr_v2_contracts::HostMetricsRange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +161,9 @@ pub enum Route {
     Sites,
     Apps,
     Ledger,
+    LedgerAll(TaskFilters),
+    LedgerThreads,
+    LedgerCoverage,
     Conversation {
         id: String,
         tab: Tab,
@@ -197,6 +201,13 @@ fn thread(value: &str) -> Option<String> {
 }
 
 impl Route {
+    pub fn is_task_center(&self) -> bool {
+        matches!(
+            self,
+            Self::Ledger | Self::LedgerAll(_) | Self::LedgerThreads | Self::LedgerCoverage
+        )
+    }
+
     pub fn parse(hash: &str) -> Option<Route> {
         let rest = hash.strip_prefix('#').unwrap_or(hash);
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -218,6 +229,9 @@ impl Route {
             ["sites"] => Some(Route::Sites),
             ["apps"] => Some(Route::Apps),
             ["ledger"] => Some(Route::Ledger),
+            ["ledger", "all"] => Some(Route::LedgerAll(TaskFilters::from_query(query))),
+            ["ledger", "threads"] => Some(Route::LedgerThreads),
+            ["ledger", "coverage"] => Some(Route::LedgerCoverage),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::from_slug(slug)?,
@@ -250,6 +264,16 @@ impl Route {
             Route::Sites => "#sites".into(),
             Route::Apps => "#apps".into(),
             Route::Ledger => "#ledger".into(),
+            Route::LedgerAll(filters) => {
+                let query = filters.query();
+                if query.is_empty() {
+                    "#ledger/all".into()
+                } else {
+                    format!("#ledger/all?{query}")
+                }
+            }
+            Route::LedgerThreads => "#ledger/threads".into(),
+            Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
             Route::V1Thread { thread } => format!("#v1/{thread}"),

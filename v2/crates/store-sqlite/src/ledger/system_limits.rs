@@ -188,6 +188,27 @@ pub(super) async fn insert_direction(
     load_request(c, owner, id).await
 }
 
+/// Write or clear the owner override in the caller's transaction.
+pub(super) async fn write_limits(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    limits: Option<&LedgerSystemLimits>,
+    updated_ms: i64,
+) -> Result<()> {
+    match limits {
+        Some(l) => sqlx::query("INSERT INTO ledger_system_limits(owner_id,conversation_id,per_hour,per_day,max_hops,updated_ms)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(owner_id,conversation_id) DO UPDATE SET
+            per_hour=excluded.per_hour,per_day=excluded.per_day,max_hops=excluded.max_hops,updated_ms=excluded.updated_ms")
+            .bind(owner).bind(conversation)
+            .bind(i64::from(l.per_hour)).bind(i64::from(l.per_day)).bind(i64::from(l.max_hops)).bind(updated_ms)
+            .execute(c).await,
+        None => sqlx::query("DELETE FROM ledger_system_limits WHERE owner_id=? AND conversation_id=?")
+            .bind(owner).bind(conversation).execute(c).await,
+    }.map_err(unavailable)?;
+    Ok(())
+}
+
 impl Store {
     /// The limits in force in a conversation (any owner session; read-only).
     pub async fn ledger_system_limits(
@@ -222,16 +243,14 @@ impl Store {
         }
         let mut tx = self.ledger_owner_scope(credential, owner, true).await?;
         crate::conversation_resources::owned(&mut tx, owner, conversation).await?;
-        match limits {
-            Some(l) => sqlx::query("INSERT INTO ledger_system_limits(owner_id,conversation_id,per_hour,per_day,max_hops,updated_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(owner_id,conversation_id) DO UPDATE SET per_hour=excluded.per_hour,per_day=excluded.per_day,max_hops=excluded.max_hops,updated_ms=excluded.updated_ms")
-                .bind(owner.to_string()).bind(conversation.to_string())
-                .bind(i64::from(l.per_hour)).bind(i64::from(l.per_day)).bind(i64::from(l.max_hops)).bind(now_ms())
-                .execute(&mut *tx).await,
-            None => sqlx::query("DELETE FROM ledger_system_limits WHERE owner_id=? AND conversation_id=?")
-                .bind(owner.to_string()).bind(conversation.to_string())
-                .execute(&mut *tx).await,
-        }
-        .map_err(unavailable)?;
+        write_limits(
+            &mut tx,
+            &owner.to_string(),
+            &conversation.to_string(),
+            limits,
+            now_ms(),
+        )
+        .await?;
         let (limits, overridden) =
             limits_in(&mut tx, &owner.to_string(), &conversation.to_string()).await?;
         tx.commit().await.map_err(unavailable)?;

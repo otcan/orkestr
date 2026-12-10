@@ -17,14 +17,35 @@ CREDENTIAL = "/etc/orkestr-services/ledger-coordinator/credential.json"
 PAGE = 100
 RESPONSE_MAX = 2 * 1024 * 1024
 ERROR_CODE = re.compile(r"(?:unauthorized|ledger_[a-z_]{1,60})")
+CONFIG_FIELDS = (service_client.FIELDS - {"cache_path"}) | {"conversation_id"}
+
+
+def read_config(path):
+    path = service_client.protected(path, 0o600)
+    service_client.require(path.stat().st_size <= 16384, "service_config_size_refused")
+
+    def unique_pairs(items):
+        value = {}
+        for key, item in items:
+            service_client.require(key not in value, "service_config_shape_refused")
+            value[key] = item
+        return value
+
+    value = json.loads(path.read_text(), object_pairs_hook=unique_pairs)
+    service_client.require(type(value) is dict and set(value) == CONFIG_FIELDS, "service_config_shape_refused")
+    service_client.require(
+        type(value["runtime_directory"]) is str and type(value["runtime_files"]) is dict
+        and set(value["runtime_files"]) == service_client.RUNTIME_FILES,
+        "service_runtime_shape_refused",
+    )
+    return value
 
 
 class CoordinatorClient:
     def __init__(self):
         if os.geteuid() != 0:
             raise service_client.ServiceError("root_service_required")
-        fields = (service_client.FIELDS - {"cache_path"}) | {"conversation_id"}
-        config = service_client.read_config(CONFIG, fields=fields)
+        config = read_config(CONFIG)
         service_client.require(config["credentials_path"] == CREDENTIAL, "credential_path_refused")
         service_client.protected(CREDENTIAL, 0o600)
         client, _ = service_client.runtime(config)
@@ -37,7 +58,7 @@ class CoordinatorClient:
         }}
         self.session = client.RustSession(**options)
         service_client.require(self.session.peer_descriptor_path is not None, "service_peer_descriptor_required")
-        self.connect = client.PeerConnection
+        self.peer_connection = client.PeerConnection
         self.decode = client.decode
         self.base = f"/api/v2/conversations/{conversation}/ledger/"
 
@@ -45,9 +66,11 @@ class CoordinatorClient:
         session = self.session
         data = None if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
         service_client.require(data is None or len(data) <= 64 * 1024, "request_too_large")
-        connection = self.connect(session.host, session.port, descriptor_path=session.peer_descriptor_path,
-                                  owner=session.owner, source=session.source, timeout=session.timeout_s)
+        # A fresh PeerConnection reads and validates the descriptor for each request.
+        connection = self.peer_connection(session.host, session.port, descriptor_path=session.peer_descriptor_path,
+                                          owner=session.owner, source=session.source, timeout=session.timeout_s)
         try:
+            connection.connect()
             headers = {"Host": session.authority, "Authorization": "Bearer " + self.token,
                        "Accept": "application/json", "Connection": "close"}
             if data is not None:

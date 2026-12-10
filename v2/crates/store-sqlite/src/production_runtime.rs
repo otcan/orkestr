@@ -59,6 +59,7 @@ mod continuation_groups;
 #[cfg(test)]
 mod deep_groups_tests;
 mod dispatch;
+mod dispatch_authority;
 mod failed_fast_setup;
 mod fast;
 mod fast_continuity;
@@ -74,6 +75,7 @@ mod parallel_deep_turns;
 pub use parallel_deep_turns::{PARALLEL_DEEP_DEFAULT_EFFORT, PARALLEL_DEFER};
 pub(crate) mod cut_release;
 mod cut_release_note;
+pub(crate) mod cut_timer_retry;
 mod fence;
 mod held_inputs;
 mod native_attach_note;

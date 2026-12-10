@@ -7,8 +7,14 @@ use serde::Deserialize;
 use std::{fs, io::Read, os::unix::fs::MetadataExt};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+pub(crate) struct CoordinatorConfig {
+    path: PathBuf,
+    pin_uid: u32,
+}
 
 #[cfg(unix)]
 #[derive(Deserialize)]
@@ -16,7 +22,7 @@ struct Pin {
     conversation_id: ConversationId,
     session: Uuid,
     display: String,
-    heartbeat_uid: Option<u32>,
+    heartbeat_uid: u32,
 }
 
 #[derive(Deserialize)]
@@ -44,7 +50,14 @@ impl Heartbeat {
 
 impl Store {
     pub fn with_coordinator_config(mut self, path: Option<PathBuf>) -> Self {
-        self.coordinator_config = path;
+        self.coordinator_config = path.map(|path| Arc::new(CoordinatorConfig { path, pin_uid: 0 }));
+        self
+    }
+
+    /// Configure a synthetic attachment fixture for an unprivileged test.
+    #[cfg(all(unix, any(test, feature = "coordinator-test-fixtures")))]
+    pub fn with_coordinator_fixture(mut self, path: PathBuf, pin_uid: u32) -> Self {
+        self.coordinator_config = Some(Arc::new(CoordinatorConfig { path, pin_uid }));
         self
     }
 
@@ -63,7 +76,9 @@ impl Store {
         // Never hold Core's writer while waiting for installation-local files.
         tokio::time::timeout(
             Duration::from_millis(100),
-            tokio::task::spawn_blocking(move || read_attachment(&config, &conversation)),
+            tokio::task::spawn_blocking(move || {
+                read_attachment(&config.path, &conversation, config.pin_uid)
+            }),
         )
         .await
         .ok()
@@ -73,9 +88,16 @@ impl Store {
 }
 
 #[cfg(unix)]
-fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Heartbeat, String)> {
-    let (pin_file, _) = open_regular(config)?;
-    let pin: Pin = read_json(pin_file)?;
+fn read_attachment(
+    config: &Path,
+    conversation: &ConversationId,
+    pin_uid: u32,
+) -> Option<(Heartbeat, String)> {
+    let pin_file = open_regular(config, pin_uid)?;
+    let Some(pin) = read_json::<Pin>(pin_file) else {
+        crate::store_diagnostics::coordinator_pin_invalid();
+        return None;
+    };
     if &pin.conversation_id != conversation
         || pin.session.is_nil()
         || pin.display.trim().is_empty()
@@ -89,11 +111,10 @@ fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Hear
     } else {
         pin_dir
     };
-    let (heartbeat_file, metadata) =
-        open_regular(&heartbeat_dir.join("coordinator-attached.json"))?;
-    if metadata.mode() & 0o022 != 0 || pin.heartbeat_uid.is_some_and(|uid| metadata.uid() != uid) {
-        return None;
-    }
+    let heartbeat_file = open_regular(
+        &heartbeat_dir.join("coordinator-attached.json"),
+        pin.heartbeat_uid,
+    )?;
     let heartbeat: Heartbeat = read_json(heartbeat_file)?;
     if heartbeat.session != pin.session || !heartbeat.is_live() {
         return None;
@@ -102,18 +123,18 @@ fn read_attachment(config: &Path, conversation: &ConversationId) -> Option<(Hear
 }
 
 #[cfg(not(unix))]
-fn read_attachment(_: &Path, _: &ConversationId) -> Option<(Heartbeat, String)> {
+fn read_attachment(_: &Path, _: &ConversationId, _: u32) -> Option<(Heartbeat, String)> {
     None
 }
 
 #[cfg(unix)]
-fn open_regular(path: &Path) -> Option<(fs::File, fs::Metadata)> {
+fn open_regular(path: &Path, uid: u32) -> Option<fs::File> {
     use rustix::fs::{open, Mode, OFlags};
 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = fs::File::from(open(path, flags, Mode::empty()).ok()?);
     let metadata = file.metadata().ok()?;
-    metadata.is_file().then_some((file, metadata))
+    (metadata.is_file() && metadata.uid() == uid && metadata.mode() & 0o022 == 0).then_some(file)
 }
 
 #[cfg(unix)]

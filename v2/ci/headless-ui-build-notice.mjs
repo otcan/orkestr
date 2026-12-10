@@ -36,6 +36,13 @@ export async function uiBuildNotice({ page, proxy, loaded, next }) {
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'composer');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
+  await page.click('.global-needs-you');
+  await page.waitForSelector('[aria-label="Task Center totals"]', { visible: true });
+  await page.waitForSelector(`${notice} [role="status"]`, { visible: true });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await page.click('.back-to-chat');
+  await page.waitForFunction(text => document.querySelector('#composer')?.value === text, {}, draft);
+
   await page.click('[aria-label="Dismiss new version notice"]');
   await page.waitForSelector(notice, { hidden: true });
   await check(200, next);

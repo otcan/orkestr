@@ -174,14 +174,14 @@ fn from_row(row: &SqliteRow) -> Result<TimerPolicy> {
 }
 
 pub(super) async fn read_in(
-    tx: &mut Transaction<'_, Sqlite>,
+    tx: &mut sqlx::SqliteConnection,
     owner: &OwnerId,
     namespace: Uuid,
 ) -> Result<TimerPolicy> {
     let row = sqlx::query("SELECT * FROM timer_policies WHERE owner_id=? AND namespace=?")
         .bind(owner.to_string())
         .bind(namespace.to_string())
-        .fetch_optional(&mut **tx)
+        .fetch_optional(tx)
         .await
         .map_err(unavailable)?;
     row.map_or_else(|| Ok(TimerPolicy::default()), |r| from_row(&r))

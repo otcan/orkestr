@@ -698,6 +698,120 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
 
+## 16. Task Center P0 read projection
+
+The Task Center exposes three read-only routes to the interactive owner browser
+session. Each route reads one owner-scoped SQLite transaction using the durable
+native sidebar visibility predicate. Hidden native conversations, linked V1
+entries and their hidden descendants, and archived chat provisions are excluded.
+The existing Task Ledger routes retain their contracts and behavior.
+
+- `GET /api/v2/task-center/counters` returns exact counts for visible work. Needs
+  you counts actionable open cards, including unlinked cards and reviews. The
+  remaining counters and total count tasks. A card can coexist with a paused
+  or completed task, and several cards can belong to one task. The
+  `status=needs_you` page total counts only tasks in that derived state. An expiry equal to the read
+  clock removes a card from the actionable set. Answers under validation remain
+  available through the existing ledger reads.
+- `GET /api/v2/task-center/tasks?status=&conversation=&cursor=&limit=` lists
+  tasks by priority, earliest deadline, newest update, then descending task
+  number. A conversation filter must identify a visible conversation. Fields
+  without an existing ledger source are null. A task row carries up to 200
+  actionable request IDs, with lazy detail on the existing ledger endpoint.
+- `GET /api/v2/task-center/threads?cursor=&limit=` lists visible directory
+  conversations in directory order, including conversations with no tasks or
+  enrollment. Its summary includes the highest-ranked open outcome, up to four
+  blockers, and the most recent recorded checkpoint or completion activity. Enrollment
+  reflects existing ledger enrollment, labeled `legacy`.
+
+Pages default to 50 rows, accept up to 200 and have a 3 MiB row budget. Totals
+include all matching rows in each read. A cursor binds its ordering key to the
+owner, filters, and ordering mode. Unrelated ledger events do not invalidate it.
+Updates can move rows across the key while paging. A malformed or mismatched
+cursor returns `409 task_center_cursor_stale`. Restart at page one after that
+response. The live channel watches the exact counters path. Its
+`snapshot_revision` includes the owner-wide ledger event sequence and can
+change even when the displayed totals agree.
+It uses the same commit signals, coalescing and 60-second periodic expiry check
+as the Needs you watch.
+
+The Coverage tab previews enrollment waves and Chat Settings exposes opt-out and
+WhatsApp footer controls. Migration `0114_task_center_enrollment.sql` stores the
+policy and batch receipts. The owner apply route is off by default.
+
+Core assigns one Task Center state per task. Recorded completion with evidence
+wins. Cancellation or an unverifiable completion is unknown. A pause is a
+recorded wait. Ordinary actionable requests take precedence over a review with
+a result in the request context or task checkpoint. Reviews without a result
+remain actionable in Needs you. Blocking review and explicit ledger completion
+use the existing owner response and task completion commands. A durable
+continuation hold or unresolved run failure can indicate a stall. A concurrent
+live run or queued recovery takes precedence over obsolete failure evidence.
+Starting or running tasks are working. Queued work, dependencies, deferrals and
+answer validation are known waits. Planned work and active tasks without
+supporting evidence are unknown. Runtime success alone proves execution.
+
+Progress timestamps use checkpoint and completion records. Historical
+checkpoint events have timestamps but lack prior checkpoint text, so a repeated
+checkpoint is indistinguishable from a new checkpoint. Responsibility is
+exposed only when an actionable request identifies the owner as addressee.
+P0.1 uses existing indexes and exposes owner-browser reads.
+
+## 17. Conversation goals
+
+Task Center's By thread view and the agent's ledger snapshot show the same
+persisted goals, with up to 32 per conversation. A goal starts with an
+explicit status and owner of `unknown` when the agent supplies neither.
+The approved objective is unknown until the owner approves one. Evidence is
+stored as message, run or pull request pointers. Message and run evidence must
+belong to the goal's conversation, as must any linked tasks. Goal status and
+recommendations do not create tasks.
+
+Goals default off. An interactive owner can use
+`PUT /api/v2/task-center/goals?conversation=<uuid>` with
+`{"goals_enabled":true}` to opt in a visible and already enrolled thread.
+Use `false` to stop agent writes and retain the history. Unenrolling removes
+the opt-in and retains goals, proposals and audit events. An open decision card
+remains answerable while goals are off. Re-enrolling leaves goals off until the
+owner opts in again. The owner-only `GET` at the same path returns the complete bounded
+list and its exact total. By thread includes the same goals and shows linked
+task pauses. The existing Task Center watch includes the goal audit sequence.
+
+During an opted-in Deep turn, use `ledger.py snapshot` to get goal IDs and
+the authenticated run ID. Before the final reply, use `goal-update GOAL_ID`
+with only changed facts. A first update also needs a title. Explicit lists
+replace their prior values. An unchanged update, including an as-of-only
+refresh, returns a quiet receipt. Changed facts default to Core's clock and
+can include an explicit observation time. Goal writes reuse the agent grant
+and command receipt. Without `--command-id`, each `goal-update` is a fresh
+command. Save the command ID for retries.
+
+Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
+a change of objective or to propose a new direction under the same objective.
+One pending choice per goal appears in Needs you and
+in its By thread detail panel. Only an interactive owner's revision-checked
+`request.respond` can apply the objective. Approval and decline are
+recorded in the existing request and response ledger without scheduling a
+continuation. Approval of a goal is a scope record. Any external action
+still requires its own existing approval. The goal choice is web-only.
+
+Use `goal-event GOAL_ID --event-kind failed|completed --run-id … --reason-code …`
+for a terminal run result that Core can verify in the conversation.
+`--tool-ref` records an agent-reported tool outcome with a stable invocation
+reference in the authenticated run. The first event with the same goal,
+kind, source run and tool reference records the result. A failure records
+a blocker and an advisory next move. A retry that fails with the same reason
+for the same goal leaves the prior failure unchanged until it is resolved.
+Completion records evidence of the
+run or tool result without establishing that the goal is done. Goal and
+linked task pauses survive observations and scope approvals.
+
+Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
+verify the pinned migration and schema, then run `ROLLBACK_0115_CHECK`
+and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
+`BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
+forward recovery or an authorized checkpoint.
+
 ## Source register
 
 Repository sources are pinned to the inspected integration commit. External documentation was checked on 8 December 2026. Product examples, proposed APIs, module names, backlog items and service targets are design proposals.

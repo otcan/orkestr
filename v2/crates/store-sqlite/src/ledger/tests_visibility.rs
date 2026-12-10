@@ -1,6 +1,6 @@
 use super::tests_fixture::{ask, Lab};
 use crate::WhatsAppChatIdentity;
-use orkestr_v2_contracts::SidebarKey;
+use orkestr_v2_contracts::{task_center::ThreadListQuery, SidebarKey};
 
 async fn check(lab: &Lab, shown: bool) {
     let owner = lab.case.owner();
@@ -29,6 +29,25 @@ async fn check(lab: &Lab, shown: bool) {
         assert_eq!(item.request.conversation_id, lab.c.0);
         assert_eq!(item.request.id, overview.needs_you[0].request.id);
     }
+    let task_center = lab
+        .store()
+        .task_center_counters(credential, owner)
+        .await
+        .unwrap();
+    assert_eq!(task_center.counters.needs_you, u64::from(count));
+    let threads = lab
+        .store()
+        .task_center_threads(credential, owner, &ThreadListQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        threads
+            .rows
+            .iter()
+            .find(|row| row.conversation.id == lab.c)
+            .map(|row| row.counters.needs_you),
+        shown.then_some(1)
+    );
 }
 
 #[tokio::test]
