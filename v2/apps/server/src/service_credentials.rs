@@ -123,9 +123,13 @@ pub async fn exchange(
 ) -> Result<Response, AuthError> {
     machine_request(&headers)?;
     let limits = &state.auth_limits.service;
-    // Bound the credential lookup itself, including requests later refused
-    // by the failure or per-credential budget.
-    drop(limits.begin(&[Key::ServiceSource(peer), Key::ServiceServer])?);
+    // Bound all lookups globally. Loopback can be shared by unrelated local
+    // consumers or proxy clients, so it has no separate pre-lookup cap.
+    let lookup = match peer {
+        Peer::Loopback => limits.begin(&[Key::ServiceServer]),
+        _ => limits.begin(&[Key::ServiceSource(peer), Key::ServiceServer]),
+    }?;
+    drop(lookup);
     let well_formed = input.service_token.len() == 64
         && input.service_token.bytes().all(|b| b.is_ascii_hexdigit());
     let credential = if well_formed {

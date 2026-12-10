@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex as SyncMutex, PoisonError};
 use tokio::time::Instant;
 
@@ -66,21 +66,25 @@ pub(crate) struct AuthBudgets {
 
 impl AuthBudgets {
     pub(crate) fn configured(read: impl Fn(&str) -> Option<String>) -> Self {
-        let enabled = read("ORKESTR_TRUST_PROXY_HEADERS")
-            .filter(|value| !value.is_empty())
-            .or_else(|| read("ORKESTR_TRUST_PROXY"))
-            .unwrap_or_default();
-        let addresses = read("ORKESTR_TRUSTED_PROXY_IPS").unwrap_or_default();
+        let enabled = read("ORKESTR_TRUST_PROXY_HEADERS").or_else(|| read("ORKESTR_TRUST_PROXY"));
+        let addresses = read("ORKESTR_TRUSTED_PROXY_IPS");
+        let proxies = match (enabled.as_deref(), addresses.as_deref()) {
+            (None, None) => HashSet::from([Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]),
+            (enabled, addresses) => {
+                trusted_proxies(enabled.unwrap_or_default(), addresses.unwrap_or_default())
+            }
+        };
         Self {
-            trusted_proxies: Arc::new(trusted_proxies(&enabled, &addresses)),
+            trusted_proxies: Arc::new(proxies),
             ..Self::default()
         }
     }
 
     pub(crate) fn begin_password(&self, peer: Peer, username: &str) -> Result<Attempt, AuthError> {
-        // A missing address or a proxy's own address can represent unrelated
-        // clients when attribution is unavailable.
-        let remember_source = peer.0.is_some_and(|ip| !self.trusted_proxies.contains(&ip));
+        // Loopback, unknown and proxy fallback addresses can represent
+        // unrelated clients. Successful passwords do not verify those sources.
+        let remember_source =
+            matches!(peer, Peer::Address(ip) if !self.trusted_proxies.contains(&ip));
         self.password.admit(
             &Key::password_attempt(peer, username),
             remember_source,
@@ -112,7 +116,7 @@ pub(crate) enum Key {
     ServiceCredential(String),
     Source(Peer),
     Server,
-    /// Hard limits on all service requests, before the credential lookup.
+    /// Pre-lookup work limits for an attributed source and the whole server.
     ServiceSource(Peer),
     ServiceServer,
 }
@@ -132,7 +136,12 @@ impl Key {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Peer(Option<IpAddr>);
+pub(crate) enum Peer {
+    #[default]
+    Unknown,
+    Loopback,
+    Address(IpAddr),
+}
 
 impl Peer {
     fn of(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &HashSet<IpAddr>) -> Self {
@@ -146,9 +155,17 @@ impl Peer {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|line| line.rsplit(',').next())
                 .and_then(|last| last.trim().parse::<IpAddr>().ok());
-            return Self(Some(forwarded.unwrap_or(ip).to_canonical()));
+            return Self::from_address(Some(forwarded.unwrap_or(ip)));
         }
-        Self(peer)
+        Self::from_address(peer)
+    }
+
+    fn from_address(ip: Option<IpAddr>) -> Self {
+        match ip.map(|ip| ip.to_canonical()) {
+            Some(ip) if ip.is_loopback() => Self::Loopback,
+            Some(ip) => Self::Address(ip),
+            None => Self::Unknown,
+        }
     }
 }
 

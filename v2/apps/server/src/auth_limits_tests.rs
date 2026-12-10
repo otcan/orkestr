@@ -5,7 +5,17 @@ fn limits() -> Arc<AuthLimits> {
 }
 
 fn address(value: &str) -> Peer {
-    Peer(Some(value.parse().unwrap()))
+    Peer::from_address(Some(value.parse().unwrap()))
+}
+
+fn forwarded_peer(budgets: &AuthBudgets, socket: &str, forwarded: &str) -> Peer {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", forwarded.parse().unwrap());
+    Peer::of(
+        Some(socket.parse().unwrap()),
+        &headers,
+        &budgets.trusted_proxies,
+    )
 }
 
 fn sign_in(name: &str, peer: Peer) -> [Key; 4] {
@@ -60,6 +70,83 @@ fn distributed_password_failures_share_the_account_budget() {
     // The lockout ends with the failure window, not with the attempt window.
     assert!(limits.begin_at(now + MINUTE, &owner).is_err());
     assert!(limits.begin_at(now + QUARTER_HOUR, &owner).is_ok());
+}
+
+#[test]
+fn default_loopback_proxy_keeps_password_failure_budgets_per_client() {
+    let budgets = AuthBudgets::configured(|_| None);
+    let first = forwarded_peer(&budgets, "127.0.0.1", "192.0.2.1");
+    let second = forwarded_peer(&budgets, "127.0.0.1", "192.0.2.2");
+    for index in 0..SOURCE.failures {
+        drop(
+            budgets
+                .begin_password(first, &format!("guess-{index}"))
+                .unwrap(),
+        );
+    }
+    assert!(budgets.begin_password(first, "owner").is_err());
+    assert!(budgets.begin_password(second, "owner").is_ok());
+}
+
+#[test]
+fn explicit_proxy_opt_out_shares_the_loopback_bucket_and_preserves_the_global_account_cap() {
+    let budgets =
+        AuthBudgets::configured(|name| (name == "ORKESTR_TRUST_PROXY_HEADERS").then(|| "0".into()));
+    let first = forwarded_peer(&budgets, "127.0.0.1", "192.0.2.1");
+    let second = forwarded_peer(&budgets, "127.0.0.1", "192.0.2.2");
+    assert_eq!(first, Peer::Loopback);
+    assert_eq!(second, Peer::Loopback);
+
+    // Both clients share a source when forwarding is off. The username cap
+    // also applies to the owner from a source outside that shared bucket.
+    let other_source = address("192.0.2.20");
+    for _ in 0..CLIENT.failures {
+        drop(budgets.begin_password(first, "owner").unwrap());
+    }
+    assert!(budgets.begin_password(other_source, "owner").is_err());
+    for index in CLIENT.failures..SOURCE.failures {
+        drop(
+            budgets
+                .begin_password(first, &format!("guess-{index}"))
+                .unwrap(),
+        );
+    }
+    assert!(budgets.begin_password(second, "new-user").is_err());
+    assert!(budgets.begin_password(other_source, "new-user").is_ok());
+}
+
+#[test]
+fn successful_password_verification_without_proxy_trust_grants_loopback_no_bypass() {
+    let budgets =
+        AuthBudgets::configured(|name| (name == "ORKESTR_TRUST_PROXY_HEADERS").then(|| "0".into()));
+    let local = address("127.0.0.1");
+    budgets.begin_password(local, "owner").unwrap().verified();
+    for index in 1..=CLIENT.failures {
+        let peer = address(&format!("192.0.2.{index}"));
+        drop(budgets.begin_password(peer, "owner").unwrap());
+    }
+    assert!(budgets.begin_password(local, "owner").is_err());
+}
+
+#[test]
+fn ipv4_and_ipv6_loopback_fallbacks_share_one_username_source() {
+    let budgets = AuthBudgets::configured(|_| None);
+    let v4 = Peer::of(
+        Some(Ipv4Addr::LOCALHOST.into()),
+        &HeaderMap::new(),
+        &budgets.trusted_proxies,
+    );
+    let v6 = Peer::of(
+        Some(Ipv6Addr::LOCALHOST.into()),
+        &HeaderMap::new(),
+        &budgets.trusted_proxies,
+    );
+    // The alternate IPv4 loopback address is a fallback even if it supplies
+    // forwarding headers. Normalization must happen after the proxy check.
+    let alias = forwarded_peer(&budgets, "127.0.0.2", "192.0.2.1");
+    assert_eq!(v4, Peer::Loopback);
+    assert_eq!(sign_in("owner", v4), sign_in("owner", v6));
+    assert_eq!(sign_in("owner", v4), sign_in("owner", alias));
 }
 
 #[tokio::test(start_paused = true)]
@@ -316,7 +403,7 @@ fn username_keys_include_account_and_source() {
 }
 
 #[test]
-fn configured_requires_opt_in_and_an_allowlist() {
+fn configured_defaults_to_loopback_only_when_all_proxy_settings_are_unset() {
     let configured = |enable, legacy, allowlist| {
         AuthBudgets::configured(|name| {
             match name {
@@ -328,13 +415,17 @@ fn configured_requires_opt_in_and_an_allowlist() {
             .map(str::to_owned)
         })
     };
+    let local = HashSet::from(["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()]);
+    assert_eq!(*configured(None, None, None).trusted_proxies, local);
     for (enabled, legacy, allowlist) in [
-        (None, None, None),
         (None, None, Some("127.0.0.1")),
+        (None, None, Some("")),
         (Some("1"), None, Some("")),
         (Some("1"), None, None),
         (Some("1"), None, Some("not-an-address")),
         (Some("0"), Some("1"), Some("127.0.0.1")),
+        (Some(""), None, None),
+        (None, Some("0"), None),
     ] {
         assert!(configured(enabled, legacy, allowlist)
             .trusted_proxies
@@ -342,10 +433,7 @@ fn configured_requires_opt_in_and_an_allowlist() {
     }
     for (enabled, legacy) in [(Some("1"), None), (None, Some("1"))] {
         let budgets = configured(enabled, legacy, Some("::ffff:127.0.0.1, ::1"));
-        assert_eq!(
-            *budgets.trusted_proxies,
-            HashSet::from(["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()])
-        );
+        assert_eq!(*budgets.trusted_proxies, local);
     }
 }
 
@@ -387,5 +475,5 @@ fn the_source_is_the_last_entry_only_behind_a_trusted_proxy() {
         Peer::of(Some("172.17.0.1".parse().unwrap()), &headers, &trusted),
         address("172.17.0.1")
     );
-    assert_eq!(Peer::of(None, &headers, &trusted), Peer(None));
+    assert_eq!(Peer::of(None, &headers, &trusted), Peer::Unknown);
 }

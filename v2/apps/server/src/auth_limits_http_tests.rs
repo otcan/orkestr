@@ -6,6 +6,7 @@ use tower::ServiceExt;
 
 const A: &str = "127.0.0.1:10001";
 const B: &str = "192.0.2.2:10002";
+const C: &str = "192.0.2.3:10003";
 const HOST: &str = "example.test";
 const ORIGIN: &str = "https://example.test";
 const BOOTSTRAP: &str = "synthetic-bootstrap-auth-limits-only";
@@ -266,7 +267,7 @@ async fn service_lookup_cap_reserves_work_for_another_source_and_precedes_storag
     for _ in 0..2 {
         assert_eq!(
             fixture
-                .request(A, SERVICE, &[], service_token(&unknown))
+                .request(B, SERVICE, &[], service_token(&unknown))
                 .await
                 .status(),
             StatusCode::UNAUTHORIZED
@@ -274,14 +275,14 @@ async fn service_lookup_cap_reserves_work_for_another_source_and_precedes_storag
     }
     limited(
         fixture
-            .request(A, SERVICE, &[], service_token(SERVICE_TOKEN))
+            .request(B, SERVICE, &[], service_token(SERVICE_TOKEN))
             .await,
         10,
     )
     .await;
     assert_eq!(
         fixture
-            .request(B, SERVICE, &[], service_token(SERVICE_TOKEN))
+            .request(C, SERVICE, &[], service_token(SERVICE_TOKEN))
             .await
             .status(),
         StatusCode::OK
@@ -289,7 +290,34 @@ async fn service_lookup_cap_reserves_work_for_another_source_and_precedes_storag
     fixture.store.close().await;
     limited(
         fixture
-            .request(B, SERVICE, &[], service_token(SERVICE_TOKEN))
+            .request(C, SERVICE, &[], service_token(SERVICE_TOKEN))
+            .await,
+        10,
+    )
+    .await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn loopback_service_lookups_use_the_global_cap_without_a_source_cap() {
+    let fixture = Fixture::new(true, 3).await;
+    let unknown = format!("{:064x}", 1);
+    for _ in 0..2 {
+        let response = fixture
+            .request(A, SERVICE, &[], service_token(&unknown))
+            .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    // The local source has reached the injected cap for remote sources.
+    // The valid local exchange can use the remaining global slot.
+    let response = fixture
+        .request(A, SERVICE, &[], service_token(SERVICE_TOKEN))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    fixture.store.close().await;
+    limited(
+        fixture
+            .request("[::1]:10001", SERVICE, &[], service_token(SERVICE_TOKEN))
             .await,
         10,
     )
@@ -319,12 +347,8 @@ async fn retry_after_counts_down_to_the_window_reset_without_charging_denials() 
 }
 
 #[tokio::test]
-async fn forwarded_attribution_uses_last_entry_only_for_a_trusted_proxy() {
-    let budgets = AuthBudgets::configured(|name| match name {
-        "ORKESTR_TRUST_PROXY_HEADERS" => Some("1".into()),
-        "ORKESTR_TRUSTED_PROXY_IPS" => Some("127.0.0.1".into()),
-        _ => None,
-    });
+async fn default_loopback_proxy_uses_last_forwarded_entry_and_ignores_untrusted_headers() {
+    let budgets = AuthBudgets::configured(|_| None);
     let fixture = Fixture::with_budgets(false, 6, budgets).await;
     tokio::time::pause();
     for (peer, forwarded, status) in [
@@ -333,8 +357,16 @@ async fn forwarded_attribution_uses_last_entry_only_for_a_trusted_proxy() {
         (B, "203.0.113.3", StatusCode::TOO_MANY_REQUESTS),
         (A, "203.0.113.1, 192.0.2.9", StatusCode::UNAUTHORIZED),
         (A, "203.0.113.2, 192.0.2.9", StatusCode::UNAUTHORIZED),
-        (A, "203.0.113.3, 192.0.2.9", StatusCode::TOO_MANY_REQUESTS),
-        (A, "203.0.113.3, 192.0.2.10", StatusCode::UNAUTHORIZED),
+        (
+            "[::1]:10001",
+            "203.0.113.3, 192.0.2.9",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        (
+            "[::1]:10001",
+            "203.0.113.3, 192.0.2.10",
+            StatusCode::UNAUTHORIZED,
+        ),
     ] {
         let response = fixture
             .request(peer, SETUP, &[("x-forwarded-for", forwarded)], None)

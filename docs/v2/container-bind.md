@@ -22,36 +22,43 @@ configuration must preserve the configured browser-facing authority.
 
 ## Authentication behind a reverse proxy
 
-V2 uses the TCP peer address for authentication limits by default. A reverse
-proxy that connects from loopback otherwise puts its clients in a single
-source bucket. For a trusted proxy connecting from `127.0.0.1`, set these in the
-Rust server's environment:
+With the proxy environment settings unset, V2 trusts the rightmost
+`X-Forwarded-For` entry from TCP peers `127.0.0.1` and `::1`. A local proxy
+that already sets or appends the client address it observes needs no plan
+key or environment setting. Keep the upstream listener inaccessible to
+untrusted clients that can connect from a trusted address.
+
+Set `ORKESTR_TRUST_PROXY_HEADERS=0` to always use the TCP peer. To specify
+an allowlist, set both variables in the Rust server's environment. Use the
+address of the immediate proxy, as in this example:
 
 ```dotenv
 ORKESTR_TRUST_PROXY_HEADERS=1
 ORKESTR_TRUSTED_PROXY_IPS=127.0.0.1
 ```
 
-In the private selected-service plan, set `"trusted_loopback_proxy": true` to
-pass those exact settings to the server through the sealed manager. The
-bundled OSS nginx setup uses this configuration and overwrites
-`X-Forwarded-For` with its immediate client's address.
+Explicit settings, including the legacy `ORKESTR_TRUST_PROXY` toggle,
+replace the default. Enabling proxy headers with an empty allowlist still
+uses the TCP peer. The selected-service plan's optional
+`"trusted_loopback_proxy": true` passes the example settings to the Rust
+server. Bundled OSS nginx overwrites `X-Forwarded-For` with the address of
+its immediate client.
 
-The server uses the rightmost `X-Forwarded-For` address only for a listed TCP
-peer. The trusted proxy must overwrite the header or append the address of
-the client it observes. Keep the upstream listener inaccessible to untrusted
-clients that can connect from a listed address. Use the actual immediate
-proxy address in the allowlist if running a different topology. Enabling
-proxy headers with an empty allowlist still uses the TCP peer.
+When forwarding is off or no usable forwarded address arrives, TCP peers
+in `127.0.0.0/8` and `::1` share one loopback bucket. Clients using this bucket
+can all be throttled after 30 failed password checks in 15 minutes. A
+successful password check from loopback earns no verification history.
 
 Password verification normally allows ten failures per username across all
 sources in a 15-minute window. An address that successfully verified that
 username in the past 24 hours can still attempt verification when only the
-account-wide budget is exhausted. This history lives in the server process.
+account-wide budget is exhausted. This history applies to attributable
+non-loopback addresses and lives in the server process.
 Clients sharing an address can share its history and remain subject to the
 source and server limits.
 
 The service-session exchange has a separate global cap of 600 requests per
-minute per server process, across all sources and service credentials. This
-cap is checked before querying the credential store, so distributed requests
-cannot bypass the lookup budget.
+minute per server process, across all sources and service credentials. The
+server checks it before querying the credential store. Loopback shares this
+global limit and is subject to per-credential limits. Other sources also
+have a separate pre-lookup cap of 300 requests per minute.
