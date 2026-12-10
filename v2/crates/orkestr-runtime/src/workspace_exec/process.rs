@@ -33,6 +33,7 @@ pub(super) fn start(
     mut readiness: std::os::unix::net::UnixStream,
     limits: WorkerLimits,
     deadline: Instant,
+    cancellation: WorkerCancellation,
     slot: sandbox::Slot,
     retained: Box<dyn Send>,
 ) -> Result<WorkspaceExecProcess> {
@@ -55,10 +56,10 @@ pub(super) fn start(
                 let _ = ready_tx.send(Err(Error::Timeout));
                 return;
             }
-            let mut child = match command.spawn() {
+            let mut child = match spawn_if_current(&mut command, &cancellation) {
                 Ok(child) => child,
-                Err(_) => {
-                    let _ = ready_tx.send(Err(Error::Io));
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
                     return;
                 }
             };
@@ -131,6 +132,27 @@ pub(super) fn start(
         }
     }
 }
+
+fn spawn_if_current(command: &mut Command, cancellation: &WorkerCancellation) -> Result<Child> {
+    // Cancellation may arrive during sandbox setup or while the creator is queued.
+    if cancellation.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    command.spawn().map_err(|_| Error::Io)
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_creator_does_not_attempt_spawn() {
+    let cancellation = WorkerCancellation::default();
+    let mut command = Command::new("/absent-synthetic-workspace-command");
+    cancellation.cancel();
+    assert!(matches!(
+        spawn_if_current(&mut command, &cancellation),
+        Err(Error::Cancelled)
+    ));
+}
+
 fn finish(
     job: &mut cgroup::Job,
     child: &mut Child,

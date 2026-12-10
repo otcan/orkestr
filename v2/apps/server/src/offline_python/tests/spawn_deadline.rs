@@ -2,14 +2,14 @@ use super::*;
 use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn grant_inside_the_result_margin_keeps_the_spent_receipt_without_spawning() {
+async fn grant_with_only_the_result_margin_is_refused_before_consume() {
     let _serial = SERIAL.lock().await;
     let f = Case::new().await;
     let dispatcher = f.dispatcher();
     let source = "print('past-spawn-cutoff')";
     let OfflinePythonAdmission::Fresh(grant) = f
         .handle
-        .delegate_offline_python(&f.token, &f.parent, "tool", source, 1_500)
+        .delegate_offline_python(&f.token, &f.parent, "tool", source, 2_000)
         .await
         .unwrap()
     else {
@@ -17,29 +17,39 @@ async fn grant_inside_the_result_margin_keeps_the_spent_receipt_without_spawning
     };
     let (_control, signals) = offline_python_controls();
     let result = dispatcher.run(grant, signals).await;
-    let OfflinePythonResult::Unknown {
-        receipt,
-        reason: UnknownReason::SpawnDeadline,
+    let OfflinePythonResult::NotDispatched {
+        delegation,
+        reason: QueueRefusal::InsufficientGrantLifetime,
     } = result
     else {
         panic!("launch cutoff ended with {}", outcome(&result));
     };
-    assert_eq!(receipt.state, OfflinePythonState::DeliveryUnknown);
     assert_eq!(dispatcher.spawned.load(Ordering::Acquire), 0);
     let OfflinePythonAdmission::Existing(replay) = f
         .handle
-        .delegate_offline_python(&f.token, &f.parent, "tool", source, 1_500)
+        .delegate_offline_python(&f.token, &f.parent, "tool", source, 2_000)
         .await
         .unwrap()
     else {
-        panic!("consumed grant must replay its receipt");
+        panic!("delegation metadata");
     };
-    assert_eq!(receipt, replay);
+    assert_eq!(replay.delegation_id, delegation.id());
+    assert_eq!(replay.state, OfflinePythonState::Delegated);
+    assert_eq!(replay.revision, 1);
     f.cleanup().await;
 }
 
 #[test]
 fn consumed_grant_survives_blocking_pool_and_writer_delays_before_spawn() {
+    run_with_writer_hold(false);
+}
+
+#[test]
+fn cutoff_expires_inside_the_fence_without_spawning() {
+    run_with_writer_hold(true);
+}
+
+fn run_with_writer_hold(expire: bool) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(1)
@@ -49,7 +59,10 @@ fn consumed_grant_survives_blocking_pool_and_writer_delays_before_spawn() {
     runtime.block_on(async {
         let _serial = SERIAL.lock().await;
         let f = Case::new().await;
-        let dispatcher = Arc::new(f.dispatcher());
+        let (before_fence, mut entering_fence) = tokio::sync::mpsc::unbounded_channel();
+        let mut dispatcher = f.dispatcher();
+        dispatcher.before_fence = Some(before_fence);
+        let dispatcher = Arc::new(dispatcher);
         let grant = f.grant("tool", "print('after-contention')").await;
         let id = grant.id().to_string();
         let mut writer = SqliteConnection::connect_with(
@@ -83,29 +96,48 @@ fn consumed_grant_survives_blocking_pool_and_writer_delays_before_spawn() {
         })
         .await
         .expect("grant was consumed while the spawn was queued");
-        tokio::time::sleep(Duration::from_millis(350)).await;
-
         let hold = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
         unblock.send(()).unwrap();
         blocker.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        let deadline = tokio::time::timeout(Duration::from_secs(2), entering_fence.recv())
+            .await
+            .expect("blocking task reached the fence after leaving the queue")
+            .unwrap();
+        if expire {
+            tokio::time::sleep_until(deadline.spawn_by()).await;
+        }
         assert_eq!(dispatcher.spawned.load(Ordering::Acquire), 0);
         hold.commit().await.unwrap();
         writer.close().await.unwrap();
 
-        wait_started(&dispatcher, &mut work).await;
+        if !expire {
+            wait_started(&dispatcher, &mut work).await;
+        }
         let result = work.await.unwrap();
-        match result {
-            OfflinePythonResult::Finished {
-                receipt,
-                output: Some(output),
-            } => {
+        match (expire, result) {
+            (
+                false,
+                OfflinePythonResult::Finished {
+                    receipt,
+                    output: Some(output),
+                },
+            ) => {
                 assert_eq!(receipt.state, OfflinePythonState::Completed);
                 assert_eq!(output.stdout, b"after-contention\n");
             }
-            other => panic!("delayed dispatch ended with {}", outcome(&other)),
+            (
+                true,
+                OfflinePythonResult::Unknown {
+                    receipt,
+                    reason: UnknownReason::SpawnDeadline,
+                },
+            ) => assert_eq!(receipt.state, OfflinePythonState::DeliveryUnknown),
+            (_, other) => panic!("delayed dispatch ended with {}", outcome(&other)),
         }
-        assert_eq!(dispatcher.spawned.load(Ordering::Acquire), 1);
+        assert_eq!(
+            dispatcher.spawned.load(Ordering::Acquire),
+            usize::from(!expire)
+        );
         f.cleanup().await;
     });
 }

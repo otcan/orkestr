@@ -327,6 +327,7 @@ impl WorkspaceExecSandbox {
             readiness,
             limits,
             deadline,
+            cancellation.clone(),
             slot,
             retained,
         )

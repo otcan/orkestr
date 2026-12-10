@@ -3,18 +3,18 @@ use orkestr_runtime::worker_sandbox::WorkerCancellation;
 use orkestr_v2_application::runtime::RuntimeStoreError;
 use std::{
     future::Future,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 use tokio::{
     sync::oneshot,
     task::{JoinError, JoinHandle},
-    time::{self, MissedTickBehavior},
+    time::{self, Instant, MissedTickBehavior},
 };
 
 /// Leave time for Core to prepare a result while the grant is still current.
 pub(super) const RESULT_MARGIN_MS: i64 = 2_000;
 const CHECK_TIMEOUT: Duration = Duration::from_millis(50);
-const CHECK_BUDGET: Duration = Duration::from_secs(2);
+const CHECK_BUDGET: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub(super) struct GrantDeadline {
@@ -28,6 +28,10 @@ impl GrantDeadline {
         let expiry = SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_millis(expires_at_ms.try_into().ok()?))?;
         let remaining = expiry.duration_since(SystemTime::now()).ok()?;
+        Self::from_remaining(now, remaining).filter(|deadline| deadline.spawn_by > now)
+    }
+
+    fn from_remaining(now: Instant, remaining: Duration) -> Option<Self> {
         let spawn_window = remaining.checked_sub(Duration::from_millis(RESULT_MARGIN_MS as u64))?;
         Some(Self {
             expires_at: now.checked_add(remaining)?,
@@ -38,6 +42,24 @@ impl GrantDeadline {
     pub(super) fn can_spawn(self) -> bool {
         Instant::now() < self.spawn_by
     }
+
+    #[cfg(test)]
+    pub(super) fn spawn_by(self) -> Instant {
+        self.spawn_by
+    }
+}
+
+pub(super) struct CancelOnDrop(pub(super) WorkerCancellation);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn deadline_in(remaining: Duration) -> GrantDeadline {
+    GrantDeadline::from_remaining(Instant::now(), remaining).unwrap()
 }
 
 pub(super) async fn wait<T, F>(
@@ -60,7 +82,7 @@ where
         // fresh authority, even when a pending monitor is dropped here.
         biased;
         result = &mut work => return (result, None),
-        _ = time::sleep_until(deadline.expires_at.into()) => RuntimeStoreError::Expired,
+        _ = time::sleep_until(deadline.expires_at) => RuntimeStoreError::Expired,
         error = monitor(check) => error,
     };
     cancellation.cancel();
@@ -100,14 +122,6 @@ where
 mod tests {
     use super::*;
     use std::{cell::Cell, future::pending};
-
-    fn deadline_in(remaining: Duration) -> GrantDeadline {
-        let now = time::Instant::now().into_std();
-        GrantDeadline {
-            expires_at: now + remaining,
-            spawn_by: now,
-        }
-    }
 
     #[test]
     fn grant_without_the_result_margin_cannot_spawn() {
@@ -198,6 +212,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn grant_expiry_interrupts_a_stalled_retry_and_waits_for_cleanup() {
+        let deadline = deadline_in(Duration::from_secs(3));
+        time::advance(Duration::from_millis(2_900)).await;
         let cancellation = WorkerCancellation::default();
         let child_cancel = cancellation.clone();
         let (started, spawned_child) = oneshot::channel();
@@ -210,13 +226,7 @@ mod tests {
         });
         let (result, refusal) = time::timeout(
             Duration::from_secs(1),
-            wait(
-                work,
-                spawned_child,
-                &cancellation,
-                deadline_in(Duration::from_millis(100)),
-                pending,
-            ),
+            wait(work, spawned_child, &cancellation, deadline, pending),
         )
         .await
         .unwrap();
