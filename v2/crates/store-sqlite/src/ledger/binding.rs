@@ -98,23 +98,29 @@ pub(super) async fn consider(
     if linked != 0 {
         return Ok(false);
     }
-    let found = match owner_message(tx, owner, conversation, *message).await {
-        Ok(found) => found,
-        Err(ResourceError::Conflict(_)) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let enrolled_ms: Option<i64> = sqlx::query_scalar(
-        "SELECT enrolled_ms FROM ledger_enrollments WHERE owner_id=? AND conversation_id=?",
-    )
+    let participating = enrollment::PARTICIPATING;
+    let enrolled_ms: Option<i64> = sqlx::query_scalar(&format!(
+        "SELECT n.enrolled_ms FROM ledger_enrollments n
+         JOIN messages m ON m.id=? AND m.owner_id=n.owner_id AND m.conversation_id=n.conversation_id
+         WHERE n.owner_id=? AND n.conversation_id=? AND {participating}
+         AND m.sequence>coalesce((SELECT p.binding_floor FROM ledger_enrollment_policy p
+                                  WHERE p.owner_id=n.owner_id AND p.conversation_id=n.conversation_id),0)",
+    ))
+    .bind(message.to_string())
     .bind(owner)
     .bind(conversation)
     .fetch_optional(&mut **tx)
     .await
     .map_err(unavailable)?;
-    let Some(accepted) = found
-        .accepted_ms
-        .filter(|accepted| enrolled_ms.is_some_and(|enrolled| *accepted > enrolled))
-    else {
+    let Some(enrolled_ms) = enrolled_ms else {
+        return Ok(false);
+    };
+    let found = match owner_message(tx, owner, conversation, *message).await {
+        Ok(found) => found,
+        Err(ResourceError::Conflict(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Some(accepted) = found.accepted_ms.filter(|accepted| *accepted > enrolled_ms) else {
         return Ok(false);
     };
     let input = match binding_input(tx, owner, conversation, *message, found).await {

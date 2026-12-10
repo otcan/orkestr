@@ -5,7 +5,7 @@
 //! same transaction. Link rows written by other paths never move the
 //! position, so nothing is skipped and nothing is read twice.
 use super::binding::{consider, Candidate};
-use super::*;
+use super::{enrollment::PARTICIPATING, *};
 
 /// Where a conversation's read position starts: its last message accepted
 /// at or before the enrollment (read once, then kept in the cursor row).
@@ -23,7 +23,7 @@ impl Store {
             return Err(ResourceError::Unauthorized);
         }
         let limit = limit.min(LEDGER_PAGE_MAX);
-        let enrolled: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as("SELECT n.owner_id,n.conversation_id,n.enrolled_ms,c.sequence FROM ledger_enrollments n LEFT JOIN ledger_binding_cursors c ON c.owner_id=n.owner_id AND c.conversation_id=n.conversation_id ORDER BY n.enrolled_ms,n.conversation_id")
+        let enrolled: Vec<(String, String, i64, Option<i64>)> = sqlx::query_as(&format!("SELECT n.owner_id,n.conversation_id,n.enrolled_ms,c.sequence FROM ledger_enrollments n LEFT JOIN ledger_binding_cursors c ON c.owner_id=n.owner_id AND c.conversation_id=n.conversation_id WHERE {PARTICIPATING} ORDER BY n.enrolled_ms,n.conversation_id"))
             .fetch_all(&self.pool).await.map_err(unavailable)?;
         let mut considered = 0;
         for (owner, conversation, enrolled_ms, cursor) in enrolled {
@@ -126,7 +126,7 @@ pub(crate) async fn bind_through(
     conversation: &str,
     through: i64,
 ) -> Result<()> {
-    let enrollment: Option<(i64, Option<i64>)> = sqlx::query_as("SELECT n.enrolled_ms,c.sequence FROM ledger_enrollments n LEFT JOIN ledger_binding_cursors c ON c.owner_id=n.owner_id AND c.conversation_id=n.conversation_id WHERE n.owner_id=? AND n.conversation_id=?")
+    let enrollment: Option<(i64, Option<i64>)> = sqlx::query_as(&format!("SELECT n.enrolled_ms,c.sequence FROM ledger_enrollments n LEFT JOIN ledger_binding_cursors c ON c.owner_id=n.owner_id AND c.conversation_id=n.conversation_id WHERE n.owner_id=? AND n.conversation_id=? AND {PARTICIPATING}"))
         .bind(owner).bind(conversation).fetch_optional(&mut **tx).await.map_err(unavailable)?;
     let Some((enrolled, cursor)) = enrollment else {
         return Ok(());

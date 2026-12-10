@@ -99,9 +99,15 @@ pub(super) const TASK_DETAILS: &str =
         AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2";
 
 pub(super) const DIRECTORY: &str = "SELECT v.conversation_id,v.name,v.row_sequence,
-        EXISTS(SELECT 1 FROM ledger_enrollments l
-           WHERE l.owner_id=?1 AND l.conversation_id=v.conversation_id) AS enrolled
-     FROM visible v WHERE v.row_sequence>?2 ORDER BY v.row_sequence LIMIT ?3";
+        n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0 AS enrolled,
+        coalesce(p.source, CASE WHEN n.conversation_id IS NOT NULL THEN 'manual' END) AS enrollment_source,
+        CASE WHEN r.enabled=1 THEN 'restricted' WHEN p.opted_out=1 THEN 'opted out' END AS excluded_reason,
+        p.revision AS policy_revision
+     FROM visible v
+     LEFT JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
+     LEFT JOIN ledger_enrollment_policy p ON p.owner_id=?1 AND p.conversation_id=v.conversation_id
+     LEFT JOIN restricted_threads r ON r.owner_id=?1 AND r.conversation_id=v.conversation_id
+     WHERE v.row_sequence>?2 ORDER BY v.row_sequence LIMIT ?3";
 
 pub(super) fn blockers() -> String {
     format!(
