@@ -99,9 +99,9 @@ pub(super) async fn list(
                     .is_none_or(|filter| filter == &task.conversation_id) =>
         {
             total += 1;
-            let key = Key::from(&task);
+            let key = Key::from(task);
             if page.after.is_none_or(|after| key > after) {
-                matches.insert(key, (task, status));
+                matches.insert(key, (task.clone(), status));
                 if matches.len() > page.candidates() {
                     matches.pop_last();
                 }

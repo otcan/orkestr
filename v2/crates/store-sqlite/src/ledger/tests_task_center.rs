@@ -218,7 +218,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
     assert_eq!(second.rows.len(), 7);
     assert_eq!(second.total, first.total);
     assert!(second.next_cursor.is_none());
-    let rows = first.rows.iter().chain(&second.rows);
+    let mut rows = first.rows.iter().chain(&second.rows);
     for summary in rows.clone() {
         assert!(!summary.enrolled);
         assert!(summary.enrollment_source.is_none());
@@ -226,10 +226,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
             .hidden
             .contains(&format!("v2:{}", summary.conversation.id)));
     }
-    let summary = rows
-        .into_iter()
-        .find(|row| row.conversation.id == visible)
-        .unwrap();
+    let summary = rows.find(|row| row.conversation.id == visible).unwrap();
     assert_eq!(summary.counters, counts);
     assert_eq!(summary.objective.as_deref(), Some("Synthetic outcome"));
     assert_eq!(summary.blockers, ["Synthetic question"]);
@@ -340,4 +337,71 @@ async fn task_center_rejects_another_owner_or_non_browser_credentials() {
         );
     }
     case.finish().await;
+}
+
+#[tokio::test]
+async fn task_center_review_requires_an_answer_and_recorded_completion() {
+    let lab = Lab::new().await;
+    let (store, browser, owner) = (lab.store(), lab.case.browser(), lab.case.owner());
+    let task = lab.task("owner-review").await;
+    lab.agent(
+        "review-checkpoint",
+        LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+            task_id: task,
+            expected_revision: None,
+            checkpoint: "Synthetic draft ready to review".into(),
+            next_step: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let review = lab
+        .open(
+            "owner-review",
+            RequestOpen {
+                request_kind: RequestKind::Review,
+                ..ask("check-result", Some(task))
+            },
+        )
+        .await;
+    let complete = LedgerCommand::TaskComplete(TaskComplete {
+        task_id: task,
+        expected_revision: None,
+        summary: "Reviewed synthetic result".into(),
+        evidence: vec![Evidence {
+            kind: EvidenceKind::Link,
+            reference: "https://example.invalid/synthetic-result".into(),
+            sha256: None,
+            validation: "Owner reviewed the draft".into(),
+        }],
+    });
+    let row = || async {
+        store
+            .task_center_tasks(browser, owner, &TaskListQuery::default())
+            .await
+            .unwrap()
+            .rows
+            .remove(0)
+    };
+    let pending = row().await;
+    assert_eq!(pending.state, TaskCenterState::ReadyForReview);
+    assert_eq!(pending.request_ids, [review.id]);
+    assert_eq!(pending.responsible.as_deref(), Some("owner"));
+    assert_eq!(
+        lab.owner("complete-too-soon", complete.clone()).await,
+        Err(ResourceError::Conflict("ledger_open_requests"))
+    );
+    lab.owner(
+        "accept-review",
+        respond(review.id, review.revision, text("Approved")),
+    )
+    .await
+    .unwrap();
+    assert_ne!(row().await.state, TaskCenterState::Completed);
+    lab.owner("complete-after-review", complete).await.unwrap();
+    let done = row().await;
+    assert_eq!(done.state, TaskCenterState::Completed);
+    assert_eq!(done.evidence.unwrap().len(), 1);
+    assert!(done.last_progress_ms.is_some());
+    lab.finish().await;
 }

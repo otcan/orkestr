@@ -1,4 +1,5 @@
 //! Task Center status precedence. A successful turn only proves execution.
+use orkestr_v2_contracts::ledger::RequestState;
 use orkestr_v2_contracts::task_center::TaskCenterState::{self, *};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,7 +8,7 @@ pub(super) struct Status {
     pub reason: Option<&'static str>,
 }
 
-#[derive(Default, sqlx::FromRow)]
+#[derive(Clone, Default, sqlx::FromRow)]
 pub(super) struct TaskFacts {
     pub lifecycle: String,
     pub has_completion: bool,
@@ -20,13 +21,13 @@ pub(super) struct TaskFacts {
     pub queued: bool,
     pub latest_run: Option<String>,
     pub hold: Option<String>,
-    pub system_wait: bool,
+    pub system_deferral: Option<String>,
     pub dependency: bool,
 }
 
 pub(super) enum Subject<'a> {
     Task(&'a TaskFacts),
-    Request { actionable: bool, validating: bool },
+    Request { state: RequestState, expired: bool },
 }
 
 /// Terminal lifecycle wins, followed by pause, ordinary asks, review, recovery,
@@ -35,13 +36,19 @@ pub(super) enum Subject<'a> {
 /// Requests use the same snapshot's expiry predicate as the badge and task facts.
 pub(super) fn derive_status(subject: Subject<'_>) -> Status {
     let (state, reason) = match subject {
-        Subject::Request {
-            actionable: true, ..
-        } => (NeedsYou, Some("Owner response requested")),
-        Subject::Request {
-            validating: true, ..
-        } => (Waiting, Some("Answer under validation")),
-        Subject::Request { .. } => (Unknown, None),
+        Subject::Request { state, expired } => match state {
+            RequestState::Open if !expired => (NeedsYou, Some("Owner response requested")),
+            RequestState::ResponseReceived if !expired => {
+                (Waiting, Some("Answer under validation"))
+            }
+            RequestState::Satisfied => (Completed, Some("Answer accepted")),
+            RequestState::Open | RequestState::ResponseReceived | RequestState::Expired => {
+                (Unknown, Some("Request expired"))
+            }
+            RequestState::Declined => (Unknown, Some("Request declined")),
+            RequestState::Cancelled => (Unknown, Some("Request cancelled")),
+            RequestState::Superseded => (Unknown, Some("Request superseded")),
+        },
         Subject::Task(facts) => match facts.lifecycle.as_str() {
             "completed" if facts.has_completion => (Completed, Some("Completion recorded")),
             "completed" => (Unknown, Some("Completion evidence unavailable")),
@@ -79,7 +86,7 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
             return (Stalled, Some("Continuation cannot resume"));
         }
         if matches!(facts.latest_run.as_deref(), Some("failed" | "blocked"))
-            && !facts.system_wait
+            && facts.system_deferral.is_none()
             && !facts.dependency
             && !facts.validating_answer
             && hold.is_none()
@@ -95,8 +102,8 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
         (Waiting, Some("Answer under validation"))
     } else if facts.dependency {
         (Waiting, Some("Waiting on a recorded condition"))
-    } else if facts.system_wait {
-        (Waiting, Some("System continuation deferred"))
+    } else if let Some(deferral) = facts.system_deferral.as_deref() {
+        (Waiting, Some(deferral_reason(deferral)))
     } else if hold == Some("queue_full") {
         (Waiting, Some("Continuation waiting for queue capacity"))
     } else if hold == Some("paused") {
@@ -107,6 +114,22 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
         (Unknown, Some("Task planned"))
     } else {
         (Unknown, None)
+    }
+}
+
+fn deferral_reason(deferral: &str) -> &'static str {
+    match deferral {
+        "paused" => "System continuation paused",
+        "not_enrolled" => "System continuation waiting for enrollment",
+        "conversation_unavailable" => "System continuation waiting for conversation availability",
+        "timers_paused" => "System continuation waiting for timers to resume",
+        "hourly_limit" => "System continuation waiting for the hourly limit to reset",
+        "daily_limit" => "System continuation waiting for the daily limit to reset",
+        "queue_full" => "System continuation waiting for queue capacity",
+        "needs_direction" => "System continuation waiting for owner direction",
+        "carried" => "System continuation waiting for an existing follow-up",
+        "disabled" => "System continuations disabled",
+        _ => "System continuation deferred",
     }
 }
 
@@ -128,7 +151,7 @@ mod tests {
             latest_run: Some("failed".into()),
             running: true,
             queued: true,
-            system_wait: true,
+            system_deferral: Some("timers_paused".into()),
             dependency: true,
         };
         let state = |facts: &TaskFacts| derive_status(Subject::Task(facts)).state;
@@ -166,11 +189,28 @@ mod tests {
         assert_eq!(state(&facts), Waiting);
         facts.dependency = false;
         assert_eq!(state(&facts), Waiting);
-        facts.system_wait = false;
+        facts.system_deferral = None;
         assert_eq!(state(&facts), Stalled);
         facts.latest_run = Some("succeeded".into());
         assert_eq!(state(&facts), Unknown);
         facts.lifecycle = "planned".into();
         assert_eq!(state(&facts), Unknown);
+    }
+    #[test]
+    fn task_center_request_states() {
+        for (state, expired, expected) in [
+            (RequestState::Open, false, NeedsYou),
+            (RequestState::Open, true, Unknown),
+            (RequestState::ResponseReceived, false, Waiting),
+            (RequestState::ResponseReceived, true, Unknown),
+            (RequestState::Satisfied, false, Completed),
+            (RequestState::Declined, false, Unknown),
+            (RequestState::Expired, false, Unknown),
+        ] {
+            assert_eq!(
+                derive_status(Subject::Request { state, expired }).state,
+                expected
+            );
+        }
     }
 }
