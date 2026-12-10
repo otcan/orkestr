@@ -144,7 +144,7 @@ fn carries_chat_rules(text: &str) -> bool {
 }
 
 const GOAL_NOTE: &str = "
-  Goals are enabled. Before your final reply, use snapshot and record changed facts with goal-update. Use goal-event for a verified run or tool outcome and goal-propose for a change of objective. Goal decisions appear in the web Task Center.";
+  Goals are enabled. Goal 1 is the BIG-PICTURE outcome this thread exists to achieve over the coming months, not a near-term milestone or fix. Its title names the outcome. Use snapshot before your final reply and update the existing Goal 1 with goal-update when facts change: progress is where it stands today, and next step is the current milestone. The owner sets the done condition. Use goal-propose only to propose an objective change and goal-event for a verified run or tool outcome. Goal decisions appear in the web Task Center.";
 
 /// The Deep turn text. A conversation enrolled in the task ledger at dispatch
 /// (`ledger_enrolled`, read by Core in the dispatch transaction; false on any
@@ -158,6 +158,7 @@ pub(crate) fn deep_text(
     text: &str,
     ledger_enrolled: bool,
     goals_enabled: bool,
+    goal_notice: bool,
 ) -> String {
     let Some(rules) = rules else {
         return text.to_owned();
@@ -173,6 +174,12 @@ pub(crate) fn deep_text(
                 && ledger.len() + GOAL_NOTE.len() + 2 + text.len() <= PROVIDER_INPUT_MAX
             {
                 ledger.insert_str(ledger.len() - 1, GOAL_NOTE);
+                let notice = orkestr_v2_contracts::ledger::GOAL_CHANGE_NOTE;
+                if goal_notice && ledger.len() + notice.len() + 5 + text.len() <= PROVIDER_INPUT_MAX
+                {
+                    ledger.insert_str(ledger.len() - 1, "\n  ");
+                    ledger.insert_str(ledger.len() - 1, notice);
+                }
             }
             ledger
         });
@@ -238,7 +245,14 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         // ORK-896: the guardrail rides on the enrolled per-turn note, never on
         // the house note or a new chat's generated files section.
         let input = "[Automatic continuation by the system, not an owner message] T-1";
-        let text = deep_text(Some(&with_ledger()), CONVERSATION, input, true, false);
+        let text = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            input,
+            true,
+            false,
+            false,
+        );
         let parts: Vec<&str> = text.splitn(3, "\n\n").collect();
         assert!(
             !parts[0].contains("Automatic continuation"),
@@ -248,14 +262,28 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         assert_eq!(parts[2], input);
         let section = files_rules(&with_ledger(), CONVERSATION);
         assert!(!section.contains("Automatic continuation"));
-        let unenrolled = deep_text(Some(&with_ledger()), CONVERSATION, input, false, false);
+        let unenrolled = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            input,
+            false,
+            false,
+            false,
+        );
         assert!(!unenrolled.contains("not the owner's"));
     }
 
     #[test]
     fn an_enrolled_turn_gets_the_ledger_note_with_or_without_chat_rules() {
         // Without chat rules: house note, then the ledger note, then the input.
-        let text = deep_text(Some(&with_ledger()), CONVERSATION, "hello", true, false);
+        let text = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            "hello",
+            true,
+            false,
+            false,
+        );
         let parts: Vec<&str> = text.splitn(3, "\n\n").collect();
         assert!(parts[0].starts_with("[House rules for this turn"));
         assert!(!parts[0].contains("ledger.py"), "not in the house note");
@@ -263,7 +291,14 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         assert_eq!(parts[2], "hello");
         // With chat rules: only the ledger note before the unchanged turn.
         let input = format!("{CHAT_RULES_LINE}\n\n[WhatsApp: synthetic]\n\nhello");
-        let text = deep_text(Some(&with_ledger()), CONVERSATION, &input, true, false);
+        let text = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            &input,
+            true,
+            false,
+            false,
+        );
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_ledger_note(note);
         assert_eq!(rest, input);
@@ -274,7 +309,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         let input = format!("{CHAT_RULES_LINE}\n\nhello");
         for (rules, enrolled) in [(with_ledger(), false), (rules(), true), (rules(), false)] {
             for text in ["hello", input.as_str()] {
-                let turn = deep_text(Some(&rules), CONVERSATION, text, enrolled, false);
+                let turn = deep_text(Some(&rules), CONVERSATION, text, enrolled, false, false);
                 assert!(!turn.contains("Task ledger"), "{enrolled} {text}");
                 assert!(!turn.contains("ledger.py"), "{enrolled} {text}");
             }
@@ -282,7 +317,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         // A read-only parallel slot defers actions to the main turn.
         let slot = "[Parallel read-only turn. Another Deep turn is running.]\n\nhello";
         assert_eq!(
-            deep_text(Some(&with_ledger()), CONVERSATION, slot, true, false),
+            deep_text(Some(&with_ledger()), CONVERSATION, slot, true, false, false),
             slot
         );
         // A new chat's generated files section never carries it.
@@ -290,46 +325,45 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         assert!(!section.contains("Task ledger") && !section.contains("ledger.py"));
     }
 
-    #[test]
-    fn only_enrolled_opted_in_deep_turns_get_the_goal_note() {
-        let rules = with_ledger();
-        for (enrolled, enabled) in [(true, true), (true, false), (false, true), (false, false)] {
-            let text = deep_text(Some(&rules), CONVERSATION, "hello", enrolled, enabled);
-            assert_eq!(text.contains("Goals are enabled."), enrolled && enabled);
-        }
-        let parallel = "[Parallel read-only turn. Another Deep turn is running.]\n\nhello";
-        assert_eq!(
-            deep_text(Some(&rules), CONVERSATION, parallel, true, true),
-            parallel
-        );
-    }
-
-    #[test]
-    fn the_goal_note_is_inside_the_ledger_note_before_the_turn() {
-        let rules = with_ledger();
-        let input = format!("{CHAT_RULES_LINE}\n\nhello");
-        let ledger = ledger_note(&rules, CONVERSATION).unwrap();
-        let prefix = ledger.strip_suffix(']').unwrap();
-        assert_eq!(
-            deep_text(Some(&rules), CONVERSATION, &input, true, true),
-            format!("{prefix}{GOAL_NOTE}]\n\n{input}")
-        );
-    }
+    #[path = "goal_tests.rs"]
+    mod goal_tests;
 
     #[test]
     fn the_ledger_note_never_pushes_a_turn_over_the_provider_bound() {
         let input = format!("{CHAT_RULES_LINE}\n\n");
-        let note =
-            deep_text(Some(&with_ledger()), CONVERSATION, &input, true, false).len() - input.len();
+        let note = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            &input,
+            true,
+            false,
+            false,
+        )
+        .len()
+            - input.len();
         let fits = format!(
             "{input}{}",
             "x".repeat(PROVIDER_INPUT_MAX - note - input.len())
         );
-        let noted = deep_text(Some(&with_ledger()), CONVERSATION, &fits, true, false);
+        let noted = deep_text(
+            Some(&with_ledger()),
+            CONVERSATION,
+            &fits,
+            true,
+            false,
+            false,
+        );
         assert_eq!(noted.len(), PROVIDER_INPUT_MAX);
         let full = format!("{fits}x");
         assert_eq!(
-            deep_text(Some(&with_ledger()), CONVERSATION, &full, true, false),
+            deep_text(
+                Some(&with_ledger()),
+                CONVERSATION,
+                &full,
+                true,
+                false,
+                false
+            ),
             full
         );
     }
@@ -337,7 +371,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
     #[test]
     fn a_fresh_web_turn_can_find_the_scoped_timer_tool() {
         let input = "Check the weather every minute and post here when it changes.";
-        let text = deep_text(Some(&rules()), CONVERSATION, input, false, false);
+        let text = deep_text(Some(&rules()), CONVERSATION, input, false, false, false);
         let (note, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(rest, input);
         assert!(note.contains(&format!(
@@ -356,6 +390,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B /opt/synthetic/agent_timer.py \
             Some(&rules()),
             CONVERSATION,
             "zip the report for me",
+            false,
             false,
             false,
         );
@@ -382,6 +417,7 @@ python3 -I -S -B /opt/synthetic/reply_attach.py --v2-url http://127.0.0.1:19822 
             Some(&rules()),
             CONVERSATION,
             "update docs/plan.md",
+            false,
             false,
             false,
         );
@@ -416,7 +452,7 @@ python3 -I -S -B /opt/synthetic/local_files.py --v2-url http://127.0.0.1:19822 \
             local_files_tool: None,
             ..rules()
         };
-        let text = deep_text(Some(&plain), CONVERSATION, "hello", false, false);
+        let text = deep_text(Some(&plain), CONVERSATION, "hello", false, false, false);
         assert!(text.contains("reply_attach.py"));
         assert!(!text.contains("local_files") && !text.contains("Connect folder"));
         // A new chat's generated files section carries the same bullets.
@@ -437,26 +473,26 @@ python3 -I -S -B /opt/synthetic/local_files.py --v2-url http://127.0.0.1:19822 \
             "[Parallel read-only turn. Another Deep turn is running.]\n\nhello".to_owned(),
         ] {
             assert_eq!(
-                deep_text(Some(&rules()), CONVERSATION, &text, false, false),
+                deep_text(Some(&rules()), CONVERSATION, &text, false, false, false),
                 text
             );
         }
         assert_eq!(
-            deep_text(None, CONVERSATION, "hello", false, false),
+            deep_text(None, CONVERSATION, "hello", false, false, false),
             "hello"
         );
     }
 
     #[test]
     fn the_note_never_pushes_a_turn_over_the_provider_bound() {
-        let note = deep_text(Some(&rules()), CONVERSATION, "", false, false).len();
+        let note = deep_text(Some(&rules()), CONVERSATION, "", false, false, false).len();
         let fits = "x".repeat(PROVIDER_INPUT_MAX - note);
-        let noted = deep_text(Some(&rules()), CONVERSATION, &fits, false, false);
+        let noted = deep_text(Some(&rules()), CONVERSATION, &fits, false, false, false);
         assert_eq!(noted.len(), PROVIDER_INPUT_MAX);
         assert!(noted.ends_with(&fits));
         let full = "x".repeat(PROVIDER_INPUT_MAX - note + 1);
         assert_eq!(
-            deep_text(Some(&rules()), CONVERSATION, &full, false, false),
+            deep_text(Some(&rules()), CONVERSATION, &full, false, false, false),
             full
         );
         assert!(note < 3072, "a small fraction of the bound: {note}");

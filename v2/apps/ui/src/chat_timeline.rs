@@ -86,12 +86,7 @@ pub fn without_reply_line(text: &str) -> String {
     let mut kept = Vec::new();
     let mut dropped = false;
     for paragraph in text.split("\n\n") {
-        let line = paragraph.trim();
-        if !dropped
-            && line.starts_with("[Replying to ")
-            && line.ends_with(']')
-            && !line.contains('\n')
-        {
+        if !dropped && reply_header_content(paragraph).is_some() {
             dropped = true;
         } else {
             kept.push(paragraph);
@@ -122,14 +117,17 @@ pub fn quote_label(quote: &ReplyTo) -> &'static str {
     } else if quote.author.as_deref() == Some(OWNER_AUTHOR) {
         "Replying to you"
     } else {
-        "Replying to an earlier message"
+        match quote.author.as_deref() {
+            Some("participant") => "Replying to a participant",
+            _ => "Replying to an earlier message",
+        }
     }
 }
 
 /// `author` of a quote of the owner's own message, set by the web UI.
 pub const OWNER_AUTHOR: &str = "owner";
 /// Characters of the quoted text in the visible `[Replying to …]` line (as the WhatsApp relay).
-pub const REPLY_SNIPPET_MAX: usize = 80;
+pub const REPLY_SNIPPET_MAX: usize = ReplyTo::SNIPPET_MAX;
 
 /// Who wrote a message the owner replies to from the web UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +135,36 @@ pub enum QuoteAuthor {
     Owner,
     Assistant,
     Other,
+}
+
+impl QuoteAuthor {
+    pub fn from_actor(actor: &str) -> Self {
+        match actor {
+            "owner" | "v1_owner" => Self::Owner,
+            "v1_agent" => Self::Assistant,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Owner => "You",
+            Self::Assistant => "Assistant",
+            Self::Other => "Participant",
+        }
+    }
+}
+
+/// A quote can jump only to a currently visible original.
+pub fn loaded_quote_target<'a>(
+    quote: &ReplyTo,
+    loaded: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    quote
+        .message_id
+        .as_deref()
+        .filter(|_| !quote.unavailable)
+        .and_then(|id| loaded.get(id).map(String::as_str))
 }
 
 /// Collapse whitespace and cut to `max` characters with an ellipsis.
@@ -178,10 +206,7 @@ pub fn reply_line(quote: &ReplyTo) -> String {
     } else {
         "earlier message"
     };
-    format!(
-        "[Replying to {who}: \"{}\"]",
-        clip(&quote.text, REPLY_SNIPPET_MAX)
-    )
+    format!("[Replying to {who}: \"{}\"]", quote.header_snippet())
 }
 
 /// Message text for a reply: the reply line, a blank line, then the text.
@@ -189,15 +214,33 @@ pub fn with_reply_line(text: &str, quote: &ReplyTo) -> String {
     format!("{}\n\n{text}", reply_line(quote))
 }
 
+fn reply_header_content(line: &str) -> Option<&str> {
+    let inner = line
+        .trim()
+        .strip_prefix("[Replying to ")?
+        .strip_suffix(']')?;
+    if inner.contains('\n') {
+        return None;
+    }
+    // A structured ID ends the line after the header. Preserve old excerpts
+    // containing bracketed text inside their closing double quote.
+    match inner.rsplit_once("] [quoted message id: ") {
+        Some((header, id))
+            if !id.is_empty()
+                && !id.contains(['[', ']', '"'])
+                && !id.chars().any(|ch| ch.is_whitespace() || ch.is_control()) =>
+        {
+            Some(header)
+        }
+        _ => Some(inner),
+    }
+}
+
 /// A leading `[Replying to …]` line of a message that has no structured
 /// quote (V1 history): `(label, quoted snippet, remaining text)`.
 pub fn split_reply_line(text: &str) -> Option<(String, String, String)> {
     let (first, rest) = text.split_once("\n\n")?;
-    let line = first.trim();
-    if !line.starts_with("[Replying to ") || !line.ends_with(']') || line.contains('\n') {
-        return None;
-    }
-    let inner = &line["[Replying to ".len()..line.len() - 1];
+    let inner = reply_header_content(first)?;
     let (who, snippet) = match inner.split_once(": \"") {
         Some((who, snippet)) => (who, snippet.strip_suffix('"').unwrap_or(snippet)),
         None => (inner, ""),
@@ -285,8 +328,17 @@ impl Row {
     pub fn is_replyable(&self) -> bool {
         match self {
             Self::Input(row) => row.revisions.notice.is_none() && !row.revisions.deleted,
-            Self::Reply(_) | Self::Update(_) => true,
-            Self::Post(_) => false,
+            Self::Reply(row) => !row.payload_removed && row.payload_id.is_some(),
+            Self::Update(row) => !row.payload_removed,
+            Self::Post(_) => true,
+        }
+    }
+    pub fn quote_id(&self) -> String {
+        match self {
+            Self::Input(row) => row.id.clone(),
+            Self::Reply(row) => row.completion_event_id.to_string(),
+            Self::Post(row) => row.id.to_string(),
+            Self::Update(row) => row.payload_id.to_string(),
         }
     }
     /// Whether a suppressed reply hides this row: only the reply itself, never

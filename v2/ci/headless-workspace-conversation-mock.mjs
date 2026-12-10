@@ -11,8 +11,23 @@ async function intake(state, req, res, id) {
   if (!receipt) {
     const sequence = state.messages[id].length + 1, n = 400 + Object.keys(state.intake).length * 2;
     receipt = { conversation: id, request: input.client_message_id, message_id: uuid(n), event_id: uuid(n + 1), sequence, status: 'accepted' };
+    if (state.coordinatorIntake === id && input.owner_input_source === 'web_composer') {
+      receipt.disposition = 'coordinator_attached';
+    }
     state.intake[input.client_message_id] = receipt;
-    state.messages[id].push({ message_id: receipt.message_id, sequence, actor_kind: 'owner', text: input.text, ...(input.reply_to ? { reply_to: input.reply_to } : {}) });
+    const original = state.messages[id].find(message => message.message_id === input.reply_to?.message_id);
+    const quote = original && {
+      message_id: original.message_id, author: original.actor_kind, sent_at: null,
+      text: original.text, is_own_reply: false, unavailable: false,
+    };
+    const text = quote
+      ? `[Replying to your message: "${quote.text}"] [quoted message id: ${quote.message_id}]\n\n${input.text}`
+      : input.text;
+    state.messages[id].push({
+      message_id: receipt.message_id, sequence, actor_kind: 'owner', text,
+      ...(quote ? { reply_to: quote } : {}),
+      ...(receipt.disposition ? { origin: receipt.disposition } : {}),
+    });
   }
   state.intakePosts.push({ conversation: id, ...input });
   // Admitted, but the answer is lost: the client must retry with the same key.

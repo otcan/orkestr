@@ -193,6 +193,57 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 }
 
 #[tokio::test]
+async fn coordinator_retires_web_replies_with_the_stored_quote() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, _) = pin(&case, session);
+    let now = seconds();
+    beat(&case, session, now, now + 120);
+    let original = post(
+        &case,
+        &store,
+        case.adapter(),
+        case.home(),
+        request("original", "Original question"),
+    )
+    .await
+    .receipt
+    .message_id
+    .to_string();
+    let mut reply = web_request(&Uuid::new_v4().to_string(), "Browser reply");
+    reply.reply_to = Some(serde_json::from_value(json!({"message_id": original})).unwrap());
+    let admission = post(&case, &store, case.browser(), case.home(), reply.clone()).await;
+    assert_eq!(
+        admission.receipt.disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    assert_eq!(
+        disposition(&store, &admission.receipt).await,
+        ("retired".into(), Some("coordinator_attached".into()))
+    );
+    let page = store
+        .snapshot(case.owner(), case.home(), 0, 100)
+        .await
+        .unwrap();
+    let message = page.messages.last().unwrap();
+    assert_eq!(message.origin.as_deref(), Some("coordinator_attached"));
+    assert_eq!(
+        message.text,
+        format!("[Replying to your message: \"Original question\"] [quoted message id: {original}]\n\nBrowser reply")
+    );
+    let quote = message.reply_to.as_ref().unwrap();
+    assert_eq!(quote.message_id.as_deref(), Some(original.as_str()));
+    assert_eq!(quote.author.as_deref(), Some("owner"));
+    assert_eq!(quote.text, "Original question");
+
+    std::fs::remove_file(heartbeat_path(&case)).unwrap();
+    let replay = post(&case, &store, case.browser(), case.home(), reply).await;
+    assert!(replay.duplicate);
+    assert_eq!(replay.receipt, admission.receipt);
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn coordinator_fails_open_for_overlong_heartbeats() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
