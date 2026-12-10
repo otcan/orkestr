@@ -1,9 +1,13 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
-    ledger::{Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId},
+    ledger::{Evidence, LedgerGoal, LedgerGoalId, LedgerRequestId, LedgerTaskId, OwnerTaskStatus},
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
+
+#[path = "task_center/task_links.rs"]
+mod task_links;
+pub use task_links::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +65,18 @@ pub struct TaskRow {
     pub next_check_ms: Option<i64>,
     pub evidence: Option<Vec<Evidence>>,
     pub completion_criteria: Option<String>,
+    #[serde(default)]
+    pub t_ref: String,
+    #[serde(default)]
+    pub goal_id: Option<LedgerGoalId>,
+    #[serde(default)]
+    pub linked_message_ids: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub linked_messages_truncated: bool,
+    #[serde(default)]
+    pub owner_status: OwnerTaskStatus,
+    #[serde(default)]
+    pub due_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

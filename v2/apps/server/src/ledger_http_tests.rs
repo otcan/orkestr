@@ -4,6 +4,8 @@ mod binding;
 mod coordinator;
 #[path = "ledger_goals_http_tests.rs"]
 mod goals;
+#[path = "ledger_task_http_tests.rs"]
+mod task_registration;
 
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;

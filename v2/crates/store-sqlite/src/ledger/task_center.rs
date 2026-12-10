@@ -5,6 +5,8 @@ use orkestr_v2_contracts::task_center::{
 };
 use orkestr_v2_contracts::{ConversationId, OwnerId};
 
+#[path = "task_center/links.rs"]
+mod links;
 #[path = "task_center/page.rs"]
 mod page;
 #[path = "task_center/snapshot.rs"]

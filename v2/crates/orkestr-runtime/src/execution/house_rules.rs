@@ -104,6 +104,7 @@ fn ledger_note(rules: &DeepHouseRules, conversation: &str) -> Option<String> {
     Some(format!(
         "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks of this conversation and the questions the owner must answer. Read its rules once in a turn before using it:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
+  Register owner requests that need more than one reply. Use the tool's confirmation and verified Not a task undo.
   A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
   An input that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action.]",
         grant_dir = rules.grant_dir,
@@ -219,6 +220,13 @@ mod tests {
             "[Task ledger for this turn (conversation {CONVERSATION} is enrolled)"
         )));
         assert!(note.ends_with(']'));
+        assert!(note.contains("Register owner requests that need more than one reply."));
+        assert!(note.contains("verified Not a task undo."));
+        assert!(
+            note.len() <= 1_100,
+            "ledger note grew to {} bytes",
+            note.len()
+        );
         assert!(note.contains(&format!(
             "ORKESTR_V2_AGENT_TIMER_GRANT_DIR=/srv/synthetic/agent-grants PYTHONDONTWRITEBYTECODE=1 \
 python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \

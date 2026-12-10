@@ -36,6 +36,7 @@ impl Ctx<'_> {
             system_continuation: None,
             remaining_blockers: Vec::new(),
             note: None,
+            registration_confirmation: None,
         }
     }
     /// The caller may act in `conversation`. An agent sees only its own
@@ -79,13 +80,16 @@ impl Ctx<'_> {
     }
 }
 
-/// Command kinds available to each authenticated caller. Only agents create
-/// tasks. Coordinators can open and cancel their conversation's cards.
+/// Command kinds available to each authenticated caller. Coordinators can open
+/// and cancel their conversation's cards.
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
+        (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
+            Err(ResourceError::Unauthorized)
+        }
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner { .. },
@@ -186,6 +190,9 @@ pub(super) async fn apply_unstored(
         super::coordinator::check_open_rate(c, &ctx, &scope).await?;
     }
     let receipt = match &envelope.command {
+        C::TaskCreate(command) if command.registration.is_some() => {
+            super::task_intake::auto_create(c, &ctx, command).await
+        }
         C::TaskCreate(command) => task_create(c, &ctx, command).await,
         C::TaskCheckpoint(command) => task_checkpoint(c, &ctx, command).await,
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
@@ -213,6 +220,16 @@ pub(super) async fn apply_unstored(
         C::TaskWait(command) => super::wait::task_wait(c, &ctx, command).await,
         C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
         C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
+        C::TaskOwnerCreate(command) => super::task_owner::create(c, &ctx, command).await,
+        C::TaskOwnerEdit(command) => super::task_owner::edit(c, &ctx, command).await,
+        C::TaskSetGoal(command) => super::task_links::set_goal(c, &ctx, command).await,
+        C::TaskLinkMessage(command) => {
+            super::task_links::link_message(c, &ctx, command, true).await
+        }
+        C::TaskUnlinkMessage(command) => {
+            super::task_links::link_message(c, &ctx, command, false).await
+        }
+        C::TaskNotATask(command) => super::task_intake::undo(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,
@@ -352,10 +369,21 @@ fn same_task(task: &LedgerTask, command: &TaskCreate) -> bool {
         && task.parent_task_id == command.parent_task_id
 }
 
-async fn task_create(c: &mut Conn, ctx: &Ctx<'_>, command: &TaskCreate) -> Result<LedgerReceipt> {
+pub(super) async fn task_create(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &TaskCreate,
+) -> Result<LedgerReceipt> {
     let Caller::Agent { conversation, .. } = ctx.caller else {
         return Err(ResourceError::Invalid);
     };
+    if command.registration.is_none()
+        && ["auto:", "intake:", "owner:"]
+            .iter()
+            .any(|prefix| command.task_key.starts_with(prefix))
+    {
+        return Err(ResourceError::Invalid);
+    }
     let conversation = conversation.to_string();
     ctx.enter(c, &conversation).await?;
     let mut receipt = ctx.receipt("task.create");
@@ -389,20 +417,7 @@ async fn task_create(c: &mut Conn, ctx: &Ctx<'_>, command: &TaskCreate) -> Resul
             return Err(ResourceError::NotFound);
         }
     }
-    let id = Uuid::new_v4();
-    let number = next_number(c, false, &ctx.owner).await?;
-    let lifecycle = command.lifecycle.unwrap_or(TaskLifecycle::Active);
-    sqlx::query("INSERT INTO ledger_tasks(id,owner_id,conversation_id,number,task_key,title,outcome,acceptance,lifecycle,control,priority,deadline_ms,deadline_timezone,parent_task_id,revision,created_by,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,'enabled',?,?,?,?,1,?,?,?)")
-        .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(number).bind(&command.task_key)
-        .bind(&command.title).bind(&command.outcome).bind(&command.acceptance).bind(lifecycle.as_str())
-        .bind(i64::from(command.priority.unwrap_or(1))).bind(command.deadline_ms).bind(&command.deadline_timezone)
-        .bind(command.parent_task_id.map(|p| p.to_string())).bind(ctx.caller.actor().as_str()).bind(ctx.now).bind(ctx.now)
-        .execute(&mut *c).await.map_err(unavailable)?;
-    ctx.log()
-        .append(c, &conversation, "task", &id.to_string(), 1, "task.created")
-        .await?;
-    ctx.link(c, LedgerTaskId(id)).await?;
-    let task = load_task(c, &ctx.owner, id).await?;
+    let task = super::task_owner::insert_task(c, ctx, &conversation, command).await?;
     receipt.applied = true;
     receipt.task = Some(ref_of_task(&task));
     Ok(receipt)
@@ -444,7 +459,7 @@ async fn task_checkpoint(
 
 /// Completion needs evidence and no unresolved blocking request; nothing
 /// else ever sets a task completed (a successful run does not).
-async fn task_complete(
+pub(super) async fn task_complete(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     command: &TaskComplete,

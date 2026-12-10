@@ -57,6 +57,11 @@ mod system_gate;
 mod system_inputs;
 mod system_limits;
 mod task_center;
+pub(crate) mod task_intake;
+mod task_links;
+mod task_owner;
+mod task_rollback;
+mod task_whatsapp;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]
@@ -116,6 +121,8 @@ mod tests_system_rules;
 #[cfg(test)]
 mod tests_task_center;
 #[cfg(test)]
+mod tests_task_registration;
+#[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
 mod tests_wait;
@@ -133,6 +140,8 @@ pub(crate) use goals::enabled as goals_enabled;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
+pub use task_links::{goal_for_task, task_ids_for_goal};
+pub use task_rollback::*;
 pub(crate) use {binding_pass::bind_through, binding_text::note_header};
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};

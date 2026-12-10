@@ -12,6 +12,8 @@
 //! reusing it with another payload is `ledger_command_conflict`. The actor is
 //! established by authentication (owner session, agent grant, verified owner
 //! message), never by a field of the command.
+mod task_owner;
+pub use task_owner::*;
 mod command;
 mod coordinator;
 mod goal;

@@ -5,7 +5,10 @@ use super::{
     unavailable, Conn, ResourceError, Result,
 };
 use orkestr_v2_contracts::{
-    ledger::{Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
+    ledger::{
+        task_ref, Evidence, LedgerRequestId, LedgerTaskId, OwnerTaskStatus, TaskCompletion,
+        LEDGER_PAGE_MAX,
+    },
     task_center::{TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow},
     ConversationId,
 };
@@ -202,6 +205,8 @@ async fn project(
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;
+    let (goal_id, linked_message_ids, linked_messages_truncated) =
+        super::links::row_links(c, owner, &task.id).await?;
     let requests: Vec<(String, String, String)> = sqlx::query_as(&sql::task_requests())
         .bind(owner)
         .bind(now)
@@ -245,6 +250,13 @@ async fn project(
             .then(|| status.reason.map(str::to_owned))
             .flatten()
         });
+    let owner_status = match task.facts.lifecycle.as_str() {
+        "completed" => OwnerTaskStatus::Done,
+        "cancelled" => OwnerTaskStatus::Dropped,
+        _ if status.state == TaskCenterState::Waiting => OwnerTaskStatus::Waiting,
+        "planned" => OwnerTaskStatus::Planned,
+        _ => OwnerTaskStatus::Active,
+    };
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
@@ -268,8 +280,14 @@ async fn project(
             next_check_ms: details.next_check_ms,
             evidence,
             completion_criteria: Some(details.acceptance),
+            t_ref: task_ref(task.number),
+            goal_id,
+            linked_message_ids,
+            linked_messages_truncated,
+            owner_status,
+            due_ms: task.deadline_ms,
         },
-        requests.len() > LEDGER_PAGE_MAX as usize,
+        requests.len() > LEDGER_PAGE_MAX as usize || linked_messages_truncated,
     ))
 }
 

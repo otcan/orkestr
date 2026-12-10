@@ -53,3 +53,23 @@ pub(super) fn value(request: &LedgerRequest, answer: &str) -> Option<ResponseVal
         _ => None,
     }
 }
+
+/// Task actions require the owner's exact verb and explicit task reference.
+pub(super) fn task_command_matches(
+    words: &str,
+    kind: WhatsappTaskCommandKind,
+    task_n: i64,
+) -> bool {
+    let verb = match kind {
+        WhatsappTaskCommandKind::Done => "done",
+        WhatsappTaskCommandKind::Drop => "drop",
+    };
+    let mut words = words.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case(verb))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(&task_ref(task_n)))
+        && words.next().is_none()
+}
