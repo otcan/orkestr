@@ -157,8 +157,8 @@ pub struct AppState {
     bootstrap_token: Arc<String>,
     origin: Arc<String>,
     authority: Arc<String>,
-    /// Authentication attempt limits per client (owner sign-in, service sessions).
-    auth_limits: Arc<auth_limits::AuthLimits>,
+    /// Independent setup, password and service authentication budgets.
+    auth_limits: auth_limits::AuthBudgets,
     resources: resource_health::ResourceSampler,
     provider_quota: Option<Arc<provider_quota_http::Source>>,
     provider_sign_in: Option<Arc<dyn provider_sign_in_http::Port>>,
@@ -493,7 +493,7 @@ impl AppState {
             bootstrap_token: Arc::new(bootstrap_token),
             origin: Arc::new(origin),
             authority: Arc::new(authority),
-            auth_limits: Arc::default(),
+            auth_limits: auth_limits::AuthBudgets::configured(),
             resources: resource_health::ResourceSampler::new(),
             provider_quota: None,
             provider_sign_in: None,
@@ -525,6 +525,7 @@ impl AppState {
         })
     }
 }
+#[derive(Debug)]
 pub struct Error(StatusCode, &'static str, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
