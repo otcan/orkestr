@@ -88,6 +88,7 @@ fn task_center_bookmarks_round_trip_status_and_thread_filters() {
         "#ledger",
         "#ledger/all",
         "#ledger/threads",
+        "#ledger/goals",
         "#ledger/coverage",
         filtered,
     ] {

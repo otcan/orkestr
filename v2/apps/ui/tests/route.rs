@@ -316,6 +316,7 @@ fn the_ledger_is_a_global_page_reached_from_the_header() {
     for hash in [
         format!("#conversation/{ID}/ledger"),
         format!("#conversation/{ID}/ledger/alerts"),
+        format!("#conversation/{ID}/ledger/goals"),
         "#ledger/x".to_owned(),
         "#ledgerx".to_owned(),
     ] {

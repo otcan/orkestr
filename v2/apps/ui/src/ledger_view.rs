@@ -4,6 +4,7 @@ use crate::{
     ledger_controller::{LedgerFeedback, LedgerState},
     operator_alerts_view::Alerts,
     task_center_controller::{use_task_center, TaskCenterTotals},
+    task_center_goals::AllGoals,
     task_center_rows::{AllTasks, TaskFiltersView},
     task_center_threads::ByThread,
 };
@@ -26,16 +27,17 @@ pub fn Ledger(
     onexpired: EventHandler<()>,
 ) -> Element {
     let ledger = use_context::<LedgerState>();
-    let totals = use_task_center(ledger, onexpired);
+    let totals = use_task_center(ledger, csrf.clone(), onexpired);
     rsx! {
         section { class: "ledger-page task-center", "aria-label": "Task Center",
             CountersBar { route: route.clone(), totals }
             nav { class: "task-center-views", "aria-label": "Task Center views",
                 a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
+                a { href: Route::LedgerGoals.hash(), "aria-current": if route == Route::LedgerGoals { "page" }, "Goals" }
+                a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
+                a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
                     "aria-current": if matches!(route, Route::LedgerAll(_)) { "page" }, "All tasks" }
-                a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
-                a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
                 a { href: Route::LedgerCoverage.hash(), "aria-current": if route == Route::LedgerCoverage { "page" }, "Coverage" }
             }
             LedgerFeedback { thread: None }
@@ -46,6 +48,7 @@ pub fn Ledger(
                 Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
                 Route::LedgerThreads => rsx! { ByThread {} },
                 Route::LedgerAlerts => rsx! { Alerts { now_ms: (ledger.clock)() } },
+                Route::LedgerGoals => rsx! { AllGoals {} },
                 Route::LedgerCoverage => rsx! {
                     crate::enrollment_view::Coverage {
                         key: "coverage-{session_scope.read().generation()}", csrf, session_scope, onexpired,
