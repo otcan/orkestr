@@ -6,7 +6,15 @@ use orkestr_v2_contracts::{
     SidebarKey,
 };
 
-async fn seed_tasks(case: &LedgerCase, conversation: &ConversationId, start: i64, end: i64) {
+#[path = "tests_task_center/counters.rs"]
+mod counters;
+
+pub(super) async fn seed_tasks(
+    case: &LedgerCase,
+    conversation: &ConversationId,
+    start: i64,
+    end: i64,
+) {
     sqlx::query(
         "WITH RECURSIVE n(i) AS (SELECT ?3 UNION ALL SELECT i+1 FROM n WHERE i<?4)
          INSERT INTO ledger_tasks(id,owner_id,conversation_id,number,task_key,title,outcome,
@@ -45,6 +53,7 @@ async fn task_center_counts_past_legacy_caps_and_pages_priority_ties() {
     let case = LedgerCase::new().await;
     let (store, browser, owner) = (case.store(), case.browser(), case.owner());
     let conversation = case.conversation("Synthetic-tasks").await;
+    let unrelated = case.conversation("Unrelated-activity").await;
     seed_tasks(&case, &conversation, 1, 5_017).await;
     seed_requests(&case, &conversation, 1, 221).await;
     sqlx::query("UPDATE ledger_tasks SET priority=3 WHERE number=1")
@@ -118,14 +127,48 @@ async fn task_center_counts_past_legacy_caps_and_pages_priority_ties() {
             .await,
         Err(ResourceError::Conflict("task_center_cursor_stale"))
     );
-    sqlx::query("UPDATE ledger_tasks SET priority=3,revision=revision+1 WHERE number=2")
+    sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,occurred_ms)
+                 VALUES(?,?,'task',?,1,'task.checkpointed','agent','agent',100)")
+        .bind(owner.to_string())
+        .bind(unrelated.to_string())
+        .bind(Uuid::new_v4().to_string())
         .execute(&store.pool)
         .await
         .unwrap();
-    assert_eq!(
-        store.task_center_tasks(browser, owner, &next).await,
-        Err(ResourceError::Conflict("task_center_cursor_stale"))
+    assert_ne!(
+        store
+            .task_center_counters(browser, owner)
+            .await
+            .unwrap()
+            .snapshot_revision,
+        result.snapshot_revision
     );
+    assert_eq!(
+        store
+            .task_center_tasks(browser, owner, &next)
+            .await
+            .unwrap(),
+        second
+    );
+
+    let all = TaskListQuery {
+        status: None,
+        ..query
+    };
+    let first_all = store.task_center_tasks(browser, owner, &all).await.unwrap();
+    let second_all = store
+        .task_center_tasks(
+            browser,
+            owner,
+            &TaskListQuery {
+                cursor: first_all.next_cursor.clone(),
+                ..all
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(numbers(&first_all), numbers(&first));
+    assert_eq!(numbers(&second_all), numbers(&second));
     case.finish().await;
 }
 
@@ -216,6 +259,18 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
         .await
         .unwrap();
     assert_eq!(second.rows.len(), 7);
+    let again = store
+        .task_center_threads(
+            browser,
+            owner,
+            &ThreadListQuery {
+                cursor: first.next_cursor.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second, again);
     assert_eq!(second.total, first.total);
     assert!(second.next_cursor.is_none());
     let mut rows = first.rows.iter().chain(&second.rows);

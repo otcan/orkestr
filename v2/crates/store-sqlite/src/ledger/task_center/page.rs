@@ -4,56 +4,44 @@ use std::str::FromStr;
 
 const DEFAULT_LIMIT: u32 = 50;
 const PAGE_BYTES: usize = 3 * 1024 * 1024;
-const STALE: ResourceError = ResourceError::Conflict("task_center_cursor_stale");
+pub(super) const STALE: ResourceError = ResourceError::Conflict("task_center_cursor_stale");
 
 pub(super) struct Page<K> {
     pub after: Option<K>,
     limit: usize,
     bytes: usize,
-    marker: Option<String>,
-    filter: String,
+    marker: String,
 }
 
 impl<K: FromStr + ToString> Page<K> {
-    pub fn new(limit: Option<u32>, cursor: Option<&str>, filter: String) -> Result<Self> {
+    pub fn new(limit: Option<u32>, cursor: Option<&str>, owner: &str, scope: &str) -> Result<Self> {
         let limit = limit.unwrap_or(DEFAULT_LIMIT);
         if !(1..=orkestr_v2_contracts::ledger::LEDGER_PAGE_MAX).contains(&limit) {
             return Err(ResourceError::Invalid);
         }
-        let (marker, after) = match cursor {
-            None => (None, None),
-            Some(cursor) if cursor.len() <= 160 => {
-                let (marker, key) = cursor.split_once('.').ok_or(ResourceError::Invalid)?;
-                if !orkestr_v2_contracts::ledger::valid_ledger_digest(marker) {
-                    return Err(ResourceError::Invalid);
+        let mut hash = Sha256::new();
+        hash.update(owner.as_bytes());
+        hash.update([0]);
+        hash.update(scope.as_bytes());
+        let marker = format!("{:x}", hash.finalize());
+        let after = cursor
+            .map(|cursor| {
+                if cursor.len() > 160 {
+                    return Err(STALE);
                 }
-                let key = key.parse().map_err(|_| ResourceError::Invalid)?;
-                (Some(marker.to_owned()), Some(key))
-            }
-            Some(_) => return Err(ResourceError::Invalid),
-        };
+                let (scope_marker, key) = cursor.split_once('.').ok_or(STALE)?;
+                if scope_marker != marker {
+                    return Err(STALE);
+                }
+                key.parse().map_err(|_| STALE)
+            })
+            .transpose()?;
         Ok(Self {
             after,
             limit: limit as usize,
             bytes: PAGE_BYTES,
             marker,
-            filter,
         })
-    }
-
-    pub fn marker(&self, revision: &str) -> Result<String> {
-        let mut hash = Sha256::new();
-        hash.update(revision.as_bytes());
-        hash.update(self.filter.as_bytes());
-        let current = format!("{:x}", hash.finalize());
-        if self
-            .marker
-            .as_ref()
-            .is_some_and(|marker| *marker != current)
-        {
-            return Err(STALE);
-        }
-        Ok(current)
     }
 
     /// Keep one extra candidate to detect whether the next page exists.
@@ -77,7 +65,7 @@ impl<K: FromStr + ToString> Page<K> {
         Ok(true)
     }
 
-    pub fn next(&self, marker: &str, last: K) -> String {
-        format!("{marker}.{}", last.to_string())
+    pub fn next(&self, last: K) -> String {
+        format!("{}.{}", self.marker, last.to_string())
     }
 }
