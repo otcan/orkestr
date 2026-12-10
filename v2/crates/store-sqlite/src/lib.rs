@@ -190,10 +190,15 @@ impl Store {
     /// or pool acquisition timeouts. The 15-second window governs new attempts;
     /// an in-progress migration keeps its ordinary SQLite timeouts.
     pub async fn open(path: &Path) -> Result<Self> {
+        Self::open_with_attempt_hook(path, || {}).await
+    }
+
+    async fn open_with_attempt_hook(path: &Path, mut on_attempt: impl FnMut()) -> Result<Self> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let mut delays = [2, 4, 8].into_iter();
         let mut created = false;
         loop {
+            on_attempt();
             let result = async {
                 paths::validate(path)?;
                 if !created {

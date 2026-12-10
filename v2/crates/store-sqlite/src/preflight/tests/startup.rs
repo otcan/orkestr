@@ -39,7 +39,7 @@ async fn invalid_database_fails_without_retrying_or_changing_files() {
     let dir = Directory::new();
     fs::write(dir.db(), []).unwrap();
     let before = dir.files();
-    let result = open_before_retry(&dir.db()).await;
+    let result = open_and_expect_one_attempt(&dir.db()).await;
     assert!(matches!(result, Err(StoreError::Invalid)));
     assert_eq!(dir.files(), before);
 }
@@ -52,7 +52,7 @@ async fn corrupt_database_and_missing_parent_fail_without_retrying() {
     let before = dir.files();
     for path in [corrupt, dir.0.join("missing").join("store.sqlite3")] {
         assert!(matches!(
-            open_before_retry(&path).await,
+            open_and_expect_one_attempt(&path).await,
             Err(StoreError::Unavailable)
         ));
     }
