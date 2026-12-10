@@ -64,9 +64,13 @@ pub fn ConversationSidebar(
     let access = use_context::<crate::task_center_controller::TaskCenterAccess>();
     let mut previews = use_context::<crate::chat_goals::SidebarGoals>().0;
     let (show_goals, set_show_goals) = crate::chat_goals::use_show_sidebar_goals();
+    let mut last_revision = use_signal(|| *access.revision.peek());
     use_effect(move || {
-        let _ = (access.revision)();
-        tick += 1;
+        let revision = (access.revision)();
+        if revision != *last_revision.peek() {
+            last_revision.set(revision);
+            tick += 1;
+        }
     });
     let mut writing = use_signal(|| None::<document::Eval>);
     let mut waiting = use_signal(|| None::<document::Eval>);
