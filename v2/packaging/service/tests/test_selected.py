@@ -19,6 +19,16 @@ sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 HEADER=b'\x7fELF\x02\x01'+b'\0'*12+selected.host_machine()
 FOREIGN=b'\x7fELF\x02\x01'+b'\0'*12+(b'\xb7\0' if selected.host_machine()==b'\x3e\0' else b'\x3e\0')
 
+class ProxyPlan(unittest.TestCase):
+    def test_loopback_proxy_requires_an_explicit_boolean(self):
+        selected.optional({})
+        for enabled in (True, False):
+            selected.optional({'trusted_loopback_proxy': enabled})
+        for invalid in (None, 'true', 1):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, 'loopback proxy trust'):
+                selected.optional({'trusted_loopback_proxy': invalid})
+
+
 @unittest.skipUnless(os.geteuid()==0,'explicit root synthetic custody test')
 class Selected(unittest.TestCase):
     def setUp(self):

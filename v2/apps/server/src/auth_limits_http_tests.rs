@@ -24,6 +24,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new(configured: bool, probe_cap: u32) -> Self {
+        Self::with_budgets(configured, probe_cap, AuthBudgets::default()).await
+    }
+
+    async fn with_budgets(configured: bool, probe_cap: u32, budgets: AuthBudgets) -> Self {
         let root = std::env::temp_dir().join(format!("auth-limits-http-{}", Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let store = Store::open(&root.join("core.sqlite3")).await.unwrap();
@@ -66,9 +70,9 @@ impl Fixture {
         let mut state = AppState::new(store.clone(), BOOTSTRAP.into(), ORIGIN.into()).unwrap();
         state.auth_limits = AuthBudgets {
             setup_probe: limits(1, 2, probe_cap),
-            password: limits(2, 2, 4),
+            password: limits(4, 2, 4),
             service: limits(2, 2, 3),
-            ..AuthBudgets::default()
+            ..budgets
         };
         Self {
             root,
@@ -247,6 +251,32 @@ async fn retry_after_counts_down_to_the_window_reset_without_charging_denials() 
         fixture.request(A, SETUP, &[], None).await.status(),
         StatusCode::UNAUTHORIZED
     );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn forwarded_attribution_uses_last_entry_only_for_a_trusted_proxy() {
+    let budgets = AuthBudgets::configured(|name| match name {
+        "ORKESTR_TRUST_PROXY_HEADERS" => Some("1".into()),
+        "ORKESTR_TRUSTED_PROXY_IPS" => Some("127.0.0.1".into()),
+        _ => None,
+    });
+    let fixture = Fixture::with_budgets(false, 6, budgets).await;
+    tokio::time::pause();
+    for (peer, forwarded, status) in [
+        (B, "203.0.113.1", StatusCode::UNAUTHORIZED),
+        (B, "203.0.113.2", StatusCode::UNAUTHORIZED),
+        (B, "203.0.113.3", StatusCode::TOO_MANY_REQUESTS),
+        (A, "203.0.113.1, 192.0.2.9", StatusCode::UNAUTHORIZED),
+        (A, "203.0.113.2, 192.0.2.9", StatusCode::UNAUTHORIZED),
+        (A, "203.0.113.3, 192.0.2.9", StatusCode::TOO_MANY_REQUESTS),
+        (A, "203.0.113.3, 192.0.2.10", StatusCode::UNAUTHORIZED),
+    ] {
+        let response = fixture
+            .request(peer, SETUP, &[("x-forwarded-for", forwarded)], None)
+            .await;
+        assert_eq!(response.status(), status);
+    }
     fixture.close().await;
 }
 

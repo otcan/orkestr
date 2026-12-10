@@ -19,3 +19,27 @@ nonloopback addresses are refused, including when opted in.
 This configures the listener only. Existing Host, Origin, authentication,
 and CSRF checks continue to apply. Container publishing and reverse-proxy
 configuration must preserve the configured browser-facing authority.
+
+## Authentication behind a reverse proxy
+
+V2 uses the TCP peer address for authentication limits by default. A reverse
+proxy that connects from loopback otherwise puts its clients in a single
+source bucket. For a trusted proxy connecting from `127.0.0.1`, set these in the
+Rust server's environment:
+
+```dotenv
+ORKESTR_TRUST_PROXY_HEADERS=1
+ORKESTR_TRUSTED_PROXY_IPS=127.0.0.1
+```
+
+In the private selected-service plan, set `"trusted_loopback_proxy": true` to
+pass those exact settings to the server through the sealed manager. The
+bundled OSS nginx setup uses this configuration and overwrites
+`X-Forwarded-For` with its immediate client's address.
+
+The server uses the rightmost `X-Forwarded-For` address only for a listed TCP
+peer. The trusted proxy must overwrite the header or append the address of
+the client it observes. Keep the upstream listener inaccessible to untrusted
+clients that can connect from a listed address. Use the actual immediate
+proxy address in the allowlist if running a different topology. Enabling
+proxy headers with an empty allowlist still uses the TCP peer.

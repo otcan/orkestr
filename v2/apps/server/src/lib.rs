@@ -493,7 +493,7 @@ impl AppState {
             bootstrap_token: Arc::new(bootstrap_token),
             origin: Arc::new(origin),
             authority: Arc::new(authority),
-            auth_limits: auth_limits::AuthBudgets::configured(),
+            auth_limits: auth_limits::AuthBudgets::configured(|name| std::env::var(name).ok()),
             resources: resource_health::ResourceSampler::new(),
             provider_quota: None,
             provider_sign_in: None,

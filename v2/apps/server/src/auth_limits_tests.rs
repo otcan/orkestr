@@ -8,8 +8,8 @@ fn address(value: &str) -> Peer {
     Peer(Some(value.parse().unwrap()))
 }
 
-fn sign_in(name: &str, peer: Peer) -> [Key; 3] {
-    [Key::username(peer, name), Key::Source(peer), Key::Server]
+fn sign_in(name: &str, peer: Peer) -> [Key; 4] {
+    Key::password_attempt(peer, name)
 }
 
 #[test]
@@ -38,31 +38,28 @@ fn a_key_renewal_of_many_credentials_is_not_limited() {
 }
 
 #[test]
-fn username_failures_are_scoped_to_their_source() {
+fn distributed_password_failures_share_the_account_budget() {
     let limits = limits();
     let now = Instant::now();
-    let attacker = address("192.0.2.7");
-    for _ in 0..CLIENT.failures {
-        drop(limits.begin_at(now, &sign_in("owner", attacker)).unwrap());
+    for index in 1..=10 {
+        let peer = address(&format!("192.0.2.{index}"));
+        drop(limits.begin_at(now, &sign_in("owner", peer)).unwrap());
     }
-    assert!(limits.begin_at(now, &sign_in("owner", attacker)).is_err());
+    let another_peer = address("198.51.100.1");
+    let owner = sign_in("owner", another_peer);
+    assert!(matches!(
+        limits.begin_at(now, &owner),
+        Err(AuthError::Limited(900))
+    ));
     assert!(limits
-        .begin_at(now, &sign_in("owner", address("198.51.100.1")))
-        .is_ok());
-    // Other usernames and service credentials still sign in.
-    assert!(limits
-        .begin_at(now, &sign_in("other", address("198.51.100.1")))
+        .begin_at(now, &sign_in("other", another_peer))
         .is_ok());
     assert!(limits
         .begin_at(now, &[Key::ServiceCredential("adapter".into())])
         .is_ok());
     // The lockout ends with the failure window, not with the attempt window.
-    assert!(limits
-        .begin_at(now + MINUTE, &sign_in("owner", attacker))
-        .is_err());
-    assert!(limits
-        .begin_at(now + CLIENT.failure_window, &sign_in("owner", attacker))
-        .is_ok());
+    assert!(limits.begin_at(now + MINUTE, &owner).is_err());
+    assert!(limits.begin_at(now + QUARTER_HOUR, &owner).is_ok());
 }
 
 #[test]
@@ -228,41 +225,102 @@ fn idle_buckets_are_dropped_and_the_map_is_bounded() {
             .cleared();
     }
     limits
-        .begin_at(
-            now + QUARTER_HOUR,
-            &[Key::ServiceCredential("fresh".into())],
-        )
+        .begin_at(now + MINUTE, &[Key::ServiceCredential("fresh".into())])
         .unwrap()
         .cleared();
     assert_eq!(limits.buckets.lock().unwrap().entries.len(), 1);
-    let limits = self::limits();
+}
+
+#[test]
+fn capacity_refusal_preserves_active_buckets_and_expires() {
+    let limits = limits();
+    let now = Instant::now();
+    let known = Key::ServiceCredential("known".into());
+    let legitimate = [Key::ServiceCredential("new".into())];
     {
         let mut buckets = limits.buckets.lock().unwrap();
-        for index in 0..CAPACITY {
-            buckets.entries.insert(
-                Key::ServiceCredential(format!("key-{index}")),
-                Bucket::new(now),
-            );
+        for index in 0..CAPACITY - 1 {
+            let mut active = Bucket::new(now);
+            active.failures.used = 1;
+            buckets
+                .entries
+                .insert(Key::ServiceCredential(format!("key-{index}")), active);
         }
+        buckets.entries.insert(known.clone(), Bucket::new(now));
     }
-    assert!(limits
-        .begin_at(now, &[Key::ServiceCredential("new".into())])
-        .is_err());
-    assert!(limits
-        .begin_at(now, &[Key::ServiceCredential("key-1".into())])
-        .is_ok());
+    assert!(matches!(
+        limits.begin_at(now, &legitimate),
+        Err(AuthError::Limited(60))
+    ));
+    assert_eq!(limits.buckets.lock().unwrap().entries.len(), CAPACITY);
+    let latest = now + QUARTER_HOUR - MINUTE;
+    for _ in 0..CLIENT.failures {
+        drop(
+            limits
+                .begin_at(latest, std::slice::from_ref(&known))
+                .unwrap(),
+        );
+    }
+    assert!(limits.begin_at(latest, &legitimate).is_err());
+    assert!(limits.begin_at(now + QUARTER_HOUR, &legitimate).is_ok());
+    assert!(limits.begin_at(now + QUARTER_HOUR, &[known]).is_err());
 }
 
 #[test]
-fn usernames_are_kept_hashed_and_distinct() {
-    let peer = address("192.0.2.7");
-    assert_eq!(Key::username(peer, "owner"), Key::username(peer, "owner"));
-    assert_ne!(Key::username(peer, "owner"), Key::username(peer, "Owner"));
-    assert!(matches!(Key::username(peer, "owner"), Key::Username(..)));
+fn username_keys_include_account_and_source() {
+    let local = sign_in("owner", address("192.0.2.7"));
+    let remote = sign_in("owner", address("192.0.2.8"));
+    let different_name = sign_in("Owner", address("192.0.2.7"));
+    assert!(matches!(
+        local,
+        [
+            Key::Username(_),
+            Key::UsernameSource(..),
+            Key::Source(_),
+            Key::Server
+        ]
+    ));
+    assert_eq!(local[0], remote[0]);
+    assert_ne!(local[1], remote[1]);
+    assert_ne!(local[0], different_name[0]);
 }
 
 #[test]
-fn the_source_is_the_proxy_entry_only_behind_a_local_proxy() {
+fn configured_requires_opt_in_and_an_allowlist() {
+    let configured = |enable, legacy, allowlist| {
+        AuthBudgets::configured(|name| {
+            match name {
+                "ORKESTR_TRUST_PROXY_HEADERS" => enable,
+                "ORKESTR_TRUST_PROXY" => legacy,
+                "ORKESTR_TRUSTED_PROXY_IPS" => allowlist,
+                _ => None,
+            }
+            .map(str::to_owned)
+        })
+    };
+    for (enabled, legacy, allowlist) in [
+        (None, None, None),
+        (None, None, Some("127.0.0.1")),
+        (Some("1"), None, Some("")),
+        (Some("1"), None, None),
+        (Some("1"), None, Some("not-an-address")),
+        (Some("0"), Some("1"), Some("127.0.0.1")),
+    ] {
+        assert!(configured(enabled, legacy, allowlist)
+            .trusted_proxies
+            .is_empty());
+    }
+    for (enabled, legacy) in [(Some("1"), None), (None, Some("1"))] {
+        let budgets = configured(enabled, legacy, Some("::ffff:127.0.0.1, ::1"));
+        assert_eq!(
+            *budgets.trusted_proxies,
+            HashSet::from(["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()])
+        );
+    }
+}
+
+#[test]
+fn the_source_is_the_last_entry_only_behind_a_trusted_proxy() {
     let forwarded = |values: &[&str]| {
         let mut headers = HeaderMap::new();
         for value in values {

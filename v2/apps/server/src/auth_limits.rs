@@ -64,13 +64,12 @@ pub(crate) struct AuthBudgets {
 }
 
 impl AuthBudgets {
-    pub(crate) fn configured() -> Self {
-        let enabled = std::env::var("ORKESTR_TRUST_PROXY_HEADERS")
-            .ok()
+    pub(crate) fn configured(read: impl Fn(&str) -> Option<String>) -> Self {
+        let enabled = read("ORKESTR_TRUST_PROXY_HEADERS")
             .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var("ORKESTR_TRUST_PROXY").ok())
+            .or_else(|| read("ORKESTR_TRUST_PROXY"))
             .unwrap_or_default();
-        let addresses = std::env::var("ORKESTR_TRUSTED_PROXY_IPS").unwrap_or_default();
+        let addresses = read("ORKESTR_TRUSTED_PROXY_IPS").unwrap_or_default();
         Self {
             trusted_proxies: Arc::new(trusted_proxies(&enabled, &addresses)),
             ..Self::default()
@@ -94,9 +93,9 @@ fn trusted_proxies(enabled: &str, addresses: &str) -> HashSet<IpAddr> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
-    /// A hashed username scoped to its source, so one source cannot lock the
-    /// owner out from every other source.
-    Username(Peer, [u8; 16]),
+    /// A hashed username shared by all sources.
+    Username([u8; 16]),
+    UsernameSource(Peer, [u8; 16]),
     /// A stored service credential (active, revoked or expired), by id.
     ServiceCredential(String),
     Source(Peer),
@@ -107,11 +106,16 @@ pub(crate) enum Key {
 }
 
 impl Key {
-    pub(crate) fn username(peer: Peer, username: &str) -> Self {
+    pub(crate) fn password_attempt(peer: Peer, username: &str) -> [Self; 4] {
         let digest = Sha256::digest(username.as_bytes());
         let mut key = [0; 16];
         key.copy_from_slice(&digest[..16]);
-        Self::Username(peer, key)
+        [
+            Self::Username(key),
+            Self::UsernameSource(peer, key),
+            Self::Source(peer),
+            Self::Server,
+        ]
     }
 }
 
@@ -204,7 +208,7 @@ impl Bucket {
 
     fn idle(&self, now: Instant, rule: Rule) -> bool {
         now >= self.attempts.started + rule.attempt_window
-            && now >= self.failures.started + rule.failure_window
+            && (self.failures.used == 0 || now >= self.failures.started + rule.failure_window)
     }
 }
 
@@ -234,7 +238,7 @@ impl Default for Rules {
 impl Rules {
     fn for_key(self, key: &Key) -> Rule {
         match key {
-            Key::Username(..) | Key::ServiceCredential(_) => self.client,
+            Key::Username(_) | Key::UsernameSource(..) | Key::ServiceCredential(_) => self.client,
             Key::Source(_) => self.source,
             Key::Server => self.server,
             Key::ServiceSource(_) => self.source.work_only(),
@@ -286,6 +290,8 @@ impl AuthLimits {
             return Err(AuthError::limited(until - now));
         }
         if buckets.entries.len() + fresh > CAPACITY {
+            // Preserve active counters during saturation. New keys can be
+            // admitted once idle entries are swept.
             return Err(AuthError::limited(MINUTE));
         }
         let mut held = Vec::with_capacity(keys.len());

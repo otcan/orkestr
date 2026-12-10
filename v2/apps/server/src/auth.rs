@@ -121,18 +121,17 @@ pub async fn session(
 }
 
 /// Verifies an owner username and password. Attempts count against the
-/// presented username whether or not it exists, and against their source.
+/// presented username across all sources and against the requesting source.
 pub(crate) async fn verify_credentials(
     state: &AppState,
     peer: Peer,
     body: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<(OwnerId, String), AuthError> {
     let c = credentials(body)?;
-    let attempt = state.auth_limits.password.begin(&[
-        Key::username(peer, &c.username),
-        Key::Source(peer),
-        Key::Server,
-    ])?;
+    let attempt = state
+        .auth_limits
+        .password
+        .begin(&Key::password_attempt(peer, &c.username))?;
     let record = match state.store.credentials(&c.username).await {
         Ok(record) => record,
         Err(error) => {
