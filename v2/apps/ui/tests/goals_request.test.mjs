@@ -15,6 +15,7 @@ const request = (method, path) => ({recv: async () => ({
 test('sidebar previews and the Goals tab reach the same-origin API', async () => {
     const paths = [
         ['GET', sidebar], ['GET', '/api/v2/sidebar?include_hidden=true'],
+        ['GET', `${threads}?cursor=page%2B50%26fixture`],
         ['GET', `${threads}?goals=all&search=`],
         ['GET', `${threads}?goals=decision_needed&search=sample%20thread&cursor=next%2Bpage&limit=50`],
         ['GET', `${threads}?without_goals=true`], ['GET', `${threads}?goals=with_goals`],
