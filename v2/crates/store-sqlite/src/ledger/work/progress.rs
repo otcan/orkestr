@@ -98,7 +98,7 @@ async fn fingerprint(
             Ok(source_fingerprint(source))
         }
         ProgressKind::BlockerResolution => {
-            if !resolved_blocker(c, ctx, row, command).await? {
+            if !resolved_blocker(c, ctx, row, command, proof).await? {
                 return Err(invalid);
             }
             Ok(source_fingerprint(source))
@@ -117,20 +117,24 @@ async fn completed_source(
     source: &EvidenceInput,
 ) -> Result<bool> {
     match source.kind {
-        WorkEvidenceKind::Task => {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ledger_tasks WHERE owner_id=? AND id=? AND lifecycle='completed')",
-            )
-            .bind(&ctx.owner)
-            .bind(&source.source_id)
-            .fetch_one(c)
-            .await
-            .map_err(unavailable)
-        }
+        WorkEvidenceKind::Task => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ledger_tasks WHERE owner_id=? AND conversation_id=?
+                 AND id=? AND lifecycle='completed')",
+        )
+        .bind(&ctx.owner)
+        .bind(conversation)
+        .bind(&source.source_id)
+        .fetch_one(c)
+        .await
+        .map_err(unavailable),
         WorkEvidenceKind::Receipt => {
-            let receipt = EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
+            let receipt =
+                EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
             let fact = evidence::receipt_event(c, &ctx.owner, conversation, receipt).await?;
-            Ok(matches!(fact.event.as_str(), "task.completed" | "goal.completed_event"))
+            Ok(matches!(
+                fact.event.as_str(),
+                "task.completed" | "goal.completed_event"
+            ))
         }
         _ => Ok(false),
     }
@@ -141,18 +145,29 @@ async fn resolved_blocker(
     ctx: &Ctx<'_>,
     row: &Target,
     command: &WorkProgressRecord,
+    proof: Option<&evidence::ReceiptFact>,
 ) -> Result<bool> {
     let source = &command.evidence;
+    let reported;
     let (kind, id) = if source.kind == WorkEvidenceKind::Receipt {
         let receipt =
             EvidenceReceipt::from_source_id(&source.source_id).ok_or(ResourceError::Invalid)?;
-        let fact = evidence::receipt_event(c, &ctx.owner, &row.conversation_id, receipt).await?;
+        let fact = if let Some(fact) = proof {
+            if source.verification != (Verification::Verified { receipt }) {
+                return Ok(false);
+            }
+            fact
+        } else {
+            reported =
+                evidence::receipt_event(c, &ctx.owner, &row.conversation_id, receipt).await?;
+            &reported
+        };
         if fact.event != "request.satisfied" {
             return Ok(false);
         }
-        (WorkEvidenceKind::Request, fact.entity_id)
+        (WorkEvidenceKind::Request, fact.entity_id.as_str())
     } else {
-        (source.kind, source.source_id.clone())
+        (source.kind, source.source_id.as_str())
     };
     let origins = match kind {
         WorkEvidenceKind::Dependency => {

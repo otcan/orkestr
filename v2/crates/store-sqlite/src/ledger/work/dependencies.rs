@@ -258,13 +258,13 @@ async fn decode(
                     serde_json::from_str(&raw).map_err(unavailable)?;
                 actor = condition.actor;
                 for id in condition.evidence_ids {
-                    evidence.push(dependency_evidence(c, owner, subject, id).await?);
+                    evidence.push(dependency_evidence(c, owner, &subject, id).await?);
                 }
             }
             WorkDependencySource::Recorded
         }
         "thread_ask" => {
-            evidence.push(dependency_evidence(c, owner, subject, uuid(&get("aux")?)?).await?);
+            evidence.push(dependency_evidence(c, owner, &subject, uuid(&get("aux")?)?).await?);
             let (reply_message_id, collected_run_id) =
                 serde_json::from_str(&get("other")?).map_err(unavailable)?;
             WorkDependencySource::ThreadAsk {
@@ -291,10 +291,10 @@ async fn decode(
 async fn dependency_evidence(
     c: &mut Conn,
     owner: &str,
-    subject: DependencySubject,
+    subject: &DependencySubject,
     id: Uuid,
 ) -> Result<EvidenceRef> {
-    let subject = match subject {
+    let subject = match *subject {
         DependencySubject::Task { id } => WorkSubject::Task { id },
         DependencySubject::Goal { id } => WorkSubject::Goal { id },
         DependencySubject::Thread { .. } => return Err(ResourceError::Unavailable),

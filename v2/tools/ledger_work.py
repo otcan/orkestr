@@ -19,7 +19,7 @@ def add_parsers(mutation):
             parser.add_argument('--timezone', help='IANA timezone for an advisory date')
             parser.add_argument('--check-note')
             parser.add_argument('--wait', metavar='UNKNOWN|NO_BLOCKER', choices=('unknown', 'no_blocker'))
-            parser.add_argument('--condition', help='record a waiting condition')
+            parser.add_argument('--condition', help='replace the entire condition list with this condition')
             parser.add_argument('--condition-actor', metavar='UNKNOWN|OWNER|AGENT:ID|THREAD:ID|EXTERNAL:LABEL')
             parser.add_argument('--condition-reason')
             parser.add_argument('--condition-evidence', action='append', metavar='EVIDENCE_ID', default=[])

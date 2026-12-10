@@ -83,7 +83,7 @@ async fn task_outcome_cycles_terminate_and_keep_exact_discovered_totals() {
 async fn thread_asks_need_an_exact_receipt_and_remain_inferred() {
     let lab = Lab::new().await;
     let task = lab.task("notes").await;
-    let target = lab.case.conversation("Synthetic target thread").await;
+    let target = lab.case.conversation("Synthetic-target-thread").await;
     lab.case.thread_ask(&lab.c, &target).await.unwrap();
     let id: String = sqlx::query_scalar("SELECT id FROM thread_asks WHERE owner_id=?")
         .bind(lab.case.owner().to_string())
@@ -247,5 +247,43 @@ async fn a_large_dependency_graph_returns_a_bounded_lower_bound() {
     assert!(!projection.cycle_detected);
     assert_eq!(projection.total, 128);
     assert_eq!(projection.rows.len(), 50);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn bounded_traversal_visits_branches_in_task_id_order() {
+    let lab = Lab::new().await;
+    super::super::tests_task_center::seed_tasks(&lab.case, &lab.c, 1, 129).await;
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (VALUES(129) UNION ALL SELECT i-1 FROM n WHERE i>2)
+         INSERT INTO ledger_dependencies(id,owner_id,conversation_id,task_id,dependency_key,
+             kind,description,upstream_task_id,state,created_ms,updated_ms)
+         SELECT printf('20000000-0000-4000-8000-%012d',i),?1,?2,
+             printf('10000000-0000-4000-8000-%012d',min(i-1,126)),printf('branch-%03d',129-i),
+             'task_outcome','Next result',printf('10000000-0000-4000-8000-%012d',i),
+             'waiting',1,1 FROM n",
+    )
+    .bind(lab.case.owner().to_string())
+    .bind(lab.c.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let task =
+        |i| LedgerTaskId(Uuid::parse_str(&format!("10000000-0000-4000-8000-{i:012}")).unwrap());
+    lab.agent("included", record(task(127), "included", None))
+        .await
+        .unwrap();
+    lab.agent("excluded-first", record(task(129), "excluded-first", None))
+        .await
+        .unwrap();
+    lab.agent(
+        "excluded-second",
+        record(task(129), "excluded-second", None),
+    )
+    .await
+    .unwrap();
+    let detail = inspect(&lab, task_subject(task(1))).await.dependencies;
+    assert!(detail.traversal_truncated);
+    assert_eq!(detail.total, 129);
     lab.finish().await;
 }

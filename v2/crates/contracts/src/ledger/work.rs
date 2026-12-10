@@ -174,6 +174,7 @@ impl RecordedWait {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkFields {
     pub responsible: ResponsibleParty,
     pub next_check: AdvisoryCheck,

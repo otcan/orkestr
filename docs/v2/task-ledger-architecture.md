@@ -807,8 +807,9 @@ run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
-verify the pinned migration and schema, then run `ROLLBACK_0115_CHECK`
-and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
+apply the guarded 0120 down-step first if it is installed. Verify the pinned
+migration and schema, then run `ROLLBACK_0115_CHECK` and, only if it
+returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
 forward recovery or an authorized checkpoint.
 
@@ -910,18 +911,29 @@ use the existing owner and agent ledger command routes. Each takes a
 `expected_revision`. The receipt's `work` object gives the resulting
 revision and, when applicable, the evidence ID. A fields patch omits keys to
 keep them and uses `{"kind":"unknown"}` to clear them. Task-to-goal links
-refer to existing goals in the same conversation. An advisory date and its
+refer to existing goals in the same conversation with goals enabled.
+Agents can name only their own conversation as the responsible party or
+condition actor. Owners can name any existing conversation they own.
+`work-fields --condition` replaces the entire condition list with the
+supplied condition. An advisory date and its
 IANA timezone have no effect on existing task waits or execution.
 
 Evidence references carry a source identifier, source time, reason and
-verification. Agent submissions are reported. The owner browser may attest
-to verified evidence with an exact persisted receipt from the subject's
-conversation. Use a `ledger_event` receipt with its `event_sequence` for
-a task command or a `goal_event` receipt with its `goal_event_sequence`
-for a goal change. Verified checkpoint marks require the corresponding
-subject's latest checkpoint receipt. Verified deliverables use a
-completion receipt. Pull request references are external assertions
-recorded in the subject's scope. Core does not fetch external references.
+verification. Internal source references must belong to the subject's
+conversation for both owner and agent submissions. Each subject can hold
+up to 500 evidence rows. Repeating an evidence kind, source ID and
+verification with `work.evidence.record` returns the existing evidence ID
+and leaves the revision unchanged. Agent submissions are reported. The
+owner browser may attest to verified evidence with an exact persisted
+receipt from the subject's conversation. Use a `ledger_event` receipt
+with the relevant ledger event sequence or a `goal_event` receipt with
+the goal event sequence. Verified checkpoint marks require the subject's
+latest checkpoint receipt. Verified deliverables use a completion receipt.
+Verified request and dependency evidence requires the satisfaction event
+for that exact blocker. If the command also created a continuation, use
+the satisfaction event's own sequence. Pull request references are
+external assertions recorded in the subject's scope. Core does not fetch
+external references.
 A thread-ask edge requires an exact owner-scoped ask ID or returned message
 receipt and appears as inferred for review.
 
@@ -939,5 +951,6 @@ inverse, verify the pinned migration version and SQLx checksum, confirm the
 expected schema, and run `ROLLBACK_0120_CHECK` inside the same
 `BEGIN IMMEDIATE` transaction. Run `ROLLBACK_0120_DDL` and commit only
 when the guard returns zero. The guard counts new rows and immutable command
-receipts, including no-op receipts. Use forward recovery or an authorized
+receipts, including no-op receipts. Roll back 0120 before checking or running
+the 0115 down-step. Use forward recovery or an authorized
 checkpoint if the migration has been used.

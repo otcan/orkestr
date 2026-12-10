@@ -133,31 +133,39 @@ pub(super) async fn update_fields(
         goal: command.goal.clone().unwrap_or_else(|| old.goal.clone()),
         wait: command.wait.clone().unwrap_or_else(|| old.wait.clone()),
     };
-    if fields == old {
-        return Ok(receipt(ctx, KIND, subject, target.revision, None, false));
-    }
-    if let AdvisoryCheck::Date { timezone, .. } = &fields.next_check {
+    if let Some(AdvisoryCheck::Date { timezone, .. }) = &command.next_check {
         jiff::tz::TimeZone::get(timezone).map_err(|_| ResourceError::Invalid)?;
     }
-    scoped_party(c, &ctx.owner, &fields.responsible).await?;
-    if let RecordedWait::Conditions { conditions } = &fields.wait {
+    if let Some(responsible) = &command.responsible {
+        scoped_party(c, ctx, responsible).await?;
+    }
+    if let Some(RecordedWait::Conditions { conditions }) = &command.wait {
         for condition in conditions {
-            scoped_party(c, &ctx.owner, &condition.actor).await?;
+            scoped_party(c, ctx, &condition.actor).await?;
             for id in &condition.evidence_ids {
                 reads::local_evidence(c, &ctx.owner, subject, *id).await?;
             }
         }
     }
 
+    if let Some(GoalLink::Linked { goal_id }) = command.goal {
+        if matches!(subject, WorkSubject::Goal { .. }) {
+            return Err(ResourceError::Invalid);
+        }
+        let goal = self::target(c, &ctx.owner, WorkSubject::Goal { id: goal_id }).await?;
+        if goal.conversation_id != target.conversation_id {
+            return Err(ResourceError::NotFound);
+        }
+        if !goals::enabled(c, &ctx.owner, &goal.conversation_id).await? {
+            return Err(ResourceError::Conflict("ledger_goals_disabled"));
+        }
+    }
+    if fields == old {
+        return Ok(receipt(ctx, KIND, subject, target.revision, None, false));
+    }
     let linked_goal_id = match fields.goal {
         GoalLink::Unknown => None,
-        GoalLink::Linked { goal_id } => {
-            let goal = self::target(c, &ctx.owner, WorkSubject::Goal { id: goal_id }).await?;
-            if goal.conversation_id != target.conversation_id {
-                return Err(ResourceError::NotFound);
-            }
-            Some(goal_id.to_string())
-        }
+        GoalLink::Linked { goal_id } => Some(goal_id.to_string()),
     };
     let (task, goal) = subject_ids(subject);
     sqlx::query("INSERT INTO ledger_work_fields(owner_id,conversation_id,task_id,goal_id,linked_goal_id,fields)
@@ -168,14 +176,18 @@ pub(super) async fn update_fields(
     advance(c, ctx, subject, &target, KIND, None).await
 }
 
-async fn scoped_party(c: &mut Conn, owner: &str, party: &ResponsibleParty) -> Result<()> {
+async fn scoped_party(c: &mut Conn, ctx: &Ctx<'_>, party: &ResponsibleParty) -> Result<()> {
     if let ResponsibleParty::Agent { conversation_id }
     | ResponsibleParty::Thread { conversation_id } = party
     {
+        if matches!(ctx.caller, Caller::Agent { conversation, .. } if conversation != conversation_id)
+        {
+            return Err(ResourceError::NotFound);
+        }
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM conversations WHERE owner_id=? AND id=?)",
         )
-        .bind(owner)
+        .bind(&ctx.owner)
         .bind(conversation_id.to_string())
         .fetch_one(c)
         .await

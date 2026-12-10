@@ -37,7 +37,7 @@ pub(super) async fn for_subject(c: &mut Conn, owner: &str, subject: WorkSubject)
          SELECT up.id FROM reachable r JOIN ledger_dependencies d ON d.task_id=r.id AND d.owner_id=?1
          JOIN ledger_tasks up ON up.id=d.upstream_task_id AND up.owner_id=d.owner_id
          WHERE d.state='waiting' AND d.kind='task_outcome'
-         LIMIT {}) SELECT id FROM reachable",
+         ORDER BY id LIMIT {}) SELECT id FROM reachable",
         GRAPH_LIMIT + 1,
     ))
     .bind(owner).bind(id).fetch_all(&mut *c).await.map_err(unavailable)?;

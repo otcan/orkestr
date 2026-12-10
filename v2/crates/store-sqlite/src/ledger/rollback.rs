@@ -62,9 +62,11 @@ pub const ROLLBACK_0114_DDL: &str = "DROP TABLE ledger_enrollment_batches;
 DROP TABLE ledger_enrollment_policy;
 DELETE FROM _sqlx_migrations WHERE version=114;";
 
+/// Run the 0120 down-step first. Its tables reference the 0115 goal tables.
 /// Test within the same BEGIN IMMEDIATE transaction as the 0115 down-step.
 pub const ROLLBACK_0115_CHECK: &str = "SELECT
- (SELECT count(*) FROM ledger_goal_settings)
+ (SELECT count(*) FROM _sqlx_migrations WHERE version=120)
+ +(SELECT count(*) FROM ledger_goal_settings)
  +(SELECT count(*) FROM ledger_goals)
  +(SELECT count(*) FROM ledger_goal_proposals)
  +(SELECT count(*) FROM ledger_goal_events)
@@ -78,6 +80,7 @@ DELETE FROM _sqlx_migrations WHERE version=115;";
 
 /// Check the pinned version, checksum and expected schema inside the same
 /// BEGIN IMMEDIATE transaction before running this zero-loss guard.
+/// Apply this down-step before checking or running the 0115 down-step.
 pub const ROLLBACK_0120_CHECK: &str = "SELECT
  (SELECT count(*) FROM ledger_work_fields)
  +(SELECT count(*) FROM ledger_evidence_refs)

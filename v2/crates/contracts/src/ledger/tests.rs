@@ -339,6 +339,20 @@ fn task_center_work_commands_and_legacy_receipts_round_trip() {
 }
 
 #[test]
+fn task_center_work_fields_default_missing_keys() {
+    let empty: WorkFields = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, WorkFields::default());
+    let partial: WorkFields = serde_json::from_str(r#"{"responsible":{"kind":"owner"}}"#).unwrap();
+    assert_eq!(
+        partial,
+        WorkFields {
+            responsible: ResponsibleParty::Owner,
+            ..WorkFields::default()
+        }
+    );
+}
+
+#[test]
 fn task_center_work_evidence_reads_reported_and_verified() {
     for verification in [
         Verification::Reported,

@@ -516,6 +516,13 @@ class WorkCommands(unittest.TestCase):
         with self.assertRaisesRegex(LEDGER.LedgerError, 'condition_requires_reason'):
             self.command('work-fields', *target, '--condition', 'Await sample file')
 
+    def test_work_fields_help_explains_condition_replacement(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+            LEDGER.parser().parse_args(['work-fields', '--help'])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn('replace the entire condition list', ' '.join(output.getvalue().split()))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -3,6 +3,8 @@ use orkestr_v2_contracts::task_center::{TaskListQuery, ThreadListQuery};
 use serde_json::json;
 
 mod dependencies;
+mod evidence_review;
+mod fields_review;
 
 fn command(value: serde_json::Value) -> LedgerCommand {
     serde_json::from_value(value).unwrap()
@@ -195,7 +197,7 @@ async fn evidence_scope_and_verification_are_enforced() {
     let lab = Lab::new().await;
     let task = lab.task("notes").await;
     let subject = task_subject(task);
-    let other = lab.case.conversation("Unrelated test conversation").await;
+    let other = lab.case.conversation("Unrelated-test-conversation").await;
     let other_message = lab
         .case
         .message(&other, "other", "Synthetic", None, true)
