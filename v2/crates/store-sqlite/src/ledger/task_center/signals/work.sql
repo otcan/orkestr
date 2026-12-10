@@ -29,12 +29,10 @@ dependencies AS (
    AND d.state='waiting' AND t.lifecycle IN ('active','planned')
 ),
 active_asks AS MATERIALIZED (
- SELECT a.* FROM thread_facts v CROSS JOIN thread_asks a INDEXED BY thread_asks_pair
+ SELECT a.* FROM eligible v CROSS JOIN thread_asks a INDEXED BY thread_asks_pair
  JOIN production_runs r ON r.id=a.source_run_id AND r.owner_id=?1 AND r.conversation_id=v.conversation_id
  WHERE a.owner_id=?1 AND a.source_conversation_id=v.conversation_id
-   AND a.target_conversation_id IN (SELECT conversation_id FROM visible)
-   AND NOT EXISTS(SELECT 1 FROM restricted_threads r WHERE r.owner_id=?1
-      AND r.conversation_id=a.target_conversation_id AND r.enabled=1)
+   AND a.target_conversation_id IN (SELECT value FROM json_each(?3,'$.visible'))
    AND NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.owner_id=?1
       AND r.conversation_id=a.target_conversation_id AND r.event_id=a.input_event_id)
 ),
@@ -74,7 +72,7 @@ timer_checks AS (
 open_goals AS (
  SELECT g.*,e.occurred_ms
  FROM goals g JOIN ledger_goal_events e ON e.sequence=g.approval AND e.owner_id=?1
- JOIN thread_facts v ON v.conversation_id=g.conversation_id
+ JOIN eligible v ON v.conversation_id=g.conversation_id
  WHERE json_extract(g.state,'$.status') IN ('active','paused')
    AND nullif(trim(json_extract(g.state,'$.objective')),'') IS NOT NULL
    AND max(e.occurred_ms,v.enrolled_ms)<=?2-?7
@@ -86,7 +84,7 @@ open_goals AS (
    AND NOT EXISTS(SELECT 1 FROM active_asks a WHERE a.source_conversation_id=g.conversation_id
       AND a.outcome IS NULL)
 ),
-work_signals AS (
+owner_signals AS (
  SELECT DISTINCT 'owner_card' AS code,scope,scope_id,conversation_id,
    json_array(evidence_id,json_extract(condition,'$.condition')) AS generation,
    evidence_kind AS source,source_id,source_ms,'receipt' AS extra_source,
@@ -94,18 +92,20 @@ work_signals AS (
         ELSE cast(receipt_sequence AS TEXT) END AS extra_id,
    recorded_ms AS extra_ms,NULL AS detail
  FROM owner_conditions
- UNION ALL
- SELECT CASE WHEN d.kind='scheduled_time' OR (d.kind='fact' AND d.party='external') THEN 'external' ELSE 'agent_dependency' END,
-   'task',d.task_id,d.conversation_id,
+),
+wait_signals AS (
+ SELECT CASE WHEN d.kind='scheduled_time' OR (d.kind='fact' AND d.party='external') THEN 'external' ELSE 'agent_dependency' END AS code,
+   'task' AS scope,d.task_id AS scope_id,d.conversation_id,
    json_array(d.id,d.updated_ms,d.party,CASE WHEN d.kind='fact' AND d.party='external'
-     THEN json_extract(t.fields,'$.next_check') END),
-   'dependency',d.id,d.created_ms,
+     THEN json_extract(t.fields,'$.next_check') END) AS generation,
+   'dependency' AS source,d.id AS source_id,d.created_ms AS source_ms,
    CASE WHEN tc.claim_id IS NOT NULL THEN 'timer_claim'
         WHEN a.reply_message_id IS NOT NULL THEN 'message' WHEN a.collected_run_id IS NOT NULL
-        THEN 'run' WHEN a.id IS NOT NULL THEN 'thread_ask' END,
-   coalesce(tc.claim_id,a.reply_message_id,a.collected_run_id,a.id),coalesce(tc.due_ms,a.returned_ms,a.created_ms),
+        THEN 'run' WHEN a.id IS NOT NULL THEN 'thread_ask' END AS extra_source,
+   coalesce(tc.claim_id,a.reply_message_id,a.collected_run_id,a.id) AS extra_id,
+   coalesce(tc.due_ms,a.returned_ms,a.created_ms) AS extra_ms,
    CASE WHEN tc.pending THEN 'timer_pending'
-        WHEN d.kind='scheduled_time' THEN cast(d.until_ms AS TEXT) END
+        WHEN d.kind='scheduled_time' THEN cast(d.until_ms AS TEXT) END AS detail
  FROM dependencies d JOIN tasks t ON t.id=d.task_id
  LEFT JOIN dependency_asks a ON a.dependency_id=d.id AND a.position=1
  LEFT JOIN timer_checks tc ON tc.dependency_id=d.id AND tc.position=1
@@ -120,9 +120,11 @@ work_signals AS (
    NULL,NULL,NULL,NULL
  FROM active_asks a JOIN ask_links l ON l.id=a.id
  WHERE a.outcome IS NULL AND a.returned_ms IS NULL AND ?4 IS NOT NULL
- UNION ALL
- SELECT 'missing_task','goal',g.id,g.conversation_id,cast(g.approval AS TEXT),'receipt',
-   'goal:'||g.approval,g.occurred_ms,NULL,NULL,NULL,NULL
+),
+objective_signals AS (
+ SELECT 'missing_task' AS code,'goal' AS scope,g.id AS scope_id,g.conversation_id,
+   cast(g.approval AS TEXT) AS generation,'receipt' AS source,'goal:'||g.approval AS source_id,
+   g.occurred_ms AS source_ms,NULL AS extra_source,NULL AS extra_id,NULL AS extra_ms,NULL AS detail
  FROM open_goals g
  UNION ALL
  SELECT 'finished','task',t.id,t.conversation_id,r.run_id,'run',r.run_id,r.linked_ms,
@@ -131,7 +133,7 @@ work_signals AS (
  JOIN production_acceptances a ON a.run_id=r.run_id AND a.owner_id=?1 AND a.conversation_id=t.conversation_id
  WHERE t.lifecycle='active' AND nullif(trim(t.next_step),'') IS NULL
    AND NOT EXISTS(SELECT 1 FROM linked_runs n WHERE n.task_id=t.id
-      AND (n.linked_ms,n.run_id)>(r.linked_ms,r.run_id))
+      AND (n.linked_ms,n.linked_order)>(r.linked_ms,r.linked_order))
    AND NOT EXISTS(SELECT 1 FROM ledger_requests q INDEXED BY ledger_requests_by_task WHERE q.owner_id=?1
       AND q.task_id=t.id AND q.conversation_id=t.conversation_id AND q.state IN ('open','response_received')
       AND coalesce(q.expires_ms,?2+1)>?2)

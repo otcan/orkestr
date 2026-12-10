@@ -48,7 +48,9 @@ struct Candidate {
     pending_timer: bool,
 }
 
-pub(super) fn statement() -> String {
+// Read each source group in the same transaction. SQLite expands reused
+// CTE references at prepare time even for materialized CTEs.
+fn statements() -> [String; 6] {
     let release_stop = release_stop("sc");
     let facts = include_str!("signals/facts.sql")
         .replace("{release_stop}", &release_stop)
@@ -58,37 +60,90 @@ pub(super) fn statement() -> String {
         .replace("{input_ms}", &occurred_ms("input"))
         .replace("{failure_ms}", &occurred_ms("failure"));
     let work = include_str!("signals/work.sql");
-    let progress = include_str!("signals/progress.sql");
-    let unknown = include_str!("signals/unknown.sql");
-    sql::visible(&format!(
-        "{facts}{work}{progress}{runtime}{unknown},
-         candidates AS (
-           SELECT * FROM work_signals UNION ALL SELECT * FROM progress_signals
-           UNION ALL SELECT * FROM failure_signals UNION ALL SELECT * FROM unknown_signals
-         )
-         SELECT a.*,s.fields,
-           coalesce(s.paused,t.control='paused',0) AS paused,
-           coalesce(s.future_wait,0) AS future_wait,coalesce(s.continuation,0) OR v.thread_continuation AS continuation,
-           v.release_cut,v.runnable,v.live_run,v.timers_paused,v.scheduled_timer,v.pending_timer
-         FROM candidates a JOIN thread_facts v ON v.conversation_id=a.conversation_id
-         LEFT JOIN subjects s ON s.scope=a.scope AND s.scope_id=a.scope_id AND s.conversation_id=a.conversation_id
-         LEFT JOIN tasks t ON a.scope='task' AND t.id=a.scope_id AND t.conversation_id=a.conversation_id
-         ORDER BY a.conversation_id,a.scope,a.scope_id,a.code,a.generation"
-    ))
+    let controls = include_str!("signals/task_controls.sql");
+    [
+        (work, "owner_signals"),
+        (work, "wait_signals"),
+        (work, "objective_signals"),
+        (include_str!("signals/progress.sql"), "progress_signals"),
+        (&runtime, "failure_signals"),
+        (include_str!("signals/unknown.sql"), "unknown_signals"),
+    ].map(|(sources, table)| {
+        format!(
+            "{facts}{sources}
+             SELECT a.*,s.fields,
+               coalesce(s.paused,t.control='paused',0) AS paused,
+               {controls},
+               v.release_cut,v.runnable,v.live_run,v.timers_paused,v.scheduled_timer,v.pending_timer
+             FROM {table} a JOIN thread_facts v ON v.conversation_id=a.conversation_id
+             LEFT JOIN subjects s ON s.scope=a.scope AND s.scope_id=a.scope_id AND s.conversation_id=a.conversation_id
+             LEFT JOIN ledger_tasks t ON a.scope='task' AND t.owner_id=?1 AND t.id=a.scope_id
+               AND t.conversation_id=a.conversation_id
+             ORDER BY a.conversation_id,a.scope,a.scope_id,a.code,a.generation"
+        )
+    })
+}
+
+#[derive(Default, serde::Serialize)]
+struct ConversationScope {
+    eligible: Vec<String>,
+    visible: Vec<String>,
+}
+
+async fn conversation_scope(
+    c: &mut Conn,
+    owner: &str,
+    conversation: Option<&str>,
+) -> Result<ConversationScope> {
+    let mut scope = ConversationScope::default();
+    let has_enrollment: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_enrollments WHERE owner_id=?1
+          AND (?2 IS NULL OR conversation_id=?2))",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if !has_enrollment {
+        return Ok(scope);
+    }
+    let sql = sql::visible(
+        "SELECT v.conversation_id,
+           (n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0
+              AND (?2 IS NULL OR v.conversation_id=?2))
+         FROM visible v
+         LEFT JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
+         LEFT JOIN ledger_enrollment_policy p ON p.owner_id=?1 AND p.conversation_id=v.conversation_id
+         LEFT JOIN restricted_threads r ON r.owner_id=?1 AND r.conversation_id=v.conversation_id
+         WHERE coalesce(r.enabled,0)=0",
+    );
+    let mut rows = sqlx::query_as::<_, (String, bool)>(&sql)
+        .bind(owner)
+        .bind(conversation)
+        .fetch(c);
+    while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        let (id, eligible) = row.map_err(unavailable)?;
+        if eligible {
+            scope.eligible.push(id.clone());
+        }
+        scope.visible.push(id);
+    }
+    Ok(scope)
 }
 
 fn query<'q>(
     statement: &'q str,
     owner: &'q str,
     now: i64,
-    conversation: Option<&'q str>,
+    scope: &'q str,
     task: Option<&'q str>,
     cuts: &'q str,
 ) -> sqlx::query::QueryAs<'q, sqlx::Sqlite, Candidate, sqlx::sqlite::SqliteArguments<'q>> {
-    sqlx::query_as(statement)
+    let query = sqlx::query_as(statement)
         .bind(owner)
         .bind(now)
-        .bind(conversation)
+        .bind(scope)
         .bind(task)
         .bind(CUT_RELEASE_SLACK_MS)
         .bind(OCCURRENCE_GRACE_MS)
@@ -97,8 +152,12 @@ fn query<'q>(
         .bind(CODEX_RUNNING_MS)
         .bind(CLAUDE_RUNNING_MS)
         .bind(OBSERVATION_SPACING_MS)
-        .bind(cuts)
-        .bind(STALE_ARCHIVE_MS)
+        .bind(cuts);
+    if statement.contains("?13") {
+        query.bind(STALE_ARCHIVE_MS)
+    } else {
+        query
+    }
 }
 
 async fn scan(
@@ -110,16 +169,22 @@ async fn scan(
     cuts: &str,
     mut visit: impl FnMut(NeglectSignal) -> Result<()>,
 ) -> Result<()> {
-    let statement = statement();
-    let mut rows = query(&statement, owner, now, conversation, task, cuts).fetch(c);
-    // SQL orders identical generations together, including multiple evidence
-    // routes for a single source. Keep pagination memory bounded by the page.
-    let mut previous = None;
-    while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
-        if let Some(signal) = project::signal(row.map_err(unavailable)?, owner, now)? {
-            if previous.as_ref() != Some(&signal.key) {
-                previous = Some(signal.key.clone());
-                visit(signal)?;
+    let scope = conversation_scope(c, owner, conversation).await?;
+    if scope.eligible.is_empty() {
+        return Ok(());
+    }
+    let scope = serde_json::to_string(&scope).map_err(unavailable)?;
+    for statement in statements() {
+        let mut rows = query(&statement, owner, now, &scope, task, cuts).fetch(&mut *c);
+        // SQL orders identical generations together, including multiple
+        // evidence routes for a single source.
+        let mut previous = None;
+        while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+            if let Some(signal) = project::signal(row.map_err(unavailable)?, owner, now)? {
+                if previous.as_ref() != Some(&signal.key) {
+                    previous = Some(signal.key.clone());
+                    visit(signal)?;
+                }
             }
         }
     }

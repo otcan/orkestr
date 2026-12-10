@@ -1,11 +1,7 @@
-, eligible AS MATERIALIZED (
- SELECT v.conversation_id,n.enrolled_ms
- FROM visible v JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
- WHERE (?3 IS NULL OR v.conversation_id=?3)
-   AND NOT EXISTS(SELECT 1 FROM ledger_enrollment_policy p WHERE p.owner_id=?1
-      AND p.conversation_id=v.conversation_id AND p.opted_out=1)
-   AND NOT EXISTS(SELECT 1 FROM restricted_threads r WHERE r.owner_id=?1
-      AND r.conversation_id=v.conversation_id AND r.enabled=1)
+WITH eligible AS MATERIALIZED (
+ SELECT n.conversation_id,n.enrolled_ms
+ FROM json_each(?3,'$.eligible') v CROSS JOIN ledger_enrollments n
+ WHERE n.owner_id=?1 AND n.conversation_id=v.value
 ),
 thread_facts AS MATERIALIZED (
  SELECT v.*,
@@ -57,27 +53,8 @@ thread_facts AS MATERIALIZED (
  FROM eligible v
 ),
 tasks AS MATERIALIZED (
- SELECT t.*,f.fields,
-   EXISTS(SELECT 1 FROM ledger_dependencies d WHERE d.owner_id=?1 AND d.task_id=t.id
-     AND d.conversation_id=t.conversation_id AND d.kind='scheduled_time'
-     AND d.state='waiting' AND d.until_ms>?2) AS future_wait,
-   EXISTS(SELECT 1 FROM ledger_continuations c INDEXED BY ledger_continuations_by_task
-     WHERE c.owner_id=?1 AND c.task_id=t.id AND c.conversation_id=t.conversation_id
-       AND c.state IN ('pending','queued','carried','started')
-       AND (
-        (c.message_id IS NULL AND (c.state='pending' OR EXISTS (
-          SELECT 1 FROM production_runs r WHERE r.id=c.run_id AND r.owner_id=?1
-            AND r.conversation_id=t.conversation_id AND r.state IN ('starting','running','awaiting_acceptance'))))
-        OR EXISTS(SELECT 1 FROM reasoning_inbox i WHERE i.message_id=c.message_id
-         AND i.conversation_id=t.conversation_id AND i.state IN ('queued','claimed')
-         AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
-         AND NOT EXISTS(SELECT 1 FROM execution_window_queue q WHERE q.event_id=i.event_id
-           AND q.owner_id=?1 AND q.state='withdrawn'))
-       ))
-   OR EXISTS(SELECT 1 FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
-     WHERE s.owner_id=?1 AND s.task_id=t.id AND s.conversation_id=t.conversation_id
-       AND s.state='scheduled' AND s.cause='dependency_satisfied' AND s.deferral IS NULL) AS continuation
- FROM thread_facts v CROSS JOIN ledger_tasks t
+ SELECT t.id,t.owner_id,t.conversation_id,t.lifecycle,t.control,t.next_step,
+        t.created_ms,t.updated_ms,t.revision,t.completion,f.fields FROM eligible v CROSS JOIN ledger_tasks t
  LEFT JOIN ledger_work_fields f ON f.owner_id=?1 AND f.task_id=t.id AND f.conversation_id=t.conversation_id
  WHERE t.owner_id=?1 AND t.conversation_id=v.conversation_id AND (?4 IS NULL OR t.id=?4)
    AND t.lifecycle<>'cancelled'
@@ -87,19 +64,18 @@ goals AS MATERIALIZED (
     (SELECT e.sequence FROM ledger_goal_events e
      WHERE e.owner_id=?1 AND e.conversation_id=g.conversation_id AND e.goal_id=g.id
        AND e.event='goal.approved' AND e.actor='owner' ORDER BY e.sequence DESC LIMIT 1) AS approval
- FROM thread_facts v CROSS JOIN ledger_goals g
+ FROM eligible v CROSS JOIN ledger_goals g
  LEFT JOIN ledger_work_fields f ON f.owner_id=?1 AND f.goal_id=g.id AND f.conversation_id=g.conversation_id
  WHERE ?4 IS NULL AND g.owner_id=?1 AND g.conversation_id=v.conversation_id
    AND json_extract(g.state,'$.status') NOT IN ('done','failed')
 ),
 subjects AS MATERIALIZED (
- SELECT 'task' AS scope,t.id AS scope_id,t.conversation_id,t.fields,t.control='paused' AS paused,
-        t.future_wait,t.continuation FROM tasks t WHERE t.lifecycle IN ('active','planned')
+ SELECT 'task' AS scope,t.id AS scope_id,t.conversation_id,t.fields,t.control='paused' AS paused FROM tasks t WHERE t.lifecycle IN ('active','planned')
  UNION ALL
- SELECT 'goal',g.id,g.conversation_id,g.fields,json_extract(g.state,'$.status')='paused',0,0 FROM goals g
+ SELECT 'goal',g.id,g.conversation_id,g.fields,json_extract(g.state,'$.status')='paused' FROM goals g
 ),
 linked_runs AS MATERIALIZED (
- SELECT t.id AS task_id,t.conversation_id,t.lifecycle,l.run_id,l.linked_ms,r.id AS matched,
+ SELECT t.id AS task_id,t.conversation_id,t.lifecycle,l.run_id,l.linked_ms,l.rowid AS linked_order,r.id AS matched,
      r.state,r.role,r.provider_kind,r.event_id,r.message_id,r.scope_sequence,r.lease_generation,
      r.dispatch_fence,r.lease_deadline_ms
  FROM tasks t CROSS JOIN ledger_task_runs l

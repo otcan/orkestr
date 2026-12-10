@@ -126,10 +126,8 @@ pub(super) fn signal(row: Candidate, owner: &str, now: i64) -> Result<Option<Neg
     }
     let mut rationale = rationale.to_owned();
     if kind == SignalKind::RunningWithoutVerifiedProgress {
-        rationale.push_str(&format!(
-            " The progress clock began at {} (Unix ms).",
-            row.source_ms
-        ));
+        let since = Timestamp::from_millisecond(row.source_ms).map_err(unavailable)?;
+        rationale.push_str(&format!(" The progress clock began at {since}."));
     }
     if let Some(suppression) = suppressed {
         rationale.push(' ');

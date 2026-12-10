@@ -30,7 +30,7 @@
 ),
 progress_signals AS (
  SELECT 'no_progress' AS code,'task' AS scope,r.task_id AS scope_id,r.conversation_id,
-   json_array(r.run_id,r.dispatch_fence,r.progress_mark) AS generation,'run' AS source,
+   json_array(r.run_id,r.dispatch_fence,r.state,r.progress_mark) AS generation,'run' AS source,
    r.run_id AS source_id,r.since_ms AS source_ms,NULL AS extra_source,NULL AS extra_id,NULL AS extra_ms,
    CASE WHEN r.lease_generation>=3 AND EXISTS(
      SELECT 1 FROM production_run_leases p WHERE p.run_id=r.run_id AND p.dispatch_fence=r.dispatch_fence

@@ -2,7 +2,7 @@
  SELECT v.conversation_id,r.id,r.scope_sequence,r.message_id,r.event_id,r.role,
    coalesce(f.cause,l.cause,CASE WHEN w.run_id IS NOT NULL THEN 'worker_lost' END,'run_failed') AS cause,
    coalesce(f.failed_at_ms,l.failed_at_ms,w.failed_at_ms,{failure_ms},{input_ms}) AS occurred_ms
- FROM thread_facts v CROSS JOIN production_runs r
+ FROM eligible v CROSS JOIN production_runs r
  LEFT JOIN production_run_failures f ON f.run_id=r.id
  LEFT JOIN production_run_lapses l ON l.run_id=r.id AND l.owner_id=?1 AND l.conversation_id=v.conversation_id
  LEFT JOIN production_run_lost_failures w ON w.run_id=r.id
@@ -39,7 +39,7 @@ inbox_faults AS (
    (retry.claim_id IS NOT NULL AND q.request_key GLOB 'cut-retry:*:'||retry.claim_id
       AND q.input_request_key='timer:'||retry.claim_id) AS is_retry,
    c.task_id AS continuation_task
- FROM thread_facts v CROSS JOIN reasoning_inbox i INDEXED BY reasoning_inbox_active_sequence
+ FROM eligible v CROSS JOIN reasoning_inbox i INDEXED BY reasoning_inbox_active_sequence
  JOIN events input ON input.id=i.event_id AND input.owner_id=?1 AND input.conversation_id=v.conversation_id
  LEFT JOIN execution_window_queue q ON q.event_id=i.event_id AND q.owner_id=?1 AND q.conversation_id=v.conversation_id
  LEFT JOIN production_held_inputs h ON h.event_id=i.event_id AND h.conversation_id=v.conversation_id
@@ -86,7 +86,7 @@ failure_signals AS (
        OR l.task_id=?4)
    AND (l.task_id IS NULL OR (l.lifecycle IN ('active','planned') AND NOT EXISTS(
       SELECT 1 FROM linked_runs n WHERE n.task_id=l.task_id AND n.matched IS NOT NULL AND n.role=l.role
-        AND (n.linked_ms,n.run_id)>(l.linked_ms,l.run_id)
+        AND (n.linked_ms,n.linked_order)>(l.linked_ms,l.linked_order)
         AND n.state IN ('starting','running','awaiting_acceptance','succeeded'))))
    AND (l.task_id IS NOT NULL OR f.role='worker' OR NOT EXISTS(
       SELECT 1 FROM production_runs n JOIN production_acceptances a

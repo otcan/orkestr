@@ -29,14 +29,14 @@
    coalesce((SELECT occurred_ms FROM ledger_goal_events WHERE sequence=g.approval AND owner_id=?1),
       cast(json_extract(g.state,'$.as_of_ms') AS INTEGER),v.enrolled_ms),
    NULL,NULL,NULL,NULL
- FROM goals g JOIN thread_facts v ON v.conversation_id=g.conversation_id
+ FROM goals g JOIN eligible v ON v.conversation_id=g.conversation_id
  WHERE (g.approval IS NULL AND json_extract(g.state,'$.objective') IS NOT NULL)
    OR (g.approval IS NOT NULL AND json_extract(g.state,'$.status')='unknown')
  UNION ALL
  SELECT 'unknown_archive','conversation',v.conversation_id,v.conversation_id,
    json_array(s.row_sequence,s.cursor),'archive_source',cast(s.row_sequence AS TEXT),m.imported_at*1000,
    NULL,NULL,NULL,NULL
- FROM thread_facts v CROSS JOIN archived_history_sources s
+ FROM eligible v CROSS JOIN archived_history_sources s
  JOIN archived_history_messages m ON m.archive_sequence=(
    SELECT a.archive_sequence FROM archived_history_messages a WHERE a.source_row=s.row_sequence
    ORDER BY a.source_position DESC LIMIT 1)
