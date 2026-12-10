@@ -1,0 +1,42 @@
+#!/usr/bin/python3 -ISB
+"""Seed Core from currently firing warn/crit notify alerts, as root."""
+import argparse
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compat.operator_alerts_client import BATCH_MAX, push
+from compat.operator_alerts_import import read_events
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="print only the number of eligible alerts")
+    parser.add_argument("--rules-file", type=Path, help="notify routing rules for the named source")
+    parser.add_argument("--rules-source", help="source family covered by the rules file")
+    args = parser.parse_args()
+    if bool(args.rules_file) != bool(args.rules_source):
+        parser.error("--rules-file and --rules-source must be used together")
+    if os.geteuid() != 0:
+        print("orkestr-alerts-import-notify: root required", file=sys.stderr)
+        return 2
+    try:
+        events = list(read_events(rules_file=args.rules_file, rules_source=args.rules_source))
+    except (OSError, KeyError, TypeError, ValueError):
+        print("orkestr-alerts-import-notify: notify state could not be read", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        print(f"{len(events)} firing alerts eligible for import")
+        return 0
+    for offset in range(0, len(events), BATCH_MAX):
+        failure = push(events[offset:offset + BATCH_MAX])
+        if failure:
+            print(f"orkestr-alerts-import-notify: {failure}; rerun to resume", file=sys.stderr)
+            return 1
+    print(f"Submitted {len(events)} firing alerts")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -191,6 +191,27 @@ test('a stalled channel falls back to the slow poll, reconnects over SSE and cat
     assert.equal(p.streams[1].url.searchParams.get('fallback_polls'), '1');
 });
 
+test('an event-only watch waits for a reconnect and catches up without fallback polling', async () => {
+    const p = page({tuning: {helloMs: 3000}});
+    await install(null, p.g);
+    const live = p.g.orkestrLive;
+    const path = '/api/v2/operator-alerts';
+    live.start();
+    p.sockets[0].push(p.hello('websocket'));
+    await p.g.fetch(path);
+    const waiting = live.wait(path, null, 0);
+    await until(() => live.status().state === 'degraded', 'stall detected');
+    await until(() => p.streams.length === 1, 'event stream opened');
+    assert.equal(p.streams[0].url.searchParams.has('fallback_polls'), false);
+    assert.equal(await Promise.race([waiting, sleep(300).then(() => null)]), null);
+    p.streams[0].push(p.hello('sse'));
+    const recovered = await waiting;
+    assert.equal(recovered.reason, 'recovered');
+    const next = live.wait(path, recovered.version, 0);
+    p.streams[0].push({t: 'watching', paths: [{path, fp: 'W/"new-alerts"'}], recent: true});
+    assert.equal((await next).reason, 'changed');
+});
+
 test('a server without the channel keeps the previous poll intervals', async () => {
     const p = page({websocket: 'refuse', events: 'missing'});
     await install(null, p.g);

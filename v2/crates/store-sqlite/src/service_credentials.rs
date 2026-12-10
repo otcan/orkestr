@@ -13,6 +13,12 @@ pub struct ServiceCredential {
     pub conversation_scope: Option<String>,
 }
 
+enum Purpose<'a> {
+    Adapter,
+    Coordinator(&'a ConversationId),
+    Alerts,
+}
+
 impl Store {
     pub async fn create_service_credential(
         &self,
@@ -33,6 +39,30 @@ impl Store {
         token: &str,
         coordinator_conversation: Option<&ConversationId>,
     ) -> Result<Option<String>> {
+        let purpose = coordinator_conversation.map_or(Purpose::Adapter, Purpose::Coordinator);
+        self.issue_service_credential(browser, verified_hash, label, token, purpose)
+            .await
+    }
+
+    pub async fn create_alerts_service_credential(
+        &self,
+        browser: &str,
+        verified_hash: &str,
+        label: &str,
+        token: &str,
+    ) -> Result<Option<String>> {
+        self.issue_service_credential(browser, verified_hash, label, token, Purpose::Alerts)
+            .await
+    }
+
+    async fn issue_service_credential(
+        &self,
+        browser: &str,
+        verified_hash: &str,
+        label: &str,
+        token: &str,
+        purpose: Purpose<'_>,
+    ) -> Result<Option<String>> {
         if label.trim().is_empty() || label.len() > 128 || !browser.starts_with("browser:") {
             return Err(StoreError::Invalid);
         }
@@ -42,7 +72,7 @@ impl Store {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        if let Some(conversation) = coordinator_conversation {
+        if let Purpose::Coordinator(conversation) = purpose {
             let owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM conversations WHERE owner_id=? AND id=?)",
             )
@@ -61,10 +91,14 @@ impl Store {
             return Err(StoreError::Conflict);
         }
         let id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO service_credentials(id,owner_id,label,token_hash,expires_at,purpose,conversation_scope) VALUES(?,?,?,?,unixepoch()+2592000,?,?)")
+        let (coordinator, scope, alerts) = match purpose {
+            Purpose::Adapter => (None, None, None),
+            Purpose::Coordinator(id) => (Some("coordinator"), Some(id.to_string()), None),
+            Purpose::Alerts => (None, None, Some("alerts")),
+        };
+        sqlx::query("INSERT INTO service_credentials(id,owner_id,label,token_hash,expires_at,coordinator_purpose,conversation_scope,alerts_purpose) VALUES(?,?,?,?,unixepoch()+2592000,?,?,?)")
             .bind(&id).bind(owner).bind(label).bind(digest(token))
-            .bind(coordinator_conversation.map(|_| "coordinator"))
-            .bind(coordinator_conversation.map(ToString::to_string)).execute(&mut *tx).await.map_err(db)?;
+            .bind(coordinator).bind(scope).bind(alerts).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(Some(id))
     }
