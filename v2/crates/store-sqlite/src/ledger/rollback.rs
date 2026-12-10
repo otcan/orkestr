@@ -70,7 +70,7 @@ pub const ROLLBACK_0115_CHECK: &str = "SELECT
  +(SELECT count(*) FROM ledger_goals)
  +(SELECT count(*) FROM ledger_goal_proposals)
  +(SELECT count(*) FROM ledger_goal_events)
- +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN ('goal.update','goal.propose','goal.event'))";
+ +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN ('goal.update','goal.propose','goal.event','goal.set'))";
 /// Refuse the DDL-only down-step unless the check returned zero.
 pub const ROLLBACK_0115_DDL: &str = "DROP TABLE ledger_goal_events;
 DROP TABLE ledger_goal_proposals;

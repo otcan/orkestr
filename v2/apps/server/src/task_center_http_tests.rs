@@ -29,7 +29,7 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
         orkestr_v2_contracts::AGENT_TIMER_GRANT_HEADER,
         "c".repeat(64)
     );
-    for suffix in ["counters", "tasks", "threads", "signals"] {
+    for suffix in ["counters", "tasks", "threads", "goals/all", "signals"] {
         let path = format!("/api/v2/task-center/{suffix}");
         for headers in [
             vec![],
@@ -57,6 +57,9 @@ async fn task_center_reads_accept_only_the_interactive_owner_cookie() {
         "tasks?limit=0",
         "tasks?limit=201",
         "tasks?status=wrong",
+        "goals/all?limit=0",
+        "goals/all?limit=201",
+        "goals/all?conversation=unexpected",
         "signals?limit=201",
         "signals?conversation=wrong",
     ] {

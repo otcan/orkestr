@@ -2,7 +2,6 @@
 use dioxus::prelude::*;
 use orkestr_v2_contracts::MessageAttachmentReceipt;
 use orkestr_v2_ui::{
-    chat_timeline,
     composer_attachments::{self, Attached},
     outbox::{Outbox, Target},
     session_scope::SessionScope,
@@ -42,11 +41,11 @@ pub fn submit(
         .get(&conversation)
         .and_then(|d| d.quote.clone());
     let text = composer_attachments::native_text(&typed, &attached.peek());
-    let text = quote
-        .as_ref()
-        .map(|q| chat_timeline::with_reply_line(&text, q))
-        .unwrap_or(text);
-    if !orkestr_v2_ui::oversized_message::needs_attachment(&typed, &text) {
+    if !orkestr_v2_ui::oversized_message::needs_attachment_with_quote(
+        &typed,
+        &text,
+        quote.is_some(),
+    ) {
         crate::outbox_view::submit(
             Target::Native(conversation),
             drafts,
@@ -146,11 +145,11 @@ pub fn submit(
             .or_default()
             .edit(caption.into());
         let converted = composer_attachments::native_text(caption, &attached.peek());
-        let converted = quote
-            .as_ref()
-            .map(|q| chat_timeline::with_reply_line(&converted, q))
-            .unwrap_or(converted);
-        if converted.len() > 32768 {
+        if orkestr_v2_ui::oversized_message::needs_attachment_with_quote(
+            caption,
+            &converted,
+            quote.is_some(),
+        ) {
             status.set("The full message is attached, but its attachment notes and reply context exceed the message limit. Remove the reply or some attachments before sending.".into());
             return;
         }

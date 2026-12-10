@@ -1,5 +1,98 @@
 use super::*;
 
+// Keep the facts used to rank the global list and populate both read models
+// in sync. A linked task pause overrides the recorded status.
+pub(super) const LINKED_PAUSE: &str =
+    "EXISTS(SELECT 1 FROM ledger_tasks t WHERE t.owner_id=g.owner_id
+        AND t.conversation_id=g.conversation_id AND t.control='paused'
+        AND t.lifecycle IN ('active','planned')
+        AND t.id IN (SELECT value FROM json_each(g.state,'$.linked_task_ids')))";
+
+pub(super) const LATEST_PROPOSAL: &str =
+    "(SELECT r.id FROM ledger_goal_proposals p JOIN ledger_requests r ON r.id=p.request_id
+      WHERE p.goal_id=g.id AND r.owner_id=g.owner_id ORDER BY r.number DESC LIMIT 1)";
+
+pub(super) fn columns() -> String {
+    format!(
+        "g.id,g.state,g.source_failure,g.revision,g.last_actor,g.last_agent_run_id,
+        {LINKED_PAUSE} AS linked_paused,{LATEST_PROPOSAL} AS request_id,
+        (SELECT occurred_ms FROM ledger_goal_events e WHERE e.owner_id=g.owner_id AND e.goal_id=g.id
+         ORDER BY e.sequence DESC LIMIT 1) AS updated_ms"
+    )
+}
+
+#[derive(FromRow)]
+pub(super) struct GoalRead {
+    #[sqlx(flatten)]
+    goal: StoredGoal,
+    linked_paused: bool,
+    request_id: Option<String>,
+    updated_ms: Option<i64>,
+}
+
+impl GoalRead {
+    pub(super) async fn project(self, c: &mut Conn, owner: &str, now: i64) -> Result<LedgerGoal> {
+        let row = self.goal;
+        let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
+        let mut state = row.state()?;
+        // Delivery is internal bookkeeping. Goal readers follow the original goal.set event.
+        state.notify_revision = None;
+        let source_failure = row.failure()?;
+        if let Some(failure) = &source_failure {
+            state
+                .blockers
+                .push(format!("Waiting for recovery from {}", failure.reason_code));
+        }
+        let original_status = state.status;
+        let original_next_step = state.next_recommendation.clone();
+        if self.linked_paused {
+            state.status = GoalStatus::Paused;
+        }
+        let decision = match self.request_id {
+            Some(id) => {
+                let id = Uuid::parse_str(&id).map_err(unavailable)?;
+                Some(super::super::rows::load_request(c, owner, id).await?)
+            }
+            None => None,
+        };
+        let latest_decision = decision.as_ref().map(super::super::rows::ref_of_request);
+        let pending_decision = decision.filter(|request| {
+            request.state.is_unresolved() && request.expires_ms.is_none_or(|expires| expires > now)
+        });
+        if let Some(request) = &pending_decision {
+            state.next_recommendation.clone_from(&request.recommended);
+        }
+        let recorded = (state.status != original_status || pending_decision.is_some()).then_some(
+            GoalRecordedFields {
+                status: original_status,
+                next_step: original_next_step,
+            },
+        );
+        let subject = WorkSubject::Goal { id };
+        let work_fields = work::summary_fields(c, owner, subject).await?;
+        let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
+        Ok(LedgerGoal {
+            id,
+            state,
+            revision: row.revision,
+            updated_ms: self.updated_ms,
+            source_failure,
+            last_actor: LedgerActor::parse(&row.last_actor).ok_or(ResourceError::Unavailable)?,
+            last_agent_run_id: row
+                .last_agent_run_id
+                .as_deref()
+                .map(Uuid::parse_str)
+                .transpose()
+                .map_err(unavailable)?,
+            pending_decision,
+            latest_decision,
+            recorded,
+            work_fields,
+            last_verified_progress,
+        })
+    }
+}
+
 pub(crate) async fn enabled(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_goal_settings g JOIN ledger_enrollments e
@@ -19,10 +112,12 @@ pub(in crate::ledger) async fn list(
     now: i64,
 ) -> Result<GoalPage> {
     let goals_enabled = enabled(c, owner, conversation).await?;
-    let rows: Vec<StoredGoal> = sqlx::query_as(
-        "SELECT id,state,source_failure,revision,last_actor,last_agent_run_id FROM ledger_goals
-         WHERE owner_id=? AND conversation_id=? ORDER BY id LIMIT ?",
-    )
+    let rows: Vec<GoalRead> = sqlx::query_as(&format!(
+        "SELECT {} FROM ledger_goals g
+         WHERE g.owner_id=? AND g.conversation_id=? ORDER BY {} LIMIT ?",
+        columns(),
+        super::order::ORDER,
+    ))
     .bind(owner)
     .bind(conversation)
     .bind(GOALS_PER_CONVERSATION as i64 + 1)
@@ -35,62 +130,12 @@ pub(in crate::ledger) async fn list(
     let total = rows.len() as u64;
     let mut goals = Vec::with_capacity(rows.len());
     for row in rows {
-        let Ok(id) = Uuid::parse_str(&row.id) else {
+        if Uuid::parse_str(&row.goal.id).is_err() {
             continue;
-        };
-        let id = LedgerGoalId(id);
-        let mut state = row.state()?;
-        let source_failure = row.failure()?;
-        if let Some(failure) = &source_failure {
-            state
-                .blockers
-                .push(format!("Waiting for recovery from {}", failure.reason_code));
         }
-        if state.status != GoalStatus::Paused && !state.linked_task_ids.is_empty() {
-            let linked = serde_json::to_string(&state.linked_task_ids).map_err(unavailable)?;
-            let paused: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ledger_tasks
-                  WHERE owner_id=? AND conversation_id=? AND control='paused'
-                    AND lifecycle IN ('active','planned') AND id IN (SELECT value FROM json_each(?)))",
-            )
-            .bind(owner)
-            .bind(conversation)
-            .bind(linked)
-            .fetch_one(&mut *c)
-            .await
-            .map_err(unavailable)?;
-            if paused {
-                state.status = GoalStatus::Paused;
-            }
-        }
-        let decision = super::decisions::latest(c, owner, id).await?;
-        let latest_decision = decision.as_ref().map(super::super::rows::ref_of_request);
-        let pending_decision = decision.filter(|request| {
-            request.state.is_unresolved() && request.expires_ms.is_none_or(|expires| expires > now)
-        });
-        if let Some(request) = &pending_decision {
-            state.next_recommendation.clone_from(&request.recommended);
-        }
-        let subject = WorkSubject::Goal { id };
-        let work_fields = work::summary_fields(c, owner, subject).await?;
-        let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
-        goals.push(LedgerGoal {
-            id,
-            state,
-            revision: row.revision,
-            source_failure,
-            last_actor: LedgerActor::parse(&row.last_actor).ok_or(ResourceError::Unavailable)?,
-            last_agent_run_id: row
-                .last_agent_run_id
-                .as_deref()
-                .map(Uuid::parse_str)
-                .transpose()
-                .map_err(unavailable)?,
-            pending_decision,
-            latest_decision,
-            work_fields,
-            last_verified_progress,
-        });
+        let mut goal = row.project(c, owner, now).await?;
+        goal.state.priority = Some(goals.len() as u32 + 1);
+        goals.push(goal);
     }
     Ok(GoalPage {
         goals_enabled,

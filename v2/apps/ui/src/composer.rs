@@ -35,9 +35,16 @@ pub fn Composer(
     let input_id = id.clone();
     let attach_id = id.clone();
     let preview_id = id.clone();
+    let escape_id = id.clone();
     rsx! {
-        crate::outbox_view::ReplyPreview { draft_key: preview_id }
-        form { class: "message-composer", onsubmit: move |event| {
+        crate::outbox_view::ReplyPreview { draft_key: preview_id, composer: "composer" }
+        form { class: "message-composer", onkeydown: move |event| {
+            if event.key() == Key::Escape && session_scope.read().is_current(owner)
+                && drafts.write().get_mut(&escape_id).and_then(|draft| draft.quote.take()).is_some()
+            {
+                event.stop_propagation();
+            }
+        }, onsubmit: move |event| {
             event.prevent_default();
             if !session_scope.read().is_current(owner) { return; }
             crate::oversized_composer::submit(id.clone(), send_csrf.clone(), session_scope, preparing, drafts, attached, outbox, status);

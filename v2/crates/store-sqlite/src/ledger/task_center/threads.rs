@@ -1,9 +1,9 @@
-use super::{page::Page, snapshot, sql, tasks, unavailable, Conn, Result};
+use super::{page::Page, snapshot, sql, tasks, unavailable, Conn, ResourceError, Result};
 use orkestr_v2_contracts::{
     ledger::LedgerTaskId,
     task_center::{
-        TaskCenterConversation, TaskCenterProgress, TaskCenterState, ThreadListPage,
-        ThreadListQuery, ThreadSummary,
+        GoalThreadCounts, GoalThreadFilter, TaskCenterConversation, TaskCenterProgress,
+        TaskCenterState, ThreadListPage, ThreadListQuery, ThreadSummary,
     },
 };
 use std::collections::BTreeSet;
@@ -24,27 +24,52 @@ pub(super) async fn list(
     query: &ThreadListQuery,
     cuts: &str,
 ) -> Result<ThreadListPage> {
-    let mut page = Page::<i64>::new(
-        query.limit,
-        query.cursor.as_deref(),
-        owner,
-        "threads:directory:v1",
-    )?;
-    if page.after.is_some_and(|after| after <= 0) {
-        return Err(super::page::STALE);
+    let search = query.search.as_deref().unwrap_or("").trim();
+    if search.len() > 200 || search.contains('\0') {
+        return Err(ResourceError::Invalid);
     }
-    let total: i64 = sqlx::query_scalar(&sql::visible("SELECT count(*) FROM visible"))
-        .bind(owner)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?;
-    let candidates: Vec<snapshot::Directory> = sqlx::query_as(&sql::visible(sql::DIRECTORY))
-        .bind(owner)
-        .bind(page.after.unwrap_or_default())
-        .bind(page.candidates() as i64)
-        .fetch_all(&mut *c)
-        .await
-        .map_err(unavailable)?;
+    let grouped = query.goals.is_some() || !search.is_empty();
+    let filter = query.goals.unwrap_or_default();
+    let scope = if grouped {
+        format!("goal-threads:v2:{filter:?}:{search}")
+    } else if query.without_goals == Some(true) {
+        "threads:without-goals:v1".into()
+    } else {
+        "threads:directory:v1".into()
+    };
+    let mut page = Page::<i64>::new(query.limit, query.cursor.as_deref(), owner, &scope)?;
+    let (total, goal_counts, candidates) = if grouped {
+        let (counts, candidates) = grouped_page(c, owner, now, search, filter, &page).await?;
+        let total = match filter {
+            GoalThreadFilter::All => counts.all,
+            GoalThreadFilter::WithGoals => counts.with_goals,
+            GoalThreadFilter::DecisionNeeded => counts.decision_needed,
+            GoalThreadFilter::NoGoalYet => counts.no_goal_yet,
+        };
+        (total, Some(counts), candidates)
+    } else {
+        if page.after.is_some_and(|after| after <= 0) {
+            return Err(super::page::STALE);
+        }
+        let visible = if query.without_goals == Some(true) {
+            sql::goal_less_threads
+        } else {
+            sql::visible
+        };
+        let total: i64 = sqlx::query_scalar(&visible("SELECT count(*) FROM visible"))
+            .bind(owner)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        let candidates = sqlx::query_as(&visible(&sql::directory()))
+            .bind(owner)
+            .bind(page.after.unwrap_or_default())
+            .bind(page.candidates() as i64)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(unavailable)?;
+        (total as u64, None, candidates)
+    };
     let mut previews = super::signals::previews(
         c,
         owner,
@@ -72,7 +97,7 @@ pub(super) async fn list(
             last = Some(ordinal);
             continue;
         };
-        let mut row = project(c, owner, now, directory, conversation).await?;
+        let mut row = project(c, owner, now, directory, conversation, grouped).await?;
         row.signals = previews.remove(&row.conversation.id.0).unwrap_or_default();
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
@@ -83,10 +108,53 @@ pub(super) async fn list(
     }
     Ok(ThreadListPage {
         rows,
-        total: total as u64,
+        total,
+        goal_counts,
         truncated: next_cursor.is_some(),
         next_cursor,
     })
+}
+
+async fn grouped_page(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    search: &str,
+    filter: GoalThreadFilter,
+    page: &Page<i64>,
+) -> Result<(GoalThreadCounts, Vec<snapshot::Directory>)> {
+    let (all, with_goals, decision_needed): (i64, i64, i64) = sqlx::query_as(&sql::goal_threads(
+        "SELECT count(*), coalesce(sum(has_goal),0), coalesce(sum(needs_decision),0) FROM goal_threads",
+    ))
+    .bind(owner)
+    .bind(search)
+    .bind(now)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let counts = GoalThreadCounts {
+        all: all as u64,
+        with_goals: with_goals as u64,
+        decision_needed: decision_needed as u64,
+        no_goal_yet: (all - with_goals) as u64,
+    };
+    let filter = match filter {
+        GoalThreadFilter::All => "all",
+        GoalThreadFilter::WithGoals => "with_goals",
+        GoalThreadFilter::DecisionNeeded => "decision_needed",
+        GoalThreadFilter::NoGoalYet => "no_goal_yet",
+    };
+    let rows = sqlx::query_as(&sql::goal_directory())
+        .bind(owner)
+        .bind(search)
+        .bind(now)
+        .bind(filter)
+        .bind(page.after)
+        .bind(page.candidates() as i64)
+        .fetch_all(c)
+        .await
+        .map_err(unavailable)?;
+    Ok((counts, rows))
 }
 
 async fn project(
@@ -95,6 +163,7 @@ async fn project(
     now: i64,
     row: snapshot::Directory,
     conversation: TaskCenterConversation,
+    goals_only: bool,
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
@@ -116,6 +185,9 @@ async fn project(
         objective: None,
         blockers: BTreeSet::new(),
     };
+    if goals_only {
+        return with_goals(c, owner, now, thread.summary).await;
+    }
     snapshot::walk_tasks(c, owner, now, Some(&row.conversation_id), |task, status| {
         snapshot::count_task(&mut thread.summary.counters, status.state);
         if matches!(
@@ -184,11 +256,20 @@ async fn project(
             }
         }
     }
-    let goals =
-        super::super::goals::list(c, owner, &summary.conversation.id.to_string(), now).await?;
+    with_goals(c, owner, now, summary).await
+}
+
+async fn with_goals(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    mut summary: ThreadSummary,
+) -> Result<ThreadSummary> {
+    let conversation_id = summary.conversation.id.to_string();
+    let goals = super::super::goals::list(c, owner, &conversation_id, now).await?;
     summary.goals_enabled = goals.goals_enabled;
     summary.goals = goals.goals;
-    let work = super::super::work::thread_summary(c, owner, &row.conversation_id, now).await?;
+    let work = super::super::work::thread_summary(c, owner, &conversation_id, now).await?;
     summary.dependencies = work.dependencies;
     summary.last_verified_progress = work.last_verified_progress;
     summary.next_check = work.next_check;

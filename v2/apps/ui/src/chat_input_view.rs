@@ -12,16 +12,18 @@ pub fn ChatInput(
     input: Input,
     id: String,
     inline: bool,
+    #[props(default)] quote_target: Option<String>,
     csrf: Option<String>,
     session_scope: Signal<SessionScope>,
     onexpired: EventHandler<()>,
 ) -> Element {
+    let author = chat_timeline::QuoteAuthor::from_actor(&input.actor);
     if let Some(notice) = &input.revisions.notice {
         return rsx! { p { class: "revision-notice", role: "status", "{chat_timeline::notice_line(notice)}" } };
     }
     if input.revisions.deleted {
         return rsx! { article { "data-message-id": "{input.id}",
-            strong { if input.actor == "owner" { "You" } else { "{input.actor}" } }
+            strong { "{author.label()}" }
             p { class: "message-removed", "You deleted this message." }
             if let (true, Some(csrf)) = (inline, &csrf) {
                 crate::message_actions_view::MessageMenu { key: "menu-{input.id}", message_id: input.id.clone(), history: Some(crate::message_actions_view::History { conversation: id.clone(), csrf: csrf.clone() }), onexpired }
@@ -31,12 +33,9 @@ pub fn ChatInput(
     let display = message_file_refs::display_text(&input.text);
     let files = message_file_refs::references(&input.text);
     rsx! { article { "data-message-id": "{input.id}",
-        strong { if input.actor == "owner" { "You" } else { "{input.actor}" } }
+        strong { "{author.label()}" }
         if let Some(quote) = &input.reply_to {
-            blockquote { class: "reply-quote", "data-reply-quote": "true", "data-reply-unavailable": "{quote.unavailable}",
-                cite { "{chat_timeline::quote_label(quote)}" }
-                if !quote.unavailable { p { "{quote.text}" } }
-            }
+            crate::reply_quote_view::TranscriptQuote { quote: quote.clone(), target: quote_target }
         }
         crate::rich_text_view::RichText { text: display.clone(), attachments: !files.is_empty() }
         if !files.is_empty() {
@@ -49,7 +48,7 @@ pub fn ChatInput(
             // One actions menu: Reply, Copy text, and Edit, Delete, History where allowed.
             crate::message_actions_view::MessageMenu { key: "menu-{input.id}-{input.revisions.revision}", message_id: input.id.clone(),
                 reply: Some(crate::message_actions_view::ReplyTarget { draft_key: id.clone(), composer: "composer".into(),
-                    author: if input.actor == "owner" { chat_timeline::QuoteAuthor::Owner } else { chat_timeline::QuoteAuthor::Other }, text: input.text.clone() }),
+                    author, text: display.clone() }),
                 copy: Some(display),
                 revise: csrf.as_ref().filter(|_| input.revisions.can_revise).map(|csrf| crate::message_actions_view::Revise { conversation: id.clone(), text: input.text.clone(), revision: input.revisions.revision, csrf: csrf.clone() }),
                 history: csrf.as_ref().filter(|_| input.revisions.edited_from.is_some()).map(|csrf| crate::message_actions_view::History { conversation: id.clone(), csrf: csrf.clone() }),

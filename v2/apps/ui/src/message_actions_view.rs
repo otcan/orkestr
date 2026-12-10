@@ -186,7 +186,7 @@ fn entry_label(kind: MessageRevisionKind, source: MessageRevisionSource) -> &'st
 // message. It replaces the repeated inline controls. The "⋯" button is always
 // shown (never hover-only), states whether the menu is open, and the menu
 // closes on Escape (focus returns to the button) or on a click elsewhere.
-// A long press on touch screens still starts a reply (`reply_gestures.mjs`).
+// The direct Reply button also handles the touch gesture.
 /// What a reply quotes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplyTarget {
@@ -267,7 +267,7 @@ pub fn MessageMenu(
     let mut after_delete = close.clone();
     let mut after_history = close.clone();
     let opened = list.clone();
-    let reply_hidden = reply.clone();
+    let direct_reply = reply.clone();
     let quote_id = message_id.clone();
     let start_reply = move |target: &ReplyTarget| {
         let quote: ReplyTo = chat_timeline::quote(&quote_id, target.author, &target.text);
@@ -281,7 +281,7 @@ pub fn MessageMenu(
             json!(target.composer)
         ));
     };
-    let mut gesture_reply = start_reply.clone();
+    let mut reply_button = start_reply.clone();
     let mut menu_reply = start_reply.clone();
     let has_items = reply.is_some() || copy.is_some() || revise.is_some() || history.is_some();
     if !has_items {
@@ -289,6 +289,10 @@ pub fn MessageMenu(
     }
     rsx! {
         div { class: "message-menu", id: "{wrap}",
+            if let Some(target) = direct_reply {
+                button { r#type: "button", class: "reply-action", title: "Reply", "aria-label": "Reply to this message",
+                    onclick: move |_| reply_button(&target), "Reply" }
+            }
             button { r#type: "button", id: "{toggle}", class: "message-menu-toggle", "aria-label": "Message actions", title: "Message actions",
                 "aria-haspopup": "true", "aria-expanded": "{open}", "aria-controls": "{list}",
                 onclick: move |_| {
@@ -333,10 +337,6 @@ pub fn MessageMenu(
                         }
                     }
                 }
-            }
-            if let Some(target) = reply_hidden {
-                // The long-press gesture on touch screens presses this.
-                button { r#type: "button", class: "reply-action", hidden: true, tabindex: "-1", "aria-hidden": "true", onclick: move |_| gesture_reply(&target), "Reply" }
             }
         }
         if !notice().is_empty() { p { class: "message-menu-notice", role: "status", "{notice}" } }

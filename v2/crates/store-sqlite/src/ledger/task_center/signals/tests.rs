@@ -2,7 +2,10 @@ use super::*;
 use crate::ledger::tests_fixture::*;
 use orkestr_v2_contracts::{
     ledger::*,
-    task_center::{SignalKind::*, SignalScope, SignalState::*, TaskListQuery, ThreadListQuery},
+    task_center::{
+        GoalThreadFilter, SignalKind::*, SignalScope, SignalState::*, TaskListQuery,
+        ThreadListQuery,
+    },
     OwnerId,
 };
 use serde_json::json;
@@ -85,21 +88,24 @@ async fn terminal_turn_only_flags_an_open_task_without_a_next_step() {
             .await
             .unwrap();
     assert_eq!(task_page.rows[0].signals.rows, rows);
-    let threads =
-        super::super::threads::list(&mut tx, &owner, due, &ThreadListQuery::default(), "[]")
+    for goals in [None, Some(GoalThreadFilter::All)] {
+        let query = ThreadListQuery {
+            goals,
+            ..Default::default()
+        };
+        let threads = super::super::threads::list(&mut tx, &owner, due, &query, "[]")
             .await
             .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(
-        threads
+        let preview = &threads
             .rows
             .iter()
             .find(|row| row.conversation.id == lab.c)
             .unwrap()
-            .signals
-            .raised_total,
-        1
-    );
+            .signals;
+        assert_eq!(preview.raised_total, 1);
+        assert_eq!(preview.rows, rows);
+    }
+    tx.commit().await.unwrap();
 
     lab.owner("pause", control(task, TaskControlOp::Pause, None))
         .await

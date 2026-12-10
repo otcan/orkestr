@@ -1,8 +1,13 @@
 //! Task Center owner-browser reads. Task Ledger keeps its existing authority.
 use super::*;
-use axum::extract::{rejection::QueryRejection, Query};
-use orkestr_v2_contracts::ledger::{LedgerGoalId, LedgerTaskId, WorkSubject};
-use orkestr_v2_contracts::task_center::{SignalListQuery, TaskListQuery, ThreadListQuery};
+use axum::extract::{
+    rejection::{JsonRejection, PathRejection, QueryRejection},
+    Path, Query,
+};
+use orkestr_v2_contracts::{
+    ledger::{GoalSetTarget, LedgerCommandEnvelope, LedgerGoalId, LedgerTaskId, WorkSubject},
+    task_center::{GoalListQuery, GoalWrite, SignalListQuery, TaskListQuery, ThreadListQuery},
+};
 use orkestr_v2_store_sqlite::ResourceError;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -11,7 +16,19 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v2/task-center/tasks", get(tasks))
         .route("/api/v2/task-center/signals", get(signals))
         .route("/api/v2/task-center/threads", get(threads))
-        .route("/api/v2/task-center/goals", get(goals).put(set_goals))
+        .route(
+            "/api/v2/task-center/goals",
+            get(goals).put(set_goals).post(create_goal),
+        )
+        .route(
+            "/api/v2/task-center/goals/{goal}/history",
+            get(goal_history),
+        )
+        .route(
+            "/api/v2/task-center/goals/{goal}",
+            axum::routing::put(edit_goal),
+        )
+        .route("/api/v2/task-center/goals/all", get(all_goals))
         .route("/api/v2/task-center/work", get(work))
 }
 
@@ -37,7 +54,22 @@ fn failure(error: ResourceError) -> Error {
         ResourceError::Conflict("ledger_not_enrolled") => Error(
             StatusCode::CONFLICT,
             "ledger_not_enrolled",
-            "The conversation must be enrolled before enabling goals",
+            "The conversation must be enrolled before changing goals",
+        ),
+        ResourceError::Conflict("ledger_goal_limit") => Error(
+            StatusCode::CONFLICT,
+            "ledger_goal_limit",
+            "This thread has reached the 32-goal limit.",
+        ),
+        ResourceError::Conflict("ledger_revision_conflict") => Error(
+            StatusCode::CONFLICT,
+            "ledger_revision_conflict",
+            "This goal changed while you were editing. Reload it to review its latest values.",
+        ),
+        ResourceError::Conflict("ledger_command_conflict") => Error(
+            StatusCode::CONFLICT,
+            "ledger_command_conflict",
+            "This command ID was already used for a different goal edit.",
         ),
         ResourceError::Conflict(code) => Error(
             StatusCode::CONFLICT,
@@ -126,6 +158,21 @@ async fn threads(
         .map_err(failure)
 }
 
+async fn all_goals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GoalListQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_goals_all(&credential, &owner, &query)
+        .await
+        .map(output)
+        .map_err(failure)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GoalConversation {
@@ -175,6 +222,86 @@ async fn set_goals(
     Ok(output(
         serde_json::json!({"goals_enabled": setting.goals_enabled, "changed": changed}),
     ))
+}
+
+async fn create_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<GoalConversation>, QueryRejection>,
+    body: Result<Json<GoalWrite>, JsonRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let Json(body) = body.map_err(|_| failure(ResourceError::Invalid))?;
+    if body.expected_revision.is_some() {
+        return Err(failure(ResourceError::Invalid));
+    }
+    let envelope = body.into_command(GoalSetTarget::Create {
+        conversation_id: query.conversation,
+    });
+    write_goal(&state, &owner, &credential, envelope, StatusCode::CREATED).await
+}
+
+async fn edit_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    goal_id: Result<Path<LedgerGoalId>, PathRejection>,
+    body: Result<Json<GoalWrite>, JsonRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Json(body) = body.map_err(|_| failure(ResourceError::Invalid))?;
+    let Path(goal_id) = goal_id.map_err(|_| failure(ResourceError::Invalid))?;
+    let expected_revision = body
+        .expected_revision
+        .ok_or_else(|| failure(ResourceError::Invalid))?;
+    let envelope = body.into_command(GoalSetTarget::Edit {
+        goal_id,
+        expected_revision,
+    });
+    write_goal(&state, &owner, &credential, envelope, StatusCode::OK).await
+}
+
+async fn write_goal(
+    state: &AppState,
+    owner: &OwnerId,
+    credential: &str,
+    envelope: LedgerCommandEnvelope,
+    success: StatusCode,
+) -> Result<Response, Error> {
+    let receipt = state
+        .store
+        .ledger_owner_command(credential, owner, &envelope)
+        .await
+        .map_err(failure)?;
+    let status = if receipt.duplicate {
+        StatusCode::OK
+    } else {
+        success
+    };
+    Ok((status, output(receipt)).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalHistoryQuery {
+    before: Option<i64>,
+}
+
+async fn goal_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    goal: Result<Path<LedgerGoalId>, PathRejection>,
+    query: Result<Query<GoalHistoryQuery>, QueryRejection>,
+) -> Result<Response, Error> {
+    let (owner, credential) = session(&state, &headers).await?;
+    let Query(query) = query.map_err(|_| failure(ResourceError::Invalid))?;
+    let Path(goal) = goal.map_err(|_| failure(ResourceError::Invalid))?;
+    state
+        .store
+        .task_center_goal_history(&credential, &owner, goal, query.before)
+        .await
+        .map(output)
+        .map_err(failure)
 }
 
 #[derive(serde::Deserialize)]
