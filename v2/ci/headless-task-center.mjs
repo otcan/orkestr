@@ -74,7 +74,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await view('#ledger');
   await text('.task-center-counters', '7 total tasks');
   await text('.task-center-counter-grid a[href="#ledger"]', '3');
-  await text('.task-center-counter-grid a[href="#ledger"] small', 'cards');
+  await text('.task-center-counter-grid a[href="#ledger"] small', 'items');
   await text(counter('working'), '3');
   await text(`${counter('working')} small`, 'tasks');
   await text('.global-needs-you .ledger-count', '3');
