@@ -636,35 +636,40 @@ fn pending_row(r: &sqlx::sqlite::SqliteRow) -> Option<PendingApproval> {
     })
 }
 
+const PENDING_APPROVALS_AFTER: &str =
+    "SELECT a.id,t.owner_id,a.conversation_id,a.created_at_ms FROM restricted_approvals a
+     JOIN restricted_threads t ON t.conversation_id=a.conversation_id
+     WHERE a.state='pending' AND (a.created_at_ms,a.id)>(?,?) AND a.expires_at_ms>?
+     ORDER BY a.created_at_ms,a.id LIMIT ?";
+
 impl Store {
     /// Approvals still pending that were created after `after` (by creation
-    /// time, then id), oldest first. Due approvals expire first, so an
-    /// expired one is never returned.
+    /// time, then id), oldest first. Approvals expiring at or before the poll
+    /// time are excluded. The runner and owner approval paths persist expiry.
     pub async fn pending_approvals_after(
         &self,
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<PendingApproval>> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
+        self.pending_approvals_after_at(after, limit, now_ms())
+            .await
+    }
+
+    async fn pending_approvals_after_at(
+        &self,
+        after: Option<(i64, &str)>,
+        limit: i64,
+        now: i64,
+    ) -> Result<Vec<PendingApproval>> {
+        let (at, id) = after.unwrap_or((i64::MIN, ""));
+        let rows = sqlx::query(PENDING_APPROVALS_AFTER)
+            .bind(at)
+            .bind(id)
+            .bind(now)
+            .bind(limit)
+            .fetch_all(&self.pool)
             .await
             .map_err(unavailable)?;
-        expire_due(&mut tx, None).await?;
-        let (at, id) = after.unwrap_or((i64::MIN, ""));
-        let rows = sqlx::query(
-            "SELECT a.id,t.owner_id,a.conversation_id,a.created_at_ms FROM restricted_approvals a
-             JOIN restricted_threads t ON t.conversation_id=a.conversation_id
-             WHERE a.state='pending' AND (a.created_at_ms,a.id)>(?,?)
-             ORDER BY a.created_at_ms,a.id LIMIT ?",
-        )
-        .bind(at)
-        .bind(id)
-        .bind(limit)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        tx.commit().await.map_err(unavailable)?;
         Ok(rows.iter().filter_map(pending_row).collect())
     }
 
@@ -717,6 +722,10 @@ async fn expire_due(
         .map_err(unavailable)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "restricted_poll_tests.rs"]
+mod poll_tests;
 
 #[cfg(test)]
 mod tests {

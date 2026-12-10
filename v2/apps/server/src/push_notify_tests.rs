@@ -14,6 +14,9 @@ use orkestr_v2_store_sqlite::{
     browser_devices::DevicePolicy, push_subscriptions::PushSubscription,
 };
 
+#[path = "push_notify_regression_tests.rs"]
+mod regressions;
+
 const HASH: &str = "synthetic-hash";
 const T0: i64 = 1_900_000_000_000;
 const SECOND: i64 = 1000;
@@ -228,22 +231,23 @@ async fn an_approval_is_retried_until_accepted_and_never_replayed() {
         first.entry(&id),
         Some(Entry::Waiting {
             attempts: 1,
-            next_ms: T0 + 30 * SECOND,
+            next_ms: T0 + OWNER_QUIET_MS,
             last: Some(Unsent::Failed)
         })
     );
-    // Not due yet: nothing is sent.
+    // The usual first retry would be due, but the quiet period survives a restart.
+    let restarted = notifier(&j, port);
     assert_eq!(
-        first
-            .round(&j.push, &j.store, T0 + 10 * SECOND)
+        restarted
+            .round(&j.push, &j.store, T0 + 31 * SECOND)
             .await
             .unwrap(),
         Round::default()
     );
     assert_eq!(sent(&seen), 1);
-    // The retry is accepted.
-    let round = first
-        .round(&j.push, &j.store, T0 + 31 * SECOND)
+    // The retry is accepted once the quiet period ends.
+    let round = restarted
+        .round(&j.push, &j.store, T0 + OWNER_QUIET_MS)
         .await
         .unwrap();
     assert_eq!(round.accepted, std::slice::from_ref(&id));
@@ -304,7 +308,10 @@ async fn without_a_device_the_approval_waits_until_one_opts_in() {
     assert_eq!(round.retrying, [(id.clone(), Unsent::NoTarget)]);
     assert_eq!(sent(&seen), 0);
     j.subscribe().await;
-    let round = n.round(&j.push, &j.store, T0 + 31 * SECOND).await.unwrap();
+    let round = n
+        .round(&j.push, &j.store, T0 + OWNER_QUIET_MS)
+        .await
+        .unwrap();
     assert_eq!(round.accepted, [id]);
     assert_eq!(sent(&seen), 1);
     j.done();
@@ -323,7 +330,10 @@ async fn an_unavailable_server_key_is_retried() {
     assert_eq!(round.retrying, [(id.clone(), Unsent::KeyUnavailable)]);
     assert_eq!(sent(&seen), 0);
     fs::remove_file(&key).unwrap();
-    let round = n.round(&j.push, &j.store, T0 + 31 * SECOND).await.unwrap();
+    let round = n
+        .round(&j.push, &j.store, T0 + OWNER_QUIET_MS)
+        .await
+        .unwrap();
     assert_eq!(round.accepted, [id]);
     assert_eq!(sent(&seen), 1);
     j.done();
@@ -388,7 +398,9 @@ async fn an_approval_resolved_before_its_retry_is_not_sent_again() {
     );
     j.decide(&id, false).await;
     assert_eq!(
-        n.round(&j.push, &j.store, T0 + 31 * SECOND).await.unwrap(),
+        n.round(&j.push, &j.store, T0 + OWNER_QUIET_MS)
+            .await
+            .unwrap(),
         Round::default()
     );
     assert_eq!(sent(&seen), 1);

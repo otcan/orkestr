@@ -85,6 +85,16 @@ async fn downgrade_cut_retry(connection: &mut SqliteConnection) {
         .await
         .unwrap();
     let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=113")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+
+    sqlx::query("DROP INDEX restricted_approvals_pending_scan")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let removed = sqlx::query("DELETE FROM _sqlx_migrations WHERE version=119")
         .execute(connection)
         .await
         .unwrap();
