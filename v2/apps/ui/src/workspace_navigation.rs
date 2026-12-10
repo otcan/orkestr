@@ -1,0 +1,137 @@
+//! Keep the workspace view and the browser's history in sync.
+use dioxus::prelude::*;
+use orkestr_v2_contracts::{HostMetricsRange, SidebarEntry};
+use orkestr_v2_ui::{
+    execution::Execution,
+    route::{Route, Tab},
+};
+
+pub struct WorkspaceNavigation {
+    pub current: Signal<String>,
+    pub tab: Signal<Tab>,
+    pub ledger_route: Signal<Route>,
+    pub host_charts: Signal<bool>,
+    pub host_range: Signal<HostMetricsRange>,
+    pub linked: Signal<Option<SidebarEntry>>,
+    pub wanted: Signal<Option<String>>,
+    pub rows_seen: Signal<Vec<SidebarEntry>>,
+    pub execution: Signal<Execution>,
+    pub reload: Signal<u64>,
+}
+
+pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
+    let WorkspaceNavigation {
+        mut current,
+        mut tab,
+        mut ledger_route,
+        mut host_charts,
+        mut host_range,
+        mut linked,
+        mut wanted,
+        rows_seen,
+        mut execution,
+        mut reload,
+    } = navigation;
+    // The URL follows the view: each change the owner makes is a history entry.
+    let mut shown = use_signal(|| None::<Route>);
+    use_effect(move || {
+        let route = match linked() {
+            Some(entry) => match entry.v1_thread_id {
+                Some(thread) => Route::V1Thread { thread },
+                None => return,
+            },
+            None if tab() == Tab::VirtualDesks => Route::VirtualDesks,
+            None if tab() == Tab::OrkestrSettings => Route::OrkestrSettings,
+            None if tab() == Tab::Credentials => Route::Credentials,
+            None if tab() == Tab::Sites => Route::Sites,
+            None if tab() == Tab::Apps => Route::Apps,
+            None if tab() == Tab::Ledger => ledger_route(),
+            None if tab() == Tab::Host => Route::Host {
+                charts: host_charts(),
+                range: host_range(),
+            },
+            None if current().is_empty() => return,
+            None => Route::Conversation {
+                id: current(),
+                tab: tab(),
+            },
+        };
+        if wanted.peek().is_some() {
+            return; // a V1 chat named by the URL is still being opened
+        }
+        if shown.peek().as_ref() != Some(&route) {
+            if shown.peek().is_some() {
+                crate::conversation_location::push(&route);
+            }
+            shown.set(Some(route));
+        }
+    });
+    // Back and forward restore the view the fragment names.
+    use_future(move || async move {
+        loop {
+            let Some(hash) = crate::conversation_location::next_navigation().await else {
+                return;
+            };
+            let Some(route) = Route::parse(&hash) else {
+                continue;
+            };
+            shown.set(Some(route.clone()));
+            match route {
+                Route::Conversation {
+                    id,
+                    tab: wanted_tab,
+                } => {
+                    linked.set(None);
+                    if *current.peek() != id {
+                        execution.write().select(&id, "");
+                        current.set(id);
+                        reload += 1;
+                    }
+                    tab.set(wanted_tab);
+                }
+                Route::VirtualDesks => {
+                    linked.set(None);
+                    tab.set(Tab::VirtualDesks);
+                }
+                page @ (Route::OrkestrSettings
+                | Route::Credentials
+                | Route::Sites
+                | Route::Apps) => {
+                    wanted.set(None);
+                    linked.set(None);
+                    tab.set(match page {
+                        Route::Credentials => Tab::Credentials,
+                        Route::Sites => Tab::Sites,
+                        Route::Apps => Tab::Apps,
+                        _ => Tab::OrkestrSettings,
+                    });
+                }
+                route @ (Route::Ledger | Route::LedgerAll(_) | Route::LedgerThreads) => {
+                    wanted.set(None);
+                    linked.set(None);
+                    ledger_route.set(route);
+                    tab.set(Tab::Ledger);
+                }
+                Route::Host { charts, range } => {
+                    linked.set(None);
+                    host_charts.set(charts);
+                    host_range.set(range);
+                    tab.set(Tab::Host);
+                }
+                Route::V1Thread { thread } => {
+                    match rows_seen
+                        .peek()
+                        .iter()
+                        .find(|row| row.key == format!("v1:{thread}"))
+                    {
+                        Some(row) => {
+                            tab.set(Tab::Chat);
+                            linked.set(Some(row.clone()));
+                        }
+                        None => wanted.set(Some(thread)),
+                    }
+                }
+            }
+        }
+    });
+}

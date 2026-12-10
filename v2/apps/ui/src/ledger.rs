@@ -18,6 +18,7 @@ pub struct NeedsYou {
     counts: BTreeMap<String, u32>,
     total: u64,
     omitted: u64,
+    sequence: i64,
 }
 
 impl NeedsYou {
@@ -43,7 +44,12 @@ impl NeedsYou {
             counts: snapshot.by_conversation,
             total: snapshot.total,
             omitted: snapshot.total.saturating_sub(shown),
+            sequence: snapshot.snapshot_sequence,
         }
+    }
+
+    pub fn sequence(&self) -> i64 {
+        self.sequence
     }
 
     pub fn total(&self) -> u64 {
