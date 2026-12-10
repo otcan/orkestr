@@ -109,6 +109,7 @@ async fn owner_goal_authoring_is_scoped_bounded_idempotent_and_authoritative() {
         (409, Some("ledger_revision_conflict"))
     );
     let missing = format!("/api/v2/task-center/goals/{}", Uuid::new_v4());
+    edit["command_id"] = json!("missing-goal");
     assert_eq!(
         send(&case.state, "PUT", &missing, &owner, &edit.to_string())
             .await
