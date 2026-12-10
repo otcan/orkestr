@@ -96,10 +96,19 @@ pub(super) async fn scan(
          WHERE owner_id=?1 AND conversation_id IN (SELECT conversation_id FROM visible)",
     ))
     .bind(owner)
-    .fetch_one(c)
+    .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
     hash.update(last_event.to_le_bytes());
+    let last_goal_event: i64 = sqlx::query_scalar(&sql::visible(
+        "SELECT coalesce(max(sequence),0) FROM ledger_goal_events
+         WHERE owner_id=?1 AND conversation_id IN (SELECT conversation_id FROM visible)",
+    ))
+    .bind(owner)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
+    hash.update(last_goal_event.to_le_bytes());
     Ok((counters, format!("{:x}", hash.finalize())))
 }
 

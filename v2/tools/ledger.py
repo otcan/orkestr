@@ -4,13 +4,14 @@
 Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-cancel, bind, pause, resume, cancel, wait,
-dependency-record, dependency-satisfy, instructions (see `ledger.py SUBCOMMAND
+dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
 
 The command id defaults to a hash of the subcommand and its arguments, so a
-retried call is recorded once. After a failure or a lost response, rerun the
+retried call is recorded once. Goal commands default to a fresh id.
+After a failure or a lost response, rerun the
 SAME command with --command-id ID (the id printed first).
 
 Exit status: 0 applied (also when the task is held) or already recorded;
@@ -30,10 +31,16 @@ import sys
 from urllib import error, parse, request
 import uuid
 
-# Waits, dependencies and the agent rules text (ORK-896), loaded by path.
-_WAITS = importlib.util.spec_from_file_location('ledger_waits', Path(__file__).resolve().with_name('ledger_waits.py'))
-WAITS = importlib.util.module_from_spec(_WAITS)
-_WAITS.loader.exec_module(WAITS)
+# Companion modules are installed next to this tool.
+def load_sibling(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f'{name}.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+WAITS = load_sibling('ledger_waits')
+GOALS = load_sibling('ledger_goals')
 
 GRANT_HEADER = 'X-Orkestr-Agent-Timer-Grant'
 ERROR_EXIT, NOT_APPLIED_EXIT = 1, 2
@@ -74,6 +81,7 @@ HINTS = {
     'ledger_request_task_changed': 'The request belongs to a different task than before.',
     'ledger_conversation_unavailable': 'This conversation is not available to the ledger.',
     **WAITS.HINTS,
+    **GOALS.HINTS,
 }
 
 
@@ -196,6 +204,8 @@ class Client:
 def build_command(args):
     """The command object for a mutating subcommand."""
     action = args.action
+    if action in GOALS.ACTIONS:
+        return GOALS.build(args, uuid_arg)
     if action in WAITS.ACTIONS:
         return WAITS.build(args, uuid_arg, instant_ms, parse_evidence, LedgerError)
     revision = {} if getattr(args, 'expected_revision', None) is None \
@@ -344,7 +354,7 @@ def snapshot_text(snap):
         ans = r.get('answer')
         if ans:
             out.append(f'    answer ({ans["validation"]}): {json.dumps(ans["value"], sort_keys=True)}')
-    return out
+    return out + GOALS.snapshot_lines(snap)
 
 
 class UsageParser(argparse.ArgumentParser):
@@ -429,6 +439,7 @@ def parser():
                        help="the owner's own message when relaying an owner instruction")
         p.add_argument('--expected-revision', type=int)
     WAITS.add_parsers(mutation)
+    GOALS.add_parsers(mutation)
     return root
 
 
@@ -460,7 +471,8 @@ def main(argv=None):
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
-        command_id = args.command_id or default_command_id(args.action, command)
+        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS
+                                         else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)
         if not isinstance(receipt, dict):

@@ -40,6 +40,7 @@ mod control;
 mod coordinator;
 pub(crate) mod cut_pass;
 pub(crate) mod fence;
+mod goals;
 mod observe;
 mod query;
 pub(crate) mod rebind;
@@ -88,6 +89,8 @@ mod tests_enrolled_turns;
 #[cfg(test)]
 mod tests_fixture;
 #[cfg(test)]
+mod tests_goals;
+#[cfg(test)]
 mod tests_migration;
 #[cfg(test)]
 mod tests_rebind;
@@ -125,6 +128,7 @@ pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
+pub(crate) use goals::enabled as goals_enabled;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;

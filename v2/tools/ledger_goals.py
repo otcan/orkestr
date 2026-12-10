@@ -1,0 +1,72 @@
+"""Goal commands and snapshot output for the installed ledger tool."""
+import json
+
+ACTIONS = ('goal-update', 'goal-propose', 'goal-event')
+
+HINTS = {
+    'ledger_goals_disabled': 'Goals are off for this conversation.',
+    'ledger_goal_paused': 'The goal is paused. Record progress without changing its status.',
+    'ledger_goal_invalid_as_of': 'Use a current observation time for changed facts.',
+    'ledger_goal_decision_pending': 'The owner already has an open decision for this goal.',
+    'ledger_goal_run_result_unverified': 'Core has no matching terminal run result in this conversation.',
+    'ledger_goal_tool_run_mismatch': 'Tool observations must belong to this authenticated run.',
+    'ledger_goal_limit': 'This conversation has reached the goal limit.',
+}
+
+
+def add_parsers(mutation):
+    update = mutation('goal-update', 'Record changed goal facts in an opted-in conversation.')
+    update.add_argument('goal_id')
+    update.add_argument('--title', help='required on the first update, then fixed')
+    update.add_argument('--status', choices=('active', 'paused', 'done', 'failed', 'unknown'))
+    update.add_argument('--owner', choices=('owner', 'agent', 'coordinator', 'unknown'))
+    update.add_argument('--as-of-ms', type=int)
+    update.add_argument('--progress')
+    for field in ('blockers', 'evidence', 'linked-task-ids'):
+        update.add_argument(f'--{field}', type=json.loads, metavar='JSON_ARRAY',
+                            help='replace this list, use [] to clear it')
+    propose = mutation('goal-propose', 'Ask the owner to approve a different objective.')
+    propose.add_argument('goal_id')
+    propose.add_argument('--objective', required=True)
+    propose.add_argument('--next-recommendation', required=True)
+    event = mutation('goal-event', 'Record a terminal run result or current tool invocation outcome.')
+    event.add_argument('goal_id')
+    event.add_argument('--event-kind', required=True, choices=('completed', 'failed'))
+    event.add_argument('--run-id', required=True)
+    event.add_argument('--tool-ref', help='stable invocation identifier within the authenticated run')
+    event.add_argument('--reason-code', required=True)
+
+
+def build(args, uuid_arg):
+    command = {'kind': args.action.replace('-', '.'), 'goal_id': uuid_arg(args.goal_id, 'invalid_goal_id')}
+    fields = {
+        'goal-update': ('title', 'status', 'owner', 'as_of_ms', 'progress', 'evidence', 'blockers', 'linked_task_ids'),
+        'goal-propose': ('objective', 'next_recommendation'),
+        'goal-event': ('event_kind', 'run_id', 'tool_ref', 'reason_code'),
+    }
+    for field in fields[args.action]:
+        value = getattr(args, field)
+        if value is not None:
+            command[field] = uuid_arg(value, 'invalid_run_id') if field == 'run_id' else value
+    return command
+
+
+def snapshot_lines(snapshot):
+    goals = snapshot.get('goals') or []
+    if not goals and not snapshot.get('goals_enabled'):
+        return []
+    status = 'enabled' if snapshot.get('goals_enabled') else 'disabled'
+    out = [f'Goals: {snapshot.get("goals_total", len(goals))} ({status})']
+    if run_id := snapshot.get('run_id'):
+        out.append(f'Current run: {run_id}')
+    for goal in goals:
+        out.append(f'{goal["title"]} [{goal["status"]}] (goal id {goal["id"]})')
+        out.append(f'    objective: {goal.get("objective") or "unknown"}')
+        out.append(f'    owner: {goal["owner"]} | as_of_ms: {goal.get("as_of_ms") or "unknown"}')
+        for field in ('progress', 'blockers', 'evidence', 'linked_task_ids', 'source_failure', 'next_recommendation'):
+            if goal.get(field):
+                out.append(f'    {field}: {json.dumps(goal[field], ensure_ascii=False)}')
+        if decision := goal.get('pending_decision'):
+            out.append(f'    pending owner decision: {decision["short_ref"]} {decision.get("context", "")}')
+            out.append(f'    proposed next move: {decision.get("recommended", "")}')
+    return out

@@ -1,6 +1,7 @@
 use crate::{
     task_center_client::{self, BrowserTaskCenter},
     task_center_controller::{use_pages, TaskCenterAccess},
+    task_center_goals::GoalsBlock,
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
 };
 use dioxus::prelude::*;
@@ -90,6 +91,7 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                     }
                 }
             }
+            GoalsBlock { goals: summary.goals, enabled: summary.goals_enabled }
             if let Some(reason) = summary.excluded_reason {
                 p { class: "ledger-meta", "{reason}" }
             }

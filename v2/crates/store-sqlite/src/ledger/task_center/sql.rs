@@ -108,6 +108,7 @@ pub(super) fn blockers() -> String {
         "SELECT label FROM (
             SELECT r.question AS label,0 AS priority,r.number AS position FROM ledger_requests r
                 WHERE r.owner_id=?1 AND r.conversation_id=?3 AND r.state='open' AND {UNEXPIRED}
+                  AND NOT EXISTS (SELECT 1 FROM ledger_goal_proposals p WHERE p.request_id=r.id)
             UNION ALL
             SELECT w.description,1,w.rowid FROM ledger_tasks t JOIN ledger_dependencies w
                 ON w.task_id=t.id AND w.owner_id=t.owner_id

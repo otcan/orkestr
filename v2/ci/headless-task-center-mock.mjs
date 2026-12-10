@@ -15,6 +15,23 @@ function cursorPage(rows, query, max) {
     total: rows.length, truncated: next < rows.length };
 }
 
+function projectedGoals(state, thread) {
+  return (thread.goals ?? []).map(goal => {
+    const request = goal.pending_decision;
+    if (!request) return goal;
+    const answer = state.ledgerPosts.find(({ command }) =>
+      command.kind === 'request.respond' && command.request_id === request.id);
+    if (!answer) return goal;
+    const approved = answer.command.response.option === 'approve';
+    return { ...goal,
+      objective: approved ? request.context : goal.objective,
+      pending_decision: null,
+      latest_decision: { id: request.id, short_ref: request.short_ref, revision: 1,
+        state: approved ? 'satisfied' : 'declined' },
+    };
+  });
+}
+
 export function taskCenterApi(state, req, res, url, json) {
   if (req.method !== 'GET') return false;
   const checkpoint = state.taskCenter?.checkpoints?.[url.pathname];
@@ -42,7 +59,7 @@ export function taskCenterApi(state, req, res, url, json) {
         (!q.has('conversation') || row.conversation.id === q.get('conversation'))), q, pageSize));
       return true;
     case '/api/v2/task-center/threads':
-      json(res, 200, cursorPage(threads.map(thread => ({ ...thread,
+      json(res, 200, cursorPage(threads.map(thread => ({ ...thread, goals: projectedGoals(state, thread),
         counters: counter(current.filter(row => row.conversation.id === thread.conversation.id),
           open.filter(({ request }) => request.conversation_id === thread.conversation.id)) })), q, 50));
       return true;

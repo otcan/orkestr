@@ -103,6 +103,34 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
 
+    def test_goal_commands_forward_only_sparse_fields_and_reuse_explicit_ids(self):
+        for argv, kind, expected in (
+            (['goal-update', TASK, '--blockers', '[]'], 'goal.update', {'blockers': []}),
+            (['goal-propose', TASK, '--objective', 'Sample scope', '--next-recommendation', 'Review'],
+             'goal.propose', {'objective': 'Sample scope', 'next_recommendation': 'Review'}),
+            (['goal-event', TASK, '--event-kind', 'failed', '--run-id', MESSAGE,
+              '--reason-code', 'sample_unavailable'],
+             'goal.event', {'event_kind': 'failed', 'run_id': MESSAGE, 'reason_code': 'sample_unavailable'}),
+        ):
+            with self.subTest(kind=kind):
+                FakeV2.calls = []
+                FakeV2.answer = (201, receipt(kind=kind, applied=False, note='unchanged'))
+                code, out, _ = self.run_cli(*argv, '--command-id', 'stable-goal-command')
+                self.assertEqual(code, 0)
+                self.assertFalse(json.loads(out)['applied'])
+                self.assertEqual(self.sent(), {'command_id': 'stable-goal-command',
+                                               'command': {'kind': kind, 'goal_id': TASK, **expected}})
+
+    def test_goal_snapshot_has_explicit_unknown_state(self):
+        value = snapshot()
+        value.update(goals_enabled=True, goals_total=1, goals=[
+            {'id': TASK, 'title': 'Synthetic coverage', 'status': 'unknown', 'owner': 'unknown'},
+        ])
+        rendered = '\n'.join(LEDGER.snapshot_text(value))
+        self.assertIn('Goals: 1 (enabled)', rendered)
+        self.assertIn('Synthetic coverage [unknown]', rendered)
+        self.assertIn('objective: unknown', rendered)
+
     def test_command_bodies(self):
         cases = [
             (['task-create', '--key', 'report', '--title', 'T', '--outcome', 'O', '--acceptance', 'A'],

@@ -101,6 +101,25 @@ impl LedgerCase {
         let next = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), next);
     }
+    pub(crate) async fn fail_turn(&self, c: &ConversationId) {
+        let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
+        self.case
+            .handle
+            .append_provider_event(
+                &self.case.owner,
+                &turn,
+                &input(&turn, 1, ProviderEvent::Failed),
+            )
+            .await
+            .unwrap();
+        // This fixture has no window to retire the failed native binding.
+        // Leave the verified run failure intact and allow a fresh binding.
+        sqlx::query("UPDATE session_bindings SET state='retired' WHERE id=? AND state='busy'")
+            .bind(turn.binding.session_id.to_string())
+            .execute(&self.case.store.pool)
+            .await
+            .unwrap();
+    }
     /// Finish the running turn of `c` (accepted, its run succeeded) without
     /// starting another one.
     pub(crate) async fn finish_turn(&self, c: &ConversationId, key: &str) {

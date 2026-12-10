@@ -54,6 +54,8 @@ pub(super) async fn list(
                                 enrolled: row.enrolled,
                                 enrollment_source: row.enrolled.then(|| "legacy".into()),
                                 excluded_reason: None,
+                                goals_enabled: false,
+                                goals: Vec::new(),
                             },
                             objective: None,
                             progress: None,
@@ -151,7 +153,7 @@ async fn project(c: &mut Conn, owner: &str, now: i64, thread: Thread) -> Result<
             .bind(now)
             .bind(summary.conversation.id.to_string())
             .bind(BLOCKER_LIMIT as i64)
-            .fetch_all(c)
+            .fetch_all(&mut *c)
             .await
             .map_err(unavailable)?;
         for blocker in thread.blockers {
@@ -163,5 +165,9 @@ async fn project(c: &mut Conn, owner: &str, now: i64, thread: Thread) -> Result<
             }
         }
     }
+    let goals =
+        super::super::goals::list(c, owner, &summary.conversation.id.to_string(), now).await?;
+    summary.goals_enabled = goals.goals_enabled;
+    summary.goals = goals.goals;
     Ok(summary)
 }

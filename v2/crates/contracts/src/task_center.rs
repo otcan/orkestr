@@ -1,6 +1,6 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
-    ledger::{Evidence, LedgerRequestId, LedgerTaskId},
+    ledger::{Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId},
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,10 @@ pub struct ThreadSummary {
     pub enrolled: bool,
     pub enrollment_source: Option<String>,
     pub excluded_reason: Option<String>,
+    #[serde(default)]
+    pub goals_enabled: bool,
+    #[serde(default)]
+    pub goals: Vec<LedgerGoal>,
 }
 
 /// Query for `GET /api/v2/task-center/tasks`.

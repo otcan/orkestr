@@ -38,7 +38,7 @@ impl Store {
             return Err(ResourceError::Unauthorized);
         }
         let footer = if enrolled(&mut tx, &owner, &conversation).await? {
-            let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND state='open' AND (expires_ms IS NULL OR expires_ms>?) ORDER BY number")
+            let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND state='open' AND (expires_ms IS NULL OR expires_ms>?) AND NOT EXISTS (SELECT 1 FROM ledger_goal_proposals p WHERE p.request_id=ledger_requests.id) ORDER BY number")
                 .bind(&owner).bind(&conversation).bind(now_ms())
                 .fetch_all(&mut *tx).await.map_err(unavailable)?;
             let requests = rows.iter().map(request).collect::<Result<Vec<_>>>()?;
