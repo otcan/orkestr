@@ -144,7 +144,7 @@ fn carries_chat_rules(text: &str) -> bool {
 }
 
 const GOAL_NOTE: &str = "
-  Goals are enabled. Keep ONE outcome-level goal for the next result this thread exists to achieve. Give it a clear done condition and track status, progress, blockers and next step. Before your final reply, use snapshot and record changed facts with goal-update. Use goal-event for a verified run or tool outcome and goal-propose only for a change of objective. Goal decisions appear in the web Task Center.";
+  Goals are enabled. Keep the BIG-PICTURE goal for the coming months with goal-update. Title the main outcome this thread exists to achieve. Give it a clear done condition, record where it stands today as progress, and put the current concrete milestone in next step. Before your final reply, use snapshot and record changed facts. Use goal-event for a verified run or tool outcome and goal-propose only to change the objective. Goal decisions appear in the web Task Center.";
 
 /// The Deep turn text. A conversation enrolled in the task ledger at dispatch
 /// (`ledger_enrolled`, read by Core in the dispatch transaction; false on any
@@ -314,12 +314,14 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         assert_eq!(turn, format!("{prefix}{GOAL_NOTE}]\n\n{input}"));
         let (note, _) = turn.split_once("\n\n").unwrap();
         for instruction in [
-            "ONE outcome-level goal",
+            "BIG-PICTURE goal for the coming months with goal-update",
+            "main outcome this thread exists to achieve",
             "clear done condition",
-            "status, progress, blockers and next step",
-            "Before your final reply, use snapshot and record changed facts with goal-update",
+            "record where it stands today as progress",
+            "current concrete milestone in next step",
+            "Before your final reply, use snapshot and record changed facts",
             "goal-event for a verified run or tool outcome",
-            "goal-propose only for a change of objective",
+            "goal-propose only to change the objective",
             "Goal decisions appear in the web Task Center",
         ] {
             assert!(note.contains(instruction), "{instruction}: {note}");

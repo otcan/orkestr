@@ -2,7 +2,7 @@ use super::{
     read::{self, GoalRead, LATEST_PROPOSAL, LINKED_PAUSE},
     *,
 };
-use crate::ledger::task_center::{visible, Page, STALE};
+use crate::ledger::task_center::{goal_enrollment, visible, Page, STALE};
 use orkestr_v2_contracts::task_center::{
     GoalListPage, GoalListQuery, GoalRow, TaskCenterConversation,
 };
@@ -16,11 +16,13 @@ struct Candidate {
     goal: GoalRead,
     conversation_id: String,
     name: String,
+    enrolled: bool,
     sort_key: String,
 }
 
 fn candidates_sql() -> String {
     let columns = read::columns();
+    let enrolled = goal_enrollment("g");
     visible(&format!(
         ", candidates AS MATERIALIZED (
             SELECT g.id,v.name,printf('%d:%s', CASE
@@ -35,7 +37,7 @@ fn candidates_sql() -> String {
             WHERE g.owner_id=?1 AND (?3 IS NULL OR sort_key>?3)
             ORDER BY sort_key LIMIT ?4
         )
-        SELECT {columns},g.conversation_id,k.name,k.sort_key
+        SELECT {columns},g.conversation_id,k.name,k.sort_key,{enrolled} AS enrolled
         FROM candidates k JOIN ledger_goals g ON g.id=k.id ORDER BY k.sort_key"
     ))
 }
@@ -100,6 +102,7 @@ async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Res
                 ),
                 title: Some(candidate.name),
             },
+            enrolled: candidate.enrolled,
             goal: candidate.goal.project(c, owner, now).await?,
         };
         if !page.fits(rows.len(), &row)? {

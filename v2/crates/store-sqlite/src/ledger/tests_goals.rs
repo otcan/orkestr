@@ -1,3 +1,6 @@
+#[path = "tests_goals/owner.rs"]
+mod owner;
+
 use super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::ThreadListQuery;
 use serde_json::{json, Value};

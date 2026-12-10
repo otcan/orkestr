@@ -786,11 +786,32 @@ archived conversations follow the same exclusion rule as the sidebar.
 The existing Task Center live watch includes the goal audit sequence. Goal
 proposals count once as Needs you cards.
 
-During an opted-in Deep turn, maintain one outcome-level goal for the next
-result the thread exists to achieve. Specify a clear done condition and track
-status, progress, blockers and the next step. Before the final reply, use
-`ledger.py snapshot` to get goal IDs and the authenticated run ID, then record
-only changed facts with `goal-update GOAL_ID`. A first update also needs a title. Explicit lists
+On enrolled threads an interactive owner can use **Set goal** in By thread or
+in Goals, then **Edit goal** on its row. Owner edits work while agent goal
+updates are off. They leave the opt-in setting unchanged. Create with
+`POST /api/v2/task-center/goals?conversation=<uuid>` and edit with
+`PUT /api/v2/task-center/goals/<goal_id>`. Send `command_id`, `title`,
+`objective` (the done condition), `status` (active, paused or done), and
+optionally `progress` and `next_step`. The browser form also sends the
+revision it opened for edits. Blank optional fields clear those values.
+A successful edit records `goal.set` and returns the goal ID and revision.
+Removing a thread from enrollment disables authoring while retaining its
+goals. The list of enrolled threads without goals is paged through
+`GET /api/v2/task-center/threads?without_goals=true`.
+
+An Owner-set badge reflects durable authorship. Subsequent agent observations
+can update progress, blockers and next step. The owner retains control of
+the title, status and done condition. Agents can submit a new objective for
+owner approval. An owner edit to the title or done condition cancels a
+pending proposal based on the previous scope.
+
+During an opted-in Deep turn, maintain the big-picture goal for the outcome
+the thread exists to achieve over the coming months. Use a title that
+describes that outcome, and specify how the owner would know it is achieved.
+Use progress for where things stand today and `goal-update --next-step` for
+the current concrete milestone. Before the final reply, use `ledger.py snapshot`
+to get goal IDs and the authenticated run ID, then record only changed facts
+with `goal-update GOAL_ID`. A first update also needs a title. Explicit lists
 replace their prior values. An unchanged update, including an as-of-only
 refresh, returns a quiet receipt. Changed facts default to Core's clock and
 can include an explicit observation time. Goal writes reuse the agent grant

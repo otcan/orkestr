@@ -4,10 +4,12 @@ use sqlx::FromRow;
 mod all;
 mod decisions;
 mod observations;
+mod owner;
 mod read;
 
 pub(super) use decisions::{apply_answer, is_goal_request, propose, verify_answer_route};
 pub(super) use observations::record_event;
+pub(super) use owner::{authorize_set, set};
 pub(crate) use read::enabled;
 pub(super) use read::list;
 
@@ -111,6 +113,9 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
             ..GoalState::default()
         },
     };
+    if old.owner_authored {
+        owner::check_agent_update(&old, cmd)?;
+    }
     if cmd.title.as_ref().is_some_and(|title| *title != old.title) {
         return Err(ResourceError::Conflict("ledger_goal_title_fixed"));
     }
@@ -126,6 +131,9 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
     }
     if let Some(progress) = &cmd.progress {
         state.progress = Some(progress.clone());
+    }
+    if let Some(step) = &cmd.next_step {
+        state.next_recommendation = Some(step.clone());
     }
     if let Some(blockers) = &cmd.blockers {
         state.blockers = canonical(blockers);

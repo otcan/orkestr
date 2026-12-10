@@ -38,6 +38,8 @@ impl GoalRead {
                 .blockers
                 .push(format!("Waiting for recovery from {}", failure.reason_code));
         }
+        let original_status = state.status;
+        let original_next_step = state.next_recommendation.clone();
         if self.linked_paused {
             state.status = GoalStatus::Paused;
         }
@@ -55,6 +57,12 @@ impl GoalRead {
         if let Some(request) = &pending_decision {
             state.next_recommendation.clone_from(&request.recommended);
         }
+        let recorded = (state.status != original_status || pending_decision.is_some()).then_some(
+            GoalRecordedFields {
+                status: original_status,
+                next_step: original_next_step,
+            },
+        );
         Ok(LedgerGoal {
             id,
             state,
@@ -69,6 +77,7 @@ impl GoalRead {
                 .map_err(unavailable)?,
             pending_decision,
             latest_decision,
+            recorded,
         })
     }
 }

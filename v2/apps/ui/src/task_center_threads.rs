@@ -15,7 +15,7 @@ use orkestr_v2_ui::{
 #[component]
 pub fn ByThread() -> Element {
     let threads = use_pages(
-        |cursor| async move { task_center_client::threads(&BrowserTaskCenter, cursor).await },
+        |cursor| async move { task_center_client::threads(&BrowserTaskCenter, cursor, false).await },
         |row| row.conversation.id.clone(),
     );
     let displayed = threads.displayed.read();
@@ -88,7 +88,10 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                     }
                 }
             }
-            GoalsBlock { goals: summary.goals, enabled: summary.goals_enabled }
+            GoalsBlock {
+                conversation: summary.conversation.id.clone(),
+                goals: summary.goals, enabled: summary.goals_enabled, enrolled: summary.enrolled,
+            }
             if let Some(reason) = summary.excluded_reason {
                 p { class: "ledger-meta", "{reason}" }
             }

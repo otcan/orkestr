@@ -2,13 +2,37 @@ use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 
 /// All owner-global reads begin with the very same native sidebar exclusion.
 pub(in crate::ledger) fn visible(select: &str) -> String {
+    visible_where(select, "")
+}
+
+fn visible_where(select: &str, filter: &str) -> String {
     format!(
         "{UNLISTED_CONVERSATIONS},
          visible AS (
             SELECT d.conversation_id,d.name,d.row_sequence FROM conversation_directory d
             WHERE d.owner_id=?1 AND d.conversation_id NOT IN (SELECT id FROM unlisted)
+            {filter}
          )
          {select}"
+    )
+}
+
+pub(super) fn goal_less_threads(select: &str) -> String {
+    let enrolled = goal_enrollment("d");
+    visible_where(
+        select,
+        &format!(
+            "AND {enrolled} AND NOT EXISTS(SELECT 1 FROM ledger_goals g
+            WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id)"
+        ),
+    )
+}
+
+pub(in crate::ledger) fn goal_enrollment(row: &str) -> String {
+    let participating = super::super::enrollment::PARTICIPATING;
+    format!(
+        "EXISTS(SELECT 1 FROM ledger_enrollments n WHERE n.owner_id={row}.owner_id
+         AND n.conversation_id={row}.conversation_id AND {participating})"
     )
 }
 

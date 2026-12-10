@@ -19,7 +19,7 @@ mod tasks;
 mod threads;
 
 pub(super) use page::{Page, STALE};
-pub(super) use sql::visible;
+pub(super) use sql::{goal_enrollment, visible};
 
 impl Store {
     pub async fn task_center_counters(

@@ -42,7 +42,11 @@ impl TaskCenterRead for BrowserTaskCenter {
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
         let path = page_path(
             "threads",
-            String::new(),
+            if query.without_goals == Some(true) {
+                "without_goals=true".into()
+            } else {
+                String::new()
+            },
             query.cursor.as_deref(),
             query.limit,
         );
@@ -117,9 +121,11 @@ pub async fn tasks(
 pub async fn threads(
     client: &impl TaskCenterRead,
     cursor: Option<String>,
+    without_goals: bool,
 ) -> Result<Page<orkestr_v2_contracts::task_center::ThreadSummary>, Failure> {
     let page = client
         .threads(ThreadListQuery {
+            without_goals: without_goals.then_some(true),
             cursor,
             limit: Some(50),
         })

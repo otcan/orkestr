@@ -186,7 +186,7 @@ export async function allGoals({ page, state, origin, phone }) {
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0);
   await expectText(list, 'No goals yet');
-  await expectText(list, 'Goals are opt-in per thread');
+  await expectText(list, 'Agent goal updates are opt-in per thread');
   assert.equal(await page.$eval(`${list} a`, a => a.hash), '#ledger/threads');
   assert.equal(await page.$(`${list} .task-center-row`), null);
 }

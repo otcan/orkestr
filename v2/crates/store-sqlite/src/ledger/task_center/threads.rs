@@ -22,21 +22,21 @@ pub(super) async fn list(
     now: i64,
     query: &ThreadListQuery,
 ) -> Result<ThreadListPage> {
-    let mut page = Page::<i64>::new(
-        query.limit,
-        query.cursor.as_deref(),
-        owner,
-        "threads:directory:v1",
-    )?;
+    let (visible, scope): (fn(&str) -> String, _) = if query.without_goals == Some(true) {
+        (sql::goal_less_threads, "threads:without-goals:v1")
+    } else {
+        (sql::visible, "threads:directory:v1")
+    };
+    let mut page = Page::<i64>::new(query.limit, query.cursor.as_deref(), owner, scope)?;
     if page.after.is_some_and(|after| after <= 0) {
         return Err(super::page::STALE);
     }
-    let total: i64 = sqlx::query_scalar(&sql::visible("SELECT count(*) FROM visible"))
+    let total: i64 = sqlx::query_scalar(&visible("SELECT count(*) FROM visible"))
         .bind(owner)
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;
-    let candidates: Vec<snapshot::Directory> = sqlx::query_as(&sql::visible(sql::DIRECTORY))
+    let candidates: Vec<snapshot::Directory> = sqlx::query_as(&visible(sql::DIRECTORY))
         .bind(owner)
         .bind(page.after.unwrap_or_default())
         .bind(page.candidates() as i64)

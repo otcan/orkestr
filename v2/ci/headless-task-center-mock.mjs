@@ -36,6 +36,66 @@ function projectedGoals(state, thread) {
 const goalRank = goal => goal.pending_decision?.state === 'open' ? 0
   : ({ active: 1, paused: 2, failed: 2, done: 3 }[goal.status] ?? 4);
 
+async function goalWrite(state, req, res, url, json, body) {
+  const match = /^\/api\/v2\/task-center\/goals\/([^/]+)$/.exec(url.pathname);
+  const create = req.method === 'POST' && url.pathname === '/api/v2/task-center/goals';
+  if (!create && !(req.method === 'PUT' && match)) return false;
+  if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') {
+    json(res, 403, { message: 'CSRF required' });
+    return true;
+  }
+  const thread = state.taskCenter.threads.find(thread =>
+    create ? thread.conversation.id === url.searchParams.get('conversation')
+      : thread.goals?.some(goal => goal.id === match[1]));
+  const old = create ? null : thread?.goals.find(goal => goal.id === match[1]);
+  const write = JSON.parse(await body(req));
+  (state.taskCenter.goalAttempts ??= []).push(write);
+  if (state.taskCenter.failGoalWrite) {
+    state.taskCenter.failGoalWrite = false;
+    json(res, 503, { message: 'Synthetic goal write interruption' });
+    return true;
+  }
+  if (!thread?.enrolled || (!create && old.revision !== write.expected_revision)) {
+    json(res, 409, { message: 'Goal changed' });
+    return true;
+  }
+  const goal = {
+    ...old, id: old?.id ?? '00000000-0000-4000-8000-00000000800' + (state.taskCenter.goalWrites?.length ?? 0),
+    title: write.title, objective: write.objective, status: write.status, owner: 'owner', owner_authored: true,
+    progress: write.progress, next_recommendation: write.next_step, as_of_ms: Date.now(),
+    evidence: old?.evidence ?? [], blockers: old?.blockers ?? [], linked_task_ids: old?.linked_task_ids ?? [],
+    revision: (old?.revision ?? 0) + 1, last_actor: 'owner',
+  };
+  (state.taskCenter.goalWrites ??= []).push({ ...write, id: goal.id });
+  if (old) thread.goals = thread.goals.map(value => value.id === old.id ? goal : value);
+  else (thread.goals ??= []).push(goal);
+  state.taskCenterSequence += 1;
+  json(res, create ? 201 : 200, { command_id: write.command_id, kind: 'goal.set',
+    applied: true, duplicate: false, event_sequence: state.taskCenterSequence,
+    goal: { id: goal.id, revision: goal.revision } });
+  return true;
+}
+
+// The browser case exercises refresh after a synthetic agent request. The
+// server tests cover the actual Core authorization and command handling.
+async function agentGoalUpdate(state, req, res, url, json, body) {
+  const match = /^\/api\/v2\/conversations\/([^/]+)\/ledger\/commands$/.exec(url.pathname);
+  if (req.method !== 'POST' || !match || req.headers['x-orkestr-agent-timer-grant'] !== 'synthetic-goal-grant') {
+    return false;
+  }
+  const { command } = JSON.parse(await body(req));
+  const row = state.taskCenter.threads.find(thread => thread.conversation.id === match[1]);
+  const goal = row?.goals?.find(goal => goal.id === command.goal_id);
+  if (goal?.owner_authored && (command.title !== undefined || command.objective !== undefined)) {
+    json(res, 409, { code: 'ledger_goal_owner_authored', message: 'Owner-authored goal' });
+    return true;
+  }
+  Object.assign(goal, { progress: command.progress, last_actor: 'agent', revision: goal.revision + 1 });
+  state.taskCenterSequence += 1;
+  json(res, 201, { applied: true });
+  return true;
+}
+
 export async function taskCenterApi(state, req, res, url, json, body) {
   if (req.method === 'POST' && url.pathname === '/api/v2/task-center/enrollment-plan') {
     const { wave } = JSON.parse(await body(req));
@@ -48,6 +108,8 @@ export async function taskCenterApi(state, req, res, url, json, body) {
     });
     return true;
   }
+  if (await goalWrite(state, req, res, url, json, body)) return true;
+  if (await agentGoalUpdate(state, req, res, url, json, body)) return true;
   if (req.method !== 'GET') return false;
   const checkpoint = state.taskCenter?.checkpoints?.[url.pathname];
   if (checkpoint) {
@@ -75,18 +137,21 @@ export async function taskCenterApi(state, req, res, url, json, body) {
       return true;
     case '/api/v2/task-center/goals/all': {
       const goals = threads.flatMap(thread => projectedGoals(state, thread)
-        .map(goal => ({ conversation: thread.conversation, goal: {
+        .map(goal => ({ conversation: thread.conversation, enrolled: thread.enrolled, goal: {
           ...goal, next_recommendation: goal.pending_decision?.recommended ?? goal.next_recommendation,
         } })));
       goals.sort((a, b) => goalRank(a.goal) - goalRank(b.goal) || a.goal.id.localeCompare(b.goal.id));
       json(res, 200, cursorPage(goals, q, state.taskCenter?.goalPageSize ?? 50));
       return true;
     }
-    case '/api/v2/task-center/threads':
-      json(res, 200, cursorPage(threads.map(thread => ({ ...thread, goals: projectedGoals(state, thread),
+    case '/api/v2/task-center/threads': {
+      const shown = q.get('without_goals') === 'true'
+        ? threads.filter(thread => thread.enrolled && !thread.goals?.length) : threads;
+      json(res, 200, cursorPage(shown.map(thread => ({ ...thread, goals: projectedGoals(state, thread),
         counters: counter(current.filter(row => row.conversation.id === thread.conversation.id),
           open.filter(({ request }) => request.conversation_id === thread.conversation.id)) })), q, 50));
       return true;
+    }
     default:
       return false;
   }
