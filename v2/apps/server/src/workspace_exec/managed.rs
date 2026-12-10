@@ -1,9 +1,11 @@
 //! Core command observer. Root alone owns spawning and physical cleanup.
 use super::*;
+use crate::delegated_process::CancelOnDrop;
 use crate::window_runtime::{
     context::Context,
     manager_client::{RootCommand, RootCommandReceipt},
 };
+use orkestr_runtime::worker_sandbox::{WorkerCancellation, WorkerSandboxError};
 use orkestr_runtime::workspace_exec::capture::Capture;
 use std::{fs::File, io::Read};
 
