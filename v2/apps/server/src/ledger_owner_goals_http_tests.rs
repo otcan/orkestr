@@ -265,5 +265,28 @@ async fn owner_goal_authoring_is_scoped_bounded_idempotent_and_authoritative() {
     let (status, receipt) = send(&case.state, "POST", generic, &owner, &body).await;
     assert_eq!(status, 201, "{receipt}");
     assert_eq!(receipt["goal"]["revision"], 4);
-    case.finish().await;
+    let service = "d".repeat(64);
+    let adapter = "e".repeat(64);
+    let store = &case.state.store;
+    store
+        .create_service_credential(
+            &format!("browser:{}", case.cookie),
+            "synthetic-hash",
+            "test adapter",
+            &service,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .exchange_service_session(&service, &format!("browser:{adapter}"))
+        .await
+        .unwrap()
+        .unwrap();
+    let adapter = Case {
+        cookie: adapter,
+        ..case
+    };
+    assert_eq!(owner_post(&adapter, generic, &body).await.0, 401);
+    adapter.finish().await;
 }
