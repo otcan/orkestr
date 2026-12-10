@@ -5,6 +5,7 @@ import socket
 import struct
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -76,6 +77,41 @@ class SockDiagTests(unittest.TestCase):
         self.assertIsNone(self.lookup())
         self.assertIsNone(self.lookup())
         self.assertEqual(self.diag.sendto.call_count, 3)
+        self.proc.assert_not_called()
+
+    def test_binding_refuses_wrong_core_uid_and_an_inode_core_does_not_hold(self):
+        core_pid = 42
+        binding = service_peer.Binding.__new__(service_peer.Binding)
+        binding.value = {'endpoint': {'port': REMOTE[1]}, 'core': {'pid': core_pid, 'uid': CORE_UID}}
+        binding.deadline = self.deadline
+        sock = MagicMock()
+        sock.fileno.return_value = 10
+        sock.getsockname.return_value = LOCAL
+        sock.getpeername.return_value = REMOTE
+        for uid, inode in ((CORE_UID + 1, CORE_INODE), (CORE_UID, CORE_INODE + 1)):
+            with self.subTest(uid=uid, inode=inode):
+                self.diag.recvmsg.side_effect = (
+                    self.datagram(1, self.client), self.datagram(2, row(REMOTE, LOCAL, uid, inode)))
+                with (patch.object(binding, 'actors') as actors,
+                      patch.object(binding, '_owns_socket', side_effect=lambda pid, fd_inode:
+                                   (pid, fd_inode) == (core_pid, CORE_INODE)) as owns,
+                      patch.object(service_peer.os, 'fstat', return_value=SimpleNamespace(st_ino=CLIENT_INODE)),
+                      self.assertRaisesRegex(service_peer.PeerError, 'peer_accepted_socket_not_original_core')):
+                    binding.verify(sock)
+                actors.assert_called_once_with()
+                if uid == CORE_UID:
+                    owns.assert_called_once_with(core_pid, inode)
+                else:
+                    owns.assert_not_called()
+        self.proc.assert_not_called()
+
+    def test_non_established_client_row_does_not_probe_support_or_fall_back(self):
+        self.diag.recvmsg.side_effect = (
+            self.datagram(1, row(LOCAL, REMOTE, 0, CLIENT_INODE, state=10)),
+            self.datagram(2, struct.pack('=i', -errno.ENOENT), kind=3, flags=2),
+        )
+        self.assertIsNone(self.lookup())
+        self.diag.sendto.assert_called_once()
         self.proc.assert_not_called()
 
     def test_missing_reverse_row_and_backlog_inode_never_fall_back(self):
