@@ -55,6 +55,7 @@ pub(crate) mod system_admit;
 mod system_gate;
 mod system_inputs;
 mod system_limits;
+mod task_center;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]
@@ -109,6 +110,8 @@ mod tests_system_cut;
 mod tests_system_cut_order;
 #[cfg(test)]
 mod tests_system_rules;
+#[cfg(test)]
+mod tests_task_center;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
@@ -267,7 +270,8 @@ impl Store {
         owner: &OwnerId,
         write: bool,
     ) -> Result<Transaction<'_, Sqlite>> {
-        self.ledger_session_scope(credential, owner, write, write).await
+        self.ledger_session_scope(credential, owner, write, write)
+            .await
     }
 
     async fn ledger_session_scope(

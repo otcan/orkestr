@@ -112,6 +112,15 @@ pub struct ThreadListPage {
 /// Response for `GET /api/v2/task-center/counters`.
 pub type CountersResponse = Counters;
 
+/// The live channel watches the counters URL. Its revision includes the
+/// visible directory and task projection even if the numeric counts agree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCenterSnapshot {
+    #[serde(flatten)]
+    pub counters: Counters,
+    pub snapshot_revision: String,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FooterMode {
