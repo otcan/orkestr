@@ -12,6 +12,7 @@ mod lease_refresh;
 mod model_evidence;
 mod offline_pump;
 mod offline_result;
+mod plan_evidence;
 mod provider_write;
 mod pump;
 mod renewal_refusal;

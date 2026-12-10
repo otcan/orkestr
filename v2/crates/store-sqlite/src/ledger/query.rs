@@ -271,6 +271,33 @@ impl Store {
         let system_continuations = sqlx::query("SELECT * FROM ledger_system_continuations WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
             .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(system_continuation).collect::<Result<Vec<_>>>()?;
+        let agent_plan = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT p.provider, p.items, p.updated_ms FROM (
+               SELECT run_id, owner_id FROM ledger_task_runs
+               WHERE task_id=? AND owner_id=? ORDER BY linked_ms DESC, rowid DESC LIMIT 1
+             ) AS l LEFT JOIN ledger_run_plans p
+               ON p.run_id=l.run_id AND p.owner_id=l.owner_id AND p.conversation_id=?
+             WHERE p.run_id IS NOT NULL",
+        )
+        .bind(&key)
+        .bind(&me)
+        .bind(task.conversation_id.to_string())
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(unavailable)?
+        .map(|(provider, items, updated_ms)| -> Result<_> {
+            let provider = match provider.as_str() {
+                "codex" => LedgerAgentPlanProvider::Codex,
+                "claude" => LedgerAgentPlanProvider::Claude,
+                _ => return Err(unavailable("invalid run plan provider")),
+            };
+            Ok(LedgerAgentPlan {
+                provider,
+                items: serde_json::from_str(&items).map_err(unavailable)?,
+                updated_ms,
+            })
+        })
+        .transpose()?;
         tx.commit().await.map_err(unavailable)?;
         Ok(LedgerTaskDetail {
             task,
@@ -281,6 +308,7 @@ impl Store {
             events,
             dependencies,
             system_continuations,
+            agent_plan,
         })
     }
 

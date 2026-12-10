@@ -204,7 +204,7 @@ async fn task_detail(
         .ledger_task_detail(&credential, &owner, &task_id(&task)?)
         .await
         .map_err(failure)?;
-    Ok(Json(detail).into_response())
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(detail)).into_response())
 }
 
 #[derive(Default, serde::Deserialize)]

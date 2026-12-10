@@ -27,8 +27,8 @@ def turkish_reply(size=MAX_REPLY_BYTES + 19):
     return text
 
 
-def active():
-    channel, _ = opened()
+def active(**options):
+    channel, _ = opened(**options)
     ready(channel)
     request(channel, turn(), "CommitExecution", 6)
     channel.provider({"id": 4, "result": {"turn": {"id": "synthetic-turn", "status": "inProgress"}}})
@@ -51,6 +51,82 @@ def terminal(channel, error, status="failed"):
 
 
 class OutputItems(unittest.TestCase):
+    def test_plan_updates_are_whole_closed_snapshots_of_the_committed_turn(self):
+        frame = {"method": "turn/plan/updated", "params": {"threadId": "synthetic-native",
+                 "turnId": "synthetic-turn", "explanation": "discard this prose",
+                 "plan": [{"step": "Check\x00 files", "status": "inProgress"},
+                          {"step": "Store Bearer\t" + "example" * 5, "status": "pending"},
+                          {"step": "Open <report>", "status": "completed"}]}}
+        channel, _ = opened(plan_snapshots=True)
+        ready(channel)
+        self.assertIsNone(channel.provider(frame))
+        request(channel, turn(), "CommitExecution", 6)
+        self.assertIsNone(channel.provider(frame))
+        channel = active(plan_snapshots=True)
+        clean = channel.provider(frame)["params"]["frame"]
+        self.assertEqual(clean, {"method": "turn/plan/updated", "params": {
+            "threadId": "synthetic-native", "turnId": "synthetic-turn",
+            "items": [{"text": "Check files", "status": "in_progress"},
+                      {"text": "Store [redacted]", "status": "pending"},
+                      {"text": "Open <report>", "status": "completed"}]}})
+        self.assertFalse(channel.activity)
+        self.assertIsNone(channel.provider(dict(frame, method="item/plan/delta")))
+        self.assertFalse(channel.side_effects)
+        for key in ("threadId", "turnId"):
+            self.assertIsNone(channel.provider(dict(frame, params=dict(frame["params"], **{key: "foreign"}))))
+        self.assertEqual(channel.provider(dict(frame, params=dict(frame["params"], plan=[])))
+                         ["params"]["frame"]["params"]["items"], [])
+        channel.retired_turns.add("retired-turn")
+        self.assertIsNone(channel.provider(dict(frame, params=dict(frame["params"], turnId="retired-turn"))))
+        self.assertEqual(channel.provider(item())["params"]["frame"]["params"]["item"]["text"],
+                         "Whole answer.")
+        channel.cancelled = True
+        self.assertIsNone(channel.provider(frame))
+        terminal(channel, None, "interrupted")
+        self.assertIsNone(channel.provider(frame))
+
+    def test_bad_plan_payloads_drop_without_refusing_the_run(self):
+        def step(text, status="pending"):
+            return {"step": text, "status": status}
+        channel = active(plan_snapshots=True)
+        self.assertIsNone(channel.provider({"method": "turn/plan/updated"}))
+        for plan in (None, {}, [step("x", "unknown")], [step("good"), {}],
+                     [step("\ud800")], [step(" \x00 ")]):
+            with self.subTest(plan_type=type(plan)):
+                self.assertIsNone(channel.provider({"method": "turn/plan/updated", "params": {
+                    "threadId": "synthetic-native", "turnId": "synthetic-turn", "plan": plan}}))
+        self.assertEqual(terminal(channel, None, "completed")["status"], "completed")
+
+    def test_plan_updates_require_opt_in_and_keep_the_existing_turn_protocol(self):
+        frame = {"method": "turn/plan/updated", "params": {"threadId": "synthetic-native",
+                 "turnId": "synthetic-turn", "plan": [{"step": "Check sample", "status": "pending"}]}}
+        for options in ({}, {"plan_snapshots": False}):
+            channel = active(**options)
+            self.assertIsNone(channel.provider(frame))
+            self.assertEqual(channel.provider(item())["params"]["frame"]["method"], "item/completed")
+            self.assertEqual(terminal(channel, None, "completed")["status"], "completed")
+        with self.assertRaises(Refused):
+            opened(plan_snapshots="true")
+
+    def test_plan_projection_clips_utf8_item_count_and_encoded_bytes(self):
+        channel = active(plan_snapshots=True)
+
+        def snapshot(labels):
+            frame = {"method": "turn/plan/updated", "params": {"threadId": "synthetic-native",
+                     "turnId": "synthetic-turn", "plan": [
+                         {"step": label, "status": "pending"} for label in labels]}}
+            return channel.provider(frame)["params"]["frame"]["params"]["items"]
+
+        label = "é" * 129
+        self.assertEqual(snapshot([label, "a\u202e\u2028\u2029\u2066b"] + ["sample"] * 31),
+                         [{"text": "é" * 126 + "…", "status": "pending"},
+                          {"text": "ab", "status": "pending"}]
+                         + [{"text": "sample", "status": "pending"}] * 30)
+        items = snapshot(['"' * 256] * 33)
+        self.assertEqual(len(items), 32)
+        self.assertTrue(all(item["text"].endswith("…") for item in items))
+        self.assertLessEqual(len(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode()), 8192)
+
     def test_native_policy_error_before_any_answer(self):
         for field, code in (("codexErrorInfo", "misalignmentPolicyViolation"),
                             ("codex_error_info", "misalignment_policy_violation")):

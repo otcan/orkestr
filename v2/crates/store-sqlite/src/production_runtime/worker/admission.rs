@@ -1,4 +1,5 @@
 use super::*;
+use crate::production_runtime::dispatch_authority::RunAuthorityCheck;
 use crate::runtime::ledger::{hash, secret};
 use sqlx::sqlite::SqliteRow;
 impl Store {
@@ -46,7 +47,7 @@ impl Store {
             return Err(RuntimeStoreError::Conflict);
         }
         store
-            .worker_delegation_parent_in(&mut tx, &d, false)
+            .worker_delegation_parent_in(&mut tx, &d, false, RunAuthorityCheck::Execution)
             .await?;
         let clock = now(&mut tx).await?;
         let deadline: i64 = d.get("expires_at_ms");
@@ -117,6 +118,7 @@ impl Store {
         &self,
         conn: &mut SqliteConnection,
         run: &SqliteRow,
+        check: RunAuthorityCheck,
     ) -> Result<()> {
         let d=sqlx::query("SELECT * FROM worker_provider_delegations WHERE id=? AND admitted_run_id=? AND state='admitted'")
             .bind(run.get::<&str,_>("worker_delegation_id")).bind(run.get::<&str,_>("id"))
@@ -136,6 +138,7 @@ impl Store {
             conn,
             &d,
             run.get::<&str, _>("dispatch_state") == "delivery_unknown",
+            check,
         )
         .await
     }
@@ -144,6 +147,7 @@ impl Store {
         conn: &mut SqliteConnection,
         d: &SqliteRow,
         retained: bool,
+        check: RunAuthorityCheck,
     ) -> Result<()> {
         let c = self.context()?;
         if d.get::<&str, _>("owner_id") != c.owner.to_string()
@@ -172,13 +176,13 @@ impl Store {
             return Err(RuntimeStoreError::Fenced);
         }
         if retained && parent.get::<&str, _>("state") == "awaiting_acceptance" {
-            return self.worker_proposal_parent_in(conn, &parent).await;
+            return self.worker_proposal_parent_in(conn, &parent, check).await;
         }
         if parent.get::<&str, _>("state") != "running" {
             return Err(RuntimeStoreError::Fenced);
         }
         let canonical = super::super::admission::envelope(&parent)?;
-        Box::pin(self.production_authorized_run(conn, &canonical)).await?;
+        Box::pin(self.production_authorized_run_checked(conn, &canonical, check)).await?;
         Ok(())
     }
 }

@@ -143,6 +143,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_requests",
         "ledger_responses",
         "ledger_task_runs",
+        "ledger_run_plans",
         "ledger_continuations",
         "ledger_events",
         "ledger_command_receipts",
@@ -155,6 +156,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "cut_timer_retry_dispositions",
         "operator_alerts",
         "operator_alert_receipts",
+        "ledger_run_plans",
     ] {
         expected.insert(table.into(), Vec::new());
     }

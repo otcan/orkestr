@@ -94,6 +94,8 @@ mod tests_goals;
 #[cfg(test)]
 mod tests_migration;
 #[cfg(test)]
+mod tests_plan;
+#[cfg(test)]
 mod tests_rebind;
 #[cfg(test)]
 mod tests_rebind_hold;

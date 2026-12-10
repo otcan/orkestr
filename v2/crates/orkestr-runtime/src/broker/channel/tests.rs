@@ -67,6 +67,48 @@ fn foreign_request_or_late_model_metadata_cannot_change_channel_state() {
     }
 }
 #[test]
+fn plan_frames_require_the_owned_active_turn_and_respect_its_fences() {
+    let mut c = channel();
+    c.bind_tool_native(Some("native".into()));
+    c.reserve_execution(7).unwrap();
+    let frame = json!({"method":"turn/plan/updated","params":{
+        "threadId":"native","turnId":"turn","items":[]}});
+    let notification = |frame: &Value| {
+        json!({"method":"BrokerOutput","params":{
+            "owned_handle":"synthetic_owned","frame":frame}})
+        .to_string()
+    };
+    let packet = notification(&frame);
+    assert!(c.receive(packet.as_bytes()).unwrap().is_none());
+    assert!(c.active_turn.is_none());
+    c.receive(
+        json!({"id":2,"result":{"owned_handle":"synthetic_owned","frame":{
+            "id":7,"result":{"turn":{"id":"turn","status":"inProgress"}}}}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(c.receive(packet.as_bytes()).unwrap(), Some(frame.clone()));
+    for key in ["threadId", "turnId"] {
+        let mut foreign = frame.clone();
+        foreign["params"][key] = json!("foreign");
+        assert!(c
+            .receive(notification(&foreign).as_bytes())
+            .unwrap()
+            .is_none());
+    }
+    c.cancellation_pending = true;
+    assert!(c.receive(packet.as_bytes()).unwrap().is_none());
+    c.cancellation_pending = false;
+    c.terminal_observed = true;
+    assert!(c.receive(packet.as_bytes()).unwrap().is_none());
+    c.terminal_observed = false;
+    c.retired_turns.insert("turn".into());
+    assert!(c.receive(packet.as_bytes()).unwrap().is_none());
+    assert_eq!(c.active_turn.as_deref(), Some("turn"));
+}
+
+#[test]
 fn rerouted_model_preserves_owned_turn_fences_without_terminal_authority() {
     let mut c = channel();
     c.reserve_execution(7).unwrap();

@@ -15,12 +15,14 @@
 mod command;
 mod coordinator;
 mod goal;
+mod plan;
 mod state;
 mod view;
 mod wait;
 pub use command::*;
 pub use coordinator::*;
 pub use goal::*;
+pub use plan::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;

@@ -1,4 +1,4 @@
-//! DDL-only down-steps of the task ledger migrations. The
+//! Down-steps of the task ledger migrations. The
 //! operator's rollback tool owns them; this crate never runs them.
 
 /// Down-step of migration 0109 for the DDL-only rollback path (the operator's
@@ -75,3 +75,11 @@ DROP TABLE ledger_goal_proposals;
 DROP TABLE ledger_goals;
 DROP TABLE ledger_goal_settings;
 DELETE FROM _sqlx_migrations WHERE version=115;";
+
+/// Count disposable snapshots before the inverse, in the same transaction.
+pub const ROLLBACK_0122_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
+/// After verifying the applied migration checksum, discard derived snapshots
+/// and remove the table in a single `BEGIN IMMEDIATE` transaction.
+pub const ROLLBACK_0122_DDL: &str = "DELETE FROM ledger_run_plans;
+DROP TABLE ledger_run_plans;
+DELETE FROM _sqlx_migrations WHERE version=122;";

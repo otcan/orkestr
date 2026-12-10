@@ -50,7 +50,8 @@ class ServerTests(unittest.TestCase):
     def owned_case(self, commit, stop_before_write=False, worker=False):
         with tempfile.TemporaryDirectory(prefix="provider-broker-synthetic-") as root:
             root = Path(root).resolve()
-            for name in ["configuration.py", "protocol.py", "transport.py", "server.py", "reaping.py"]:
+            for name in ["configuration.py", "protocol.py", "plan_projection.py",
+                         "transport.py", "server.py", "reaping.py"]:
                 shutil.copy(Path(__file__).with_name(name), root / name)
             if worker:
                 for name in ["worker_server.py", "offline_route.py", "offline_tool.py"]:

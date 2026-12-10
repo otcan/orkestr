@@ -13,6 +13,4 @@ orkestr-v2-store-sqlite = { path = "../store-sqlite" }
 serde_json.workspace = true
 orkestr-v2-application = { path = "../application" }
 orkestr-v2-contracts = { path = "../contracts" }
-
-[dev-dependencies]
 tokio.workspace = true
