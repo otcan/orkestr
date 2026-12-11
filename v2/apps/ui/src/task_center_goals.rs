@@ -182,8 +182,8 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
             }
             if total > 0 {
                 ol { class: "task-center-list",
-                    for (index, goal) in row.goals.into_iter().enumerate() {
-                        GoalItem { key: "{goal.id}", goal, priority: index + 1, total,
+                    for goal in row.goals {
+                        GoalItem { key: "{goal.id}", goal, total,
                             enrolled: row.enrolled, conversation: row.conversation.clone(), tasks }
                     }
                 }
@@ -201,7 +201,6 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
 #[component]
 fn GoalItem(
     goal: LedgerGoal,
-    priority: usize,
     total: usize,
     enrolled: bool,
     conversation: TaskCenterConversation,
@@ -215,53 +214,77 @@ fn GoalItem(
         .map(|snapshot| snapshot.for_goal(&goal.id.to_string()));
     let no_open_tasks =
         goal_tasks.is_some_and(|tasks| tasks.iter().all(|task| !task.status.is_open()));
+    let has_decision = goal.pending_decision.as_ref().is_some_and(|request| {
+        matches!(
+            request.state,
+            RequestState::Open | RequestState::ResponseReceived
+        )
+    });
     let disposition = if task_read_failed {
         Some("Linked work unknown")
-    } else if no_open_tasks {
+    } else if no_open_tasks && !has_decision {
         no_open_work(&goal)
     } else {
         None
     };
     let mut dialog = tasks.dialog;
-    let mut review = use_signal(|| false);
-    let review_id = format!("goal-review-{}", goal.id);
     let author = change_label(&goal, (access.ledger.clock)());
     let editor = enrolled.then(|| goal.clone());
     let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation));
     let next_check = check_label(goal.work_fields.next_check);
     let state = goal.state;
-    let decision = goal
-        .pending_decision
-        .filter(|request| request.state == RequestState::Open);
+    let next_step = match goal.recorded {
+        Some(recorded) => recorded.next_step,
+        None if has_decision => None,
+        None => state.next_recommendation,
+    };
+    let has_details = state.objective.is_some()
+        || state.progress.is_some()
+        || next_step.is_some()
+        || disposition.is_some()
+        || responsible.is_some()
+        || next_check.is_some()
+        || !state.blockers.is_empty()
+        || matches!(&goal.work_fields.wait, RecordedWait::Conditions { .. });
     rsx! {
         li { class: "task-center-row", "data-goal": "{goal.id}",
             div { class: "task-center-row-heading",
-                GoalPriority { priority }
                 h4 { "{state.title}" }
-                GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: decision.is_some() }
+                GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: false }
             }
-            dl { class: "task-center-fields",
-                Field { label: "Done when", value: state.objective }
-                Field { label: "Progress", value: state.progress }
-                Field { label: "Next step", value: state.next_recommendation }
-                if let Some(disposition) = disposition {
-                    Field { label: "Disposition", value: Some(disposition.into()) }
-                }
-                if responsible.is_some() {
-                    Field { label: "Responsible", value: responsible }
-                }
-                if next_check.is_some() {
-                    Field { label: "Next check", value: next_check }
-                }
-                RecordedConditions { wait: goal.work_fields.wait, conversation: conversation.clone() }
-                if !state.blockers.is_empty() {
-                    div {
-                        dt { "Blockers" }
-                        dd { ul {
-                            for (index, blocker) in state.blockers.iter().enumerate() {
-                                li { key: "{index}", "{blocker}" }
-                            }
-                        } }
+            if let Some(request) = goal.pending_decision.filter(|_| has_decision) {
+                GoalDecisionCard { key: "{request.id}", request, inline: true }
+            }
+            if has_details {
+                dl { class: "task-center-fields",
+                    if state.objective.is_some() {
+                        Field { label: "Current outcome", value: state.objective }
+                    }
+                    if state.progress.is_some() {
+                        Field { label: "Progress", value: state.progress }
+                    }
+                    if next_step.is_some() {
+                        Field { label: "Next step", value: next_step }
+                    }
+                    if let Some(disposition) = disposition {
+                        Field { label: "Disposition", value: Some(disposition.into()) }
+                    }
+                    if responsible.is_some() {
+                        Field { label: "Responsible", value: responsible }
+                    }
+                    if next_check.is_some() {
+                        Field { label: "Next check", value: next_check }
+                    }
+                    RecordedConditions { wait: goal.work_fields.wait, conversation: conversation.clone() }
+                    if !state.blockers.is_empty() {
+                        div {
+                            dt { "Blockers" }
+                            dd { ul {
+                                for (index, blocker) in state.blockers.iter().enumerate() {
+                                    li { key: "{index}", "{blocker}" }
+                                }
+                            } }
+                        }
                     }
                 }
             }
@@ -270,20 +293,11 @@ fn GoalItem(
                 if let Some(goal) = editor {
                     GoalEditor { conversation: conversation.id, goal, total }
                 }
-                if decision.is_some() {
-                    button { r#type: "button", class: "task-center-more", "aria-expanded": review(),
-                        "aria-controls": "{review_id}", onclick: move |_| review.set(!review()), "Review" }
-                }
             }
             div { "data-task-slot": "goal-open-tasks",
                 if let Some(goal_tasks) = goal_tasks.filter(|_| !task_read_failed) {
                     GoalOpenTasks { tasks: goal_tasks.to_vec(),
                         onopen: move |task| dialog.set(Some(Dialog::for_task(&task))) }
-                }
-            }
-            if let Some(request) = decision {
-                div { id: "{review_id}", hidden: !review(),
-                    if review() { GoalDecisionCard { key: "{request.id}", request } }
                 }
             }
         }
@@ -299,13 +313,6 @@ fn no_open_work(goal: &LedgerGoal) -> Option<&'static str> {
     }
     if goal.state.status != GoalStatus::Active {
         return None;
-    }
-    if goal
-        .pending_decision
-        .as_ref()
-        .is_some_and(|request| request.state == RequestState::Open)
-    {
-        return Some("Waiting for owner decision");
     }
     if matches!(goal.work_fields.wait, RecordedWait::Conditions { .. })
         || !goal.state.blockers.is_empty()
@@ -495,11 +502,12 @@ pub(crate) fn GoalChips(
 }
 
 #[component]
-fn GoalDecisionCard(request: LedgerRequest) -> Element {
+fn GoalDecisionCard(request: LedgerRequest, #[props(default)] inline: bool) -> Element {
     rsx! {
-        ul { class: "ledger-cards",
+        ul { class: "ledger-cards", "data-state": inline.then_some("needs_you"),
             NeedsYouCard {
                 key: "{request.id}",
+                goal_proposal: inline,
                 item: NeedsYouRequest { request, conversation_title: None, task_short_ref: None, task_title: None },
             }
         }

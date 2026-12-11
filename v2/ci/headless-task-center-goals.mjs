@@ -106,7 +106,9 @@ export async function allGoals({ page, state, origin, phone }) {
     thread(A, 'Assistant', [
       goal(4101, { title: 'Unknown result', as_of_ms: null }),
       goal(4102, { title: 'Paused result', status: 'paused' }),
-      goal(4103, { title: 'Goal under review', status: 'done', pending_decision: approve.request }),
+      goal(4103, { title: 'Goal under review', status: 'done', pending_decision: approve.request,
+        objective: 'Current sample outcome', next_recommendation: approve.request.recommended,
+        recorded: { status: 'done', next_step: 'Finish the existing sample.' } }),
     ]),
     thread(B, 'Research notes', [
       goal(4104, { title: 'Completed result', status: 'done' }),
@@ -155,28 +157,33 @@ export async function allGoals({ page, state, origin, phone }) {
   await page.click(`${list} button[aria-disabled=false]`);
   await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '2');
-  await expectText(`${row(4103)} [data-state=needs_you]`, 'Decision needed');
-  await expectText(`${row(4107)} [data-state=needs_you]`, 'Decision needed');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Approve this goal change?');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Optional goal change');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed outcome Check the sample reports');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed next step Compare the synthetic evidence.');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Approval records this objective in the ledger.');
+  await expectText(`${row(4107)} [data-request="R-24"]`, 'Switch to an unverified sample');
   assert.equal(await page.$$eval(`${list} [data-state=needs_you]`, nodes => nodes.length), 2);
   assert.equal(await page.$eval(`[data-thread="${A}"] header a`, a => a.hash), `#conversation/${A}`);
   await expectText(`[data-thread="${A}"] header a`, 'Assistant');
-  assert.equal(await page.$eval(`${row(4101)} [data-priority]`, n => n.textContent), '1');
-  await expectText(`${row(4103)} dl`, 'Compare the synthetic evidence.');
+  assert.equal(await page.$(`${row(4101)} [data-priority]`), null);
+  await expectText(`${row(4103)} dl`, 'Finish the existing sample.');
+  assert.equal(await page.$eval(`${row(4103)} dl`, n => n.textContent.includes('Compare the synthetic evidence.')), false);
   await expectText(`${row(4106)} dl`, 'Three samples verified');
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
   await expectText(`${row(4106)} small`, 'min ago');
-  assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 3);
+  assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 0);
   assert.ok(await page.evaluate(() => {
     const pane = document.querySelector('.workspace-page');
     return document.documentElement.scrollWidth <= innerWidth && pane.scrollWidth <= pane.clientWidth;
   }), 'goal rows and decision cards fit the viewport');
 
   const choose = async (n, item, option) => {
-    await page.click(`${row(n)} button[aria-expanded=false]`);
     const buttons = `${row(n)} .ledger-actions button`;
     await page.waitForSelector(buttons, { visible: true });
-    const target = (await page.$$(buttons))[option === 'approve' ? 0 : 1];
-    await target.click();
+    const position = option === 'approve' ? 1 : 2;
+    await expectText(`${buttons}:nth-child(${position})`, option === 'approve' ? 'Approve goal change' : 'Keep current goal');
+    await page.click(`${buttons}:nth-child(${position})`);
     await page.waitForSelector(`${row(n)} [data-state=needs_you]`, { hidden: true });
     const { command } = state.ledgerPosts.at(-1);
     assert.equal(command.kind, 'request.respond');
