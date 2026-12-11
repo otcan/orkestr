@@ -87,7 +87,10 @@
     border-radius: var(--radius-sm);
     background: var(--surface);
 }
-.task-center-row > :is(.ledger-cards, .ledger-detail, .ledger-error) { justify-self: stretch; min-width: 0; }
+.task-center-row > :is(.ledger-cards, .ledger-detail, .ledger-error, .task-center-row-evidence) {
+    justify-self: stretch;
+    min-width: 0;
+}
 .task-center-row-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .55rem; }
 .task-center-row-heading h4 { margin: 0; font-size: 1rem; }
 .task-center-chip {
