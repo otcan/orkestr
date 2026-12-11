@@ -6,6 +6,7 @@ const route = /^\/api\/v2\/(?:setup|browser\/session|projects|conversations\/[0-
 const manage = /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\/(?:settings|fast\/settings|execution|messages\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/revisions|provider-handoffs(?:\/[A-Za-z0-9._:-]{1,128})?|timers|desktops(?:\/[a-z0-9_.-]{1,128}\/open)?|desktop-binding|message-times\?after=[0-9]{1,18}&limit=200|posts\?limit=50)$/;
 // Sidebar observation, read marks, linked V1 history and input, old V1 deep links.
 const sidebar = /^\/api\/v2\/(?:sidebar(?:\/read|\?include_hidden=true)?|v1-threads\/[A-Za-z0-9._:-]{1,200}\/(?:messages(?:\?before=[0-9]{1,18})?|uploads)|v1-links\/thr_[A-Za-z0-9_-]{22}\?instance=ins_[A-Za-z0-9_-]{22}|whatsapp-chats|v1-threads\/[A-Za-z0-9._:-]{1,200}\/(?:settings|whatsapp|desktops|timers(?:\/[A-Za-z0-9._:-]{1,200}(?:\/(?:pause|resume))?)?))$/;
+const sidebarGoals = input.method === 'GET' && input.path === '/api/v2/sidebar?include_hidden=true&include_goals=true';
 // Remembered devices: the owner's list, and one device by its id (revoke).
 const security = /^\/api\/v2\/browser\/(?:security|password|(?:service-credentials|devices)(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)$/;
 // Owner vault (ORK-784): status, items, edits, import, audit. The sealed form
@@ -58,7 +59,7 @@ const workspace = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA
 const updates = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/updates\?(?:after_sequence|before_sequence)=[0-9]{1,19}&limit=100$/.test(input.path);
 const modelSettings = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/settings\?include_default_model=true(?:&include_coordinator=true)?$/.test(input.path);
 const intelligence = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/intelligence$/.test(input.path);
-if (!ledger && !taskCenter && !goals && !enrollment && !modelSettings && !intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
+if (!ledger && !taskCenter && !goals && !sidebarGoals && !enrollment && !modelSettings && !intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
 const headers = {"Content-Type": "application/json"};
 if (localAccount) headers["x-orkestr-local-setup"] = "1";
 if (input.csrf && !["GET", "HEAD"].includes(input.method)) headers["x-orkestr-csrf"] = input.csrf;

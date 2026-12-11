@@ -191,3 +191,12 @@
 .task-center-row > [data-task-slot]:empty, .task-center-row > [hidden] { display: none; }
 
 .task-center-goal-dialog .ledger-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.sidebar-show-goals { display: flex; align-items: center; gap: .35rem; padding: .35rem .65rem; }
+.choice-goal { min-width: 0; display: flex; gap: .35rem; font-size: .79rem; color: var(--info-text); }
+.choice-goal span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice-goal small { flex: none; }
+.sidebar-show-goals[data-ready=false] { visibility: hidden; }
+@media (max-width: 27rem) {
+    .chat-goal .task-center-fields { display: grid; }
+}

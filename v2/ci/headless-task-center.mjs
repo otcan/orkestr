@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { A, B } from './headless-workspace-mock.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { request } from './headless-needs-you.mjs';
+import { goalBar } from './headless-thread-goals.mjs';
 import { goalAuthoring } from './headless-task-center-goal-authoring.mjs';
 import { allGoals, taskCenterGoals } from './headless-task-center-goals.mjs';
 
@@ -226,4 +227,5 @@ export async function taskCenter({ page, state, origin, phone }) {
   await taskCenterGoals({ page, state, origin, phone });
   await allGoals({ page, state, origin, phone });
   await goalAuthoring({ page, state, origin, phone });
+  await goalBar({ page, state, origin, phone });
 }

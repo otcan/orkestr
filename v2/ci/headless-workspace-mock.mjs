@@ -25,6 +25,10 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applic
 async function api(state, req, res, url) {
   const path = url.pathname, q = url.searchParams;
   state.requests.push(`${req.method} ${path.replace(/[0-9a-f-]{36}/g, ':id')}`);
+  if (state.goalBarHistoryUnavailable && req.method === 'GET'
+      && /^\/api\/v2\/conversations\/[0-9a-f-]{36}(?:\/(?:accepted-results|archived-history|posts|updates))?$/.test(path)) {
+    return json(res, 404, { code: 'synthetic_history_unavailable' });
+  }
   if (path === '/api/v2/health' && req.method === 'GET') return json(res, 200, {
     status: 'ok', product: 'orkestr-v2', build: {format: 'orkestr-v2-build-identity-v1',
       component: 'server', version: '9.8.7-test', source_commit: 'f'.repeat(40), compiled_at_unix: 1700000000},
@@ -140,7 +144,19 @@ async function api(state, req, res, url) {
   if (path === '/api/v2/sidebar' && req.method === 'GET') {
     state.sidebarReads = (state.sidebarReads ?? 0) + 1;
     if (state.sidebarDelayMs) await new Promise(resolve => setTimeout(resolve, state.sidebarDelayMs));
-    return json(res, 200, sidebar(state));
+    const page = sidebar(state);
+    if (q.get('include_goals') === 'true') {
+      if (state.rejectSidebarGoalPreviews) {
+        return json(res, 400, { code: 'invalid_sidebar_request', message: 'Unexpected query field' });
+      }
+      const visible = new Set(page.entries.filter(entry => !entry.hidden && !entry.read_only).map(entry => entry.conversation_id));
+      const previews = (state.taskCenter?.threads ?? [])
+        .filter(thread => visible.has(thread.conversation.id) && (thread.enrolled || thread.goals?.length))
+        .map(thread => [thread.conversation.id, { enrolled: thread.enrolled, total: thread.goals?.length ?? 0,
+          title: thread.goals?.[0]?.title ?? null }]);
+      if (previews.length) page.main_goals = Object.fromEntries(previews);
+    }
+    return json(res, 200, page);
   }
   if (path === '/api/v2/sidebar/read' && req.method === 'PUT') {
     if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });

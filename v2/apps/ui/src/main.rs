@@ -14,6 +14,7 @@ mod beta_settings;
 mod beta_window_view;
 mod build_badge;
 mod chat_files_view;
+mod chat_goals;
 mod chat_input_view;
 mod chat_settings_view;
 mod composer;

@@ -8,6 +8,7 @@ mod observations;
 mod order;
 mod owner;
 mod read;
+mod sidebar;
 
 pub(super) use decisions::{apply_answer, is_goal_request, propose, verify_answer_route};
 pub(super) use observations::record_event;

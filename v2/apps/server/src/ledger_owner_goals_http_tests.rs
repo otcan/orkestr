@@ -290,3 +290,33 @@ async fn owner_goal_authoring_is_scoped_bounded_idempotent_and_authoritative() {
     assert_eq!(owner_post(&adapter, generic, &body).await.0, 401);
     adapter.finish().await;
 }
+
+#[tokio::test]
+async fn sidebar_includes_goal_previews_only_when_requested_by_browser() {
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let headers = browser(&case);
+    let owner: Vec<_> = headers.iter().map(String::as_str).collect();
+    let conversation = case.conversation.to_string();
+    let goals = format!("/api/v2/task-center/goals?conversation={conversation}");
+    let body = r#"{"command_id":"sidebar-goal","title":"Publish sample reports","objective":"Two verified reports appear in the catalog.","status":"active"}"#;
+    let (status, receipt) = send(&case.state, "POST", &goals, &owner, body).await;
+    assert_eq!(status, 201, "{receipt}");
+
+    let (status, ordinary) = send(&case.state, "GET", "/api/v2/sidebar", &owner, "").await;
+    assert_eq!(status, 200, "{ordinary}");
+    assert!(ordinary.get("main_goals").is_none());
+    let path = "/api/v2/sidebar?include_goals=true";
+    let (status, with_goals) = send(&case.state, "GET", path, &owner, "").await;
+    assert_eq!(status, 200, "{with_goals}");
+    assert_eq!(
+        with_goals["main_goals"][conversation]["title"],
+        "Publish sample reports"
+    );
+
+    let auth = case.auth();
+    let (status, machine) = send(&case.state, "GET", path, &[&auth], "").await;
+    assert_eq!(status, 200, "{machine}");
+    assert!(machine.get("main_goals").is_none());
+    case.finish().await;
+}

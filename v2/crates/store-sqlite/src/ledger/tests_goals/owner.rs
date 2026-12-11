@@ -283,3 +283,68 @@ fn goal_set_rejects_coordinator_and_whatsapp_callers() {
     });
     assert!(matches!(result, Err(ResourceError::Unauthorized)));
 }
+
+#[tokio::test]
+async fn sidebar_goal_previews_pick_the_main_goal_for_visible_browser_threads() {
+    use orkestr_v2_contracts::SidebarKey;
+
+    let lab = Lab::new().await;
+    let add = GoalSetTarget::Create {
+        conversation_id: lab.c.clone(),
+    };
+    lab.owner("sidebar-first", owner_set(add.clone(), "An outcome"))
+        .await
+        .unwrap();
+    let LedgerCommand::GoalSet(mut main) = owner_set(add, "Another outcome") else {
+        unreachable!()
+    };
+    main.position = Some(1);
+    main.fields.title = "Main sample coverage".into();
+    lab.owner("sidebar-main", LedgerCommand::GoalSet(main))
+        .await
+        .unwrap();
+    let empty = lab.case.conversation("Enrolled-without-a-goal").await;
+    let hidden = lab.case.conversation("Hidden-synthetic-conversation").await;
+    let (store, browser, owner) = (lab.store(), lab.case.browser(), lab.case.owner());
+    for id in [&empty, &hidden] {
+        assert!(store.ledger_enroll(browser, owner, id, true).await.unwrap());
+    }
+    lab.owner(
+        "sidebar-hidden",
+        owner_set(
+            GoalSetTarget::Create {
+                conversation_id: hidden.clone(),
+            },
+            "A hidden outcome",
+        ),
+    )
+    .await
+    .unwrap();
+    store
+        .set_sidebar_hidden(browser, owner, &SidebarKey::V2(hidden.clone()), true, None)
+        .await
+        .unwrap();
+    let ids = [lab.c.clone(), empty.clone(), hidden];
+    let previews = store
+        .sidebar_goal_previews(browser, owner, &ids)
+        .await
+        .unwrap();
+    assert_eq!(previews.len(), 2);
+    let main = &previews[&lab.c.to_string()];
+    assert_eq!(
+        (main.title.as_deref(), main.total, main.enrolled),
+        (Some("Main sample coverage"), 2, true)
+    );
+    let empty = &previews[&empty.to_string()];
+    assert_eq!(
+        (empty.title.as_deref(), empty.total, empty.enrolled),
+        (None, 0, true)
+    );
+    assert_eq!(
+        store
+            .sidebar_goal_previews(lab.case.token(), owner, &ids)
+            .await,
+        Err(ResourceError::Unauthorized)
+    );
+    lab.finish().await;
+}

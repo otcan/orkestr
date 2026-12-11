@@ -27,7 +27,7 @@ pub fn Ledger(
     onexpired: EventHandler<()>,
 ) -> Element {
     let ledger = use_context::<LedgerState>();
-    let totals = use_task_center(ledger, csrf.clone(), onexpired);
+    let totals = use_task_center();
     rsx! {
         section { class: "ledger-page task-center", "aria-label": "Task Center",
             CountersBar { route: route.clone(), totals }

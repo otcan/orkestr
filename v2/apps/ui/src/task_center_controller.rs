@@ -55,19 +55,21 @@ pub fn use_task_center_csrf(csrf: String) -> Signal<String> {
     current
 }
 
-pub fn use_task_center(
-    ledger: LedgerState,
-    csrf: String,
-    onexpired: EventHandler<()>,
-) -> TaskCenterTotals {
-    let mut revision = use_signal(|| 0_u64);
+pub fn provide_task_center(ledger: LedgerState, csrf: String, onexpired: EventHandler<()>) {
+    let revision = use_signal(|| 0_u64);
     let csrf = use_task_center_csrf(csrf);
-    let access = use_context_provider(|| TaskCenterAccess {
+    use_context_provider(|| TaskCenterAccess {
         csrf,
         ledger,
         revision,
         onexpired,
     });
+}
+
+pub fn use_task_center() -> TaskCenterTotals {
+    let access = use_context::<TaskCenterAccess>();
+    let ledger = access.ledger;
+    let mut revision = access.revision;
     let mut snapshot = use_signal(|| None::<TaskCenterSnapshot>);
     let mut error = use_signal(|| None::<String>);
     let mut retry = use_signal(|| 0_u64);
