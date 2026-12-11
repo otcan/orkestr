@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './goals_request.test.mjs';
 const code = await readFile(new URL('../src/request.js', import.meta.url), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const execute = new AsyncFunction('dioxus', 'fetch', code);
@@ -136,8 +137,6 @@ test('JSON split across UTF-8 chunks decodes correctly',async()=>{
     }));
     assert.deepEqual((await execute({recv:async()=>base},async()=>response)).body,{text:'日本語'});
 });
-
-
 test('canonical snapshot pagination remains a relative API request',async()=>{
     const path = '/api/v2/conversations/00000000-0000-4000-8000-000000000003?after=7&limit=100';
     const result = await execute({recv:async()=>({...base,method:'GET',path,body:null})},async(actual)=>{

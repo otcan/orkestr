@@ -59,7 +59,11 @@ async fn exchanged(
     .await
     {
         Ok(response) => Ok(response.status()),
-        Err(error) => Err((error.0, error.1)),
+        Err(AuthError::Request(error)) => Err((error.0, error.1)),
+        Err(AuthError::Limited(seconds)) => {
+            assert!(seconds > 0);
+            Err(LIMITED)
+        }
     }
 }
 

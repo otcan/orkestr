@@ -73,6 +73,7 @@ try {
   await page.evaluateOnNewDocument(install);
   await page.goto(`${origin}/#conversation/${A}`, {waitUntil: 'domcontentloaded'});
   await page.waitForSelector('.composer-context .local-folder-chip');
+  await page.waitForSelector('.conversation-row');
   assert.equal(lf.polls, 0, 'nothing is served before the owner connects a folder');
   // ORK-809: the composer has one folder chip (its state, and Connect in one
   // click); the full controls, in words, are in the Files panel.
@@ -172,8 +173,20 @@ try {
   const other = await browser.newPage();
   other.on('pageerror', error => errors.push(`other tab: ${error.message}`));
   await other.setViewport({width: 1280, height: 860});
-  await other.goto(`${origin}/#conversation/${B}`, {waitUntil: 'domcontentloaded'});
-  await other.waitForSelector('.conversation-row');
+  const sidebarQueries = [];
+  other.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/v2/sidebar') sidebarQueries.push(url.search);
+  });
+  state.rejectSidebarGoalPreviews = true;
+  try {
+    await other.goto(`${origin}/#conversation/${B}`, {waitUntil: 'domcontentloaded'});
+    await other.waitForSelector('.conversation-row');
+    assert.deepEqual(sidebarQueries.slice(0, 2), ['?include_hidden=true&include_goals=true', '?include_hidden=true'],
+      'the conversation list falls back when the server rejects goal previews');
+  } finally {
+    state.rejectSidebarGoalPreviews = false;
+  }
   await other.bringToFront();
   await setHidden(true);
   const hiddenWrite = lf.enqueue('write', {path: 'a.txt', content: 'hidden'});

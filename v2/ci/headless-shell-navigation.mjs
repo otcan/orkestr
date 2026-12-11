@@ -10,6 +10,7 @@ import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 import { taskCenter } from './headless-task-center.mjs';
+import { goalEditorOpens } from './headless-task-center-goal-authoring.mjs';
 import { ownerTasks } from './headless-owner-tasks.mjs';
 import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
 
@@ -456,6 +457,10 @@ try {
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;
       await needsYouTablet({ page, state, origin });
+    }
+    if (label === '768' || label === 'zoom200') {
+      stage = `${label}:task-center-goal-editor`;
+      await goalEditorOpens({ page, state, origin });
     }
     await page.close();
   }

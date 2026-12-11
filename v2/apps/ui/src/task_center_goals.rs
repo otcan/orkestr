@@ -12,8 +12,8 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        GoalEvidence, GoalOwner, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest,
-        NeedsYouRequest, RequestState,
+        AdvisoryCheck, GoalEvidence, GoalOwner, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest,
+        NeedsYouRequest, RequestState, ResponsibleParty,
     },
     task_center::{GoalThreadCounts, GoalThreadFilter, ThreadListQuery, ThreadSummary},
     ConversationId,
@@ -69,10 +69,14 @@ pub fn AllGoals() -> Element {
                     }
                 }
             }
-            GoalResults { key: "{filter():?}-{term}", filter: filter(), search: term,
-                oncounts: move |next: (String, GoalThreadCounts)| {
-                    if facets.peek().as_ref() != Some(&next) { facets.set(Some(next)); }
-                },
+            // Remount the paging hooks when the filters change. Dioxus
+            // reconciles keys within a fragment of siblings.
+            for (mode, term) in [(filter(), term)] {
+                GoalResults { key: "{mode:?}-{term}", filter: mode, search: term,
+                    oncounts: move |next: (String, GoalThreadCounts)| {
+                        if facets.peek().as_ref() != Some(&next) { facets.set(Some(next)); }
+                    },
+                }
             }
         }
     }
@@ -309,12 +313,25 @@ fn GoalPanel(
     let access = use_context::<TaskCenterAccess>();
     let editor = enrolled.then(|| goal.clone());
     let state = goal.state;
-    let owner = match state.owner {
-        GoalOwner::Owner => Some("Owner".into()),
-        GoalOwner::Agent => Some("Agent".into()),
-        GoalOwner::Coordinator => Some("Coordinator".into()),
-        GoalOwner::Unknown => None,
+    let responsible = match goal.work_fields.responsible {
+        ResponsibleParty::Unknown => None,
+        ResponsibleParty::Owner => Some("Owner".into()),
+        ResponsibleParty::Agent { conversation_id } => Some(format!("Agent in {conversation_id}")),
+        ResponsibleParty::Thread { conversation_id } => Some(format!("Thread {conversation_id}")),
+        ResponsibleParty::External { label } => Some(label),
     };
+    let reported_owner = if responsible.is_none() {
+        match state.owner {
+            GoalOwner::Owner => Some("Owner".to_owned()),
+            GoalOwner::Agent => Some("Agent".to_owned()),
+            GoalOwner::Coordinator => Some("Coordinator".to_owned()),
+            GoalOwner::Unknown => None,
+        }
+    } else {
+        None
+    };
+    let next_check = check_label(goal.work_fields.next_check);
+    let verified = goal.last_verified_progress.map(|mark| mark.summary);
     let latest_decision = goal.latest_decision.as_ref().and_then(|request| {
         let status = match request.state {
             RequestState::Satisfied => "Approved",
@@ -336,11 +353,16 @@ fn GoalPanel(
             }
             div { class: "task-center-goal-detail",
                 dl { class: "task-center-fields",
-                    Field { label: "Done condition", value: state.objective }
-                    Field { label: "Owner", value: owner }
+                    Field { label: "Approved objective", value: state.objective }
+                    Field { label: "Responsible party", value: responsible }
+                    if reported_owner.is_some() {
+                        Field { label: "Reported owner", value: reported_owner }
+                    }
+                    Field { label: "Next check", value: next_check }
+                    Field { label: "Verified progress", value: verified }
                     Field { label: "As of", value: known_at }
                     if state.progress.is_some() {
-                        Field { label: "Progress", value: state.progress }
+                        Field { label: "Reported progress", value: state.progress }
                     }
                     if !state.blockers.is_empty() {
                         div {
@@ -427,5 +449,23 @@ fn evidence_label(item: &GoalEvidence) -> String {
         GoalEvidence::Message { id } => format!("Message {id}"),
         GoalEvidence::Run { id } => format!("Run {id}"),
         GoalEvidence::PullRequest { reference } => reference.clone(),
+    }
+}
+
+pub(super) fn check_label(check: AdvisoryCheck) -> Option<String> {
+    match check {
+        AdvisoryCheck::Unknown => None,
+        AdvisoryCheck::NoCheckNeeded => Some("No check needed".into()),
+        AdvisoryCheck::Date {
+            date,
+            timezone,
+            note,
+        } => {
+            let when = format!("{date} ({timezone})");
+            Some(match note {
+                Some(note) => format!("{when} · {note}"),
+                None => when,
+            })
+        }
     }
 }

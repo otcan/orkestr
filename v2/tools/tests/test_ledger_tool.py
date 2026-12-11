@@ -351,6 +351,27 @@ class LedgerCli(unittest.TestCase):
     def test_file_stays_small(self):
         self.assertLess(len((ROOT / 'ledger.py').read_text().splitlines()), 500)
 
+    def test_task_registration_uses_core_confirmation_and_write_commands(self):
+        confirmation = "Task T-1 registered: Sample -> No goal. Reply 'Not a task' to undo."
+        FakeV2.answer = (201, dict(receipt(task=TASK_REF), registration_confirmation=confirmation))
+        code, _, err = self.run_cli('task-create', '--register', '--key', 'sample', '--title', 'Sample',
+                                    '--outcome', 'Checked', '--acceptance', 'Recorded',
+                                    '--source-message', MESSAGE, '--goal-id', REQUEST)
+        self.assertEqual(code, 0)
+        self.assertIn(confirmation, err.splitlines())
+        self.assertEqual(self.sent()['command']['registration'],
+                         {'source_message_id': MESSAGE, 'goal_id': REQUEST})
+        for action, args, suffix in (
+            ('task-not-a-task', ['--source-message', MESSAGE], {'source_message_id': MESSAGE}),
+            ('task-link-message', ['--message', MESSAGE], {'message_id': MESSAGE}),
+            ('task-set-goal', [], {'goal_id': None}),
+        ):
+            FakeV2.calls = []
+            self.assertEqual(self.run_cli(action, TASK, '--expected-revision', '2', *args)[0], 0)
+            self.assertEqual(self.sent()['command'],
+                             {'kind': 'task.' + action.removeprefix('task-').replace('-', '_'),
+                              'task_id': TASK, 'expected_revision': 2, **suffix})
+
     def test_instructions_and_help_text(self):
         self.assertIn('never ask it again', LEDGER.AGENT_INSTRUCTIONS)
         out = io.StringIO()
@@ -358,7 +379,8 @@ class LedgerCli(unittest.TestCase):
             self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
                                           'instructions']), 0)
         flat = ' '.join(out.getvalue().split())
-        for text in ('One task per concrete outcome', 'R-4', 'Never claim an owner approval',
+        for text in ('When an owner request needs more than one reply', 'Start your reply with the registration_confirmation',
+                     "Reply 'Not a task' to undo.", 'task-link-message', 'R-4', 'Never claim an owner approval',
                      'only with evidence', 'A successful run is not a completed task',
                      'Approvals belong to the owner only', 'R-<n> approve|decline', 'serving in this turn',
                      'replays the earlier result; add --expected-revision or --command-id for a new attempt',
@@ -471,6 +493,58 @@ class LedgerGrant(unittest.TestCase):
             code = LEDGER.main(['--v2-url', 'http://127.0.0.1:1', '--conversation', CONVERSATION, 'snapshot'])
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(err.getvalue())['code'], 'grant_file_missing')
+
+
+class WorkCommands(unittest.TestCase):
+    def command(self, *args):
+        return LEDGER.build_command(LEDGER.parser().parse_args(args))
+
+    def test_patch_distinguishes_omission_unknown_and_no_check(self):
+        target = ('task', TASK, '--expected-revision', '2')
+        payload = self.command('work-fields', *target, '--goal', 'unknown',
+                               '--responsible', f'thread:{CONVERSATION}',
+                               '--next-check', 'no_check_needed')
+        self.assertEqual(payload, {
+            'kind': 'work.fields.update', 'subject': {'kind': 'task', 'id': TASK},
+            'expected_revision': 2, 'goal': {'kind': 'unknown'},
+            'responsible': {'kind': 'thread', 'conversation_id': CONVERSATION},
+            'next_check': {'kind': 'no_check_needed'},
+        })
+        dated = self.command('work-fields', *target, '--next-check', '2028-02-29',
+                             '--timezone', 'Europe/Berlin', '--check-note', 'Check the report')
+        self.assertEqual(dated['next_check'], {'kind': 'date', 'date': '2028-02-29',
+                                              'timezone': 'Europe/Berlin', 'note': 'Check the report'})
+
+    def test_evidence_and_progress_are_always_reported(self):
+        evidence = ('--evidence-kind', 'thread_ask', '--source-id', REQUEST,
+                    '--source-time', '2027-01-01T00:00:00Z', '--reason', 'The test ask receipt')
+        target = ('goal', TASK, '--expected-revision', '2')
+        entry = self.command('work-evidence', *target, *evidence)
+        self.assertEqual(entry['kind'], 'work.evidence.record')
+        self.assertEqual(entry['evidence']['source_id'], REQUEST)
+        self.assertEqual(entry['evidence']['verification'], {'kind': 'reported'})
+        progress = self.command('work-progress', *target, *evidence,
+                                '--progress-kind', 'checkpoint', '--summary', 'Draft ready')
+        self.assertEqual(progress['kind'], 'work.progress.record')
+        self.assertEqual(progress['evidence'], entry['evidence'])
+
+    def test_condition_and_advisory_date_validation(self):
+        target = ('task', TASK, '--expected-revision', '2')
+        command = self.command('work-fields', *target, '--condition', 'Await sample file',
+                               '--condition-reason', 'Needed to verify output',
+                               '--condition-evidence', MESSAGE)
+        self.assertEqual(command['wait']['conditions'][0]['evidence_ids'], [MESSAGE])
+        with self.assertRaisesRegex(LEDGER.LedgerError, 'check_requires_date_and_timezone'):
+            self.command('work-fields', *target, '--next-check', '2028-02-29')
+        with self.assertRaisesRegex(LEDGER.LedgerError, 'condition_requires_reason'):
+            self.command('work-fields', *target, '--condition', 'Await sample file')
+
+    def test_work_fields_help_explains_condition_replacement(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+            LEDGER.parser().parse_args(['work-fields', '--help'])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn('replace the entire condition list', ' '.join(output.getvalue().split()))
 
 
 if __name__ == '__main__':

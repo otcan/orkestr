@@ -4,40 +4,38 @@ use crate::{
     task_panel::MirroredPlan,
 };
 use dioxus::prelude::*;
+use orkestr_v2_contracts::ledger::LedgerTaskId;
 
 pub fn use_task_meta(
-    task_id: &str,
+    task_id: LedgerTaskId,
     revision: i64,
     enabled: Signal<bool>,
 ) -> Signal<Option<TaskMeta>> {
     let access = use_context::<TaskAccess>();
     let mut meta = use_signal(|| None);
-    use_resource(use_reactive(
-        (&task_id.to_owned(), &revision),
-        move |(task_id, _)| {
-            let load = enabled();
-            let csrf = access.token();
-            async move {
-                if !load || !access.current() {
-                    return;
-                }
-                let result = task_api::meta(&BrowserTasks(&csrf), &task_id).await;
-                if access.current() {
-                    match result {
-                        Ok(value) => meta.set(Some(value)),
-                        Err(error) => {
-                            let _ = access.error(error);
-                        }
+    use_resource(use_reactive((&task_id, &revision), move |(task_id, _)| {
+        let load = enabled();
+        let csrf = access.token();
+        async move {
+            if !load || !access.current() {
+                return;
+            }
+            let result = task_api::meta(&BrowserTasks(&csrf), task_id).await;
+            if access.current() {
+                match result {
+                    Ok(value) => meta.set(Some(value)),
+                    Err(error) => {
+                        let _ = access.error(error);
                     }
                 }
             }
-        },
-    ));
+        }
+    }));
     meta
 }
 
 #[component]
-pub fn ObservedPlan(task_id: String, revision: i64, now_ms: i64) -> Element {
+pub fn ObservedPlan(task_id: LedgerTaskId, revision: i64, now_ms: i64) -> Element {
     let mut seen = use_signal(|| false);
     let mut wait = use_signal(|| None::<document::Eval>);
     use_drop(move || {
@@ -45,7 +43,7 @@ pub fn ObservedPlan(task_id: String, revision: i64, now_ms: i64) -> Element {
             let _ = eval.send(());
         }
     });
-    let meta = use_task_meta(&task_id, revision, seen);
+    let meta = use_task_meta(task_id, revision, seen);
     let row_id = format!("owner-task-row-{task_id}");
     rsx! {
         div {

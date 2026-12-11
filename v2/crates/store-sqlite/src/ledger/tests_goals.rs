@@ -423,6 +423,14 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "The 0121 and 0120 inverses must run before the 0115 inverse"
+    );
     crate::test_template::downgrade_read_indexes(&mut tx).await;
     crate::operator_alerts::rollback::downgrade(&mut tx).await;
     let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
@@ -443,7 +451,10 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .fetch_one(&lab.store().pool)
         .await
         .unwrap();
-    assert_eq!(count, 2, "Keep setting audit even after disabling");
+    assert_eq!(
+        count, 4,
+        "The installed 0121 and 0120 and both goal settings audit rows prevent rollback"
+    );
     lab.finish().await;
 }
 

@@ -21,9 +21,14 @@ export async function goalBar({ page, state, origin, phone }) {
     (selector, phrase) => document.querySelector(selector)?.textContent.includes(phrase),
     { timeout: 10000 }, selector, phrase);
   const openSidebar = async () => {
-    if (phone && await page.$eval('.workspace', n => n.dataset.sidebarOpen) === 'false') {
-      await page.click('.threads-toggle');
+    if (phone) {
+      const workspace = '.workspace[data-sidebar-open]';
+      await page.waitForSelector(workspace);
+      if (await page.$eval(workspace, node => node.dataset.sidebarOpen) === 'false') {
+        await page.click('.threads-toggle');
+      }
     }
+    await page.waitForSelector(toggle, { visible: true });
   };
 
   await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });

@@ -1,4 +1,7 @@
-use crate::{task_api::Command, transport::Failure};
+use crate::{
+    task_api::{set_revision, Command},
+    transport::Failure,
+};
 use std::collections::VecDeque;
 
 pub(super) struct SaveBatch {
@@ -23,7 +26,7 @@ impl SaveBatch {
             self.applied += 1;
             self.remaining.pop_front();
             if let Some(next) = self.remaining.front_mut() {
-                next.set_revision(revision);
+                set_revision(next, revision);
             }
         }
         Ok(())
@@ -33,6 +36,7 @@ impl SaveBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orkestr_v2_contracts::ledger::{LedgerTaskId, TaskMessageLink, TaskOwnerEdit, TaskSetGoal};
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -47,25 +51,26 @@ mod tests {
 
     #[test]
     fn retry_reuses_the_failed_command_and_stops_the_suffix_on_conflict() {
-        let task_id = "00000000-0000-4000-8000-000000000001".to_owned();
-        let edit = Command::Edit {
-            task_id: task_id.clone(),
+        let task_id = LedgerTaskId("00000000-0000-4000-8000-000000000001".parse().unwrap());
+        let edit = Command::TaskOwnerEdit(TaskOwnerEdit {
+            task_id,
             expected_revision: 7,
             title: Some("Review samples".into()),
             status: None,
             done_when: None,
             due_ms: None,
-        };
-        let set_goal = Command::SetGoal {
-            task_id: task_id.clone(),
-            expected_revision: 7,
             goal_id: None,
-        };
-        let link = Command::Link {
+        });
+        let set_goal = Command::TaskSetGoal(TaskSetGoal {
             task_id,
             expected_revision: 7,
-            message_id: "00000000-0000-4000-8000-000000000003".into(),
-        };
+            goal_id: None,
+        });
+        let link = Command::TaskLinkMessage(TaskMessageLink {
+            task_id,
+            expected_revision: 7,
+            message_id: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        });
         let mut batch = SaveBatch::new(vec![edit.clone(), set_goal.clone(), link.clone()]);
         let mut calls = Vec::new();
         let first = ready(batch.run(async |command| {
@@ -82,7 +87,7 @@ mod tests {
         assert_eq!(first.unwrap_err().status, 503);
         assert_eq!(batch.applied, 1);
         let mut rebased_goal = set_goal;
-        rebased_goal.set_revision(8);
+        set_revision(&mut rebased_goal, 8);
         assert_eq!(calls, [edit.clone(), rebased_goal.clone()]);
 
         let second = ready(batch.run(async |command| {

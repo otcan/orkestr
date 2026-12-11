@@ -16,6 +16,7 @@
 use super::command::Fresh;
 use super::retire::{retire_input, REPLACED};
 use super::rows::{continuation, load_request, load_task, ref_of_continuation};
+use super::task_owner::EditEffect;
 use super::*;
 use crate::intake::{admit_with_request_source_in, IntakeRoute};
 use orkestr_v2_application::StoreError;
@@ -36,16 +37,25 @@ pub(super) async fn continue_web(
         return Ok(Vec::new());
     }
     let receipt = &fresh.receipt;
-    let targets: Vec<(String, Option<Uuid>)> = match command {
-        LedgerCommand::RequestRespond(_) => match (&receipt.continuation, &receipt.request) {
+    let resumed_task = match command {
+        LedgerCommand::TaskControl(control) if control.operation == TaskControlOp::Resume => {
+            Some(control.task_id)
+        }
+        LedgerCommand::TaskOwnerEdit(edit) if fresh.owner_edit_effect == EditEffect::Resumed => {
+            Some(edit.task_id)
+        }
+        _ => None,
+    };
+    let targets: Vec<(String, Option<Uuid>)> = match (command, resumed_task) {
+        (LedgerCommand::RequestRespond(_), _) => match (&receipt.continuation, &receipt.request) {
             (Some(k), Some(r)) if waiting(k.state, k.hold, true) => {
                 vec![(k.id.0.to_string(), Some(r.id.0))]
             }
             _ => Vec::new(),
         },
-        LedgerCommand::TaskControl(control) if control.operation == TaskControlOp::Resume => {
+        (_, Some(task)) => {
             let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM ledger_continuations WHERE task_id=? AND owner_id=? AND state='pending' ORDER BY created_ms,id")
-                .bind(control.task_id.to_string()).bind(&fresh.owner)
+                .bind(task.to_string()).bind(&fresh.owner)
                 .fetch_all(&mut *c).await.map_err(unavailable)?;
             ids.into_iter().map(|id| (id, None)).collect()
         }
@@ -60,6 +70,10 @@ pub(super) async fn continue_web(
         )
         .then_some(control.task_id),
         LedgerCommand::TaskComplete(complete) => Some(complete.task_id),
+        LedgerCommand::TaskOwnerEdit(edit) if fresh.owner_edit_effect == EditEffect::Retired => {
+            Some(edit.task_id)
+        }
+        LedgerCommand::TaskNotATask(undo) => Some(undo.task_id),
         _ => None,
     };
     let mut woken = Vec::new();

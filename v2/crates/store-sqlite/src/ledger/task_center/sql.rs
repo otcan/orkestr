@@ -99,6 +99,13 @@ fn task_columns() -> String {
               AND w.state='waiting') AS dependency")
 }
 
+pub(super) fn task_by_id() -> String {
+    format!(
+        "SELECT {} FROM ledger_tasks t WHERE t.owner_id=?1 AND t.id=?3",
+        task_columns()
+    )
+}
+
 /// The conversation has already passed the directory visibility check in this read.
 pub(super) fn task_scan(scoped: bool) -> String {
     let columns = task_columns();

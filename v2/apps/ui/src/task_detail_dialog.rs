@@ -35,7 +35,7 @@ pub fn EditTaskDialog(
         state.messages,
     );
     let read_meta = use_signal(|| true);
-    let meta = use_task_meta(&task.task_id, task.revision, read_meta);
+    let meta = use_task_meta(task.task_id, task.revision, read_meta);
     let mut baseline = use_signal(|| task.clone());
     let mut draft = use_signal(|| Draft::from_task(&task));
     let mut busy = use_signal(|| false);
@@ -44,7 +44,7 @@ pub fn EditTaskDialog(
     let mut conflict = use_signal(|| None::<Conflict>);
     let mut confirming = use_signal(|| false);
     let mut picking = use_signal(|| false);
-    let task_id = task.task_id.clone();
+    let task_id = task.task_id;
     use_effect(move || {
         if busy() || retry.read().is_some() {
             return;
@@ -119,7 +119,13 @@ pub fn EditTaskDialog(
                     return;
                 }
             }
-            SaveBatch::new(next.changes(&task))
+            match next.changes(&task) {
+                Ok(commands) => SaveBatch::new(commands),
+                Err(failure) => {
+                    error.set(Some(failure.message));
+                    return;
+                }
+            }
         };
         busy.set(true);
         error.set(None);
@@ -169,13 +175,8 @@ pub fn EditTaskDialog(
     let link_count = current.linked.len();
     let now = (state.clock)();
     let meta = meta.read();
-    let plan = task
-        .plan
-        .clone()
-        .or_else(|| meta.as_ref().and_then(|meta| meta.agent_plan.clone()));
-    let created_ms = task
-        .created_ms
-        .or_else(|| meta.as_ref().and_then(|meta| meta.created_ms()));
+    let plan = meta.as_ref().and_then(|meta| meta.agent_plan.clone());
+    let created_ms = meta.as_ref().map(|meta| meta.created_ms());
     rsx! {
         TaskDialogFrame { title: format!("{} · {thread_name}", task.t_ref), busy: busy(),
             if let Some(at) = created_ms {

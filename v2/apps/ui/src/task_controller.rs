@@ -6,6 +6,7 @@ use crate::{
     transport::{self, Failure},
 };
 use dioxus::prelude::*;
+use orkestr_v2_contracts::ledger::LedgerTaskId;
 use orkestr_v2_ui::session_scope::SessionScope;
 
 #[derive(Clone, Copy)]
@@ -93,14 +94,17 @@ pub struct TaskMessage {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Dialog {
     New(Option<TaskMessage>),
-    Detail { task_id: String, t_ref: String },
+    Detail {
+        task_id: LedgerTaskId,
+        t_ref: String,
+    },
     LinkTask(TaskMessage),
 }
 
 impl Dialog {
     pub fn for_task(task: &Task) -> Self {
         Self::Detail {
-            task_id: task.task_id.clone(),
+            task_id: task.task_id,
             t_ref: task.t_ref.clone(),
         }
     }

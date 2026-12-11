@@ -1,7 +1,8 @@
 use crate::{
-    task_api::{Command, Status, Task},
-    task_dialogs::optional,
+    task_api::{goal_id, message_id, Command, Status, Task},
+    transport::Failure,
 };
+use orkestr_v2_contracts::ledger::{TaskMessageLink, TaskOwnerEdit, TaskSetGoal};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,64 +55,64 @@ impl Draft {
         latest
     }
 
-    pub(super) fn changes(&self, task: &Task) -> Vec<Command> {
+    pub(super) fn changes(&self, task: &Task) -> Result<Vec<Command>, Failure> {
         let saved = Self::from_task(task);
-        let id = || task.task_id.clone();
         let mut commands = Vec::new();
         let title = self.title.trim();
         let done_when = self.done_when.trim();
+        let status = self
+            .status
+            .owner_status()
+            .filter(|_| self.status != saved.status);
         if title != saved.title.trim()
-            || self.status != saved.status
+            || status.is_some()
             || done_when != saved.done_when.trim()
             || self.due != saved.due
         {
-            commands.push(Command::Edit {
-                task_id: id(),
+            commands.push(Command::TaskOwnerEdit(TaskOwnerEdit {
+                task_id: task.task_id,
                 expected_revision: task.revision,
                 title: (title != saved.title.trim()).then(|| title.into()),
-                status: (self.status != saved.status).then_some(self.status),
+                status,
                 done_when: (done_when != saved.done_when.trim()).then(|| done_when.into()),
                 due_ms: (self.due != saved.due)
                     .then(|| orkestr_v2_ui::message_time::end_of_date(&self.due)),
-            });
+                goal_id: None,
+            }));
         }
         if self.goal != saved.goal {
-            commands.push(Command::SetGoal {
-                task_id: id(),
+            commands.push(Command::TaskSetGoal(TaskSetGoal {
+                task_id: task.task_id,
                 expected_revision: task.revision,
-                goal_id: optional(&self.goal),
-            });
+                goal_id: goal_id(&self.goal)?,
+            }));
         }
-        commands.extend(
-            saved
-                .linked
-                .difference(&self.linked)
-                .map(|message_id| Command::Unlink {
-                    task_id: id(),
-                    expected_revision: task.revision,
-                    message_id: message_id.clone(),
-                }),
-        );
-        commands.extend(
-            self.linked
-                .difference(&saved.linked)
-                .map(|message_id| Command::Link {
-                    task_id: id(),
-                    expected_revision: task.revision,
-                    message_id: message_id.clone(),
-                }),
-        );
-        commands
+        for id in saved.linked.difference(&self.linked) {
+            commands.push(Command::TaskUnlinkMessage(TaskMessageLink {
+                task_id: task.task_id,
+                expected_revision: task.revision,
+                message_id: message_id(id)?,
+            }));
+        }
+        for id in self.linked.difference(&saved.linked) {
+            commands.push(Command::TaskLinkMessage(TaskMessageLink {
+                task_id: task.task_id,
+                expected_revision: task.revision,
+                message_id: message_id(id)?,
+            }));
+        }
+        Ok(commands)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orkestr_v2_contracts::ledger::{LedgerTaskId, OwnerTaskStatus};
 
     fn task() -> Task {
         Task {
-            task_id: "00000000-0000-4000-8000-000000000001".into(),
+            task_id: LedgerTaskId("00000000-0000-4000-8000-000000000001".parse().unwrap()),
             t_ref: "T-1".into(),
             title: "Review samples  ".into(),
             status: Status::Active,
@@ -121,9 +122,7 @@ mod tests {
             due_ms: None,
             linked_message_ids: vec!["00000000-0000-4000-8000-000000000011".into()],
             linked_messages_truncated: false,
-            plan: None,
             evidence: None,
-            created_ms: None,
         }
     }
 
@@ -132,18 +131,19 @@ mod tests {
         let task = task();
         let mut draft = Draft::from_task(&task);
         draft.title = " Review samples ".into();
-        assert!(draft.changes(&task).is_empty());
+        assert!(draft.changes(&task).unwrap().is_empty());
         draft.title = " Review new samples ".into();
         assert_eq!(
-            draft.changes(&task),
-            [Command::Edit {
-                task_id: task.task_id.clone(),
+            draft.changes(&task).unwrap(),
+            [Command::TaskOwnerEdit(TaskOwnerEdit {
+                task_id: task.task_id,
                 expected_revision: 7,
                 title: Some("Review new samples".into()),
                 status: None,
                 done_when: None,
                 due_ms: None,
-            }]
+                goal_id: None,
+            })]
         );
     }
 
@@ -153,12 +153,12 @@ mod tests {
         let mut draft = Draft::from_task(&task);
         draft.goal = "00000000-0000-4000-8000-000000000003".into();
         assert_eq!(
-            draft.changes(&task),
-            [Command::SetGoal {
-                task_id: task.task_id.clone(),
+            draft.changes(&task).unwrap(),
+            [Command::TaskSetGoal(TaskSetGoal {
+                task_id: task.task_id,
                 expected_revision: 7,
-                goal_id: Some(draft.goal.clone()),
-            }]
+                goal_id: goal_id(&draft.goal).unwrap(),
+            })]
         );
     }
 
@@ -169,18 +169,18 @@ mod tests {
         let added = "00000000-0000-4000-8000-000000000012".to_owned();
         draft.linked = BTreeSet::from([added.clone()]);
         assert_eq!(
-            draft.changes(&task),
+            draft.changes(&task).unwrap(),
             [
-                Command::Unlink {
-                    task_id: task.task_id.clone(),
+                Command::TaskUnlinkMessage(TaskMessageLink {
+                    task_id: task.task_id,
                     expected_revision: 7,
-                    message_id: task.linked_message_ids[0].clone(),
-                },
-                Command::Link {
-                    task_id: task.task_id.clone(),
+                    message_id: message_id(&task.linked_message_ids[0]).unwrap(),
+                }),
+                Command::TaskLinkMessage(TaskMessageLink {
+                    task_id: task.task_id,
                     expected_revision: 7,
-                    message_id: added,
-                },
+                    message_id: message_id(&added).unwrap(),
+                }),
             ]
         );
     }
@@ -191,15 +191,16 @@ mod tests {
         let mut draft = Draft::from_task(&task);
         draft.status = Status::Dropped;
         assert_eq!(
-            draft.changes(&task),
-            [Command::Edit {
-                task_id: task.task_id.clone(),
+            draft.changes(&task).unwrap(),
+            [Command::TaskOwnerEdit(TaskOwnerEdit {
+                task_id: task.task_id,
                 expected_revision: 7,
                 title: None,
-                status: Some(Status::Dropped),
+                status: Some(OwnerTaskStatus::Dropped),
                 done_when: None,
                 due_ms: None,
-            }]
+                goal_id: None,
+            })]
         );
     }
 
@@ -221,21 +222,22 @@ mod tests {
         assert_eq!(rebased.status, Status::Waiting);
         assert_eq!(rebased.linked, BTreeSet::from([new_link]));
         assert_eq!(
-            rebased.changes(&latest),
+            rebased.changes(&latest).unwrap(),
             [
-                Command::Edit {
-                    task_id: task.task_id.clone(),
+                Command::TaskOwnerEdit(TaskOwnerEdit {
+                    task_id: task.task_id,
                     expected_revision: 8,
                     title: Some(draft.title),
                     status: None,
                     done_when: None,
                     due_ms: None,
-                },
-                Command::Unlink {
-                    task_id: task.task_id.clone(),
+                    goal_id: None,
+                }),
+                Command::TaskUnlinkMessage(TaskMessageLink {
+                    task_id: task.task_id,
                     expected_revision: 8,
-                    message_id: task.linked_message_ids[0].clone(),
-                },
+                    message_id: message_id(&task.linked_message_ids[0]).unwrap(),
+                }),
             ]
         );
     }

@@ -53,3 +53,20 @@ pub(super) fn value(request: &LedgerRequest, answer: &str) -> Option<ResponseVal
         _ => None,
     }
 }
+
+/// Task actions require the owner's exact verb and explicit task reference.
+pub(super) fn task_command(words: &str) -> Option<(WhatsappTaskCommandKind, i64)> {
+    let mut words = words.split_whitespace();
+    let verb = words.next()?;
+    let kind = if verb.eq_ignore_ascii_case("done") {
+        WhatsappTaskCommandKind::Done
+    } else if verb.eq_ignore_ascii_case("drop") {
+        WhatsappTaskCommandKind::Drop
+    } else {
+        return None;
+    };
+    let reference = words.next()?;
+    let number: i64 = reference.get(2..)?.parse().ok()?;
+    (number > 0 && reference.eq_ignore_ascii_case(&task_ref(number)) && words.next().is_none())
+        .then_some((kind, number))
+}

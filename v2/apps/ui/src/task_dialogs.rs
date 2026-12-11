@@ -1,11 +1,18 @@
 use crate::{
-    task_api::{Command, Goal, Task},
+    task_api::{goal_id, message_id, Command, Goal, Task},
     task_controller::{Dialog, TaskAccess, TaskMessage, ThreadTaskState},
     task_detail_dialog::EditTaskDialog,
     task_panel::TaskRows,
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{valid_ledger_text, LEDGER_TEXT_MAX, LEDGER_TITLE_MAX};
+use orkestr_v2_contracts::{
+    ledger::{
+        valid_ledger_text, TaskLinkOrigin, TaskMessageLink, TaskOwnerCreate, LEDGER_TEXT_MAX,
+        LEDGER_TITLE_MAX,
+    },
+    ConversationId,
+};
+use uuid::Uuid;
 
 #[component]
 pub fn TaskDialogs(state: ThreadTaskState, conversation: String, thread_name: String) -> Element {
@@ -97,10 +104,6 @@ pub fn GoalSelect(goals: Vec<Goal>, value: String, onchange: EventHandler<String
     }
 }
 
-pub fn optional(value: &str) -> Option<String> {
-    (!value.is_empty()).then(|| value.to_string())
-}
-
 #[component]
 pub fn NewTaskDialog(
     source: Option<TaskMessage>,
@@ -150,11 +153,19 @@ pub fn NewTaskDialog(
                         error.set(Some("Enter a valid due date.".into()));
                         return;
                     }
-                    let command = Command::Create {
-                        conversation_id: conversation.clone(),
-                        title: clean_title, done_when, due_ms, goal_id: optional(&goal()),
-                        source_message_ids: source_ids.clone(), start_now: start(),
+                    let (Ok(id), Ok(goal_id), Ok(source_message_ids)) = (
+                        Uuid::parse_str(&conversation),
+                        goal_id(&goal()),
+                        source_ids.iter().map(|id| message_id(id)).collect::<Result<Vec<_>, _>>(),
+                    ) else {
+                        error.set(Some("Invalid conversation, goal, or source message.".into()));
+                        return;
                     };
+                    let command = Command::TaskOwnerCreate(TaskOwnerCreate {
+                        conversation_id: ConversationId(id),
+                        title: clean_title, done_when, due_ms, goal_id,
+                        source_message_ids, origin: TaskLinkOrigin::Owner, start_now: start(),
+                    });
                     let conversation = conversation.clone();
                     busy.set(true);
                     error.set(None);
@@ -218,10 +229,19 @@ fn LinkTaskDialog(
                     legend { "Open tasks" }
                     TaskRows { tasks, onopen: move |task: Task| {
                         if busy() { return; }
+                        let message_id = match message_id(&source.id) {
+                            Ok(id) => id,
+                            Err(failure) => {
+                                error.set(Some(failure.message));
+                                return;
+                            }
+                        };
                         busy.set(true);
                         error.set(None);
                         let conversation = conversation.clone();
-                        let command = Command::Link { task_id: task.task_id, expected_revision: task.revision, message_id: source.id.clone() };
+                        let command = Command::TaskLinkMessage(TaskMessageLink {
+                            task_id: task.task_id, expected_revision: task.revision, message_id,
+                        });
                         spawn(async move {
                             let outcome = access.send(&conversation, &command).await;
                             match outcome {

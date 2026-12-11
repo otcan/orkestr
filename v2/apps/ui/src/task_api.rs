@@ -1,20 +1,24 @@
-//! Owner task wire adapter. Keep the new ledger fields and routes here until
-//! this UI can use the shared task-owner contract.
+//! Owner task reads and presentation models.
 use crate::transport::{self, Failure};
-use orkestr_v2_contracts::task_center::{TaskCenterState, TaskRow};
-use serde::{Deserialize, Serialize};
+use orkestr_v2_contracts::{
+    ledger::{task_ref, LedgerGoalId, LedgerTaskDetail, LedgerTaskId, OwnerTaskStatus},
+    task_center::{
+        ConversationTaskPage, TaskCenterState, TaskRow, TasksForMessagesPage, TasksForMessagesQuery,
+    },
+};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 mod commands;
-pub use commands::{applied_revision, send, Command};
+pub use commands::{applied_revision, send, set_revision, Command};
 #[cfg(test)]
 use commands::{post, COMMANDS};
+pub use orkestr_v2_contracts::task_center::LinkedTaskChip as Chip;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
-    #[default]
     Planned,
     Active,
     Waiting,
@@ -58,84 +62,34 @@ impl Status {
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Dropped)
     }
-}
 
-/// The existing Task Center row and PR A's additions are served together in
-/// both the global Task Center page and the conversation groups.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct SnapshotRow {
-    #[serde(flatten)]
-    pub ledger: TaskRow,
-    #[serde(default)]
-    pub t_ref: String,
-    goal_id: Option<String>,
-    due_ms: Option<i64>,
-    owner_status: Option<Status>,
-    #[serde(default)]
-    linked_message_ids: Vec<String>,
-    #[serde(default)]
-    linked_messages_truncated: bool,
-    #[serde(alias = "agent_plan")]
-    plan: Option<Plan>,
-    created_ms: Option<i64>,
-}
-
-impl SnapshotRow {
-    pub fn short_ref(&self) -> String {
-        if self.t_ref.is_empty() {
-            format!("T-{}", self.ledger.task_number)
-        } else {
-            self.t_ref.clone()
-        }
-    }
-
-    pub(crate) fn task(self) -> Task {
-        let t_ref = self.short_ref();
-        let owner_status = self.owner_status.unwrap_or_default();
-        let status = match self.ledger.state {
-            TaskCenterState::Stalled if owner_status.is_open() => Status::Stalled,
-            _ => owner_status,
-        };
-        let evidence = self
-            .ledger
-            .evidence
-            .filter(|items| !items.is_empty())
-            .map(|items| {
-                items
-                    .into_iter()
-                    .map(|item| format!("{} · {}", item.reference, item.validation))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            });
-        Task {
-            task_id: self.ledger.task_id.to_string(),
-            t_ref,
-            title: self.ledger.current_task.unwrap_or_default(),
-            status,
-            revision: self.ledger.revision,
-            goal_id: self.goal_id,
-            done_when: self.ledger.completion_criteria.unwrap_or_default(),
-            due_ms: self.due_ms,
-            linked_message_ids: self.linked_message_ids,
-            linked_messages_truncated: self.linked_messages_truncated,
-            plan: self.plan,
-            evidence,
-            created_ms: self.created_ms,
+    pub fn owner_status(self) -> Option<OwnerTaskStatus> {
+        match self {
+            Self::Planned => Some(OwnerTaskStatus::Planned),
+            Self::Active => Some(OwnerTaskStatus::Active),
+            Self::Waiting => Some(OwnerTaskStatus::Waiting),
+            Self::Done => Some(OwnerTaskStatus::Done),
+            Self::Dropped => Some(OwnerTaskStatus::Dropped),
+            Self::Stalled => None,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct SnapshotPage {
-    pub rows: Vec<SnapshotRow>,
-    pub next_cursor: Option<String>,
-    pub total: u64,
-    pub truncated: bool,
+impl From<OwnerTaskStatus> for Status {
+    fn from(status: OwnerTaskStatus) -> Self {
+        match status {
+            OwnerTaskStatus::Planned => Self::Planned,
+            OwnerTaskStatus::Active => Self::Active,
+            OwnerTaskStatus::Waiting => Self::Waiting,
+            OwnerTaskStatus::Done => Self::Done,
+            OwnerTaskStatus::Dropped => Self::Dropped,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
-    pub task_id: String,
+    pub task_id: LedgerTaskId,
     pub t_ref: String,
     pub title: String,
     pub status: Status,
@@ -145,9 +99,49 @@ pub struct Task {
     pub due_ms: Option<i64>,
     pub linked_message_ids: Vec<String>,
     pub linked_messages_truncated: bool,
-    pub plan: Option<Plan>,
     pub evidence: Option<String>,
-    pub created_ms: Option<i64>,
+}
+
+pub(crate) fn short_ref(row: &TaskRow) -> String {
+    if row.t_ref.is_empty() {
+        task_ref(row.task_number)
+    } else {
+        row.t_ref.clone()
+    }
+}
+
+impl From<TaskRow> for Task {
+    fn from(row: TaskRow) -> Self {
+        let t_ref = short_ref(&row);
+        let mut status = Status::from(row.owner_status);
+        if row.state == TaskCenterState::Stalled && status.is_open() {
+            status = Status::Stalled;
+        }
+        let evidence = row.evidence.filter(|items| !items.is_empty()).map(|items| {
+            items
+                .into_iter()
+                .map(|item| format!("{} · {}", item.reference, item.validation))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        });
+        Self {
+            task_id: row.task_id,
+            t_ref,
+            title: row.current_task.unwrap_or_default(),
+            status,
+            revision: row.revision,
+            goal_id: row.goal_id.map(|id| id.to_string()),
+            done_when: row.completion_criteria.unwrap_or_default(),
+            due_ms: row.due_ms,
+            linked_message_ids: row
+                .linked_message_ids
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect(),
+            linked_messages_truncated: row.linked_messages_truncated,
+            evidence,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,39 +225,6 @@ pub enum StepStatus {
     Completed,
 }
 
-#[derive(Deserialize)]
-struct ConversationPage {
-    groups: Vec<Group>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Group {
-    goal_id: Option<String>,
-    goal_n: Option<i64>,
-    title: String,
-    tasks: Vec<SnapshotRow>,
-}
-
-#[derive(Deserialize)]
-struct MessagesPage {
-    messages: Vec<MessageResult>,
-}
-
-#[derive(Deserialize)]
-struct MessageResult {
-    message_id: String,
-    tasks: Vec<Chip>,
-    truncated: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Chip {
-    pub task_id: String,
-    pub t_ref: String,
-    pub title: String,
-}
-
 pub type MessageTasks = BTreeMap<String, (Vec<Chip>, bool)>;
 
 pub trait TaskClient {
@@ -296,12 +257,13 @@ pub async fn thread(client: &impl TaskClient, conversation: &str) -> Result<Thre
                 )
             },
         );
-        let page: ConversationPage = decode(client.request("GET", &page_path, Value::Null).await?)?;
+        let page: ConversationTaskPage =
+            decode(client.request("GET", &page_path, Value::Null).await?)?;
         for group in page.groups {
             if group
                 .tasks
                 .iter()
-                .any(|row| row.ledger.conversation.id.to_string() != conversation)
+                .any(|row| row.conversation.id.to_string() != conversation)
             {
                 return Err("Task page belongs to a different conversation."
                     .to_string()
@@ -310,9 +272,10 @@ pub async fn thread(client: &impl TaskClient, conversation: &str) -> Result<Thre
             let tasks = group
                 .tasks
                 .into_iter()
-                .map(SnapshotRow::task)
-                .filter(|task| task_ids.insert(task.task_id.clone()));
+                .map(Task::from)
+                .filter(|task| task_ids.insert(task.task_id));
             if let Some((id, number)) = group.goal_id.zip(group.goal_n) {
+                let id = id.to_string();
                 if let Some(current) = snapshot
                     .goals
                     .iter_mut()
@@ -346,27 +309,36 @@ pub async fn thread(client: &impl TaskClient, conversation: &str) -> Result<Thre
         .into())
 }
 
-/// The plan-mirror lane currently publishes this on the owner task detail.
+/// Task detail with the optional plan-mirroring extension.
 #[derive(Deserialize)]
 pub struct TaskMeta {
-    task: Option<Created>,
+    #[serde(flatten)]
+    detail: LedgerTaskDetail,
     pub agent_plan: Option<Plan>,
 }
 
-#[derive(Deserialize)]
-struct Created {
-    created_ms: i64,
-}
-
 impl TaskMeta {
-    pub fn created_ms(&self) -> Option<i64> {
-        self.task.as_ref().map(|task| task.created_ms)
+    pub fn created_ms(&self) -> i64 {
+        self.detail.task.created_ms
     }
 }
 
-pub async fn meta(client: &impl TaskClient, task_id: &str) -> Result<TaskMeta, Failure> {
+pub async fn meta(client: &impl TaskClient, task_id: LedgerTaskId) -> Result<TaskMeta, Failure> {
     let path = format!("/api/v2/ledger/tasks/{task_id}");
     decode(client.request("GET", &path, Value::Null).await?)
+}
+
+pub fn message_id(value: &str) -> Result<Uuid, Failure> {
+    Uuid::parse_str(value).map_err(|_| "Invalid task message ID.".to_string().into())
+}
+
+pub fn goal_id(value: &str) -> Result<Option<LedgerGoalId>, Failure> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(value)
+        .map(|id| Some(LedgerGoalId(id)))
+        .map_err(|_| "Invalid task goal ID.".to_string().into())
 }
 
 pub async fn for_messages(
@@ -377,16 +349,19 @@ pub async fn for_messages(
     let path = format!("/api/v2/ledger/conversations/{conversation}/tasks-for-messages");
     let mut linked = MessageTasks::new();
     for batch in message_ids.chunks(100) {
-        let result: MessagesPage = decode(
-            client
-                .request("POST", &path, json!({ "message_ids": batch }))
-                .await?,
-        )?;
+        let query = TasksForMessagesQuery {
+            message_ids: batch
+                .iter()
+                .map(|id| message_id(id))
+                .collect::<Result<_, _>>()?,
+        };
+        let result: TasksForMessagesPage =
+            decode(client.request("POST", &path, json!(query)).await?)?;
         linked.extend(
             result
                 .messages
                 .into_iter()
-                .map(|item| (item.message_id, (item.tasks, item.truncated))),
+                .map(|item| (item.message_id.to_string(), (item.tasks, item.truncated))),
         );
     }
     Ok(linked)

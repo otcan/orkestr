@@ -4,7 +4,7 @@ use crate::{
     task_panel::StatusPill,
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::MessageTime;
+use orkestr_v2_contracts::{ledger::TaskNotATask, MessageTime};
 use orkestr_v2_ui::{
     accepted_payloads::Answer,
     chat_timeline::{Input, Row},
@@ -247,7 +247,7 @@ pub fn MessageTaskActions(
         .flat_map(|data| data.tasks())
         .filter(|task| task.linked_message_ids.contains(&entry.message.id))
         .map(|task| Chip {
-            task_id: task.task_id.clone(),
+            task_id: task.task_id,
             t_ref: task.t_ref.clone(),
             title: task.title.clone(),
         })
@@ -280,7 +280,7 @@ pub fn MessageTaskActions(
                         button { key: "{task.task_id}", class: "owner-task-message-chip", r#type: "button",
                             "aria-haspopup": "dialog",
                             onclick: move |_| dialog.set(Some(Dialog::Detail {
-                                task_id: task.task_id.clone(), t_ref: task.t_ref.clone(),
+                                task_id: task.task_id, t_ref: task.t_ref.clone(),
                             })),
                             "{task.t_ref} {task.title}"
                         }
@@ -344,7 +344,9 @@ fn RegisteredTaskCard(
                         busy.set(true);
                         error.set(None);
                         let conversation = conversation.clone();
-                        let command = Command::NotATask { task_id: task.task_id.clone(), expected_revision: task.revision };
+                        let command = Command::TaskNotATask(TaskNotATask {
+                            task_id: task.task_id, expected_revision: task.revision, source_message_id: None,
+                        });
                         spawn(async move {
                             let result = access.send(&conversation, &command).await;
                             busy.set(false);

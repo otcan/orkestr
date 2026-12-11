@@ -248,4 +248,6 @@ pub struct LedgerAgentSnapshot {
     /// Unresolved requests plus requests answered since they were last seen.
     pub requests: Vec<LedgerRequest>,
     pub snapshot_sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_message_id: Option<uuid::Uuid>,
 }

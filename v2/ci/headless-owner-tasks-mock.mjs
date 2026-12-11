@@ -1,5 +1,7 @@
 import { uuid } from './headless-workspace-fixtures.mjs';
 
+const lifecycle = task => ({ done: 'completed', dropped: 'cancelled', planned: 'planned' })[task.owner_status] ?? 'active';
+
 export async function ownerTasksApi(state, req, res, url, json, body) {
   const mock = state.ownerTasks;
   if (!mock) return false;
@@ -31,7 +33,19 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     const task = tasks.find(task => url.pathname.endsWith(task.task_id));
     if (!task) return false;
     mock.metaReads.set(task.task_id, (mock.metaReads.get(task.task_id) ?? 0) + 1);
-    json(res, 200, { task: { created_ms: Date.now() - 300000 }, agent_plan: mock.plans[task.task_id] ?? null });
+    const created_ms = Date.now() - 300000;
+    json(res, 200, {
+      task: {
+        id: task.task_id, short_ref: task.t_ref, conversation_id: conversation,
+        task_key: `fixture-${task.task_number}`, title: task.current_task, outcome: task.current_task,
+        acceptance: task.completion_criteria ?? '', revision: task.revision,
+        lifecycle: lifecycle(task), control: task.owner_status === 'waiting' ? 'paused' : 'enabled',
+        priority: 1, created_by: 'owner', created_ms, updated_ms: created_ms,
+        display: task.owner_status === 'waiting' ? 'paused' : (task.owner_status === 'active' ? 'working' : lifecycle(task)), open_requests: 0,
+      },
+      requests: [], responses: [], continuations: [], runs: [], events: [],
+      agent_plan: mock.plans[task.task_id] ?? null,
+    });
     return true;
   }
   if (req.method === 'GET' && url.pathname === `/api/v2/conversations/${conversation}/posts`) {
@@ -89,11 +103,10 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     }
     task.revision += 1;
   }
-  const lifecycle = { done: 'completed', dropped: 'cancelled', planned: 'planned' }[task.owner_status] ?? 'active';
   json(res, 201, {
     command_id, kind: command.kind, applied: true, duplicate: false,
     event_sequence: mock.commands.length,
-    task: { id: task.task_id, short_ref: task.t_ref, revision: task.revision, lifecycle, control: 'enabled' },
+    task: { id: task.task_id, short_ref: task.t_ref, revision: task.revision, lifecycle: lifecycle(task), control: task.owner_status === 'waiting' ? 'paused' : 'enabled' },
   });
   return true;
 }

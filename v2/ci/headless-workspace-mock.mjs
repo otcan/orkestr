@@ -148,10 +148,15 @@ async function api(state, req, res, url) {
     if (state.sidebarDelayMs) await new Promise(resolve => setTimeout(resolve, state.sidebarDelayMs));
     const page = sidebar(state);
     if (q.get('include_goals') === 'true') {
-      page.main_goals = Object.fromEntries((state.taskCenter?.threads ?? [])
-        .filter(thread => page.entries.some(entry => entry.conversation_id === thread.conversation.id))
+      if (state.rejectSidebarGoalPreviews) {
+        return json(res, 400, { code: 'invalid_sidebar_request', message: 'Unexpected query field' });
+      }
+      const visible = new Set(page.entries.filter(entry => !entry.hidden && !entry.read_only).map(entry => entry.conversation_id));
+      const previews = (state.taskCenter?.threads ?? [])
+        .filter(thread => visible.has(thread.conversation.id) && (thread.enrolled || thread.goals?.length))
         .map(thread => [thread.conversation.id, { enrolled: thread.enrolled, total: thread.goals?.length ?? 0,
-          title: thread.goals?.[0]?.title ?? null }]));
+          title: thread.goals?.[0]?.title ?? null }]);
+      if (previews.length) page.main_goals = Object.fromEntries(previews);
     }
     return json(res, 200, page);
   }

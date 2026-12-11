@@ -63,11 +63,7 @@ pub fn TaskRows(
                         StatusPill { status: task.status }
                     }
                     if let Some(now_ms) = plan_now_ms {
-                        if let Some(plan) = task.plan.clone() {
-                            MirroredPlan { plan, now_ms }
-                        } else {
-                            ObservedPlan { task_id: task.task_id.clone(), revision: task.revision, now_ms }
-                        }
+                        ObservedPlan { task_id: task.task_id, revision: task.revision, now_ms }
                     }
                 }
             }
@@ -129,19 +125,19 @@ pub fn GoalOpenTasks(tasks: Vec<Task>, onopen: EventHandler<Task>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_api::SnapshotRow;
+    use orkestr_v2_contracts::task_center::TaskRow;
     use serde_json::json;
 
     fn goal_card() -> Element {
         let task = |number, status, title| {
-            let row: SnapshotRow = serde_json::from_value(json!({
+            let row: TaskRow = serde_json::from_value(json!({
                 "conversation": { "id": "00000000-0000-4000-8000-000000000001" },
                 "task_id": format!("00000000-0000-4000-8000-{number:012}"),
                 "task_number": number, "state": "unknown", "request_ids": [], "revision": 1,
                 "current_task": title, "owner_status": status,
             }))
             .unwrap();
-            row.task()
+            Task::from(row)
         };
         rsx! {
             GoalOpenTasks { tasks: vec![

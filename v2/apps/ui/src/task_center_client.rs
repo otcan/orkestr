@@ -1,9 +1,6 @@
-use crate::{
-    task_api::{SnapshotPage, SnapshotRow},
-    transport::{self, Failure},
-};
+use crate::transport::{self, Failure};
 use orkestr_v2_contracts::task_center::{
-    TaskCenterSnapshot, TaskListQuery, ThreadListPage, ThreadListQuery,
+    TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
 };
 use orkestr_v2_ui::task_center::{Page, TaskFilters};
 use serde::de::DeserializeOwned;
@@ -14,7 +11,7 @@ pub const COUNTERS_PATH: &str = "/api/v2/task-center/counters";
 
 pub trait TaskCenterRead {
     async fn counters(&self) -> Result<TaskCenterSnapshot, Failure>;
-    async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure>;
+    async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure>;
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure>;
 }
 
@@ -26,7 +23,7 @@ impl TaskCenterRead for BrowserTaskCenter {
         get(COUNTERS_PATH).await
     }
 
-    async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure> {
+    async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
         let filters = TaskFilters {
             status: query.status,
             conversation: query.conversation,
@@ -105,7 +102,7 @@ pub async fn tasks(
     client: &impl TaskCenterRead,
     filters: TaskFilters,
     cursor: Option<String>,
-) -> Result<Page<SnapshotRow>, Failure> {
+) -> Result<Page<orkestr_v2_contracts::task_center::TaskRow>, Failure> {
     let page = client
         .tasks(TaskListQuery {
             status: filters.status,
@@ -159,12 +156,12 @@ mod tests {
             })
         }
 
-        async fn tasks(&self, query: TaskListQuery) -> Result<SnapshotPage, Failure> {
+        async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
             assert_eq!(query.status, Some(TaskCenterState::Unknown));
             assert!(query.conversation.is_some());
             assert_eq!(query.cursor.as_deref(), Some("old+cursor&value"));
             assert_eq!(query.limit, Some(50));
-            Ok(SnapshotPage {
+            Ok(TaskListPage {
                 rows: vec![],
                 next_cursor: None,
                 total: 0,

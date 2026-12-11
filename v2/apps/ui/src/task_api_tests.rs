@@ -1,4 +1,11 @@
 use super::*;
+use orkestr_v2_contracts::{
+    ledger::{
+        LedgerCommandEnvelope, TaskLinkOrigin, TaskMessageLink, TaskNotATask, TaskOwnerCreate,
+        TaskOwnerEdit, TaskSetGoal,
+    },
+    task_center::TaskListPage,
+};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -57,23 +64,30 @@ fn row() -> Value {
         "revision": 7, "current_task": "Review samples", "status": "No recent activity",
         "completion_criteria": "Two reviews recorded", "t_ref": "T-31",
         "goal_id": GOAL, "owner_status": "active", "linked_message_ids": [MESSAGE],
-        "plan": {
-            "provider": "claude",
-            "updated_ms": 42,
-            "items": [{ "text": "Review the first sample", "status": "in_progress" }]
-        }
+        "work_fields": { "responsible": { "kind": "owner" } },
+        "signals": { "raised_total": 1, "rows": [{
+            "key": "sample-signal", "conversation_id": CONV, "scope": { "kind": "task", "id": TASK },
+            "kind": "running_without_verified_progress", "state": "raised",
+            "reason": "No recent activity", "rationale": "No progress in the sample",
+            "evidence": [], "suggested_next_action": "Review the sample"
+        }] }
     })
 }
 
 #[test]
 fn task_center_rows_keep_read_fields_and_conversation_grouping() {
-    let page: SnapshotPage =
+    let page: TaskListPage =
         decode(json!({ "rows": [row()], "total": 1, "truncated": false })).unwrap();
-    let task = page.rows.into_iter().next().unwrap().task();
+    let row = page.rows.into_iter().next().unwrap();
+    assert_eq!(row.signals.rows[0].reason, "No recent activity");
+    assert_eq!(
+        row.work_fields.responsible,
+        orkestr_v2_contracts::ledger::ResponsibleParty::Owner
+    );
+    let task = Task::from(row);
     assert_eq!(task.status, Status::Stalled);
     assert_eq!(task.t_ref, "T-31");
     assert_eq!(task.linked_message_ids, [MESSAGE]);
-    assert_eq!(task.plan.unwrap().steps[0].status, StepStatus::InProgress);
 
     let in_goal =
         json!({ "goal_id": GOAL, "goal_n": 1, "title": "Review complete", "tasks": [row()] });
@@ -91,6 +105,35 @@ fn task_center_rows_keep_read_fields_and_conversation_grouping() {
     assert!(fixture.calls.borrow()[1]
         .1
         .ends_with("tasks?cursor=p%2B1%26fixture"));
+}
+
+#[test]
+fn task_detail_accepts_the_shared_response_and_optional_plan() {
+    let detail = json!({
+        "task": {
+            "id": TASK, "short_ref": "T-31", "conversation_id": CONV,
+            "task_key": "owner:sample", "title": "Review samples", "outcome": "Review samples",
+            "acceptance": "Two reviews recorded", "lifecycle": "active", "control": "enabled",
+            "priority": 1, "revision": 7, "created_by": "owner", "created_ms": 10,
+            "updated_ms": 42, "display": "working", "open_requests": 0
+        },
+        "requests": [], "responses": [], "continuations": [], "runs": [], "events": []
+    });
+    let meta: TaskMeta = decode(detail.clone()).unwrap();
+    assert_eq!(meta.created_ms(), 10);
+    assert!(meta.agent_plan.is_none());
+
+    let mut extended = detail;
+    extended["agent_plan"] = json!({
+        "provider": "claude",
+        "updated_ms": 42,
+        "items": [{ "text": "Review the first sample", "status": "in_progress" }]
+    });
+    let meta: TaskMeta = decode(extended).unwrap();
+    assert_eq!(
+        meta.agent_plan.unwrap().steps[0].status,
+        StepStatus::InProgress
+    );
 }
 
 #[test]
@@ -144,70 +187,76 @@ fn command_payloads_preserve_cas_nulls_and_source_messages() {
     })));
     let commands = [
         (
-            Command::Create {
-                conversation_id: CONV.into(),
+            Command::TaskOwnerCreate(TaskOwnerCreate {
+                conversation_id: orkestr_v2_contracts::ConversationId(CONV.parse().unwrap()),
                 title: "Review samples".into(),
                 done_when: "Two reviews recorded".into(),
                 due_ms: Some(12),
                 goal_id: None,
-                source_message_ids: vec![MESSAGE.into()],
+                source_message_ids: vec![MESSAGE.parse().unwrap()],
+                origin: TaskLinkOrigin::Owner,
                 start_now: true,
-            },
+            }),
             json!({ "kind": "task.owner_create", "conversation_id": CONV, "title": "Review samples",
             "done_when": "Two reviews recorded", "due_ms": 12, "goal_id": null,
-            "source_message_ids": [MESSAGE], "start_now": true }),
+            "source_message_ids": [MESSAGE], "origin": "owner", "start_now": true }),
         ),
         (
-            Command::Edit {
-                task_id: TASK.into(),
+            Command::TaskOwnerEdit(TaskOwnerEdit {
+                task_id: LedgerTaskId(TASK.parse().unwrap()),
                 expected_revision: 7,
                 title: None,
-                status: Some(Status::Waiting),
+                status: Some(OwnerTaskStatus::Waiting),
                 done_when: None,
                 due_ms: Some(None),
-            },
+                goal_id: None,
+            }),
             json!({ "kind": "task.owner_edit", "task_id": TASK, "expected_revision": 7, "status": "waiting", "due_ms": null }),
         ),
         (
-            Command::SetGoal {
-                task_id: TASK.into(),
+            Command::TaskSetGoal(TaskSetGoal {
+                task_id: LedgerTaskId(TASK.parse().unwrap()),
                 expected_revision: 7,
                 goal_id: None,
-            },
+            }),
             json!({ "kind": "task.set_goal", "task_id": TASK, "expected_revision": 8, "goal_id": null }),
         ),
         (
-            Command::Link {
-                task_id: TASK.into(),
+            Command::TaskLinkMessage(TaskMessageLink {
+                task_id: LedgerTaskId(TASK.parse().unwrap()),
                 expected_revision: 7,
-                message_id: MESSAGE.into(),
-            },
+                message_id: MESSAGE.parse().unwrap(),
+            }),
             json!({ "kind": "task.link_message", "task_id": TASK, "expected_revision": 8, "message_id": MESSAGE }),
         ),
         (
-            Command::Unlink {
-                task_id: TASK.into(),
+            Command::TaskUnlinkMessage(TaskMessageLink {
+                task_id: LedgerTaskId(TASK.parse().unwrap()),
                 expected_revision: 7,
-                message_id: MESSAGE.into(),
-            },
+                message_id: MESSAGE.parse().unwrap(),
+            }),
             json!({ "kind": "task.unlink_message", "task_id": TASK, "expected_revision": 8, "message_id": MESSAGE }),
         ),
         (
-            Command::NotATask {
-                task_id: TASK.into(),
+            Command::TaskNotATask(TaskNotATask {
+                task_id: LedgerTaskId(TASK.parse().unwrap()),
                 expected_revision: 7,
-            },
+                source_message_id: None,
+            }),
             json!({ "kind": "task.not_a_task", "task_id": TASK, "expected_revision": 8 }),
         ),
     ];
     for (index, (mut command, expected)) in commands.into_iter().enumerate() {
         if index >= 2 {
-            command.set_revision(8);
+            set_revision(&mut command, 8);
         }
-        let receipt = ready(post(&fixture, "web-fixture", &json!(command))).unwrap();
+        let receipt = ready(post(&fixture, "web-fixture", &command)).unwrap();
         assert_eq!(receipt.task.unwrap().revision, 8);
+        let calls = fixture.calls.borrow();
+        let envelope: LedgerCommandEnvelope = decode(calls[index].2.clone()).unwrap();
+        assert!(envelope.is_valid());
         assert_eq!(
-            fixture.calls.borrow()[index],
+            calls[index],
             (
                 "POST".into(),
                 COMMANDS.into(),

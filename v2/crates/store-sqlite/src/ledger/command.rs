@@ -2,6 +2,7 @@
 //! checkpoint and complete. Task control is in `control.rs`, requests in
 //! `request.rs` and `respond.rs`.
 use super::rows::{load_task, ref_of_task};
+use super::task_owner::EditEffect;
 use super::*;
 
 /// Everything one command knows about itself.
@@ -29,7 +30,9 @@ impl Ctx<'_> {
             applied: false,
             duplicate: false,
             event_sequence: 0,
+            goal_event_sequence: None,
             task: None,
+            work: None,
             goal: None,
             request: None,
             response: None,
@@ -37,6 +40,7 @@ impl Ctx<'_> {
             system_continuation: None,
             remaining_blockers: Vec::new(),
             note: None,
+            registration_confirmation: None,
         }
     }
     /// The caller may act in `conversation`. An agent sees only its own
@@ -80,15 +84,25 @@ impl Ctx<'_> {
     }
 }
 
-/// Command kinds available to each authenticated caller. Only agents create
-/// tasks. Coordinators can open and cancel their conversation's cards.
+/// Command kinds available to each authenticated caller. Coordinators can open
+/// and cancel their conversation's cards.
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
+        (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
+            Err(ResourceError::Unauthorized)
+        }
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
+        (
+            Caller::Owner {
+                source_message: Some(_),
+                ..
+            },
+            C::WorkFieldsUpdate(_) | C::WorkEvidenceRecord(_) | C::WorkProgressRecord(_),
+        ) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner { .. },
             C::TaskCreate(_)
@@ -132,6 +146,7 @@ pub(super) struct Fresh {
     pub receipt: LedgerReceipt,
     pub owner: String,
     pub now: i64,
+    pub owner_edit_effect: EditEffect,
     scope: String,
     digest: String,
 }
@@ -139,6 +154,17 @@ impl Fresh {
     /// Final event sequence, then the stored receipt (immutable from here).
     pub async fn store(mut self, c: &mut Conn) -> Result<LedgerReceipt> {
         self.receipt.event_sequence = event_sequence(c, &self.owner).await?;
+        if self.receipt.applied
+            && matches!(self.receipt.kind.as_str(), "goal.update" | "goal.event")
+        {
+            if let Some(conversation) = self.scope.strip_prefix("agent:") {
+                self.receipt.goal_event_sequence = sqlx::query_scalar(
+                    "SELECT max(sequence) FROM ledger_goal_events WHERE owner_id=? AND conversation_id=?
+                      AND command_id=? AND occurred_ms=?",
+                ).bind(&self.owner).bind(conversation).bind(&self.receipt.command_id).bind(self.now)
+                .fetch_one(&mut *c).await.map_err(unavailable)?;
+            }
+        }
         store_receipt(
             c,
             &self.owner,
@@ -187,7 +213,11 @@ pub(super) async fn apply_unstored(
     ) {
         super::coordinator::check_open_rate(c, &ctx, &scope).await?;
     }
+    let mut owner_edit_effect = EditEffect::None;
     let receipt = match &envelope.command {
+        C::TaskCreate(command) if command.registration.is_some() => {
+            super::task_intake::auto_create(c, &ctx, command).await
+        }
         C::TaskCreate(command) => task_create(c, &ctx, command).await,
         C::TaskCheckpoint(command) => task_checkpoint(c, &ctx, command).await,
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
@@ -215,16 +245,34 @@ pub(super) async fn apply_unstored(
         C::TaskWait(command) => super::wait::task_wait(c, &ctx, command).await,
         C::DependencyRecord(command) => super::wait::record(c, &ctx, command).await,
         C::DependencySatisfy(command) => super::satisfy::satisfy(c, &ctx, command).await,
+        C::TaskOwnerCreate(command) => super::task_owner::create(c, &ctx, command).await,
+        C::TaskOwnerEdit(command) => {
+            let (receipt, effect) = super::task_owner::edit(c, &ctx, command).await?;
+            owner_edit_effect = effect;
+            Ok(receipt)
+        }
+        C::TaskSetGoal(command) => super::task_links::set_goal(c, &ctx, command).await,
+        C::TaskLinkMessage(command) => {
+            super::task_links::link_message(c, &ctx, command, true).await
+        }
+        C::TaskUnlinkMessage(command) => {
+            super::task_links::link_message(c, &ctx, command, false).await
+        }
+        C::TaskNotATask(command) => super::task_intake::undo(c, &ctx, command).await,
         C::GoalSet(command) => super::goals::set(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,
+        C::WorkFieldsUpdate(command) => super::work::update_fields(c, &ctx, command).await,
+        C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
+        C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,
     }?;
     let now = ctx.now;
     Ok(Applied::Fresh(Fresh {
         receipt,
         owner: ctx.owner,
         now,
+        owner_edit_effect,
         scope,
         digest,
     }))
@@ -355,7 +403,11 @@ fn same_task(task: &LedgerTask, command: &TaskCreate) -> bool {
         && task.parent_task_id == command.parent_task_id
 }
 
-async fn task_create(c: &mut Conn, ctx: &Ctx<'_>, command: &TaskCreate) -> Result<LedgerReceipt> {
+pub(super) async fn task_create(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &TaskCreate,
+) -> Result<LedgerReceipt> {
     let Caller::Agent { conversation, .. } = ctx.caller else {
         return Err(ResourceError::Invalid);
     };
@@ -386,26 +438,20 @@ async fn task_create(c: &mut Conn, ctx: &Ctx<'_>, command: &TaskCreate) -> Resul
         receipt.note = Some("unchanged".into());
         return Ok(receipt);
     }
+    if command.registration.is_none()
+        && ["auto:", "intake:", "owner:"]
+            .iter()
+            .any(|prefix| command.task_key.starts_with(prefix))
+    {
+        return Err(ResourceError::Invalid);
+    }
     if let Some(parent) = command.parent_task_id {
         let parent = load_task(c, &ctx.owner, parent.0).await?;
         if parent.conversation_id.to_string() != conversation {
             return Err(ResourceError::NotFound);
         }
     }
-    let id = Uuid::new_v4();
-    let number = next_number(c, false, &ctx.owner).await?;
-    let lifecycle = command.lifecycle.unwrap_or(TaskLifecycle::Active);
-    sqlx::query("INSERT INTO ledger_tasks(id,owner_id,conversation_id,number,task_key,title,outcome,acceptance,lifecycle,control,priority,deadline_ms,deadline_timezone,parent_task_id,revision,created_by,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,'enabled',?,?,?,?,1,?,?,?)")
-        .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(number).bind(&command.task_key)
-        .bind(&command.title).bind(&command.outcome).bind(&command.acceptance).bind(lifecycle.as_str())
-        .bind(i64::from(command.priority.unwrap_or(1))).bind(command.deadline_ms).bind(&command.deadline_timezone)
-        .bind(command.parent_task_id.map(|p| p.to_string())).bind(ctx.caller.actor().as_str()).bind(ctx.now).bind(ctx.now)
-        .execute(&mut *c).await.map_err(unavailable)?;
-    ctx.log()
-        .append(c, &conversation, "task", &id.to_string(), 1, "task.created")
-        .await?;
-    ctx.link(c, LedgerTaskId(id)).await?;
-    let task = load_task(c, &ctx.owner, id).await?;
+    let task = super::task_owner::insert_task(c, ctx, &conversation, command).await?;
     receipt.applied = true;
     receipt.task = Some(ref_of_task(&task));
     Ok(receipt)
@@ -447,7 +493,7 @@ async fn task_checkpoint(
 
 /// Completion needs evidence and no unresolved blocking request; nothing
 /// else ever sets a task completed (a successful run does not).
-async fn task_complete(
+pub(super) async fn task_complete(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     command: &TaskComplete,

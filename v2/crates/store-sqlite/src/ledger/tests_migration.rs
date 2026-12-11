@@ -171,12 +171,13 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
     let tables: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'
+          AND name NOT IN ('ledger_task_goal_links','ledger_task_message_links')",
     )
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 19);
+    assert_eq!(tables, 22);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -273,4 +274,62 @@ async fn the_0112_down_step_preserves_scoped_credentials() {
         "the scoped credential requires a migration-aware release"
     );
     case.finish().await;
+}
+
+#[tokio::test]
+async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state() {
+    let lab = Lab::new().await;
+    let id = lab.task("legacy").await;
+    let before = lab.detail(id).await.task;
+    let mut tx = lab
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    downgrade_task_links(&mut tx).await;
+    downgrade_task_center_fields(&mut tx).await;
+    tx.commit().await.unwrap();
+
+    let migrated = Store::open(&lab.case.database()).await.unwrap();
+    let subject = WorkSubject::Task { id };
+    let detail = migrated
+        .task_center_work(lab.case.browser(), lab.case.owner(), subject)
+        .await
+        .unwrap();
+    assert_eq!(detail.fields, WorkFields::default());
+    assert_eq!(detail.dependencies.blockers, BlockerKnowledge::Unknown);
+    assert_eq!(
+        migrated
+            .ledger_task_detail(lab.case.browser(), lab.case.owner(), &id)
+            .await
+            .unwrap()
+            .task,
+        before
+    );
+    migrated.close().await;
+
+    let command = LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+        subject,
+        expected_revision: 1,
+        responsible: None,
+        next_check: None,
+        goal: None,
+        wait: Some(RecordedWait::Unknown),
+    });
+    // Even a no-op receipt is durable and must survive an inverse attempt.
+    assert!(!lab.owner("new-noop", command).await.unwrap().applied);
+    let mut tx = lab
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0120_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    tx.rollback().await.unwrap();
+    lab.finish().await;
 }

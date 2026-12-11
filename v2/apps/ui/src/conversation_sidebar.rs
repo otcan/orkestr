@@ -26,7 +26,21 @@ fn start(input: Value) -> document::Eval {
 /// Sidebar refresh interval against a server without the live channel; with
 /// it, the list is read when it changes.
 const POLL_MS: u32 = 4000;
-const SIDEBAR: &str = "/api/v2/sidebar?include_hidden=true&include_goals=true";
+const SIDEBAR: &str = "/api/v2/sidebar?include_hidden=true";
+const SIDEBAR_WITH_GOALS: &str = "/api/v2/sidebar?include_hidden=true&include_goals=true";
+
+async fn read_sidebar() -> (Result<SidebarPage, crate::transport::Failure>, &'static str) {
+    let enriched = crate::transport::request("GET", SIDEBAR_WITH_GOALS, Value::Null, "", "").await;
+    match &enriched {
+        Ok(page) if sidebar::valid(page) => return (enriched, SIDEBAR_WITH_GOALS),
+        Err(error) if error.status == 401 => return (enriched, SIDEBAR_WITH_GOALS),
+        _ => {}
+    }
+    // Older servers can reject the optional query field. A bad preview must
+    // also leave the conversation directory usable.
+    let plain = crate::transport::request("GET", SIDEBAR, Value::Null, "", "").await;
+    (plain, SIDEBAR)
+}
 
 /// Messaging-style list of native conversations and linked V1 chats, newest
 /// activity first, sub-chats grouped under their parent. Selecting a row is
@@ -50,9 +64,13 @@ pub fn ConversationSidebar(
     let access = use_context::<crate::task_center_controller::TaskCenterAccess>();
     let mut previews = use_context::<crate::chat_goals::SidebarGoals>().0;
     let (show_goals, set_show_goals) = crate::chat_goals::use_show_sidebar_goals();
+    let mut last_revision = use_signal(|| *access.revision.peek());
     use_effect(move || {
-        let _ = (access.revision)();
-        tick += 1;
+        let revision = (access.revision)();
+        if revision != *last_revision.peek() {
+            last_revision.set(revision);
+            tick += 1;
+        }
     });
     let mut writing = use_signal(|| None::<document::Eval>);
     let mut waiting = use_signal(|| None::<document::Eval>);
@@ -107,16 +125,19 @@ pub fn ConversationSidebar(
         let csrf_for_marks = csrf_for_marks.clone();
         async move {
             let mut since = None;
+            let mut watched = SIDEBAR_WITH_GOALS;
             loop {
                 if !mounted() || !session_scope.read().is_current(owner) {
                     return;
                 }
                 let revision = *tick.peek();
-                let result =
-                    crate::transport::request::<SidebarPage>("GET", SIDEBAR, Value::Null, "", "")
-                        .await;
+                let (result, path) = read_sidebar().await;
                 if !mounted() || !session_scope.read().is_current(owner) {
                     return;
+                }
+                if path != watched {
+                    watched = path;
+                    since = None;
                 }
                 match result {
                     Ok(value) if sidebar::valid(&value) => {
@@ -166,7 +187,7 @@ pub fn ConversationSidebar(
                 // Read again when the live channel reports a change, or at
                 // once on a manual refresh (any message ends the wait).
                 loop {
-                    let channel = crate::live::waiting(SIDEBAR, since, POLL_MS);
+                    let channel = crate::live::waiting(watched, since, POLL_MS);
                     waiting.set(Some(channel));
                     let wake = channel.join::<crate::live::Wake>().await;
                     waiting.set(None);

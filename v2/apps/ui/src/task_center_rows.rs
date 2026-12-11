@@ -13,7 +13,9 @@ use orkestr_v2_contracts::{
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
-    task_center::{conversation_id, state_from_slug, state_label, state_slug, TaskFilters, STATES},
+    task_center::{
+        conversation_id, groups, state_from_slug, state_label, state_slug, TaskFilters, STATES,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -88,7 +90,7 @@ pub fn AllTasks(filters: TaskFilters) -> Element {
             let filters = filters.clone();
             async move { task_center_client::tasks(&BrowserTaskCenter, filters, cursor).await }
         },
-        |row| row.ledger.task_id,
+        |row| row.task_id,
     );
     let displayed = tasks.displayed.read();
     rsx! {
@@ -98,15 +100,12 @@ pub fn AllTasks(filters: TaskFilters) -> Element {
                 if value.page.rows.is_empty() {
                     p { class: "ledger-status", "No tasks match these filters." }
                 }
-                for (state, rows) in STATES.into_iter().filter_map(|state| {
-                    let rows: Vec<_> = value.page.rows.iter().filter(|row| row.ledger.state == state).collect();
-                    (!rows.is_empty()).then_some((state,rows))
-                }) {
+                for (state, rows) in groups(&value.page.rows) {
                     section { key: "{state_slug(state)}", class: "task-center-group",
                         h3 { "{state_label(state)}" }
                         ul { class: "task-center-list",
                             for row in rows {
-                                TaskItem { key: "{row.ledger.task_id}", row: row.ledger.clone(), short_ref: row.short_ref() }
+                                TaskItem { key: "{row.task_id}", row: row.clone() }
                             }
                         }
                     }
@@ -149,7 +148,8 @@ pub fn PageControls(
 }
 
 #[component]
-fn TaskItem(row: TaskRow, short_ref: String) -> Element {
+fn TaskItem(row: TaskRow) -> Element {
+    let short_ref = crate::task_api::short_ref(&row);
     let access = use_context::<TaskCenterAccess>();
     let ledger = access.ledger;
     let mut show_detail = use_signal(|| false);
@@ -227,6 +227,9 @@ fn TaskItem(row: TaskRow, short_ref: String) -> Element {
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
                 span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
+            }
+            if let Some(signal) = row.signals.rows.first() {
+                p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
             }
             a { class: "ledger-open-thread", href: thread_route(&row.conversation).hash(),
                 "{conversation_title(&row.conversation)}"
