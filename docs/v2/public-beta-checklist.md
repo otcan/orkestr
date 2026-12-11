@@ -9,7 +9,8 @@ This checklist does not authorize tagging, publication or deployment.
 - [ ] Freeze a reviewed exact public commit with clean Git status, matching
   Cargo workspace/lock versions and matching embedded server/web identities.
 - [ ] Confirm Linux x86_64, Compose, web UI, user's own Codex and Claude CLI
-  login, Fast/Deep, conversations, timers/digests, review/Stop and provider handoff.
+  login, one native agent per conversation (single reply), conversations,
+  timers/digests, review/Stop/steer and provider handoff.
   Tracker is optional; desktop and other platforms are deferred.
 - [ ] Review public dependency/provider pins, redistribution terms, image
   inventory and security findings under the ordinary release policy.
@@ -41,7 +42,8 @@ contains only counts/status and fake or redacted identifiers.
 - [ ] In-container Codex device login and Claude login succeed. `configure`
   binds authenticated owner scope; generated package passes ordinary source,
   custody, closed inventory and hash validation without waivers.
-- [ ] Real first Codex answer and follow-up; Fast and Deep observed separately.
+- [ ] Real first Codex answer and a follow-up that needs its context; exactly one
+  canonical reply per turn and no new Fast companion (older Fast history may stay visible).
 - [ ] Real first Claude answer and follow-up; no unexpected account/API-key
   fallback. Check exact pinned CLI compatibility, not only current documentation.
 - [ ] Review-before-accepting and explicit acceptance work. Stop joins/reaps
