@@ -125,14 +125,24 @@ async fn goal_completion_pilot_admits_one_owned_successor() {
             .admitted,
         1
     );
+    supervisor.retire_timer_supervisor().await.unwrap();
+    let reopened = crate::Store::open(&lab.case.database())
+        .await
+        .unwrap()
+        .with_goal_completion_pilot(lab.c.clone());
+    let restarted = reopened
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
     assert_eq!(
-        supervisor
+        restarted
             .advance_ledger_system(true, &[])
             .await
             .unwrap()
             .admitted,
         0
     );
+    restarted.retire_timer_supervisor().await.unwrap();
     let detail = lab.detail(target).await;
     assert_eq!(
         detail.system_continuations[0].state,
