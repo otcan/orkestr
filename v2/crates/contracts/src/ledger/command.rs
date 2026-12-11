@@ -41,6 +41,18 @@ pub enum LedgerCommand {
     /// Agent only: a recorded dependency is met (with evidence and reason).
     #[serde(rename = "dependency.satisfy")]
     DependencySatisfy(DependencySatisfy),
+    #[serde(rename = "task.owner_create")]
+    TaskOwnerCreate(TaskOwnerCreate),
+    #[serde(rename = "task.owner_edit")]
+    TaskOwnerEdit(TaskOwnerEdit),
+    #[serde(rename = "task.set_goal")]
+    TaskSetGoal(TaskSetGoal),
+    #[serde(rename = "task.link_message")]
+    TaskLinkMessage(TaskMessageLink),
+    #[serde(rename = "task.unlink_message")]
+    TaskUnlinkMessage(TaskMessageLink),
+    #[serde(rename = "task.not_a_task")]
+    TaskNotATask(TaskNotATask),
     #[serde(rename = "goal.set")]
     GoalSet(GoalSet),
     #[serde(rename = "goal.update")]
@@ -70,6 +82,12 @@ impl LedgerCommand {
             Self::TaskWait(_) => "task.wait",
             Self::DependencyRecord(_) => "dependency.record",
             Self::DependencySatisfy(_) => "dependency.satisfy",
+            Self::TaskOwnerCreate(_) => "task.owner_create",
+            Self::TaskOwnerEdit(_) => "task.owner_edit",
+            Self::TaskSetGoal(_) => "task.set_goal",
+            Self::TaskLinkMessage(_) => "task.link_message",
+            Self::TaskUnlinkMessage(_) => "task.unlink_message",
+            Self::TaskNotATask(_) => "task.not_a_task",
             Self::GoalSet(_) => "goal.set",
             Self::GoalUpdate(_) => "goal.update",
             Self::GoalPropose(_) => "goal.propose",
@@ -97,6 +115,12 @@ impl LedgerCommand {
             Self::TaskWait(c) => c.is_valid(),
             Self::DependencyRecord(c) => c.is_valid(),
             Self::DependencySatisfy(c) => c.is_valid(),
+            Self::TaskOwnerCreate(c) => c.is_valid(),
+            Self::TaskOwnerEdit(c) => c.is_valid(),
+            Self::TaskSetGoal(c) => c.is_valid(),
+            Self::TaskLinkMessage(c) => c.is_valid(),
+            Self::TaskUnlinkMessage(c) => c.is_valid(),
+            Self::TaskNotATask(c) => c.is_valid(),
             Self::GoalSet(c) => c.is_valid(),
             Self::GoalUpdate(c) => c.is_valid(),
             Self::GoalPropose(c) => c.is_valid(),
@@ -140,6 +164,8 @@ pub struct TaskCreate {
     /// `planned` or `active` (default `active`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<TaskLifecycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<TaskAutoRegistration>,
 }
 impl TaskCreate {
     pub fn is_valid(&self) -> bool {
@@ -148,6 +174,10 @@ impl TaskCreate {
             && valid_ledger_text(&self.outcome, LEDGER_TEXT_MAX)
             && valid_ledger_text(&self.acceptance, LEDGER_TEXT_MAX)
             && self.priority.is_none_or(|p| p <= LEDGER_PRIORITY_MAX)
+            && self
+                .registration
+                .as_ref()
+                .is_none_or(TaskAutoRegistration::is_valid)
             && self.deadline_ms.is_none_or(|d| d > 0)
             && self.deadline_timezone.as_deref().is_none_or(|z| {
                 (1..=64).contains(&z.len()) && z.bytes().all(|b| b.is_ascii_graphic())
@@ -452,6 +482,9 @@ pub struct LedgerReceipt {
     /// `request_already_answered`, `request_revised`, `task_cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Server-rendered confirmation for an automatic registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_confirmation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

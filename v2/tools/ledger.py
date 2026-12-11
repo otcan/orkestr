@@ -227,6 +227,7 @@ def build_command(args):
             command.update(deadline_ms=instant_ms(args.deadline), deadline_timezone=args.timezone)
         if args.planned:
             command['lifecycle'] = 'planned'
+        command.update(WAITS.registration(args, uuid_arg, LedgerError))
         return command
     if action == 'task-checkpoint':
         command = {'kind': 'task.checkpoint', 'task_id': uuid_arg(args.task_id, 'invalid_task_id'),
@@ -341,6 +342,7 @@ def snapshot_text(snap):
     out = [] if snap.get('enrolled') else ['This conversation is not enrolled in the task ledger.']
     tasks, requests = snap.get('tasks') or [], snap.get('requests') or []
     out.append(f'Tasks: {len(tasks)}  Requests: {len(requests)}  (ledger sequence {snap.get("snapshot_sequence")})')
+    out += WAITS.input_lines(snap)
     for t in tasks:
         out.append(f'{t["short_ref"]} [{t["display"]}] {t["title"]}  (id {t["id"]}, key {t["task_key"]}, '
                    f'revision {t["revision"]}, priority {t["priority"]}, open requests {t["open_requests"]})')
@@ -394,6 +396,7 @@ def parser():
     p.add_argument('--deadline', help='ISO 8601 with an offset; needs --timezone')
     p.add_argument('--timezone', help='IANA zone of the deadline')
     p.add_argument('--planned', action='store_true', help='create the task as planned, not active')
+    WAITS.add_registration(p)
 
     p = mutation('task-checkpoint')
     p.add_argument('task_id')
@@ -478,7 +481,7 @@ def main(argv=None):
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
-        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS
+        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS or getattr(args, 'register', False)
                                          else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)

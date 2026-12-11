@@ -845,7 +845,7 @@ run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
-apply the guarded 0120 down-step first if it is installed. Verify the pinned
+apply the guarded 0121 and 0120 down-steps in that order if installed. Verify the pinned
 migration and schema, then run `ROLLBACK_0115_CHECK` and, only if it
 returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible

@@ -15,7 +15,19 @@ command line form (use it for every subcommand; read the state first):
     --v2-url {url} --conversation {conversation} snapshot
 
 Rules
-- One task per concrete outcome with checkable acceptance criteria.
+- When an owner request needs more than one reply, register one task for its
+  concrete outcome. Use task-create --register --key register with title,
+  outcome and checkable acceptance criteria. Add --goal-id only for a goal
+  shown in snapshot. Reuse an existing task for the same work. Core creates
+  Task: and /task inputs, so use the task already shown for those messages.
+- Start your reply with the registration_confirmation from the receipt as a
+  plain line: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
+  Use only T-n references from the ledger. Never invent one.
+- When the owner replies Not a task to that confirmation, Core handles the
+  undo. To relay it, use task-not-a-task TASK_ID --expected-revision REV with
+  the current owner input, optionally --source-message MESSAGE_ID for a
+  grouped input. Use task-link-message TASK_ID --expected-revision REV
+  --message MESSAGE_ID to link follow-up chat to the task.
 - Checkpoint accepted progress and the next step (task-checkpoint); never put
   reasoning traces or secrets into it.
 - Open a request only when existing information and authority do not settle
@@ -67,7 +79,8 @@ Waits, dependencies and automatic continuations
   reply NO_REPLY; do not schedule checks in a loop.
 """
 
-ACTIONS = ('wait', 'dependency-record', 'dependency-satisfy')
+TASK_ACTIONS = ('task-not-a-task', 'task-link-message', 'task-unlink-message', 'task-set-goal')
+ACTIONS = ('wait', 'dependency-record', 'dependency-satisfy', *TASK_ACTIONS)
 DEPENDENCY_KINDS = ('task_outcome', 'fact')
 
 HINTS = {
@@ -94,8 +107,37 @@ NOTES = {
 }
 
 
+def add_registration(parser):
+    parser.add_argument('--register', action='store_true', help='automatically register the owner request')
+    parser.add_argument('--source-message', metavar='MESSAGE_ID', help='defaults to the current owner input')
+    parser.add_argument('--goal-id', metavar='GOAL_ID', help='optional goal of a registration')
+
+
+def registration(args, uuid_arg, error):
+    if not args.register:
+        if args.source_message or args.goal_id:
+            raise error(0, 'task_registration_required')
+        return {}
+    values = {}
+    if args.source_message:
+        values['source_message_id'] = uuid_arg(args.source_message, 'invalid_message_id')
+    if args.goal_id:
+        values['goal_id'] = uuid_arg(args.goal_id, 'invalid_goal_id')
+    return {'registration': values}
+
+
 def add_parsers(mutation):
     """Register the subcommands on ledger.py's parser (`mutation` adds --command-id)."""
+    for action in TASK_ACTIONS:
+        p = mutation(action)
+        p.add_argument('task_id')
+        p.add_argument('--expected-revision', required=True, type=int)
+        if action in ('task-link-message', 'task-unlink-message'):
+            p.add_argument('--message', required=True)
+        if action == 'task-not-a-task':
+            p.add_argument('--source-message')
+        if action == 'task-set-goal':
+            p.add_argument('--goal-id')
     p = mutation('wait', 'The task waits until a time, its next automatic check. The system then continues it '
                  'once as a system turn (never an owner message). Replaces the task\'s open wait.')
     p.add_argument('task_id')
@@ -120,6 +162,16 @@ def add_parsers(mutation):
 def build(args, uuid_arg, instant_ms, parse_evidence, error):
     """The command of one of ACTIONS; the helpers and error class are ledger.py's."""
     task = uuid_arg(args.task_id, 'invalid_task_id')
+    if args.action in TASK_ACTIONS:
+        action = args.action.removeprefix('task-').replace('-', '_')
+        command = {'kind': f'task.{action}', 'task_id': task, 'expected_revision': args.expected_revision}
+        if action in ('link_message', 'unlink_message'):
+            command['message_id'] = uuid_arg(args.message, 'invalid_message_id')
+        if action == 'not_a_task' and args.source_message:
+            command['source_message_id'] = uuid_arg(args.source_message, 'invalid_message_id')
+        if action == 'set_goal':
+            command['goal_id'] = uuid_arg(args.goal_id, 'invalid_goal_id') if args.goal_id else None
+        return command
     if args.action == 'wait':
         return {'kind': 'task.wait', 'task_id': task, 'until_ms': instant_ms(args.until),
                 'timezone': args.timezone, 'reason': args.reason}
@@ -142,6 +194,8 @@ def utc(ms):
 def receipt_lines(receipt):
     """What a command scheduled or why it scheduled nothing."""
     lines = []
+    if confirmation := receipt.get('registration_confirmation'):
+        lines.append(confirmation)
     scheduled = receipt.get('system_continuation')
     if scheduled:
         lines.append(f'Automatic continuation scheduled for {utc(scheduled["due_ms"])} (hop {scheduled["hop"]}, '
@@ -152,6 +206,11 @@ def receipt_lines(receipt):
         request = (receipt.get('request') or {}).get('short_ref', 'a direction request')
         lines.append(NOTES[note].format(request=request))
     return lines
+
+
+def input_lines(snapshot):
+    message = snapshot.get('input_message_id')
+    return [f'Current input message: {message}'] if message else []
 
 
 def task_lines(task):

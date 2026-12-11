@@ -96,7 +96,6 @@ async fn cut_retry_migration_upgrades_the_coordinator_schema() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    downgrade_task_center_fields(&mut tx).await;
     crate::test_template::downgrade_to_coordinator(&mut tx).await;
     tx.commit().await.unwrap();
     assert_eq!(versions(case.store()).await, (112, 1, 112));
@@ -149,7 +148,6 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    downgrade_task_center_fields(&mut tx).await;
     crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
@@ -173,7 +171,8 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     let reopened = Store::open(&case.database()).await.unwrap();
     assert_eq!(versions(&reopened).await, (known, 1, latest));
     let tables: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'",
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'
+          AND name NOT IN ('ledger_task_goal_links','ledger_task_message_links')",
     )
     .fetch_one(&reopened.pool)
     .await
@@ -213,7 +212,6 @@ async fn the_0110_down_step_refuses_wait_rows_and_leaves_0109_intact() {
         .await
         .unwrap();
     assert_eq!(found, 0);
-    downgrade_task_center_fields(&mut tx).await;
     crate::test_template::downgrade_to_coordinator(&mut tx).await;
     for (check, ddl) in [
         (ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL),
@@ -289,6 +287,7 @@ async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    downgrade_task_links(&mut tx).await;
     downgrade_task_center_fields(&mut tx).await;
     tx.commit().await.unwrap();
 

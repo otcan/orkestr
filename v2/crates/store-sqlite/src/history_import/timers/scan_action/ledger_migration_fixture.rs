@@ -8,7 +8,6 @@ pub(crate) async fn downgrade_ledger_system(store: &Store) {
         ROLLBACK_0112_CHECK, ROLLBACK_0112_DDL,
     };
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    crate::ledger::downgrade_task_center_fields(&mut tx).await;
     crate::test_template::downgrade_to_coordinator(&mut tx).await;
     let coordinator: i64 = sqlx::query_scalar(ROLLBACK_0112_CHECK)
         .fetch_one(&mut *tx)

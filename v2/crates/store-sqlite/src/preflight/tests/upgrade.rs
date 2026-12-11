@@ -158,6 +158,8 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "cut_timer_retry_dispositions",
         "operator_alerts",
         "operator_alert_receipts",
+        "ledger_task_goal_links",
+        "ledger_task_message_links",
     ] {
         expected.insert(table.into(), Vec::new());
     }
