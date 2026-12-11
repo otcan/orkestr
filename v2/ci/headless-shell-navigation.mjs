@@ -102,8 +102,8 @@ async function headerAndBadge(label, phone) {
         b.querySelector('.global-needs-you-label')?.textContent ?? b.textContent.trim()),
       inConversationNav: [...document.querySelectorAll('nav[aria-label="Conversation"] button')].map(b => b.textContent.trim()) };
   });
-  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Needs you', 'Settings'], 'global resources live in the header');
-  for (const global of ['Virtual desks', 'Apps', 'Needs you', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
+  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Task Center', 'Settings'], 'global resources live in the header');
+  for (const global of ['Virtual desks', 'Apps', 'Task Center', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
   if (!phone) assert.ok(view.height <= 64, `${label}: one compact header row, got ${view.height}px`);
   const rows = await page.evaluate(() => ['.global-link', '.global-apps', '.global-needs-you', '.global-settings', '.build-badge > button', '.app-heading > .sign-out']
     .map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.top + r.height / 2)]; }));
