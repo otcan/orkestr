@@ -228,9 +228,12 @@ export async function jobsDecisionCards({ page, state, origin }) {
   const title = 'Qualified freelance leads and recruiter replies are ready for review';
   const review = decision(10, A, 'Jobs',
     'Each of the three candidates accepts a verified freelance engagement on their own confirmed terms.');
+  // Keep the Jobs short ref without reusing the earlier R-10 response history.
+  review.request.id = id(4121);
   review.request.question = `Change the objective for ${title}?`;
   review.goal_review = { goal_id: id(4120), current_objective: null };
   const approval = request(18, A, 'Jobs', 'approval', 'Send the revised recruiter reply shown below?', {
+    id: id(4122),
     action: { digest: 'e'.repeat(64), summary: 'Send the revised reply to recruiter@example.test, without an attachment.' },
     context: 'Ask for the scope, start, allocation and work-location requirements of remote mandates.',
     after_answer: 'Verify the exact draft before sending it once.',
@@ -263,17 +266,26 @@ export async function jobsDecisionCards({ page, state, origin }) {
   await text('[aria-label="Optional goal reviews"] [data-request="R-10"]', review.request.question);
   assert.equal(await page.$$eval('[aria-label="Open requests"] [data-request]', cards => cards.length), 2);
 
-  await page.click('.task-center-views a[href="#ledger/goals"]');
-  const card = `.task-center-row[data-goal="${id(4120)}"]`;
-  await text(`${card} [data-request="R-10"]`, 'No accepted objective yet');
-  await text(`${card} [data-request="R-10"]`, 'Work can continue. Answer in the web app.');
-  await text(`${card} dl`, 'Scheduled review');
-  await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
-  await text(`${card} details`, 'Listing B');
-  assert.equal(await page.$eval(`${card} details`, details => details.open), false);
-  assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
+  const previousOwnerTasks = state.ownerTasks;
+  state.ownerTasks = {
+    conversation: A, goals: [{ goal_id: id(4120), goal_n: 1, title }], tasks: [], threadReads: 0,
+  };
+  try {
+    await page.click('.task-center-views a[href="#ledger/goals"]');
+    const card = `.task-center-row[data-goal="${id(4120)}"]`;
+    await text(`${card} [data-request="R-10"]`, 'No accepted objective yet');
+    await text(`${card} [data-request="R-10"]`, 'Work can continue. Answer in the web app.');
+    await text(`${card} dl`, 'Scheduled review');
+    await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
+    await text(`${card} details`, 'Listing B');
+    assert.equal(await page.$eval(`${card} details`, details => details.open), false);
+    assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
+  } finally {
+    state.ownerTasks = previousOwnerTasks;
+  }
 
   state.ledgerItems = [request(25, A, 'Jobs', 'approval', '', {
+    id: id(4123),
     action: { digest: 'c'.repeat(64), summary: 'Synthetic action with incomplete details.' },
   })];
   await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
