@@ -138,6 +138,19 @@ class SwitchCommandTests(Harness):
         self.assertFalse(switch_command.drive(self.binding(1).worker))
         self.assertEqual(self.ack(1, reply["id"], parent=user["publicMessageId"])[0], 200)
 
+    def test_footer_help_shortcut_returns_the_live_command_menu(self):
+        self.send("/HELP")
+        ledger = self.binding(1).ledger
+        self.assertIsNone(ledger.next_input())
+        self.assertEqual(ledger.pending_inputs(), [])
+        self.assertTrue(switch_command.drive(self.binding(1).worker))
+        user, reply = self.listing(1)["messages"]
+        self.assertEqual(reply["parentMessageId"], user["id"])
+        self.assertEqual(reply["text"], switch_command.WHATSAPP_HELP + switch_command.FOOTER)
+        self.assertFalse(switch_command.drive(self.binding(1).worker))
+        self.assertEqual(self.ack(1, reply["id"], parent=user["publicMessageId"])[0], 200)
+        self.assertEqual(self.tool.calls, [])
+
     def test_model_shorthand_reuses_only_the_chat_scoped_switch(self):
         self.assertEqual(parse("/model gpt-b high"), parse("/switch gpt-b high"))
         for text in ("/model gpt-b all", "/model gpt-b for claude", "/model yes"):
@@ -148,7 +161,7 @@ class SwitchCommandTests(Harness):
 
     def test_header_and_case_are_ignored_and_ordinary_text_is_not_a_command(self):
         self.assertIsNotNone(switch_command.command_text(HEADER + "/Switch status"))
-        for text in ("switch to gpt", "/switchboard", "please /switch deep x", "/stop"):
+        for text in ("switch to gpt", "/switchboard", "please /switch deep x", "/stop", "/help with this"):
             self.assertIsNone(switch_command.command_text(text))
         self.send("please /switch deep gpt-b")
         self.assertEqual(self.binding(1).ledger.next_input()["text"], "please /switch deep gpt-b")
@@ -363,6 +376,19 @@ class MemberTests(Harness):
         self.assertIsNone(self.binding(1).ledger.next_input())
         switch_command.drive(self.binding(1).worker)
         self.assertIn("Only the verified WhatsApp owner", self.listing(1)["messages"][-1]["text"])
+        self.assertEqual(self.tool.calls, [])
+
+    def test_a_verified_whatsapp_member_can_read_help(self):
+        principal = dict(connector="whatsapp", accountId="account", chatId="group-1", threadId="thread-1",
+                         senderId=PHONE, participantId=PHONE, fromMe=False)
+        body = self.body(1, text=HEADER + "/help", publicMessageId="help-1", senderParticipantId=PHONE,
+                         senderTrustLevel="trusted", senderEffectiveRole="trusted", originOwner=False,
+                         externalPrincipal=principal, **{"from": PHONE})
+        self.assertEqual(self.post(1, body=body)[0], 202)
+        self.assertIsNone(self.binding(1).ledger.next_input())
+        self.assertTrue(switch_command.drive(self.binding(1).worker))
+        self.assertEqual(self.listing(1)["messages"][-1]["text"],
+                         switch_command.WHATSAPP_HELP + switch_command.FOOTER)
         self.assertEqual(self.tool.calls, [])
 
 

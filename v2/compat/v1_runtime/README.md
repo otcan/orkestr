@@ -545,22 +545,23 @@ with an immutable acceptance ID and its matching V1 parent. Other browser
 inputs, Worker output, old proposals and unrelated conversations are never
 mirrored.
 
-### Owner `/model` and `/switch` (model controls without a model turn)
+### WhatsApp `/help`, `/model` and `/switch`
 
-A WhatsApp message that starts with `/model` or `/switch` (after V1's `[WhatsApp: ...]`
-header, any case) is an adapter command. It is stored already completed in
+A bare `/help` or a WhatsApp message that starts with `/model` or `/switch`
+(after V1's `[WhatsApp: ...]` header, any case) is an adapter command. It is stored already completed in
 the same transaction as its intake, so Fast, Deep, bursts, steering and the
 queue head never see it, and nothing reaches Rust. The binding's worker
 answers it with one `kind: notice` final through the ordinary export and
 acknowledgement path; the reply text ends with a short footer saying no model
 turn was used. Text such as `please /switch ...` is an ordinary message.
 
-Only the verified WhatsApp owner of the binding may switch. Members, V1-local
-senders (agents, threads, CLI, the web UI) and timers or posts (which never
-pass intake) are answered with a refusal and nothing runs. Forms:
+Verified WhatsApp owners and members can read the help menu. Only the verified WhatsApp
+owner of the binding can run model controls. V1-local senders cannot run these
+commands, and timers and posts do not pass through command intake.
 
 | Command | Effect |
 | --- | --- |
+| `/help` | Available model shortcuts and the meaning of the reply footer |
 | `/model` | This chat's agent model and reasoning effort |
 | `/model <name> [effort]` | Set this chat's agent model, with the same provider confirmation as `/switch` |
 | `/switch status` | This chat's agent model and effort, plus the totals of all live chats |
