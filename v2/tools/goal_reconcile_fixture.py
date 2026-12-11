@@ -11,6 +11,12 @@ from pathlib import Path
 import sqlite3
 
 APPLICATION_ID = 0x4F474631
+COMPLETION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS completion_recommendation (
+    owner TEXT NOT NULL, goal TEXT NOT NULL, source_event TEXT NOT NULL,
+    report TEXT NOT NULL, PRIMARY KEY(owner, source_event)
+) STRICT
+"""
 SCHEMA = """
 CREATE TABLE latest_recommendation (
     owner TEXT NOT NULL, goal TEXT NOT NULL, version INTEGER NOT NULL,
@@ -37,6 +43,16 @@ def result(state, rationale, *, action=None, party=None, receipt=None):
     return dict(state=state, rationale=rationale, action=action, party=party, receipt=receipt)
 
 
+def evidenced_source(fact):
+    source = fact.get("source")
+    if isinstance(source, dict) and all(
+        isinstance(source.get(key), str) and source[key].strip()
+        for key in ("id", "kind", "actor", "evidence")
+    ):
+        return source
+    return None
+
+
 def select(fact, now_ms, max_age_ms):
     """The event path and the sweep use identical current-fact rules."""
     status = fact.get("goal_status")
@@ -48,9 +64,7 @@ def select(fact, now_ms, max_age_ms):
     if (status != "active" or not fact.get("readable") or type(seen_ms) is not int
             or not 0 <= now_ms - seen_ms <= max_age_ms):
         return result("unknown", "Current goal facts are unavailable or stale.")
-    if not isinstance(fact.get("source"), dict) or not all(
-        fact["source"].get(field) for field in ("id", "kind", "actor", "evidence")
-    ):
+    if evidenced_source(fact) is None:
         return result("unknown", "A source event, actor, and evidence are required.")
     if fact.get("material_decision"):
         return result("needs_owner_decision", fact["material_decision"], party="owner")
@@ -86,6 +100,8 @@ def open_fixture(path):
     if database.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
         database.close()
         raise ValueError("This database is not a goal reconciliation fixture.")
+    # Older fixture databases have recommendations and claims without history.
+    database.execute(COMPLETION_SCHEMA)
     return database
 
 
@@ -93,6 +109,7 @@ def init_fixture(path):
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as database:
         database.executescript(SCHEMA)
+        database.execute(COMPLETION_SCHEMA)
         database.execute(f"PRAGMA application_id={APPLICATION_ID}")
         database.commit()
 
@@ -118,7 +135,7 @@ def applicable_facts(facts, event):
         if not prior or fact["version"] > prior["version"]:
             latest[key] = fact
     return (fact for _, fact in sorted(latest.items())
-            if event is None or (fact.get("source") or {}).get("id") == event)
+            if event is None or (evidenced_source(fact) or {}).get("id") == event)
 
 
 def observe_outcome(database, fact):
@@ -151,7 +168,7 @@ def persist(database, fact, now_ms, max_age_ms):
     progress_ms = fact.get("last_progress_ms")
     age_ms = now_ms - progress_ms if type(progress_ms) is int and progress_ms <= now_ms else None
     report.update(owner=owner, goal=goal, conversation=conversation,
-                  source=fact.get("source"), checked_ms=now_ms, progress_age_ms=age_ms)
+                  source=evidenced_source(fact), checked_ms=now_ms, progress_age_ms=age_ms)
     database.execute(
         """INSERT INTO latest_recommendation VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(owner, goal) DO UPDATE SET version=excluded.version,
@@ -159,6 +176,26 @@ def persist(database, fact, now_ms, max_age_ms):
         (owner, goal, version, now_ms, fact_hash, json.dumps(report, sort_keys=True)),
     )
     return report, True
+
+
+def record_completion(database, report):
+    """Keep the original report when an evidenced completion is replayed."""
+    source = report["source"]
+    if source is None or source["kind"] != "task.completed":
+        return False
+    added = database.execute(
+        """INSERT INTO completion_recommendation VALUES (?, ?, ?, ?)
+           ON CONFLICT(owner, source_event) DO NOTHING""",
+        (report["owner"], report["goal"], source["id"], json.dumps(report, sort_keys=True)),
+    ).rowcount == 1
+    if not added:
+        (goal,) = database.execute(
+            """SELECT goal FROM completion_recommendation
+               WHERE owner=? AND source_event=?""", (report["owner"], source["id"]),
+        ).fetchone()
+        if goal != report["goal"]:
+            raise ValueError("A completion event cannot move to another goal.")
+    return added
 
 
 def enqueue(database, fact, report, slots):
@@ -196,7 +233,7 @@ def enqueue(database, fact, report, slots):
 
 
 def reconcile(database, facts, event, now_ms, max_age_ms, dispatch, slots):
-    reports, enqueued = [], []
+    reports, recorded, enqueued = [], [], []
     # The kill switch read, current-fact projection and queue claim are atomic.
     with database:
         database.execute("BEGIN IMMEDIATE")
@@ -204,11 +241,14 @@ def reconcile(database, facts, event, now_ms, max_age_ms, dispatch, slots):
         for fact in applicable_facts(facts, event):
             report, applied = persist(database, fact, now_ms, max_age_ms)
             reports.append(report)
+            if applied and record_completion(database, report):
+                recorded.append(report["source"]["id"])
             if applied and report["state"] != "unknown":
                 observe_outcome(database, fact)
             if applied and enabled and dispatch and enqueue(database, fact, report, slots):
                 enqueued.append(fact["source"]["id"])
-    return {"recommendations": reports, "fixture_jobs_enqueued": enqueued}
+    return {"recommendations": reports, "completion_reports_recorded": recorded,
+            "fixture_jobs_enqueued": enqueued}
 
 
 def run_fixture_job(database, owner, goal, event):
@@ -273,6 +313,9 @@ def main():
             print(json.dumps({
                 "recommendations": [json.loads(row[0]) for row in database.execute(
                     "SELECT report FROM latest_recommendation ORDER BY owner, goal"
+                )],
+                "completion_reports": [json.loads(row[0]) for row in database.execute(
+                    "SELECT report FROM completion_recommendation ORDER BY owner, goal, source_event"
                 )],
                 "fixture_jobs": [dict(row) for row in database.execute(
                     "SELECT * FROM fixture_job ORDER BY owner, goal, source_event"

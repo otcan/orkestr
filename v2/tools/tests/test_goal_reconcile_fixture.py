@@ -11,7 +11,8 @@ import unittest
 TOOL = Path(__file__).resolve().parents[1] / "goal_reconcile_fixture.py"
 
 
-def fact(goal="sample-goal", event="completed-1", **changes):
+def fact(goal="sample-goal", event=None, **changes):
+    event = event or ("completed-1" if goal == "sample-goal" else f"completed-{goal}")
     return dict(
         dict(owner="fixture-owner", goal=goal, conversation=f"thread-{goal}",
              version=1, goal_status="active", observed_ms=1000, readable=True,
@@ -46,6 +47,61 @@ class GoalReconcileFixture(unittest.TestCase):
 
     def publish(self, *facts):
         self.facts.write_text(json.dumps(facts))
+
+    def test_report_only_completion_is_immutable_across_sweep_and_restart(self):
+        self.call("set-fixture-dispatch", "on")
+        self.publish(fact())
+        first = self.scan("--event", "completed-1")
+        self.assertEqual(first["completion_reports_recorded"], ["completed-1"])
+        self.assertEqual(first["fixture_jobs_enqueued"], [])
+        self.assertEqual(self.scan(now="1060")["completion_reports_recorded"], [])
+        self.publish(fact(event="completed-2", version=2, next_action="measure-second-sample"))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                lambda args: self.scan(*args, now="1070"), [(), ("--event", "completed-2")],
+            ))
+        self.assertEqual(sum(len(item["completion_reports_recorded"]) for item in results), 1)
+        stored = self.call("inspect")
+        self.assertEqual(len(stored["recommendations"]), 1)
+        self.assertEqual(stored["completion_reports"][0], first["recommendations"][0])
+        self.assertEqual(stored["completion_reports"][1]["action"], "measure-second-sample")
+        self.assertEqual(stored["fixture_jobs"], [])
+
+    def test_completed_task_with_wait_or_pause_records_no_runnable_action(self):
+        self.call("set-fixture-dispatch", "on")
+        self.publish(
+            fact("waiting", wait={"party": "reviewer", "condition": "Verify source evidence"}),
+            fact("paused", goal_status="paused"),
+        )
+        self.scan()
+        self.assertEqual(self.scan()["completion_reports_recorded"], [])
+        stored = self.call("inspect")
+        self.assertEqual(
+            [(item["state"], item["action"], item["source"]["evidence"])
+             for item in stored["completion_reports"]],
+            [("paused", None, "receipt-1"), ("waiting", None, "receipt-1")],
+        )
+        self.assertEqual(stored["fixture_jobs"], [])
+
+    def test_completion_cannot_move_across_goal_or_reenqueue_after_schema_upgrade(self):
+        self.call("set-fixture-dispatch", "on")
+        self.publish(fact())
+        self.scan("--dispatch-fixture")
+        # Older fixtures already contain a claim and a current recommendation.
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("DROP TABLE completion_recommendation")
+        upgraded = self.scan("--dispatch-fixture")
+        self.assertEqual(upgraded["completion_reports_recorded"], ["completed-1"])
+        self.assertEqual(upgraded["fixture_jobs_enqueued"], [])
+        self.publish(fact("other-goal", event="completed-1"))
+        conflict = self.call("reconcile", "--facts", str(self.facts), "--now-ms", "1050",
+                             "--max-age-ms", "120", check=False)
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("cannot move to another goal", conflict.stderr)
+        stored = self.call("inspect")
+        self.assertEqual(len(stored["completion_reports"]), 1)
+        self.assertEqual(len(stored["recommendations"]), 1)
+        self.assertEqual(len(stored["fixture_jobs"]), 1)
 
     def test_completion_and_sweep_persist_one_recommendation_and_one_job(self):
         self.publish(fact())
