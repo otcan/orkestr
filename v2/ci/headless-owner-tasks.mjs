@@ -7,21 +7,53 @@ const panel = '.chat-goal-panel';
 const bar = '.chat-goal-bar';
 const modal = '.owner-task-dialog[open]';
 const message = n => `li:has([data-message-id="${uuid(n)}"])`;
-const text = (page, selector, expected) => page.waitForFunction(
-  (css, value) => document.querySelector(css)?.textContent.includes(value),
-  {}, selector, expected,
-);
-const value = (page, selector, expected) => page.waitForFunction(
-  (css, expectedValue) => document.querySelector(css)?.value === expectedValue,
-  {}, selector, expected,
-);
+async function waitForField(page, selector, property, expected) {
+  try {
+    await page.waitForFunction((css, field, value) => {
+      const actual = document.querySelector(css)?.[field];
+      return field === 'textContent' ? actual?.includes(value) : actual === value;
+    }, {}, selector, property, expected);
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    const actual = await page.$eval(selector, (node, field) => node[field]?.trim().slice(0, 1000), property)
+      .catch(() => null);
+    throw new Error(`Waiting for ${selector} ${property}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`, { cause: error });
+  }
+}
+const text = (page, selector, expected) => waitForField(page, selector, 'textContent', expected);
+const value = (page, selector, expected) => waitForField(page, selector, 'value', expected);
 async function clickLabel(page, scope, label) {
   const button = await page.waitForFunction((selector, value) =>
     Array.from(document.querySelectorAll(`${selector} button`))
-      .find(button => button.textContent.trim() === value && !button.disabled && button.getClientRects().length),
-  {}, scope, label);
-  await button.asElement().click();
-  await button.dispose();
+      .find(button => button.textContent.trim() === value && !button.matches(':disabled') && button.getClientRects().length),
+  {}, scope, label).catch(error => {
+    if (error.name !== 'TimeoutError') throw error;
+    throw new Error(`Waiting for enabled button ${JSON.stringify(label)} within ${scope}`, { cause: error });
+  });
+  try {
+    const element = button.asElement();
+    await element.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    // At short heights Jump to latest can cover the center of a transcript button.
+    const point = await page.waitForFunction(node => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      for (const row of [0.5, 0.15, 0.85]) {
+        for (const column of [0.5, 0.15, 0.85]) {
+          const x = Math.round(left + width * column), y = Math.round(top + height * row);
+          if (node.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+      return null;
+    }, {}, element).catch(error => {
+      if (error.name !== 'TimeoutError') throw error;
+      throw new Error(`Waiting for an unobstructed point on button ${JSON.stringify(label)} within ${scope}`, { cause: error });
+    });
+    const { x, y } = await point.jsonValue();
+    await point.dispose();
+    if (page.viewport()?.hasTouch) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+  } finally {
+    await button.dispose();
+  }
 }
 
 async function appendMessage(page, state, number, messageText) {
@@ -33,7 +65,8 @@ async function appendMessage(page, state, number, messageText) {
   await text(page, message(number), messageText);
 }
 
-export async function ownerTasks({ page, state, origin, phone }) {
+export async function ownerTasks({ page, state, origin, phone = false, compact = phone }) {
+  const firstRequest = state.requests.length;
   const firstGoal = uuid(4411), secondGoal = uuid(4412);
   const makeRow = (n, fields) => ({
     task_id: uuid(5500 + n), task_number: n, t_ref: `T-${n}`,
@@ -62,7 +95,7 @@ export async function ownerTasks({ page, state, origin, phone }) {
   }));
   state.taskCenter = {
     rows: [],
-    threads: [{ conversation: { id: A, title: 'Assistant' }, enrolled: true, goals }],
+    threads: [{ conversation: { id: A, title: 'Assistant' }, enrolled: true, goals_enabled: true, blockers: [], goals }],
   };
   const fixture = state.ownerTasks = {
     conversation: A,
@@ -87,7 +120,7 @@ export async function ownerTasks({ page, state, origin, phone }) {
   try {
     await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    if (phone) {
+    if (compact) {
       await page.waitForSelector(panel, { hidden: true });
       const expand = `${bar} [aria-label="Expand goals"]`;
       await page.waitForSelector(expand, { visible: true });
@@ -100,8 +133,12 @@ export async function ownerTasks({ page, state, origin, phone }) {
     await page.waitForSelector(`${panel} .chat-goal-no-goal [data-task="${uuid(5532)}"]`, { visible: true });
     await text(page, `${bar} [data-task-slot="thread-open-task-count"]`, '2 open tasks');
     await text(page, '.conversation-choice[aria-current="page"] [data-task-slot="sidebar-open-task-count"]', '2 open tasks');
-    await text(page, `#owner-task-row-${primary.task_id} + div`, 'Plan mirrored from Claude Code');
-    assert.equal(await page.$eval(`#owner-task-row-${primary.task_id}`, node => node.offsetHeight >= 44), true);
+    const primaryRow = `#owner-task-row-${primary.task_id}`;
+    await page.waitForSelector(primaryRow, { visible: true });
+    // The plan read starts once the row intersects the panel's scroll viewport.
+    await page.$eval(primaryRow, row => row.scrollIntoView({ block: 'nearest' }));
+    await text(page, `${primaryRow} + div`, 'Plan mirrored from Claude Code');
+    assert.equal(await page.$eval(primaryRow, node => node.offsetHeight >= 44), true);
     if (!phone) {
       await text(page, '.owner-task-registered', 'Not a task');
       await sleep(1100); // Let the initial registration refresh settle.
@@ -120,6 +157,10 @@ export async function ownerTasks({ page, state, origin, phone }) {
     assert.equal(await page.$eval(`${modal} input[required]`, node => node.value), '');
     await page.keyboard.press('Escape');
     await page.waitForSelector(modal, { hidden: true });
+    if (compact) {
+      await page.click(`${bar} [aria-label="Collapse goals"]`);
+      await page.waitForSelector(panel, { hidden: true });
+    }
 
     await clickLabel(page, message(4512), 'Make task');
     await page.waitForSelector(modal);
@@ -198,10 +239,14 @@ export async function ownerTasks({ page, state, origin, phone }) {
       await page.keyboard.type(' (owner draft)');
       const ownerDraft = `${primary.completion_criteria} (owner draft)`;
       await value(page, `${modal} textarea`, ownerDraft);
+      const staleRevision = primary.revision;
       fixture.conflictOwnerEditOnce = true;
       await clickLabel(page, modal, 'Save');
       await text(page, modal, 'Reload the task to keep editing your draft.');
-      assert.equal(fixture.commands.at(-1).command.expected_revision, primary.revision - 1);
+      const staleEdit = fixture.commands.at(-1).command;
+      assert.equal(staleEdit.kind, 'task.owner_edit');
+      assert.equal(staleEdit.expected_revision, staleRevision);
+      assert.equal(staleEdit.done_when, ownerDraft);
       await clickLabel(page, modal, 'Reload');
       await text(page, `${modal} button[aria-pressed=true]`, 'Waiting');
       await value(page, `${modal} textarea`, ownerDraft);
@@ -210,6 +255,7 @@ export async function ownerTasks({ page, state, origin, phone }) {
       await page.waitForSelector(modal, { hidden: true });
       assert.equal(fixture.commands.at(-1).command.expected_revision, reloadedRevision);
       assert.equal(primary.owner_status, 'waiting');
+      assert.equal(primary.completion_criteria, ownerDraft);
     }
 
     await clickLabel(page, message(4512), 'Make task');
@@ -238,6 +284,26 @@ export async function ownerTasks({ page, state, origin, phone }) {
     assert.equal(await page.$eval(`${modal} input[required]`, node => node.value), 'Review synthetic samples');
     await page.keyboard.press('Escape');
     await page.waitForSelector(modal, { hidden: true });
+  } catch (error) {
+    const view = await page.evaluate((bar, panel, modal) => ({
+      width: innerWidth,
+      height: innerHeight,
+      focus: { tag: document.activeElement?.tagName, id: document.activeElement?.id,
+        label: document.activeElement?.getAttribute('aria-label') },
+      sections: [bar, panel, modal, '.task-center-goal-thread'].map(selector => {
+        const node = document.querySelector(selector);
+        return { selector, present: Boolean(node), visible: Boolean(node?.getClientRects().length),
+          expanded: node?.getAttribute('data-expanded'), busy: node?.getAttribute('data-busy'),
+          text: node?.innerText.trim().slice(0, 1500) };
+      }),
+      fields: [...document.querySelectorAll(`${modal} :is(input, textarea, select)`)]
+        .map(node => ({ field: node.closest('label')?.innerText.trim().split('\n')[0], value: node.value,
+          disabled: node.matches(':disabled') })),
+    }), bar, panel, modal).catch(() => null);
+    const taskRequests = state.requests.slice(firstRequest).filter(request => /\/ledger\/|\/task-center\//.test(request));
+    const commands = fixture.commands.map(({ command }) => ({ kind: command.kind, revision: command.expected_revision }));
+    console.error(JSON.stringify({ scenario: 'owner-tasks', error: error.message, view, taskRequests, commands }));
+    throw error;
   } finally {
     state.liveChannel = oldLive;
     state.taskCenter = oldTaskCenter;

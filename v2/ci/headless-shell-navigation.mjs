@@ -451,8 +451,6 @@ try {
       await needsYou({ page, state, origin, phone });
       stage = `${label}:task-center`;
       await taskCenter({ page, state, origin, phone });
-      stage = `${label}:owner-tasks`;
-      await ownerTasks({ page, state, origin, phone });
     }
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;
@@ -461,6 +459,10 @@ try {
     if (label === '768' || label === 'zoom200') {
       stage = `${label}:task-center-goal-editor`;
       await goalEditorOpens({ page, state, origin });
+    }
+    if (['1280', '768', '390', 'zoom200'].includes(label)) {
+      stage = `${label}:owner-tasks`;
+      await ownerTasks({ page, state, origin, phone: label === '390', compact: phone });
     }
     await page.close();
   }
