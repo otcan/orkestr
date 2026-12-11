@@ -545,9 +545,9 @@ with an immutable acceptance ID and its matching V1 parent. Other browser
 inputs, Worker output, old proposals and unrelated conversations are never
 mirrored.
 
-### Owner `/switch` (model switch without a model turn)
+### Owner `/model` and `/switch` (model controls without a model turn)
 
-A WhatsApp message that starts with `/switch` (after V1's `[WhatsApp: ...]`
+A WhatsApp message that starts with `/model` or `/switch` (after V1's `[WhatsApp: ...]`
 header, any case) is an adapter command. It is stored already completed in
 the same transaction as its intake, so Fast, Deep, bursts, steering and the
 queue head never see it, and nothing reaches Rust. The binding's worker
@@ -561,7 +561,9 @@ pass intake) are answered with a refusal and nothing runs. Forms:
 
 | Command | Effect |
 | --- | --- |
-| `/switch status` | This chat's Deep and Fast model and effort, plus the totals of all live chats |
+| `/model` | This chat's agent model and reasoning effort |
+| `/model <name> [effort]` | Set this chat's agent model, with the same provider confirmation as `/switch` |
+| `/switch status` | This chat's agent model and effort, plus the totals of all live chats |
 | `/switch deep\|fast <model> [effort]` | This chat only (`--scope <conversation_id>`) |
 | `... all` | Every live Codex chat (`--scope codex`) |
 | `... from <old>` | Only chats currently on `<old>` (`--from`) |

@@ -123,6 +123,29 @@ class SwitchCommandTests(Harness):
         self.assertEqual(self.ack(1, reply["id"], parent=user["publicMessageId"])[0], 200)
         self.assertEqual(self.listing(1)["messages"], [])
 
+    def test_model_shorthand_replies_from_the_adapter_without_a_model_turn(self):
+        self.send("/MoDeL")
+        ledger = self.binding(1).ledger
+        self.assertIsNone(ledger.next_input())
+        self.assertEqual(ledger.pending_inputs(), [])
+        self.assertTrue(switch_command.drive(self.binding(1).worker))
+        user, reply = self.listing(1)["messages"]
+        self.assertEqual(user["text"], "/MoDeL")
+        self.assertEqual(reply["parentMessageId"], user["id"])
+        self.assertIn("Agent: codex gpt-a, effort medium", reply["text"])
+        self.assertNotIn("All live chats", reply["text"])
+        self.assertEqual(self.tool.calls, [["--status", "--json"]])
+        self.assertFalse(switch_command.drive(self.binding(1).worker))
+        self.assertEqual(self.ack(1, reply["id"], parent=user["publicMessageId"])[0], 200)
+
+    def test_model_shorthand_reuses_only_the_chat_scoped_switch(self):
+        self.assertEqual(parse("/model gpt-b high"), parse("/switch gpt-b high"))
+        for text in ("/model gpt-b all", "/model gpt-b for claude", "/model yes"):
+            with self.subTest(text=text), self.assertRaises(Invalid):
+                parse(text)
+        self.assertIn("Reply /switch yes", self.answer("/model sonnet high"))
+        self.assertEqual(self.applied(), [])
+
     def test_header_and_case_are_ignored_and_ordinary_text_is_not_a_command(self):
         self.assertIsNotNone(switch_command.command_text(HEADER + "/Switch status"))
         for text in ("switch to gpt", "/switchboard", "please /switch deep x", "/stop"):
