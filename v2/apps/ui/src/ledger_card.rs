@@ -7,7 +7,7 @@ use orkestr_v2_contracts::ledger::{
 use orkestr_v2_ui::ledger;
 
 #[component]
-pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
+pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] goal_proposal: bool) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
     let busy = ledger.busy.read().contains(&request.id.to_string());
@@ -36,7 +36,13 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
         (Some(r), None) => r.clone(),
         (None, None) => "Thread request".to_owned(),
     };
-    let kind = ledger::kind_label(request.kind);
+    let kind = if goal_proposal && !request.blocking {
+        "Optional goal change"
+    } else if goal_proposal {
+        "Goal change"
+    } else {
+        ledger::kind_label(request.kind)
+    };
     let age = ledger::ago((ledger.clock)(), request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
@@ -54,18 +60,34 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                 span { class: "ledger-kind", "{kind}" }
                 span { class: "ledger-meta", "{request.short_ref}" }
             }
-            h4 { class: "ledger-question", "{request.question}" }
-            p { class: "ledger-meta",
-                if request.asked_by_coordinator { "Asked by coordinator · " }
-                "{heading} · {age}"
+            if !goal_proposal || !checking {
+                h4 { class: "ledger-question",
+                    if goal_proposal && request.context.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                        "Approve this goal change?"
+                    } else {
+                        "{request.question}"
+                    }
+                }
+            }
+            if !goal_proposal {
+                p { class: "ledger-meta",
+                    if request.asked_by_coordinator { "Asked by coordinator · " }
+                    "{heading} · {age}"
+                }
             }
             if let Some(task) = checkpoint_task {
                 ReviewCheckpoint { key: "{task}", task }
             } else if let Some(context) = request.context.as_deref() {
-                p { class: "ledger-context", "{context}" }
+                p { class: "ledger-context",
+                    if goal_proposal { strong { "Proposed outcome" } " " }
+                    "{context}"
+                }
             }
             if let Some(recommended) = request.recommended.as_deref() {
-                p { class: "ledger-recommended", strong { "Recommended: " } "{recommended}" }
+                p { class: "ledger-recommended",
+                    strong { if goal_proposal { "Proposed next step " } else { "Recommended: " } }
+                    "{recommended}"
+                }
             }
             if !request.asked_by_coordinator {
                 p { class: "ledger-after", "After your answer: {request.after_answer}" }
@@ -84,7 +106,13 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                                     let key = option.key.clone();
                                     move |_| submit.call(ledger::choice_response(&key, &note.peek()))
                                 },
-                                "{option.label}"
+                                if goal_proposal && option.key == "approve" {
+                                    "Approve goal change"
+                                } else if goal_proposal && option.key == "decline" {
+                                    "Keep current goal"
+                                } else {
+                                    "{option.label}"
+                                }
                             }
                         }
                     }

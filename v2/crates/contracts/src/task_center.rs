@@ -49,6 +49,12 @@ pub struct TaskCenterConversation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskGoalContext {
+    pub title: String,
+    pub objective: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRow {
     pub conversation: TaskCenterConversation,
     pub task_id: LedgerTaskId,
@@ -73,6 +79,8 @@ pub struct TaskRow {
     pub t_ref: String,
     #[serde(default)]
     pub goal_id: Option<LedgerGoalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_context: Option<TaskGoalContext>,
     #[serde(default)]
     pub linked_message_ids: Vec<uuid::Uuid>,
     #[serde(default)]

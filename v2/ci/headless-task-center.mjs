@@ -40,7 +40,15 @@ export async function taskCenter({ page, state, origin, phone }) {
       row(4, assistant, 'working', 'Third working task'),
       row(5, assistant, 'waiting', 'Waiting for an input', {
         status: 'External receipt pending', waiting_for: 'A sample receipt',
-        responsible: 'Example agent', next_action: 'Recheck the receipt',
+        next_action: 'Recheck the receipt',
+        goal_id: id(3100), goal_context: { title: 'Validate the sample', objective: 'Publish an approved receipt' },
+        work_fields: {
+          responsible: { kind: 'agent', conversation_id: A },
+          next_check: { kind: 'date', date: '2026-12-14', timezone: 'Europe/Berlin' },
+          wait: { kind: 'conditions', conditions: [
+            { condition: 'Sample received', reason: 'Confirm the digest', actor: { kind: 'external', label: 'Sample vendor' } },
+          ] },
+        },
         last_progress_ms: Date.now() - 300000,
         evidence: [{ kind: 'artifact', reference: 'sample-receipt.json', validation: 'Digest verified' }],
       }),
@@ -102,6 +110,7 @@ export async function taskCenter({ page, state, origin, phone }) {
     ['working', 'working', 'working']);
   await text(`[data-task="${id(2002)}"] .ledger-open-thread`, 'Assistant');
   await text(`[data-task="${id(2003)}"] .ledger-open-thread`, 'Research notes');
+  await text(`[data-task="${id(2003)}"]`, 'No linked goal');
   await noOverflow();
 
   await page.select('.task-center-filters label:first-child select', 'waiting');
@@ -109,7 +118,11 @@ export async function taskCenter({ page, state, origin, phone }) {
   await visibleRows(1);
   await text('.task-center-row', 'A sample receipt');
   await text('.task-center-row', 'External receipt pending');
-  await text('.task-center-row', 'Example agent');
+  await text('.task-center-row', 'Agent in Assistant');
+  await text(`[data-task="${id(2005)}"][data-goal="${id(3100)}"]`, 'Validate the sample');
+  await text('.task-center-row', 'Publish an approved receipt');
+  await text('.task-center-row', '2026-12-14 (Europe/Berlin)');
+  await text('.task-center-row', 'Sample received · Confirm the digest · Sample vendor');
   await text('.task-center-row', 'Recheck the receipt');
   await text('.task-center-row', 'Last recorded activity');
   await page.click('.task-center-row-evidence summary');
