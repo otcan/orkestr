@@ -113,6 +113,7 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p test_ci_test_shards.py -v
       - name: Persistent manager ledger and owned-process regressions
         run: |
+          python3 -I -S -B -m unittest discover -s tools/durable-coordinator -v
           python3 -I -S -B -m unittest discover -s provider-broker -p test_codex_service_ledger.py -v
           python3 -I -S -B -m unittest discover -s provider-broker -p test_codex_service_conversations.py -v
           python3 -I -S -B -m unittest discover -s provider-broker -p test_codex_service_readmission.py -v
