@@ -6,6 +6,7 @@
 // only; no provider.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
@@ -84,6 +85,15 @@ const pickMore = async label => {
 };
 
 async function headerAndBadge(label, phone) {
+  const badgeButton = '[aria-label="Build version details"]';
+  const healthRequest = 'GET /api/v2/health';
+  const quietMs = 500;
+  await page.waitForSelector(badgeButton, { visible: true });
+  await page.waitForSelector('.host-metrics-panel[data-state="live"]');
+  // Give startup health probes time to reach the mock. The shell's live traffic can stay open.
+  await delay(quietMs);
+  const settledRequestIndex = state.requests.length;
+  const healthReads = () => state.requests.slice(settledRequestIndex).filter(r => r === healthRequest).length;
   const view = await page.evaluate(() => {
     const h = document.querySelector('.app-heading'), r = h.getBoundingClientRect();
     const badge = h.querySelector(':scope > .build-badge').getBoundingClientRect();
@@ -102,9 +112,11 @@ async function headerAndBadge(label, phone) {
   assert.ok(view.badgeTop < 60 && view.badgeRight > view.width * 0.55, `${label}: build badge at the top right`);
   assert.doesNotMatch(view.text, /unavailable/i, 'no "unavailable" wording in the header');
   assert.doesNotMatch(view.text, /deployed/i, 'deployment times live in the build panel');
-  assert.equal(count('GET /api/v2/health'), 0, 'the closed build badge reads nothing');
-  await page.click('[aria-label="Build version details"]');
+  await delay(quietMs);
+  assert.equal(healthReads(), 0, 'the closed build badge reads nothing after the shell settles');
+  await page.click(badgeButton);
   await page.waitForFunction(() => document.querySelector('#header-build-details')?.textContent.includes('Server deployed:'), { timeout: 15000 });
+  assert.ok(healthReads() > 0, 'opening the build badge reads server health');
   const panel = await page.$eval('#header-build-details', n => ({ role: n.getAttribute('role'), label: n.getAttribute('aria-label'), text: n.textContent, right: n.getBoundingClientRect().right }));
   assert.equal(panel.role, 'region');
   assert.match(panel.text, /Web version:.*Source:.*Web compiled:.*Web deployed:.*Server version: 9\.8\.7-test.*Server deployed:/s);
