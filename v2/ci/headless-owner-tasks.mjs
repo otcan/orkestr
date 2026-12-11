@@ -193,16 +193,18 @@ export async function ownerTasks({ page, state, origin, phone }) {
 
       await clickLabel(page, message(4511), 'T-31 Review synthetic samples');
       await value(page, `${modal} textarea`, primary.completion_criteria);
-      await page.focus(`${modal} textarea`);
+      await page.click(`${modal} textarea`);
       await page.keyboard.press('End');
       await page.keyboard.type(' (owner draft)');
-      primary.owner_status = 'waiting';
-      primary.revision += 1;
+      const ownerDraft = `${primary.completion_criteria} (owner draft)`;
+      await value(page, `${modal} textarea`, ownerDraft);
+      fixture.conflictOwnerEditOnce = true;
       await clickLabel(page, modal, 'Save');
       await text(page, modal, 'Reload the task to keep editing your draft.');
+      assert.equal(fixture.commands.at(-1).command.expected_revision, primary.revision - 1);
       await clickLabel(page, modal, 'Reload');
       await text(page, `${modal} button[aria-pressed=true]`, 'Waiting');
-      await value(page, `${modal} textarea`, 'Synthetic criteria from another tab (owner draft)');
+      await value(page, `${modal} textarea`, ownerDraft);
       const reloadedRevision = primary.revision;
       await clickLabel(page, modal, 'Save');
       await page.waitForSelector(modal, { hidden: true });

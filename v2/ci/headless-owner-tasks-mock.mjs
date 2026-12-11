@@ -72,6 +72,11 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     };
     tasks.push(task);
   } else {
+    if (task && command.kind === 'task.owner_edit' && mock.conflictOwnerEditOnce) {
+      mock.conflictOwnerEditOnce = false;
+      task.owner_status = 'waiting';
+      task.revision += 1;
+    }
     if (!task || task.revision !== command.expected_revision) {
       json(res, 409, { message: 'Synthetic revision changed' });
       return true;
