@@ -36,6 +36,51 @@ Minimum overlay file:
 
 The overlay is runtime input. Public code should add generic extension points when private use cases need new behavior.
 
+## Host coordinator CLI
+
+The coordinator commands require the effective host user `orkestr` and an
+existing coordinator worker installation. Put its configuration in
+`$ORKESTR_OVERLAY_DIR/coordinator.json`. Use the same paths and identifiers as
+the installed worker and its handoff scripts. The example uses fictitious values.
+
+```json
+{
+  "workerDir": "/path/to/installed-worker",
+  "stateDir": "/path/to/worker-state",
+  "claudeJobId": "example-job",
+  "claudeSessionId": "11111111-1111-4111-8111-111111111111"
+}
+```
+
+`workerDir` contains `cutover-to-codex.sh` and `rollback-to-claude.sh`.
+`stateDir` contains `coordinator.sqlite3` and the worker lock files.
+Optional absolute paths include `attachmentFile` (defaults to
+`/var/lib/orkestr-coordinator/coordinator-attached.json`), `claudeConfigDir`
+(defaults to the effective user's `.claude`) and `codexHome` (defaults to
+that user's `.codex`). The commands use the configured Claude job's
+`jobs/<job-id>/tmp` directory for the two handoff cursors.
+
+- `orkestr coordinator status --json` reads the attachment and the worker
+  database. The last reply is the most recent completed Codex outbox reply
+  with receipts, even when Claude is selected.
+- `orkestr attach --coordinator claude` opens the configured background job.
+  `orkestr attach --coordinator codex` resumes the saved session with Orkestr
+  posting in dry-run mode. The worker has no standalone park command, so the
+  CLI uses `sudo -n systemctl stop orkestr-codex-coordinator.service` and holds
+  the worker lock while Codex is open. It starts the service on exit,
+  including on termination signals it can handle, if it was active before
+  attach. The host owner needs permission for those systemd operations.
+  Add `--read-only` to print the local transcript without pausing the worker.
+- `orkestr coordinator switch codex|claude --dry-run` prints the plan and the
+  drain check. For a live switch, `--yes` confirms you have let the incumbent
+  finish, kept the Claude watcher stopped, and verified the handoff cursors
+  reflect the last handled inputs. The CLI checks the watcher, cursor files,
+  Codex queue and unsent parts, and Claude job idleness before a Claude to
+  Codex handoff. The handoff scripts handle the transition itself.
+
+The CLI appends action outcomes to `cli-audit.jsonl` in the worker state
+directory, including dry runs. Status leaves the audit log untouched.
+
 WhatsApp deployments that use more than one phone/account should keep the
 routed account configuration in private env or secret-manager state and keep
 skill-only account state outside `ORKESTR_WHATSAPP_ACCOUNT_IDS`. See

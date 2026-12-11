@@ -25,6 +25,7 @@ import { closeThreadRegistryCache } from "../../../packages/storage/src/thread-r
 import { rawAttachWatchText } from "../../../packages/core/src/raw-terminal-watch.js";
 import { resolveV2Target, runV2Attach, v2DelegationOf } from "./v2-attach.js";
 import { resolveThreadTargetArgs } from "./thread-target.js";
+import { attachCoordinator, coordinatorCommand } from "./coordinator-command.js";
 import { findClaudeJobForThread, runClaudeJobAttach } from "./claude-job-attach.js";
 import { defaultApiBase, requestJson } from "./api-client.js";
 import { whatsappPictureAuditCommand } from "./whatsapp-picture-audit-command.js";
@@ -71,6 +72,7 @@ export async function runCli(argv = process.argv.slice(2), context = {}) {
 
   try {
     if (global.help || command === "help") return await writeHelp(ctx);
+    if (command === "attach" && args.includes("--coordinator")) return await attachCoordinator(args, ctx);
     // List numbers resolve up front; a name or id prefix only when the exact
     // argument is not found (no thread list read for an exact target).
     // `attach --chat` is a switch here; elsewhere `--chat` takes a chat id.
@@ -94,6 +96,7 @@ async function dispatchCommand(command, args, ctx, global) {
   if (command === "serve" || command.startsWith("--")) return await serve(command.startsWith("--") ? global.argv : args, ctx);
   if (command === "list") return await list(args, ctx);
   if (command === "status") return await statusCommand(args, ctx);
+  if (command === "coordinator") return await coordinatorCommand(args, ctx);
   if (command === "version") return await versionCommand(args, ctx);
   if (command === "init") return await initCommand(args, ctx);
   if (command === "run") return await runJobCommand(args, ctx);
@@ -2374,6 +2377,9 @@ Common thread commands:
     a chat V2 serves opens its native session (claude/codex) while V2 holds the chat; --interrupt stops a running V2 turn first; --takeover closes another terminal
     --print/--json show its V2 agent and native session; --chat talks to it as the owner through V2; --read-only watches
   orkestr attach --conversation <v2-conversation-id> [--print] [--read-only] [--chat] [--history n] [--json]
+  orkestr attach --coordinator claude|codex [--read-only]
+  orkestr coordinator status [--json]
+  orkestr coordinator switch codex|claude [--yes] [--dry-run]
   orkestr send <thread-name-or-id> "<message>" [--reply-whatsapp|--no-reply-whatsapp] [--idempotency-key <key>] [--json]
   orkestr switch <thread-name-or-id> [codex|claude] [--model m] [--effort e] [--now] [--reason text] [--json]
   orkestr switch --self codex|claude --reason text [--model m] [--json]

@@ -12,6 +12,7 @@
 // audit log (start, end, native id, reason).
 import fs from "node:fs";
 import path from "node:path";
+import { appendAuditLine } from "./audit-log.js";
 
 export const HOLD_FORMAT = "orkestr-native-attach-hold-v1";
 export const ENDED_FORMAT = "orkestr-native-attach-ended-v1";
@@ -144,7 +145,7 @@ export function releaseHold(dir, record, { fsImpl = fs, now = Date.now, gid = nu
   }
   if (auditLog) {
     try {
-      fsImpl.appendFileSync(auditLog, `${JSON.stringify({ ...ended, opened, provider: record.provider, session_id: record.session_id, holder_pid: record.holder_pid, ...extra })}\n`, { mode: 0o600 });
+      appendAuditLine(auditLog, { ...ended, opened, provider: record.provider, session_id: record.session_id, holder_pid: record.holder_pid, ...extra }, fsImpl);
     } catch {}
   }
   const current = readHold(dir, record.conversation_id, { fsImpl, now: at });
