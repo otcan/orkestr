@@ -282,7 +282,7 @@ pub fn Workspace(
                     if global {
                         // An owner-wide view: named as such, with no conversation tabs.
                         div { class: "heading-title",
-                            h2 { if tab() == Tab::Ledger { "Task Center" } else { "{tab().label()}" } }
+                            h2 { "{tab().label()}" }
                             p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
                         }
                         button { class: "back-to-chat", r#type: "button", title: "Back to {title}",

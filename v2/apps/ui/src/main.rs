@@ -333,13 +333,14 @@ fn App() -> Element {
                         {
                             let count = ledger_requests.needs_you_count();
                             let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
+                            let label = orkestr_v2_ui::route::Tab::Ledger.label();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
-                                    "aria-label": if unavailable { "Needs you, {count} open, updates unavailable" } else { "Needs you, {count} open" },
-                                    title: if unavailable { "Needs you updates are unavailable" } else { "Open Needs you" },
+                                    "aria-label": if unavailable { "{label}, {count} open, updates unavailable" } else { "{label}, {count} open" },
+                                    title: if unavailable { "{label} updates are unavailable" } else { "Open {label}" },
                                     onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
-                                    span { class: "global-needs-you-label", "Needs you" }
+                                    span { class: "global-needs-you-label", "{label}" }
                                     span { class: "ledger-count", "aria-hidden": "true", "{count}" }
                                     if unavailable {
                                         span { class: "ledger-update-error", "aria-hidden": "true", "!" }
