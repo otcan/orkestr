@@ -154,6 +154,7 @@ impl Store {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
             held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
+            goal_completion_enabled: self.goal_completion_pilot.as_ref() == Some(&due.conversation),
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)

@@ -41,6 +41,7 @@ mod coordinator;
 pub(crate) mod cut_pass;
 pub mod enrollment;
 pub(crate) mod fence;
+mod goal_completion;
 mod goals;
 mod observe;
 mod query;
@@ -94,6 +95,8 @@ mod tests_cut_pass;
 mod tests_enrolled_turns;
 #[cfg(test)]
 mod tests_fixture;
+#[cfg(test)]
+mod tests_goal_completion;
 #[cfg(test)]
 mod tests_goals;
 #[cfg(test)]
@@ -468,6 +471,9 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
+        if self.goal_completion_pilot.as_ref() == Some(conversation) {
+            goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(receipt)
     }
