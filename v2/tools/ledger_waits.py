@@ -20,6 +20,12 @@ Rules
   outcome and checkable acceptance criteria. Add --goal-id only for a goal
   shown in snapshot. Reuse an existing task for the same work. Core creates
   Task: and /task inputs, so use the task already shown for those messages.
+- For permitted internal work from a connected assistant or a peer, use
+  ordinary task-create with a stable task key. Link the current Core message
+  with task-link-message as context and use task-set-goal for an existing
+  same-thread goal when appropriate. Keep the existing source author and
+  reuse the task on retry. Reserved owner registration and owner answers
+  require a current verified owner input.
 - Start your reply with the registration_confirmation from the receipt as a
   plain line: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
   Use only T-n references from the ledger. Never invent one.
