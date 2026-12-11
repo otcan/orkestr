@@ -15,8 +15,8 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        AdvisoryCheck, GoalEvidence, GoalOwner, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest,
-        NeedsYouRequest, RecordedWait, RequestState,
+        AdvisoryCheck, GoalEvidence, GoalOwner, GoalReview, GoalStatus, LedgerActor, LedgerGoal,
+        LedgerRequest, NeedsYouRequest, RecordedWait, RequestState,
     },
     task_center::{
         GoalThreadCounts, GoalThreadFilter, TaskCenterConversation, ThreadListQuery, ThreadSummary,
@@ -222,24 +222,28 @@ fn GoalItem(
     });
     let disposition = if task_read_failed {
         Some("Linked work unknown")
-    } else if no_open_tasks && !has_decision {
+    } else if no_open_tasks {
         no_open_work(&goal)
     } else {
         None
     };
     let mut dialog = tasks.dialog;
-    let author = change_label(&goal, (access.ledger.clock)());
+    let now = (access.ledger.clock)();
+    let author = change_label(&goal, now);
     let editor = enrolled.then(|| goal.clone());
     let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation));
     let next_check = check_label(goal.work_fields.next_check);
     let state = goal.state;
+    let verified = goal
+        .last_verified_progress
+        .map(|mark| format!("{} · {}", mark.summary, ledger::ago(now, mark.occurred_ms)));
     let next_step = match goal.recorded {
         Some(recorded) => recorded.next_step,
         None if has_decision => None,
         None => state.next_recommendation,
     };
-    let has_details = state.objective.is_some()
-        || state.progress.is_some()
+    let has_details = (!has_decision && state.objective.is_some())
+        || verified.is_some()
         || next_step.is_some()
         || disposition.is_some()
         || responsible.is_some()
@@ -250,18 +254,19 @@ fn GoalItem(
         li { class: "task-center-row", "data-goal": "{goal.id}",
             div { class: "task-center-row-heading",
                 h4 { "{state.title}" }
-                GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: false }
+                GoalChips { status: state.status, owner_authored: state.owner_authored }
             }
             if let Some(request) = goal.pending_decision.filter(|_| has_decision) {
-                GoalDecisionCard { key: "{request.id}", request, inline: true }
+                GoalDecisionCard { key: "{request.id}", request, inline: true,
+                    review: GoalReview { goal_id: goal.id, current_objective: state.objective.clone() } }
             }
             if has_details {
                 dl { class: "task-center-fields",
-                    if state.objective.is_some() {
+                    if !has_decision && state.objective.is_some() {
                         Field { label: "Current outcome", value: state.objective }
                     }
-                    if state.progress.is_some() {
-                        Field { label: "Progress", value: state.progress }
+                    if verified.is_some() {
+                        Field { label: "Verified progress", value: verified }
                     }
                     if next_step.is_some() {
                         Field { label: "Next step", value: next_step }
@@ -288,7 +293,13 @@ fn GoalItem(
                     }
                 }
             }
-            small { class: "ledger-meta", "{author}" }
+            details { class: "task-center-row-evidence",
+                summary { "Goal details" }
+                if let Some(progress) = state.progress {
+                    p { strong { "Reported progress " } "{progress}" }
+                }
+                small { class: "ledger-meta", "{author}" }
+            }
             div { class: "task-center-row-heading",
                 if let Some(goal) = editor {
                     GoalEditor { conversation: conversation.id, goal, total }
@@ -314,9 +325,7 @@ fn no_open_work(goal: &LedgerGoal) -> Option<&'static str> {
     if goal.state.status != GoalStatus::Active {
         return None;
     }
-    if matches!(goal.work_fields.wait, RecordedWait::Conditions { .. })
-        || !goal.state.blockers.is_empty()
-    {
+    if matches!(goal.work_fields.wait, RecordedWait::Conditions { .. }) {
         return Some("Waiting on a recorded condition");
     }
     if matches!(goal.work_fields.next_check, AdvisoryCheck::Date { .. }) {
@@ -388,6 +397,10 @@ fn GoalPanel(
     let access = use_context::<TaskCenterAccess>();
     let editor = enrolled.then(|| goal.clone());
     let state = goal.state;
+    let review = GoalReview {
+        goal_id: goal.id,
+        current_objective: state.objective.clone(),
+    };
     let responsible = responsible_label(&goal.work_fields.responsible, None);
     let reported_owner = if responsible.is_none() {
         match state.owner {
@@ -418,7 +431,8 @@ fn GoalPanel(
             summary {
                 GoalPriority { priority: state.priority.unwrap_or(1) as usize }
                 span { "{state.title}" }
-                GoalChips { status: state.status, owner_authored: state.owner_authored, decision_needed: goal.pending_decision.is_some() }
+                GoalChips { status: state.status, owner_authored: state.owner_authored,
+                    decision: goal.pending_decision.clone() }
             }
             div { class: "task-center-goal-detail",
                 dl { class: "task-center-fields",
@@ -468,7 +482,7 @@ fn GoalPanel(
                     GoalEditor { conversation, goal, total }
                 }
                 if let Some(request) = goal.pending_decision {
-                    GoalDecisionCard { key: "{request.id}", request }
+                    GoalDecisionCard { key: "{request.id}", request, review }
                 }
             }
         }
@@ -479,7 +493,7 @@ fn GoalPanel(
 pub(crate) fn GoalChips(
     status: GoalStatus,
     owner_authored: bool,
-    decision_needed: bool,
+    #[props(default)] decision: Option<LedgerRequest>,
 ) -> Element {
     let (label, slug) = match status {
         GoalStatus::Active => ("Active", "active"),
@@ -495,20 +509,30 @@ pub(crate) fn GoalChips(
         if owner_authored {
             span { class: "task-center-chip", "data-state": "owner-set", "Owner-set" }
         }
-        if decision_needed {
-            span { class: "task-center-chip", "data-state": "needs_you", "Decision needed" }
+        if let Some(request) = decision {
+            span { class: "task-center-chip", "data-state": "needs_you",
+                "{request.short_ref} · "
+                if !request.blocking { "Optional review · " }
+                if request.question.trim().is_empty() { "Decision details unavailable" } else { "{request.question}" }
+            }
         }
     }
 }
 
 #[component]
-fn GoalDecisionCard(request: LedgerRequest, #[props(default)] inline: bool) -> Element {
+fn GoalDecisionCard(
+    request: LedgerRequest,
+    review: GoalReview,
+    #[props(default)] inline: bool,
+) -> Element {
     rsx! {
         ul { class: "ledger-cards", "data-state": inline.then_some("needs_you"),
             NeedsYouCard {
                 key: "{request.id}",
-                goal_proposal: inline,
-                item: NeedsYouRequest { request, conversation_title: None, task_short_ref: None, task_title: None },
+                item: NeedsYouRequest {
+                    request, conversation_title: None, task_short_ref: None, task_title: None,
+                    goal_review: Some(review),
+                },
             }
         }
     }
@@ -561,7 +585,16 @@ mod tests {
             note: None,
         };
         assert_eq!(no_open_work(&goal), Some("Scheduled review"));
-        goal.state.blockers.push("Awaiting a buyer decision".into());
+        goal.work_fields.wait = RecordedWait::Conditions {
+            conditions: vec![orkestr_v2_contracts::ledger::RecordedCondition {
+                condition: "Buyer decision".into(),
+                reason: "Confirm the result.".into(),
+                actor: orkestr_v2_contracts::ledger::ResponsibleParty::External {
+                    label: "Buyer".into(),
+                },
+                evidence_ids: vec![],
+            }],
+        };
         assert_eq!(no_open_work(&goal), Some("Waiting on a recorded condition"));
         goal.state.status = GoalStatus::Paused;
         assert_eq!(no_open_work(&goal), Some("Paused"));

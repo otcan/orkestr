@@ -158,7 +158,7 @@ pub fn ChatGoals(conversation: String) -> Element {
                     div { class: "task-center-row-heading",
                         strong { "{goal.state.title}" }
                         GoalChips { status: goal.state.status, owner_authored: goal.state.owner_authored,
-                            decision_needed: goal.pending_decision.is_some() }
+                            decision: goal.pending_decision.clone() }
                     }
                     if index == 0 {
                         dl { class: "task-center-fields",

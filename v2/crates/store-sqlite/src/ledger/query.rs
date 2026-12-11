@@ -15,6 +15,9 @@ const NEEDS_YOU: &str = "WHERE r.owner_id=?1 AND r.state IN ('open','response_re
 const OLDEST_FIRST: &str = "r.created_ms, r.number";
 const PRIORITY_FIRST: &str =
     "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";
+const GOAL_REVIEW_JOIN: &str = "LEFT JOIN ledger_goal_proposals gplan ON gplan.request_id=r.id
+ LEFT JOIN ledger_goals g ON g.id=gplan.goal_id AND g.owner_id=r.owner_id
+ AND g.conversation_id=r.conversation_id";
 // Leave space for the count summary within the live channel's 4 MiB read budget.
 const NEEDS_YOU_CARD_BYTES: usize = 3 * 1024 * 1024;
 
@@ -60,10 +63,12 @@ fn fit_card_bytes(items: &mut Vec<NeedsYouRequest>) -> Result<()> {
 async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYouRequest>> {
     let rows = sqlx::query(&format!(
         "{UNLISTED_CONVERSATIONS}
-         SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title
+         SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title,
+                g.id AS review_goal_id,json_extract(g.state,'$.objective') AS current_objective
          FROM ledger_requests r
          LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
          LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id
+         {GOAL_REVIEW_JOIN}
          {NEEDS_YOU} ORDER BY {order} LIMIT ?2"
     ))
         .bind(owner)
@@ -74,11 +79,21 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
     rows.iter()
         .map(|row| {
             let number: Option<i64> = column(row, "task_number")?;
+            let goal_id: Option<String> = column(row, "review_goal_id")?;
+            let goal_review = goal_id
+                .map(|id| -> Result<_> {
+                    Ok(GoalReview {
+                        goal_id: LedgerGoalId(Uuid::parse_str(&id).map_err(unavailable)?),
+                        current_objective: column(row, "current_objective")?,
+                    })
+                })
+                .transpose()?;
             Ok(NeedsYouRequest {
                 request: request(row)?,
                 task_title: column(row, "task_title")?,
                 task_short_ref: number.map(task_ref),
                 conversation_title: column(row, "conversation_title")?,
+                goal_review,
             })
         })
         .collect()
@@ -95,9 +110,10 @@ impl Store {
         let me = owner.to_string();
         let mut items = needs_you(&mut tx, &me, OLDEST_FIRST).await?;
         fit_card_bytes(&mut items)?;
-        let counts: Vec<(String, i64)> = sqlx::query_as(&format!(
+        let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
             "{UNLISTED_CONVERSATIONS}
-             SELECT r.conversation_id, count(*) FROM ledger_requests r
+             SELECT r.conversation_id,count(*),count(g.id) FILTER (WHERE r.blocking=0)
+             FROM ledger_requests r {GOAL_REVIEW_JOIN}
              {NEEDS_YOU} GROUP BY r.conversation_id"
         ))
         .bind(&me)
@@ -106,10 +122,12 @@ impl Store {
         .map_err(unavailable)?;
         let mut by_conversation = std::collections::BTreeMap::new();
         let mut total = 0;
-        for (conversation, count) in counts {
+        let mut optional_goal_reviews = 0;
+        for (conversation, count, reviews) in counts {
             let count = u32::try_from(count).map_err(unavailable)?;
             by_conversation.insert(conversation, count);
             total += u64::from(count);
+            optional_goal_reviews += u64::try_from(reviews).map_err(unavailable)?;
         }
         let snapshot_sequence = event_sequence(&mut tx, &me).await?;
         tx.commit().await.map_err(unavailable)?;
@@ -118,6 +136,7 @@ impl Store {
             items,
             by_conversation,
             total,
+            optional_goal_reviews,
             snapshot_sequence,
         })
     }

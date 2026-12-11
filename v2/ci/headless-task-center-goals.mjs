@@ -157,7 +157,7 @@ export async function allGoals({ page, state, origin, phone }) {
   await page.click(`${list} button[aria-disabled=false]`);
   await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '2');
-  await expectText(`${row(4103)} [data-request="R-23"]`, 'Approve this goal change?');
+  await expectText(`${row(4103)} [data-request="R-23"]`, approve.request.question);
   await expectText(`${row(4103)} [data-request="R-23"]`, 'Optional goal change');
   await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed outcome Check the sample reports');
   await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed next step Compare the synthetic evidence.');
@@ -169,7 +169,7 @@ export async function allGoals({ page, state, origin, phone }) {
   assert.equal(await page.$(`${row(4101)} [data-priority]`), null);
   await expectText(`${row(4103)} dl`, 'Finish the existing sample.');
   assert.equal(await page.$eval(`${row(4103)} dl`, n => n.textContent.includes('Compare the synthetic evidence.')), false);
-  await expectText(`${row(4106)} dl`, 'Three samples verified');
+  await expectText(`${row(4106)} details`, 'Three samples verified');
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
   await expectText(`${row(4106)} small`, 'min ago');
   assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 0);
@@ -208,7 +208,7 @@ export async function allGoals({ page, state, origin, phone }) {
   threads[1].goals[2].progress = 'Four samples verified';
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0, 'Goals uses the Task Center live watch');
-  await expectText(`${row(4106)} dl`, 'Four samples verified');
+  await expectText(`${row(4106)} details`, 'Four samples verified');
 
   const search = '[aria-label="Search threads and goals"]';
   const before = state.goalThreadQueries.length;
@@ -222,4 +222,75 @@ export async function allGoals({ page, state, origin, phone }) {
   assert.ok(pushChanged(state, counters) > 0);
   await expectText(list, 'No matching threads');
   assert.equal(await page.$(`${list} .task-center-row`), null);
+}
+
+export async function jobsDecisionCards({ page, state, origin }) {
+  const title = 'Qualified freelance leads and recruiter replies are ready for review';
+  const review = decision(10, A, 'Jobs',
+    'Each of the three candidates accepts a verified freelance engagement on their own confirmed terms.');
+  // Keep the Jobs short ref without reusing the earlier R-10 response history.
+  review.request.id = id(4121);
+  review.request.question = `Change the objective for ${title}?`;
+  review.goal_review = { goal_id: id(4120), current_objective: null };
+  const approval = request(18, A, 'Jobs', 'approval', 'Send the revised recruiter reply shown below?', {
+    id: id(4122),
+    action: { digest: 'e'.repeat(64), summary: 'Send the revised reply to recruiter@example.test, without an attachment.' },
+    context: 'Ask for the scope, start, allocation and work-location requirements of remote mandates.',
+    after_answer: 'Verify the exact draft before sending it once.',
+  });
+  approval.task_short_ref = null;
+  approval.task_title = null;
+  state.ledgerItems = [review, approval];
+  state.taskCenter = { rows: [], threads: [thread(A, 'Jobs', [
+    goal(4120, { title, status: 'active', pending_decision: review.request,
+      progress: 'Inbox checked. No new sends. Listing B has a conversation-only DPIA question.',
+      next_recommendation: 'Review Listing A and verify the other opportunities.',
+      recorded: { status: 'active', next_step: 'Continue weekday inbox triage and source checks.' },
+      work_fields: {
+        responsible: { kind: 'agent', conversation_id: A },
+        next_check: { kind: 'date', date: '2026-12-14', timezone: 'Europe/Berlin' },
+      },
+    }),
+  ])] };
+  const posts = state.ledgerPosts.length;
+  const text = (selector, value) => page.waitForFunction(
+    (target, expected) => document.querySelector(target)?.textContent.includes(expected),
+    { timeout: 10000 }, selector, value);
+
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text('[aria-label="Actions and questions"] h3', 'Actions and questions · 1');
+  await text('[aria-label="Optional goal reviews"] h3', 'Optional goal reviews · 1');
+  await text('[aria-label="Actions and questions"] [data-request="R-18"]', approval.request.question);
+  await text('[aria-label="Actions and questions"] [data-request="R-18"]', approval.request.action.summary);
+  await text('[aria-label="Optional goal reviews"] [data-request="R-10"]', review.request.question);
+  assert.equal(await page.$$eval('[aria-label="Open requests"] [data-request]', cards => cards.length), 2);
+
+  const previousOwnerTasks = state.ownerTasks;
+  state.ownerTasks = {
+    conversation: A, goals: [{ goal_id: id(4120), goal_n: 1, title }], tasks: [], threadReads: 0,
+  };
+  try {
+    await page.click('.task-center-views a[href="#ledger/goals"]');
+    const card = `.task-center-row[data-goal="${id(4120)}"]`;
+    await text(`${card} [data-request="R-10"]`, 'No accepted objective yet');
+    await text(`${card} [data-request="R-10"]`, 'Work can continue. Answer in the web app.');
+    await text(`${card} dl`, 'Scheduled review');
+    await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
+    await text(`${card} details`, 'Listing B');
+    assert.equal(await page.$eval(`${card} details`, details => details.open), false);
+    assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
+  } finally {
+    state.ownerTasks = previousOwnerTasks;
+  }
+
+  state.ledgerItems = [request(25, A, 'Jobs', 'approval', '', {
+    id: id(4123),
+    action: { digest: 'c'.repeat(64), summary: 'Synthetic action with incomplete details.' },
+  })];
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await text('[data-request="R-25"]', 'Decision details unavailable.');
+  assert.equal(await page.$('[data-request="R-25"] .ledger-actions'), null);
+  assert.equal(state.ledgerPosts.length, posts);
 }

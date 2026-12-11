@@ -104,6 +104,7 @@ async function api(state, req, res, url) {
     for (const { request } of open) counts[request.conversation_id] = (counts[request.conversation_id] ?? 0) + 1;
     const items = open.toSorted((a, b) => a.request.created_ms - b.request.created_ms).slice(0, state.ledgerLimit);
     return json(res, 200, { items, by_conversation: counts, total: open.length,
+      optional_goal_reviews: open.filter(item => item.goal_review && !item.request.blocking).length,
       truncated: items.length < open.length, snapshot_sequence: state.ledgerPosts.length + (state.taskCenterSequence ?? 0) });
   }
   if (path === '/api/v2/ledger' && req.method === 'GET') {

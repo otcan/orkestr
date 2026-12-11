@@ -140,22 +140,22 @@ fn NeedsYou() -> Element {
                 p { class: "ledger-status", role: "status", "Nothing needs you right now." }
             },
             Some(list) => rsx! {
-                if list.omitted() > 0 {
-                    p { class: "ledger-status",
-                        "{list.total()} open · "
+                p { class: "ledger-status",
+                    "{list.total()} open"
+                    if list.omitted() > 0 {
+                        " · "
                         span { class: "ledger-omitted", "{list.omitted()} more not shown" }
                     }
                 }
-                for (id, items) in list.threads() {
-                    section { key: "{id}", class: "ledger-group ledger-thread",
-                        div { class: "ledger-group-heading",
-                            h3 { "{ledger::conversation_label(items, id)} · {list.count(id)} open" }
-                            a { class: "ledger-open-thread",
-                                href: Route::Conversation { id: id.into(), tab: Tab::Chat }.hash(), "Open thread" }
-                        }
-                        ul { class: "ledger-cards",
-                            for item in items {
-                                NeedsYouCard { key: "{item.request.id}", item: item.clone() }
+                for (optional, label, count) in [
+                    (false, "Actions and questions", list.total().saturating_sub(list.optional_goal_reviews())),
+                    (true, "Optional goal reviews", list.optional_goal_reviews()),
+                ] {
+                    if count > 0 {
+                        section { key: "{label}", "aria-label": label,
+                            h3 { "{label} · {count}" }
+                            for (id, items) in list.threads() {
+                                { request_thread(list, id, items, optional) }
                             }
                         }
                     }
@@ -163,5 +163,38 @@ fn NeedsYou() -> Element {
             },
         }
     }
+    }
+}
+
+fn request_thread(
+    list: &ledger::NeedsYou,
+    id: &str,
+    items: &[orkestr_v2_contracts::ledger::NeedsYouRequest],
+    optional: bool,
+) -> Element {
+    let mut group = items
+        .iter()
+        .filter(|item| item.is_optional_goal_review() == optional)
+        .peekable();
+    if group.peek().is_none() {
+        return rsx! {};
+    }
+    let title = ledger::conversation_label(items, id);
+    rsx! {
+        section { key: "{id}", class: "ledger-group ledger-thread",
+            div { class: "ledger-group-heading",
+                h3 {
+                    "{title}"
+                    if list.optional_goal_reviews() == 0 { " · {list.count(id)} open" }
+                }
+                a { class: "ledger-open-thread",
+                    href: Route::Conversation { id: id.into(), tab: Tab::Chat }.hash(), "Open thread" }
+            }
+            ul { class: "ledger-cards",
+                for item in group {
+                    NeedsYouCard { key: "{item.request.id}", item: item.clone() }
+                }
+            }
+        }
     }
 }

@@ -181,6 +181,7 @@ fn TaskItem(row: TaskRow) -> Element {
                         task_title: row.current_task.clone(),
                         task_short_ref: Some(short_ref.clone()),
                         conversation_title: row.conversation.title.clone(),
+                        goal_review: None,
                     });
                 }
             }
