@@ -78,13 +78,13 @@ fn row() -> Value {
 fn task_center_rows_keep_read_fields_and_conversation_grouping() {
     let page: TaskListPage =
         decode(json!({ "rows": [row()], "total": 1, "truncated": false })).unwrap();
-    let row = page.rows.into_iter().next().unwrap();
-    assert_eq!(row.signals.rows[0].reason, "No recent activity");
+    let first = page.rows.into_iter().next().unwrap();
+    assert_eq!(first.signals.rows[0].reason, "No recent activity");
     assert_eq!(
-        row.work_fields.responsible,
+        first.work_fields.responsible,
         orkestr_v2_contracts::ledger::ResponsibleParty::Owner
     );
-    let task = Task::from(row);
+    let task = Task::from(first);
     assert_eq!(task.status, Status::Stalled);
     assert_eq!(task.t_ref, "T-31");
     assert_eq!(task.linked_message_ids, [MESSAGE]);
