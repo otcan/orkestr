@@ -76,13 +76,6 @@ async fn goal_completion_pilot_admits_one_owned_successor() {
         .await
         .unwrap();
     assert!(completed.applied);
-    assert!(
-        pilot
-            .ledger_agent_command(&lab.grant, &lab.c, &command)
-            .await
-            .unwrap()
-            .duplicate
-    );
     let source_event: String =
         sqlx::query_scalar("SELECT event FROM ledger_events WHERE sequence=?")
             .bind(completed.event_sequence)
@@ -130,6 +123,14 @@ async fn goal_completion_pilot_admits_one_owned_successor() {
         .await
         .unwrap()
         .with_goal_completion_pilot(lab.c.clone());
+    // The caller lost the completion response and retries after a reopen.
+    // Core returns the original receipt instead of scheduling more work.
+    let replayed = reopened
+        .ledger_agent_command(&lab.grant, &lab.c, &command)
+        .await
+        .unwrap();
+    assert!(replayed.duplicate);
+    assert_eq!(replayed.event_sequence, completed.event_sequence);
     let restarted = reopened
         .authorize_timer_supervisor(lab.case.token())
         .await
