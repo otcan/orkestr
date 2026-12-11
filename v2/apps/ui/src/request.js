@@ -30,7 +30,9 @@ const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/des
 const ledger = (input.method === "GET" && (["/api/v2/ledger", "/api/v2/ledger/needs-you", "/api/v2/operator-alerts"].includes(input.path) ||
         /^\/api\/v2\/ledger\/tasks(?:\?(?:conversation=[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}&)?closed=(?:true|false)(?:&limit=[0-9]{1,3})?)?$/.test(input.path) ||
         /^\/api\/v2\/ledger\/tasks\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(input.path))) ||
-    (input.method === "POST" && input.path === "/api/v2/ledger/commands");
+    (input.method === "GET" && /^\/api\/v2\/ledger\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/tasks(?:\?cursor=[A-Za-z0-9%._~-]{1,2048})?$/.test(input.path)) ||
+    (input.method === "POST" && (input.path === "/api/v2/ledger/commands" ||
+        /^\/api\/v2\/ledger\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/tasks-for-messages$/.test(input.path)));
 // Task Center reads use bounded query fields in the order the UI emits them.
 const taskCenter = input.method === "GET" && (
     input.path === "/api/v2/task-center/counters" ||
@@ -59,7 +61,7 @@ const workspace = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA
 const updates = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/updates\?(?:after_sequence|before_sequence)=[0-9]{1,19}&limit=100$/.test(input.path);
 const modelSettings = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/settings\?include_default_model=true(?:&include_coordinator=true)?$/.test(input.path);
 const intelligence = input.method === "GET" && /^\/api\/v2\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/intelligence$/.test(input.path);
-if (!ledger && !taskCenter && !goals && !sidebarGoals && !enrollment && !modelSettings && !intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates &&!security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
+if (!ledger && !taskCenter && !goals && !sidebarGoals && !enrollment && !modelSettings && !intelligence && !deskRequest && !health && !signIn && !localAccount && !sites && !appLinks && !workspace && !updates && !security.test(input.path) && !vault.test(input.path) && !credentials.test(input.path) && !route.test(input.path) && !(manage.test(input.path) && !input.path.includes("..")) && !(sidebar.test(input.path) && !input.path.includes(".."))) throw new Error("Invalid API path");
 const headers = {"Content-Type": "application/json"};
 if (localAccount) headers["x-orkestr-local-setup"] = "1";
 if (input.csrf && !["GET", "HEAD"].includes(input.method)) headers["x-orkestr-csrf"] = input.csrf;

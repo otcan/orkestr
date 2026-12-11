@@ -5,6 +5,8 @@ use crate::{
     task_center_goal_editor::GoalEditor,
     task_center_goals::GoalChips,
     task_center_rows::Field,
+    task_controller::{Dialog, ThreadTaskState},
+    task_panel::{NewTaskButton, OpenTaskCount, TaskReadError, TaskRows},
     transport,
 };
 use dioxus::prelude::*;
@@ -41,6 +43,11 @@ pub fn use_show_sidebar_goals() -> (Signal<Option<bool>>, Callback<bool>) {
 #[component]
 pub fn ChatGoals(conversation: String) -> Element {
     let previews = use_context::<SidebarGoals>().0;
+    let tasks = use_context::<ThreadTaskState>();
+    let snapshot = tasks.snapshot.read();
+    let tasks_available = (tasks.available)();
+    let mut dialog = tasks.dialog;
+    let open_task = use_callback(move |task| dialog.set(Some(Dialog::for_task(&task))));
     let mut expanded = use_signal(|| false);
     let mut revision = use_signal(|| 0u64);
     let mut waiting = use_signal(|| None::<document::Eval>);
@@ -81,7 +88,7 @@ pub fn ChatGoals(conversation: String) -> Element {
     let enrolled = preview.as_ref().is_some_and(|row| row.enrolled)
         || goals.is_some_and(|page| page.goals_enabled);
     let failed = read.as_ref().is_some_and(Result::is_err);
-    let (show_bar, show_panel) = goal_visibility(total, enrolled, failed);
+    let (show_bar, show_panel) = goal_visibility(total, enrolled, failed, tasks_available);
     if !show_bar {
         return rsx! {};
     }
@@ -102,7 +109,11 @@ pub fn ChatGoals(conversation: String) -> Element {
             } else {
                 span { class: "ledger-meta", "No goal yet" }
             }
-            span { "data-task-slot": "thread-open-task-count" }
+            span { "data-task-slot": "thread-open-task-count",
+                if let Some(snapshot) = snapshot.as_ref() {
+                    OpenTaskCount { count: snapshot.open_count() }
+                }
+            }
             if enrolled && goals.is_some() {
                 if let Some(goal) = main {
                     GoalEditor { key: "{goal.id}", conversation: conversation_id.clone(), goal: goal.clone(), total,
@@ -119,7 +130,7 @@ pub fn ChatGoals(conversation: String) -> Element {
                 button { class: "chat-goal-collapse", r#type: "button", "aria-expanded": expanded(),
                     "aria-label": if expanded() { "Collapse goals" } else { "Expand goals" },
                     onclick: move |_| expanded.set(!expanded()),
-                    if expanded() { "Collapse" } else { "Goals · {total}" }
+                    if expanded() { "Collapse" } else if total > 0 { "Goals · {total}" } else { "Show tasks" }
                 }
             }
         }
@@ -128,10 +139,14 @@ pub fn ChatGoals(conversation: String) -> Element {
             "data-expanded": "{pane_expanded}", "aria-busy": read.is_none(),
             header {
                 h3 { "Goals and tasks" }
+                if snapshot.is_some() {
+                    NewTaskButton { state: tasks }
+                }
                 if enrolled && total > 0 {
                     GoalEditor { conversation: conversation_id.clone(), total }
                 }
             }
+            TaskReadError { state: tasks }
             if read.is_none() {
                 p { class: "ledger-status", role: "status", "Loading goals…" }
             }
@@ -155,12 +170,22 @@ pub fn ChatGoals(conversation: String) -> Element {
                     if enrolled {
                         GoalEditor { conversation: conversation_id.clone(), goal: goal.clone(), total }
                     }
-                    div { "data-task-slot": "thread-goal-tasks" }
+                    div { "data-task-slot": "thread-goal-tasks",
+                        if let Some(snapshot) = snapshot.as_ref() {
+                            TaskRows { tasks: snapshot.for_goal(&goal.id.to_string()).to_vec(),
+                                plan_now_ms: (tasks.clock)(), onopen: open_task }
+                        }
+                    }
                 }
             }
             section { class: "chat-goal chat-goal-no-goal",
                 h4 { class: "chat-goal-group-heading", "No goal" }
-                div { "data-task-slot": "thread-unlinked-tasks" }
+                div { "data-task-slot": "thread-unlinked-tasks",
+                    if let Some(snapshot) = snapshot.as_ref() {
+                        TaskRows { tasks: snapshot.no_goal.clone(),
+                            plan_now_ms: (tasks.clock)(), onopen: open_task }
+                    }
+                }
             }
         }
         }
@@ -188,8 +213,14 @@ fn use_goal_page(
     })
 }
 
-fn goal_visibility(total: usize, enrolled: bool, failed: bool) -> (bool, bool) {
-    (enrolled || total > 0 || failed, total > 0)
+fn goal_visibility(
+    total: usize,
+    enrolled: bool,
+    failed: bool,
+    tasks_available: bool,
+) -> (bool, bool) {
+    let show_panel = total > 0 || tasks_available;
+    (show_panel || enrolled || failed, show_panel)
 }
 
 #[cfg(test)]
@@ -206,9 +237,14 @@ mod tests {
 
     #[test]
     fn empty_threads_keep_only_the_bar_if_they_can_set_goals_or_retry() {
-        assert_eq!(goal_visibility(0, false, false), (false, false));
-        assert_eq!(goal_visibility(0, true, false), (true, false));
-        assert_eq!(goal_visibility(0, false, true), (true, false));
-        assert_eq!(goal_visibility(2, false, false), (true, true));
+        assert_eq!(goal_visibility(0, false, false, false), (false, false));
+        assert_eq!(goal_visibility(0, true, false, false), (true, false));
+        assert_eq!(goal_visibility(0, false, true, false), (true, false));
+        assert_eq!(goal_visibility(2, false, false, false), (true, true));
+    }
+
+    #[test]
+    fn tasks_keep_the_panel_accessible_without_goals_or_enrollment() {
+        assert_eq!(goal_visibility(0, false, false, true), (true, true));
     }
 }

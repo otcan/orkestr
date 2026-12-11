@@ -116,6 +116,19 @@ pub fn full(at_ms: i64) -> String {
     )
 }
 
+/// Calendar date for date inputs, in the same timezone as the transcript.
+pub fn date_input(at_ms: i64) -> String {
+    let at = local(at_ms);
+    format!("{:04}-{:02}-{:02}", at.year, at.month, at.day)
+}
+
+/// A task due on a calendar date is due at the end of that day in Berlin.
+pub fn end_of_date(value: &str) -> Option<i64> {
+    let end = parse(&format!("{value}T23:59:59.999Z"))?;
+    let due = end - berlin_offset_minutes(end) * 60_000;
+    (due > 0 && date_input(due) == value).then_some(due)
+}
+
 /// RFC 3339 (`2026-10-21T14:42:05.123Z`, `+02:00`) to Unix ms.
 pub fn parse(value: &str) -> Option<i64> {
     let b = value.as_bytes();

@@ -132,6 +132,7 @@ pub fn Workspace(
     });
     let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
     crate::task_center_controller::provide_task_center(ledger, csrf.clone(), onexpired);
+    crate::task_controller::provide_task_access(csrf.clone(), session_scope, onexpired, ledger);
     let goal_previews = use_signal(std::collections::BTreeMap::new);
     use_context_provider(|| crate::chat_goals::SidebarGoals(goal_previews));
 
@@ -339,7 +340,7 @@ pub fn Workspace(
                 } else if tab().shows_chat() {
                     SelectedConversation {
                         key: "{current()}-{session_scope.read().generation()}-{reload}",
-                        id: current(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
+                        id: current(), thread_name: title(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
                         onfiles: move |open: bool| tab.set(if open { Tab::Files } else { Tab::Chat }),
                         onexpired
                     }

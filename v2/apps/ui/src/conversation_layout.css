@@ -11,12 +11,12 @@
  grid-template-columns: minmax(0, 1fr) auto;
  /* The composer takes what it needs up to about half the pane, then scrolls. */
  --composer-max-height: 52%;
- grid-template-rows: minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
- grid-template-areas: "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
+ grid-template-rows: minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+ grid-template-areas: "transcript drawer" "connection drawer" "composer drawer";
 }
 .conversation-pane.native-conversation:has(> .ledger-strip) {
- grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
- grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
+ grid-template-rows: auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+ grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "composer drawer";
 }
 .native-conversation > .ledger-strip { grid-area: needs-you; }
 .native-conversation > .conversation-scroll { grid-area: transcript; padding: 1.25rem max(1.1rem, calc((100% - var(--conversation-column)) / 2)); }
@@ -24,15 +24,22 @@
    lines up whether or not either one scrolls. */
 .native-conversation > .conversation-scroll, .native-conversation > .composer-dock { scrollbar-gutter: stable both-edges; }
 .native-conversation > .connection-bar { grid-area: connection; }
-.native-conversation > .jump-latest-anchor { grid-area: jump; }
-.native-conversation .jump-latest { right: max(1rem, calc((100% - var(--conversation-column)) / 2)); }
 /* Bubbles keep a comfortable line length inside the column. */
 .native-conversation .user-message, .native-conversation .archived-user { max-width: min(82%, 44rem); }
 .native-conversation .assistant-message, .native-conversation .archived-message, .native-conversation .assistant-proposal { max-width: min(96%, 56rem); }
 @container conversation-pane (min-width: 1400px) {
- .native-conversation > .conversation-scroll, .native-conversation > .composer-dock, .native-conversation > .jump-latest-anchor { --conversation-column: 64rem; }
+ .native-conversation > .conversation-scroll, .native-conversation > .composer-dock { --conversation-column: 64rem; }
 }
 .native-conversation > .composer-dock { grid-area: composer; max-height: none; min-height: 0; padding: .6rem max(1.1rem, calc((100% - var(--conversation-column)) / 2)) max(.7rem, env(safe-area-inset-bottom)); }
+
+/* Keep Jump to latest beside the run state so it cannot cover transcript controls. */
+.native-conversation .composer-toolbar {
+ display: grid;
+ grid-template-columns: minmax(0, 1fr) auto;
+ align-items: start;
+}
+.native-conversation .jump-latest-anchor { display: contents; }
+.native-conversation .jump-latest { position: static; min-height: 44px; margin-inline-start: .5rem; }
 
 /* Composer actions: Attach and Paste text, then the folder chip (its state,
    and Connect in one click; a connected folder links to Files, ORK-809). */
@@ -139,7 +146,6 @@
  .native-conversation .assistant-message, .native-conversation .archived-message, .native-conversation .assistant-proposal { max-width: 96%; }
  .native-conversation > .conversation-scroll { padding: .9rem .7rem; }
  .native-conversation > .composer-dock { padding-inline: .6rem; }
- .native-conversation .jump-latest { right: .8rem; }
 }
 @media (max-width: 52rem), (pointer: coarse) {
  .conversation-pane.native-conversation { --composer-max-height: 56%; }
@@ -150,9 +156,9 @@
 }
 
 .conversation-pane.native-conversation:has(> .chat-goal-bar) {
- grid-template-rows: auto auto auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
+ grid-template-rows: auto auto auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
  grid-template-areas: "goal-bar drawer" "goal-strip drawer" "needs-you drawer" "transcript drawer"
-                      "connection drawer" "jump drawer" "composer drawer";
+                      "connection drawer" "composer drawer";
 }
 .chat-goal-bar {
  grid-area: goal-bar;

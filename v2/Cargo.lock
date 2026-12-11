@@ -4206,6 +4206,7 @@ dependencies = [
  "orkestr-v2-contracts",
  "serde",
  "serde_json",
+ "uuid",
  "web-sys",
 ]
 

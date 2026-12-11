@@ -17,6 +17,7 @@ import {
   missing, body, liveMap, V1_GROUP, V1_WORKER, V1_INSTANCE_REF, V1_LINKS, sidebar, v1History,
 } from './headless-workspace-fixtures.mjs';
 import { taskCenterApi } from './headless-task-center-mock.mjs';
+import { ownerTasksApi } from './headless-owner-tasks-mock.mjs';
 import { conversationApi } from './headless-workspace-conversation-mock.mjs';
 
 export { A, B, C, V1_GROUP, V1_WORKER, V1_INSTANCE_REF, V1_LINKS, FORMATTED, createState } from './headless-workspace-fixtures.mjs';
@@ -93,6 +94,7 @@ async function api(state, req, res, url) {
     res.setHeader('etag', snapshotTag(state, path));
     return json(res, 200, state.operatorAlerts);
   }
+  if (await ownerTasksApi(state, req, res, url, json, body)) return;
   if (await taskCenterApi(state, req, res, url, json, body)) return;
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });

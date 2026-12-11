@@ -405,7 +405,11 @@ fn SidebarRow(
                             if preview.total > 1 { small { if preview.total == 2 { "+1 goal" } else { "+{preview.total - 1} goals" } } }
                         }
                     }
-                    span { "data-task-slot": "sidebar-open-task-count" }
+                    span { "data-task-slot": "sidebar-open-task-count",
+                        if let Some(id) = entry.conversation_id.as_ref() {
+                            crate::task_panel::SidebarOpenTaskCount { conversation: id.to_string() }
+                        }
+                    }
                     span { class: "choice-bottom",
                         if let Some(state) = work.clone() {
                             span { class: "work-state {state.tone.class()}", "{state.label}" }

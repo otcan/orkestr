@@ -1,0 +1,119 @@
+/* Keep the No goal group available on narrow panes when it has task rows. */
+.chat-goal-panel .chat-goal-no-goal:has(.owner-task-row) { display: grid; }
+.owner-task-dialog h3 { margin: 0; font-size: .9rem; }
+.owner-task-rows, .owner-task-plan ul, .owner-task-links {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: .2rem;
+    min-width: 0;
+}
+.owner-task-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .35rem;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    text-align: start;
+}
+.owner-task-row:hover, .owner-task-row:focus-visible { background: var(--surface-2); }
+.owner-task-ref { color: var(--accent-text); }
+.owner-task-title, .owner-task-plan li, .owner-task-dialog { overflow-wrap: anywhere; }
+.owner-task-status[data-state=active] { color: var(--accent-text); background: var(--accent-soft); }
+.owner-task-status[data-state=waiting] { color: var(--info-text); background: var(--info-soft); }
+.owner-task-status[data-state=stalled] { color: var(--warn-text); background: var(--warn-soft); }
+.owner-task-status[data-state=dropped] { color: var(--muted); }
+.owner-task-plan { margin: .15rem 0 .45rem; padding: .4rem; border-radius: var(--radius-sm); background: var(--surface-2); }
+.owner-task-plan p { margin: 0 0 .25rem; }
+.owner-task-plan li { display: flex; gap: .35rem; font-size: .8rem; }
+.owner-task-plan li:not([data-step="In progress"]) { color: var(--muted); }
+
+.owner-task-message-actions, .owner-task-registered {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem;
+    margin-block-start: .3rem;
+    max-width: 100%;
+}
+.owner-task-message-chip { border-radius: 2rem; background: var(--info-soft); color: var(--info-text); }
+.owner-task-registered {
+    padding: .4rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+}
+.owner-task-registered-head { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; }
+.owner-task-registered p { margin: 0; }
+.owner-task-goal-list > p { margin: .4rem 0 0; }
+
+.owner-task-dialog {
+    box-sizing: border-box;
+    width: min(36rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    background: var(--surface);
+    color: var(--text);
+    overscroll-behavior: contain;
+}
+.owner-task-dialog::backdrop { background: var(--scrim); }
+.owner-task-dialog h2 { font-size: 1.15rem; margin: 0 0 .6rem; }
+.owner-task-form, .owner-task-form fieldset { display: grid; gap: .65rem; }
+.owner-task-dialog fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
+.owner-task-dialog legend { padding: 0; margin-block-end: .25rem; }
+.owner-task-field { display: grid; gap: .2rem; min-width: 0; }
+.owner-task-field :is(input, select, textarea) {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    min-height: 44px;
+    color: var(--text);
+    background: var(--surface-2);
+}
+.owner-task-field textarea { min-height: 4.5rem; resize: vertical; }
+.owner-task-checkbox { display: flex; align-items: center; gap: .5rem; min-height: 44px; cursor: pointer; }
+.owner-task-checkbox input { width: 1.15rem; height: 1.15rem; margin: 0; flex: none; }
+.owner-task-dialog .owner-task-status-buttons, .owner-task-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+}
+.owner-task-status-buttons button[aria-pressed=true] {
+    background: var(--info-soft);
+    color: var(--info-text);
+    border-color: var(--accent);
+}
+.owner-task-footer { justify-content: flex-end; margin-block-start: .25rem; }
+.owner-task-footer .owner-task-drop:first-child { margin-inline-end: auto; }
+.owner-task-primary { background: var(--accent); color: var(--accent-contrast); }
+.owner-task-primary:hover:not(:disabled) { background: var(--accent-strong); }
+.owner-task-drop { color: var(--danger-text); background: var(--danger-soft); }
+.owner-task-links li { display: flex; justify-content: space-between; align-items: center; gap: .3rem; padding-block: .2rem; }
+.owner-task-links li > div { min-width: 0; }
+.owner-task-message-option { width: 100%; text-align: start; }
+.owner-task-message-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.owner-task-evidence { margin: 0; }
+:is(.owner-task-dialog, .owner-task-message-actions, .owner-task-registered) button,
+:is(.owner-task-row, .owner-task-primary, .owner-task-retry) {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+:is(.owner-task-dialog, .owner-task-message-actions, .owner-task-registered)
+    :is(button, input, select, textarea):focus-visible,
+:is(.owner-task-row, .owner-task-primary, .owner-task-retry):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+@media (max-width: 32rem) {
+    .owner-task-dialog-full-width { width: 100%; max-width: 100%; max-height: 100dvh; margin-inline: 0; border-radius: 0; padding-inline: .65rem; }
+}

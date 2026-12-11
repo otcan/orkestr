@@ -149,6 +149,7 @@ pub fn PageControls(
 
 #[component]
 fn TaskItem(row: TaskRow) -> Element {
+    let short_ref = crate::task_api::short_ref(&row);
     let access = use_context::<TaskCenterAccess>();
     let ledger = access.ledger;
     let mut show_detail = use_signal(|| false);
@@ -177,7 +178,7 @@ fn TaskItem(row: TaskRow) -> Element {
                     cards.push(NeedsYouRequest {
                         request: request.clone(),
                         task_title: row.current_task.clone(),
-                        task_short_ref: Some(format!("T-{}", row.task_number)),
+                        task_short_ref: Some(short_ref.clone()),
                         conversation_title: row.conversation.title.clone(),
                     });
                 }
@@ -223,7 +224,7 @@ fn TaskItem(row: TaskRow) -> Element {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
             div { class: "task-center-row-heading",
                 h4 { class: if row.current_task.is_none() { "task-center-unknown" },
-                    "T-{row.task_number} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
+                    "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
                 span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
             }
