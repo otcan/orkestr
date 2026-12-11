@@ -2,7 +2,21 @@ import assert from 'node:assert/strict';
 import { A, B } from './headless-workspace-mock.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 
-export async function goalAuthoring({ page, state, origin, phone }) {
+const tab = name => `.task-center-views a[href="#ledger/${name}"]`;
+const form = label => `dialog[open][aria-modal="true"] form[aria-label="${label}"]`;
+const button = async (page, container, label) => {
+  const handle = await page.waitForFunction((selector, text) =>
+    [...document.querySelectorAll(`${selector} button`)].find(button =>
+      button.textContent.trim() === text && !button.matches(':disabled') && button.getClientRects().length),
+    { timeout: 10000 }, container, label);
+  try {
+    await handle.asElement().click();
+  } finally {
+    await handle.dispose();
+  }
+};
+
+function emptyThreads(state) {
   const thread = (id, title) => ({
     conversation: { id, title }, goals: [], goals_enabled: false, enrolled: true, blockers: [],
     objective: null, latest_progress: null, enrollment_source: 'fixture', excluded_reason: null,
@@ -12,18 +26,28 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   state.taskCenter = { rows: [], threads: [a, b] };
   state.ledgerItems = [];
   state.liveChannel = createLive();
-  const tab = name => `.task-center-views a[href="#ledger/${name}"]`;
-  const form = label => `form[aria-label="${label}"]`;
+  return { a, b };
+}
+
+export async function goalEditorOpens({ page, state, origin }) {
+  emptyThreads(state);
+  await page.goto(`${origin}/#ledger/goals`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector(tab('goals'), { visible: true });
+  await button(page, `[data-thread="${A}"]`, 'Set goal');
+  const dialog = 'dialog[open][aria-modal="true"][aria-label="Set goal"]';
+  await page.waitForSelector(`${dialog} form[aria-label="Set goal"]`, { visible: true });
+  assert.equal(state.taskCenter.goalAttempts?.length ?? 0, 0, 'opening the editor never writes a goal');
+  await button(page, dialog, 'Cancel');
+  await page.waitForSelector(dialog, { hidden: true });
+}
+
+export async function goalAuthoring({ page, state, origin, phone }) {
+  const { a, b } = emptyThreads(state);
   const text = (selector, phrase) => page.waitForFunction(
     (selector, phrase) => document.querySelector(selector)?.textContent.includes(phrase),
     { timeout: 10000 }, selector, phrase);
-  const button = async (container, label) => {
-    const handle = await page.evaluateHandle((selector, text) =>
-      [...document.querySelectorAll(`${selector} button`)].find(button => button.textContent.trim() === text),
-    container, label);
-    assert.ok(handle.asElement(), `Found ${label} in ${container}`);
-    await handle.asElement().click();
-  };
+  const click = (container, label) => button(page, container, label);
   const draft = async (label, title, objective, status = 'active') => {
     const editor = form(label);
     await page.waitForSelector(editor, { visible: true });
@@ -39,11 +63,10 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
-  const byThread = '.task-center-thread:first-child';
-  await text(byThread, 'Set goal');
-  await button(byThread, 'Set goal');
+  const byThread = `.task-center-thread:has(a[href="#conversation/${A}"])`;
+  await click(byThread, 'Set goal');
   await draft('Set goal', 'Publish <sample> coverage', 'Two reports appear in the catalog.');
-  await button(form('Set goal'), 'Save goal');
+  await click(form('Set goal'), 'Save goal');
   await text(`${byThread} [data-state=owner-set]`, 'Owner-set');
   assert.match(a.goals[0].title, /<sample>/);
   assert.equal(await page.$(`${byThread} sample`), null, 'HTML-looking titles render as text');
@@ -51,17 +74,17 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   await page.click(tab('goals'));
   const empty = `[data-thread="${B}"]`;
   await text(empty, 'Research notes');
-  await button(empty, 'Set goal');
+  await click(empty, 'Set goal');
   await draft('Set goal', 'Publish an independent catalog', 'Two independent reports are visible.');
-  await button(form('Set goal'), 'Save goal');
+  await click(form('Set goal'), 'Save goal');
   await text(empty, '1 goal');
   const row = `.task-center-row[data-goal="${b.goals[0].id}"]`;
   await text(`${row} [data-state=owner-set]`, 'Owner-set');
-  await button(row, 'Edit goal');
+  await click(row, 'Edit goal');
   const dialog = `${row} dialog[open]`;
   await page.waitForSelector(`${dialog}[aria-modal=true]`);
   assert.equal(await page.$eval(`${dialog} textarea`, el => document.activeElement === el), true);
-  await button(dialog, 'History');
+  await click(dialog, 'History');
   await text(`${dialog} [aria-label="Goal history"]`, 'Goal set');
   await page.keyboard.press('Escape');
   await page.waitForSelector(dialog, { hidden: true });
@@ -75,10 +98,10 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   }), 'the goal form fits its viewport');
   b.goals[0].revision += 1;
   b.goals[0].progress = 'A newer observation from the thread';
-  await button(form('Edit goal'), 'Save goal');
+  await click(form('Edit goal'), 'Save goal');
   await text(`${row} [role=alert]`, 'Reload latest');
   assert.equal(await page.$eval(`${form('Edit goal')} [type=submit]`, el => el.disabled), true);
-  await button(dialog, 'Reload latest');
+  await click(dialog, 'Reload latest');
   await text(`${dialog} dl`, 'A newer observation from the thread');
   assert.equal(await page.$eval(`${dialog} textarea`, el => el.value), 'Publish the verified independent catalog');
   if (!phone) {
@@ -90,9 +113,9 @@ export async function goalAuthoring({ page, state, origin, phone }) {
     await page.setViewport({ width: 1280, height: 860 });
   }
   state.taskCenter.failGoalWrite = true;
-  await button(form('Edit goal'), 'Save goal');
+  await click(form('Edit goal'), 'Save goal');
   await text(`${row} [role=alert]`, 'unavailable');
-  await button(form('Edit goal'), 'Save goal');
+  await click(form('Edit goal'), 'Save goal');
   await text(row, 'Publish the verified independent catalog');
   await text(row, 'Two report receipts are visible.');
 
@@ -102,24 +125,24 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   assert.equal(b.goals[0].progress, 'A newer observation from the thread');
   assert.equal(state.taskCenter.goalAttempts.at(-1).command_id, state.taskCenter.goalAttempts.at(-2).command_id);
 
-  await button(empty, 'Add goal');
+  await click(empty, 'Add goal');
   await draft('Add goal', 'Publish independent test cases', 'The test cases are checked in.');
   await page.click(`${form('Add goal')} input[type=checkbox]`);
-  await button(form('Add goal'), 'Save goal');
+  await click(form('Add goal'), 'Save goal');
   await text(empty, '2 goals');
   const main = `${empty} .task-center-row:first-child`;
   await text(main, 'Publish independent test cases');
   assert.equal(await page.$eval(`${main} [data-priority]`, el => el.textContent), '1');
 
-  await button(row, 'Edit goal');
+  await click(row, 'Edit goal');
   await page.waitForSelector(dialog, { visible: true });
   await page.select(`${dialog} select`, 'done');
-  await button(dialog, 'Move up');
+  await click(dialog, 'Move up');
   // Check the tell-thread control by its label without relying on dialog ordering.
   const tell = await page.evaluateHandle(selector => [...document.querySelectorAll(`${selector} label`)]
     .find(label => label.textContent.includes('Tell the thread now'))?.querySelector('input'), dialog);
   await tell.asElement().click();
-  await button(form('Edit goal'), 'Save goal');
+  await click(form('Edit goal'), 'Save goal');
   await text(`${main} [data-state=done]`, 'Done');
   assert.equal(state.taskCenter.goalWrites.at(-1).position, 1);
   assert.equal(state.taskCenter.goalWrites.at(-1).tell_thread, true);
