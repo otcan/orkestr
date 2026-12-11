@@ -133,13 +133,16 @@ export async function needsYou({ page, state, origin, phone }) {
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
   await operatorAlerts({ page, state, origin, phone });
-  await go(B, 'Research notes');
-  const clearAnswered = '#needs-you-here [data-request="R-2"] .ledger-clear-request';
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await badge(2);
+  const card = '.ledger-thread [data-request="R-2"]';
+  const clearAnswered = `${card} .ledger-clear-request`;
   await page.waitForSelector(clearAnswered, { visible: true });
-  assert.equal(await page.$('#needs-you-here [data-request="R-2"] button[type=submit]:enabled'), null);
+  assert.equal(await page.$(`${card} button[type=submit]:enabled`), null);
   await page.click(clearAnswered);
   await badge(1);
-  await page.waitForSelector('#needs-you-here [data-request="R-2"]', { hidden: true });
+  await page.waitForSelector(card, { hidden: true });
   assert.deepEqual(state.ledgerPosts.at(-1).command, {
     kind: 'request.cancel', request_id: requestId(2), expected_request_revision: 1,
     reason: 'Owner already answered in chat.',
