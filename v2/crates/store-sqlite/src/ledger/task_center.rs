@@ -2,14 +2,19 @@
 use super::{now_ms, unavailable, Conn, ResourceError, Result, Store};
 use orkestr_v2_contracts::ledger::{LedgerTaskId, OwnerTaskStatus};
 use orkestr_v2_contracts::task_center::{
-    TaskCenterSnapshot, TaskListPage, TaskListQuery, ThreadListPage, ThreadListQuery,
+    SignalListPage, SignalListQuery, TaskCenterSnapshot, TaskListPage, TaskListQuery,
+    ThreadListPage, ThreadListQuery,
 };
 use orkestr_v2_contracts::{ConversationId, OwnerId};
+use sha2::Digest;
 
 #[path = "task_center/links.rs"]
 mod links;
 #[path = "task_center/page.rs"]
 mod page;
+#[path = "task_center/signals.rs"]
+mod signals;
+pub(crate) use signals::cache::RaisedSignalCache;
 #[path = "task_center/snapshot.rs"]
 mod snapshot;
 #[path = "task_center/sql.rs"]
@@ -25,16 +30,58 @@ pub(super) use page::{Page, STALE};
 pub(super) use sql::{goal_enrollment, visible};
 
 impl Store {
+    pub async fn task_center_signals(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &SignalListQuery,
+        cuts: &[String],
+    ) -> Result<SignalListPage> {
+        let mut tx = self
+            .ledger_session_scope(credential, owner, false, true)
+            .await?;
+        let value = signals::list(
+            &mut tx,
+            &owner.to_string(),
+            now_ms(),
+            query,
+            &signals::cut_json(cuts)?,
+        )
+        .await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(value)
+    }
+
     pub async fn task_center_counters(
         &self,
         credential: &str,
         owner: &OwnerId,
     ) -> Result<TaskCenterSnapshot> {
+        self.task_center_counters_with_cuts(credential, owner, &[])
+            .await
+    }
+
+    pub async fn task_center_counters_with_cuts(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        cuts: &[String],
+    ) -> Result<TaskCenterSnapshot> {
+        let revision = self.changes.revision();
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        let (counters, snapshot_revision) =
-            snapshot::scan(&mut tx, &owner.to_string(), now_ms()).await?;
+        let owner = owner.to_string();
+        let now = now_ms();
+        let (counters, mut hash) = snapshot::scan(&mut tx, &owner, now).await?;
+        let cuts = signals::cut_json(cuts)?;
+        hash.update(
+            self.changes
+                .raised_signals()
+                .digest(&mut tx, &self.changes, revision, &owner, now, &cuts)
+                .await?,
+        );
+        let snapshot_revision = format!("{:x}", hash.finalize());
         tx.commit().await.map_err(unavailable)?;
         Ok(TaskCenterSnapshot {
             counters,
@@ -48,10 +95,28 @@ impl Store {
         owner: &OwnerId,
         query: &TaskListQuery,
     ) -> Result<TaskListPage> {
+        self.task_center_tasks_with_cuts(credential, owner, query, &[])
+            .await
+    }
+
+    pub async fn task_center_tasks_with_cuts(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &TaskListQuery,
+        cuts: &[String],
+    ) -> Result<TaskListPage> {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        let value = tasks::list(&mut tx, &owner.to_string(), now_ms(), query).await?;
+        let value = tasks::list(
+            &mut tx,
+            &owner.to_string(),
+            now_ms(),
+            query,
+            &signals::cut_json(cuts)?,
+        )
+        .await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(value)
     }
@@ -62,10 +127,28 @@ impl Store {
         owner: &OwnerId,
         query: &ThreadListQuery,
     ) -> Result<ThreadListPage> {
+        self.task_center_threads_with_cuts(credential, owner, query, &[])
+            .await
+    }
+
+    pub async fn task_center_threads_with_cuts(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &ThreadListQuery,
+        cuts: &[String],
+    ) -> Result<ThreadListPage> {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        let value = threads::list(&mut tx, &owner.to_string(), now_ms(), query).await?;
+        let value = threads::list(
+            &mut tx,
+            &owner.to_string(),
+            now_ms(),
+            query,
+            &signals::cut_json(cuts)?,
+        )
+        .await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(value)
     }

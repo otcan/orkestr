@@ -85,6 +85,10 @@ pub struct LedgerGoal {
     pub last_agent_run_id: Option<uuid::Uuid>,
     pub pending_decision: Option<LedgerRequest>,
     pub latest_decision: Option<RequestRef>,
+    #[serde(default)]
+    pub work_fields: WorkFields,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
     /// Original fields when the read model overlays a proposal or task pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<GoalRecordedFields>,

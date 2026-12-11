@@ -170,7 +170,7 @@ pub async fn login(
     peer: auth_limits::Peer,
     headers: HeaderMap,
     login: Result<Json<BrowserLogin>, JsonRejection>,
-) -> Result<Response, Error> {
+) -> Result<Response, auth_limits::AuthError> {
     let (credentials, remember) = match login {
         Ok(Json(login)) => (
             Ok(Json(Credentials {
@@ -204,7 +204,7 @@ pub async fn login(
             .save_verified_session(&stored(&value), &owner, &verified_hash)
             .await?
         {
-            return Err(unauthorized());
+            return Err(unauthorized().into());
         }
         TTL
     };

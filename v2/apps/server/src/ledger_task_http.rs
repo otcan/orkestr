@@ -40,7 +40,13 @@ async fn conversation_tasks(
     let Query(query) = query.map_err(|_| invalid())?;
     state
         .store
-        .task_center_conversation_tasks(&credential, &owner, &conversation(&id)?, &query)
+        .task_center_conversation_tasks_with_cuts(
+            &credential,
+            &owner,
+            &conversation(&id)?,
+            &query,
+            &state.cut_releases.accepted_cuts(),
+        )
         .await
         .map(crate::task_center_http::output)
         .map_err(failure)

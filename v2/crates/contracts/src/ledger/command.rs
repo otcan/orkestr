@@ -61,6 +61,12 @@ pub enum LedgerCommand {
     GoalPropose(GoalPropose),
     #[serde(rename = "goal.event")]
     GoalEvent(GoalEvent),
+    #[serde(rename = "work.fields.update")]
+    WorkFieldsUpdate(WorkFieldsUpdate),
+    #[serde(rename = "work.evidence.record")]
+    WorkEvidenceRecord(WorkEvidenceRecord),
+    #[serde(rename = "work.progress.record")]
+    WorkProgressRecord(WorkProgressRecord),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
@@ -86,6 +92,9 @@ impl LedgerCommand {
             Self::GoalUpdate(_) => "goal.update",
             Self::GoalPropose(_) => "goal.propose",
             Self::GoalEvent(_) => "goal.event",
+            Self::WorkProgressRecord(_) => "work.progress.record",
+            Self::WorkEvidenceRecord(_) => "work.evidence.record",
+            Self::WorkFieldsUpdate(_) => "work.fields.update",
         }
     }
     /// Shape validation only; state rules are the store's.
@@ -116,6 +125,9 @@ impl LedgerCommand {
             Self::GoalUpdate(c) => c.is_valid(),
             Self::GoalPropose(c) => c.is_valid(),
             Self::GoalEvent(c) => c.is_valid(),
+            Self::WorkProgressRecord(c) => c.is_valid(),
+            Self::WorkEvidenceRecord(c) => c.is_valid(),
+            Self::WorkFieldsUpdate(c) => c.is_valid(),
         }
     }
 }
@@ -445,8 +457,13 @@ pub struct LedgerReceipt {
     pub duplicate: bool,
     /// Ledger event sequence after the command (snapshot point).
     pub event_sequence: i64,
+    /// Exact event for a goal command that changed goal state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_event_sequence: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

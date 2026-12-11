@@ -30,7 +30,9 @@ impl Ctx<'_> {
             applied: false,
             duplicate: false,
             event_sequence: 0,
+            goal_event_sequence: None,
             task: None,
+            work: None,
             goal: None,
             request: None,
             response: None,
@@ -95,6 +97,13 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
         }
         (Caller::Agent { .. }, C::RequestRespond(_)) => Err(ResourceError::Unauthorized),
         (
+            Caller::Owner {
+                source_message: Some(_),
+                ..
+            },
+            C::WorkFieldsUpdate(_) | C::WorkEvidenceRecord(_) | C::WorkProgressRecord(_),
+        ) => Err(ResourceError::Unauthorized),
+        (
             Caller::Owner { .. },
             C::TaskCreate(_)
             | C::TaskCheckpoint(_)
@@ -145,6 +154,17 @@ impl Fresh {
     /// Final event sequence, then the stored receipt (immutable from here).
     pub async fn store(mut self, c: &mut Conn) -> Result<LedgerReceipt> {
         self.receipt.event_sequence = event_sequence(c, &self.owner).await?;
+        if self.receipt.applied
+            && matches!(self.receipt.kind.as_str(), "goal.update" | "goal.event")
+        {
+            if let Some(conversation) = self.scope.strip_prefix("agent:") {
+                self.receipt.goal_event_sequence = sqlx::query_scalar(
+                    "SELECT max(sequence) FROM ledger_goal_events WHERE owner_id=? AND conversation_id=?
+                      AND command_id=? AND occurred_ms=?",
+                ).bind(&self.owner).bind(conversation).bind(&self.receipt.command_id).bind(self.now)
+                .fetch_one(&mut *c).await.map_err(unavailable)?;
+            }
+        }
         store_receipt(
             c,
             &self.owner,
@@ -243,6 +263,9 @@ pub(super) async fn apply_unstored(
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,
+        C::WorkFieldsUpdate(command) => super::work::update_fields(c, &ctx, command).await,
+        C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
+        C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,
     }?;
     let now = ctx.now;
     Ok(Applied::Fresh(Fresh {

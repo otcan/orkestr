@@ -1,15 +1,16 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
     ledger::{
-        Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId, LedgerTaskId,
-        OwnerTaskStatus,
+        AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
+        LedgerTaskId, OwnerTaskStatus, ProgressMark, WorkDependencies, WorkFields,
     },
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
 
-#[path = "task_center/task_links.rs"]
+mod signals;
 mod task_links;
+pub use signals::*;
 pub use task_links::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -80,6 +81,12 @@ pub struct TaskRow {
     pub owner_status: OwnerTaskStatus,
     #[serde(default)]
     pub due_ms: Option<i64>,
+    #[serde(default)]
+    pub work_fields: WorkFields,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +109,14 @@ pub struct ThreadSummary {
     pub goals_enabled: bool,
     #[serde(default)]
     pub goals: Vec<LedgerGoal>,
+    #[serde(default)]
+    pub dependencies: WorkDependencies,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default)]
+    pub next_check: AdvisoryCheck,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 /// Query for `GET /api/v2/task-center/tasks`.

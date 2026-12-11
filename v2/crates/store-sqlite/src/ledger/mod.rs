@@ -130,10 +130,13 @@ mod tests_visibility;
 mod tests_wait;
 #[cfg(test)]
 mod tests_whatsapp;
+#[cfg(test)]
+mod tests_work;
 mod wait;
 mod whatsapp;
 mod whatsapp_binding;
 pub(crate) mod whatsapp_turn;
+mod work;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
@@ -142,6 +145,7 @@ pub(crate) use goals::{enabled as goals_enabled, take_notice as take_goal_notice
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
+pub(crate) use task_center::RaisedSignalCache;
 pub use task_links::{goal_for_task, task_ids_for_goal};
 pub use task_rollback::*;
 pub(crate) use {binding_pass::bind_through, binding_text::note_header};

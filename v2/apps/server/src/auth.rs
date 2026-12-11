@@ -1,5 +1,5 @@
 use super::*;
-use crate::auth_limits::{Key, Peer};
+use crate::auth_limits::{AuthError, AuthLimits, Key, Peer};
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, SaltString},
     Argon2, PasswordHasher, PasswordVerifier,
@@ -29,8 +29,13 @@ fn credentials(body: Result<Json<Credentials>, JsonRejection>) -> Result<Credent
     Ok(c)
 }
 /// Checks the bootstrap token; wrong tokens count against their source.
-fn bootstrap(state: &AppState, peer: Peer, headers: &HeaderMap) -> Result<(), Error> {
-    let attempt = state.auth_limits.begin(&[Key::source(peer), Key::Server])?;
+fn bootstrap(
+    state: &AppState,
+    limits: &Arc<AuthLimits>,
+    peer: Peer,
+    headers: &HeaderMap,
+) -> Result<(), AuthError> {
+    let attempt = limits.begin(&[Key::Source(peer), Key::Server])?;
     bootstrap_token(state, headers)?;
     attempt.cleared();
     Ok(())
@@ -59,8 +64,8 @@ pub async fn setup_status(
     State(state): State<AppState>,
     peer: Peer,
     headers: HeaderMap,
-) -> Result<impl IntoResponse, Error> {
-    bootstrap(&state, peer, &headers)?;
+) -> Result<impl IntoResponse, AuthError> {
+    bootstrap(&state, &state.auth_limits.setup_probe, peer, &headers)?;
     let configured = state.store.owner_configured().await?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -72,8 +77,8 @@ pub async fn setup(
     peer: Peer,
     headers: HeaderMap,
     body: Result<Json<Credentials>, JsonRejection>,
-) -> Result<impl IntoResponse, Error> {
-    bootstrap(&state, peer, &headers)?;
+) -> Result<impl IntoResponse, AuthError> {
+    bootstrap(&state, &state.auth_limits.setup, peer, &headers)?;
     let c = credentials(body)?;
     let hash = tokio::task::spawn_blocking(move || {
         Argon2::default()
@@ -96,7 +101,7 @@ pub async fn session(
     peer: Peer,
     headers: HeaderMap,
     body: Result<Json<Credentials>, JsonRejection>,
-) -> Result<Json<SessionResponse>, Error> {
+) -> Result<Json<SessionResponse>, AuthError> {
     machine_request(&headers)?;
     let (owner, verified_hash) = verify_credentials(&state, peer, body).await?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -105,7 +110,7 @@ pub async fn session(
         .save_verified_session(&token, &owner, &verified_hash)
         .await?
     {
-        return Err(unauthorized());
+        return Err(unauthorized().into());
     }
     Ok(Json(SessionResponse {
         token,
@@ -116,17 +121,14 @@ pub async fn session(
 }
 
 /// Verifies an owner username and password. Attempts count against the
-/// presented username whether or not it exists, and against their source.
+/// presented username across all sources and against the requesting source.
 pub(crate) async fn verify_credentials(
     state: &AppState,
     peer: Peer,
     body: Result<Json<Credentials>, JsonRejection>,
-) -> Result<(OwnerId, String), Error> {
+) -> Result<(OwnerId, String), AuthError> {
     let c = credentials(body)?;
-    let attempt =
-        state
-            .auth_limits
-            .begin(&[Key::username(&c.username), Key::source(peer), Key::Server])?;
+    let attempt = state.auth_limits.begin_password(peer, &c.username)?;
     let record = match state.store.credentials(&c.username).await {
         Ok(record) => record,
         Err(error) => {
@@ -154,7 +156,7 @@ pub(crate) async fn verify_credentials(
     };
     // A wrong password or an unknown username drops the attempt: a failure.
     let record = record.filter(|_| valid).ok_or_else(unauthorized)?;
-    attempt.cleared();
+    attempt.verified();
     Ok(record)
 }
 

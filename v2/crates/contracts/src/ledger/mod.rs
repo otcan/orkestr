@@ -17,15 +17,22 @@ pub use task_owner::*;
 mod command;
 mod coordinator;
 mod goal;
+#[macro_use]
 mod state;
 mod view;
 mod wait;
+mod work;
+mod work_dependencies;
+mod work_evidence;
 pub use command::*;
 pub use coordinator::*;
 pub use goal::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;
+pub use work::*;
+pub use work_dependencies::*;
+pub use work_evidence::*;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

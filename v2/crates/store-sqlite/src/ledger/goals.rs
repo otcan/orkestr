@@ -217,7 +217,7 @@ async fn save(
         .fetch_one(c).await.map_err(unavailable)
 }
 
-async fn append(
+pub(super) async fn append(
     c: &mut Conn,
     ctx: &Ctx<'_>,
     conversation: &str,

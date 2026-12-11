@@ -81,6 +81,18 @@ impl Store {
         conversation: &ConversationId,
         query: &TaskListQuery,
     ) -> Result<ConversationTaskPage> {
+        self.task_center_conversation_tasks_with_cuts(credential, owner, conversation, query, &[])
+            .await
+    }
+
+    pub async fn task_center_conversation_tasks_with_cuts(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        query: &TaskListQuery,
+        cuts: &[String],
+    ) -> Result<ConversationTaskPage> {
         if query
             .conversation
             .as_ref()
@@ -97,7 +109,7 @@ impl Store {
             .await?;
         let me = owner.to_string();
         let here = conversation.to_string();
-        let page = tasks::list(&mut tx, &me, now_ms(), &query).await?;
+        let page = tasks::list(&mut tx, &me, now_ms(), &query, &signals::cut_json(cuts)?).await?;
         let goals: Vec<(String, i64, String)> = sqlx::query_as(&format!(
             "WITH numbered AS ({NUMBERED_GOALS})
              SELECT g.id,n.number,json_extract(g.state,'$.title') FROM numbered n

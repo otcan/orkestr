@@ -1,11 +1,11 @@
 use crate::{
     task_center_client::{self, BrowserTaskCenter},
     task_center_controller::{use_pages, TaskCenterAccess},
-    task_center_goals::GoalsBlock,
+    task_center_goals::{check_label, GoalsBlock},
     task_center_rows::{conversation_title, thread_route, Field, PageControls},
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::task_center::ThreadSummary;
+use orkestr_v2_contracts::{ledger::BlockerKnowledge, task_center::ThreadSummary};
 use orkestr_v2_ui::{
     ledger,
     route::Route,
@@ -52,6 +52,7 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
         conversation: Some(summary.conversation.id.clone()),
     });
     let count = summary.counters.total;
+    let dependencies = summary.dependencies;
     rsx! {
         li { class: "task-center-thread",
             div { class: "task-center-row-heading",
@@ -59,6 +60,9 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                 span { class: if summary.enrolled { "task-center-chip task-center-enrolled" } else { "task-center-chip" },
                     if summary.enrolled { "Enrolled" } else { "Not enrolled" }
                 }
+            }
+            if let Some(signal) = summary.signals.rows.first() {
+                p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
             }
             dl { class: "task-center-thread-counts",
                 for (state, count) in counts(&summary.counters) {
@@ -73,16 +77,36 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
                 Field { label: "Last activity",
                     value: summary.latest_progress.as_ref().map(|progress| ledger::ago((ledger.clock)(), progress.occurred_ms)),
                 }
+                Field { label: "Verified progress",
+                    value: summary.last_verified_progress.map(|progress| progress.summary),
+                }
+                Field { label: "Next check", value: check_label(summary.next_check) }
                 div {
                     dt { "Blockers" }
                     dd {
-                        if summary.blockers.is_empty() {
-                            span { class: "task-center-unknown", "unknown" }
-                        } else {
+                        if dependencies.rows.is_empty() && summary.blockers.is_empty() {
+                            if dependencies.blockers == BlockerKnowledge::NoBlocker {
+                                span { "No blocker recorded" }
+                            } else {
+                                span { class: "task-center-unknown", "unknown" }
+                            }
+                        } else if dependencies.rows.is_empty() {
                             ul {
                                 for (index, blocker) in summary.blockers.iter().enumerate() {
                                     li { key: "{index}", "{blocker}" }
                                 }
+                            }
+                        } else {
+                            ul {
+                                for edge in &dependencies.rows {
+                                    li {
+                                        "{edge.condition}"
+                                        if edge.inferred { " (inferred, review)" }
+                                    }
+                                }
+                            }
+                            if dependencies.rows_truncated {
+                                span { class: "ledger-meta", "Showing {dependencies.rows.len()} of {dependencies.total}" }
                             }
                         }
                     }

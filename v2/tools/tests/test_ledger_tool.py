@@ -495,5 +495,57 @@ class LedgerGrant(unittest.TestCase):
         self.assertEqual(json.loads(err.getvalue())['code'], 'grant_file_missing')
 
 
+class WorkCommands(unittest.TestCase):
+    def command(self, *args):
+        return LEDGER.build_command(LEDGER.parser().parse_args(args))
+
+    def test_patch_distinguishes_omission_unknown_and_no_check(self):
+        target = ('task', TASK, '--expected-revision', '2')
+        payload = self.command('work-fields', *target, '--goal', 'unknown',
+                               '--responsible', f'thread:{CONVERSATION}',
+                               '--next-check', 'no_check_needed')
+        self.assertEqual(payload, {
+            'kind': 'work.fields.update', 'subject': {'kind': 'task', 'id': TASK},
+            'expected_revision': 2, 'goal': {'kind': 'unknown'},
+            'responsible': {'kind': 'thread', 'conversation_id': CONVERSATION},
+            'next_check': {'kind': 'no_check_needed'},
+        })
+        dated = self.command('work-fields', *target, '--next-check', '2028-02-29',
+                             '--timezone', 'Europe/Berlin', '--check-note', 'Check the report')
+        self.assertEqual(dated['next_check'], {'kind': 'date', 'date': '2028-02-29',
+                                              'timezone': 'Europe/Berlin', 'note': 'Check the report'})
+
+    def test_evidence_and_progress_are_always_reported(self):
+        evidence = ('--evidence-kind', 'thread_ask', '--source-id', REQUEST,
+                    '--source-time', '2027-01-01T00:00:00Z', '--reason', 'The test ask receipt')
+        target = ('goal', TASK, '--expected-revision', '2')
+        entry = self.command('work-evidence', *target, *evidence)
+        self.assertEqual(entry['kind'], 'work.evidence.record')
+        self.assertEqual(entry['evidence']['source_id'], REQUEST)
+        self.assertEqual(entry['evidence']['verification'], {'kind': 'reported'})
+        progress = self.command('work-progress', *target, *evidence,
+                                '--progress-kind', 'checkpoint', '--summary', 'Draft ready')
+        self.assertEqual(progress['kind'], 'work.progress.record')
+        self.assertEqual(progress['evidence'], entry['evidence'])
+
+    def test_condition_and_advisory_date_validation(self):
+        target = ('task', TASK, '--expected-revision', '2')
+        command = self.command('work-fields', *target, '--condition', 'Await sample file',
+                               '--condition-reason', 'Needed to verify output',
+                               '--condition-evidence', MESSAGE)
+        self.assertEqual(command['wait']['conditions'][0]['evidence_ids'], [MESSAGE])
+        with self.assertRaisesRegex(LEDGER.LedgerError, 'check_requires_date_and_timezone'):
+            self.command('work-fields', *target, '--next-check', '2028-02-29')
+        with self.assertRaisesRegex(LEDGER.LedgerError, 'condition_requires_reason'):
+            self.command('work-fields', *target, '--condition', 'Await sample file')
+
+    def test_work_fields_help_explains_condition_replacement(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+            LEDGER.parser().parse_args(['work-fields', '--help'])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn('replace the entire condition list', ' '.join(output.getvalue().split()))
+
+
 if __name__ == '__main__':
     unittest.main()
