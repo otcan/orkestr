@@ -208,7 +208,7 @@ export async function allGoals({ page, state, origin, phone }) {
   threads[1].goals[2].progress = 'Four samples verified';
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0, 'Goals uses the Task Center live watch');
-  await expectText(`${row(4106)} dl`, 'Four samples verified');
+  await expectText(`${row(4106)} details`, 'Four samples verified');
 
   const search = '[aria-label="Search threads and goals"]';
   const before = state.goalThreadQueries.length;
