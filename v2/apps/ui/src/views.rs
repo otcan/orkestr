@@ -408,9 +408,11 @@ pub fn Conversation(
                 }
             }
             crate::task_dialogs::TaskDialogs { state: task_state, conversation: id.clone(), thread_name }
-            crate::scroll_pin::ScrollPin {}
             div { class: "composer-dock",
-                crate::execution_panel::ExecutionPanel { execution, now_ms: now(), parent_tasks: false, csrf: csrf.clone(), session_scope, onexpired, compact: true, auto_accept: auto_accept(), onaccepted: Some(EventHandler::new(move |_revision| { let next = *accepted_revision.peek() + 1; accepted_revision.set(next); })) }
+                div { class: "composer-toolbar",
+                    crate::execution_panel::ExecutionPanel { execution, now_ms: now(), parent_tasks: false, csrf: csrf.clone(), session_scope, onexpired, compact: true, auto_accept: auto_accept(), onaccepted: Some(EventHandler::new(move |_revision| { let next = *accepted_revision.peek() + 1; accepted_revision.set(next); })) }
+                    crate::scroll_pin::ScrollPin {}
+                }
                 crate::composer::Composer { key: "composer-{id}-{generation}", id: id.clone(), csrf: csrf.clone(), session_scope, drafts, onexpired,
                     // The one folder item: its state, and Connect in one click (ORK-809).
                     span { id: "{chip_id}", class: "local-folder-chip-slot" }

@@ -33,7 +33,7 @@ async function clickLabel(page, scope, label) {
   try {
     const element = button.asElement();
     await element.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
-    // At short heights Jump to latest can cover the center of a transcript button.
+    // At short heights a tall button can be partially clipped by its scroll container.
     const point = await page.waitForFunction(node => {
       const { left, top, width, height } = node.getBoundingClientRect();
       for (const row of [0.5, 0.15, 0.85]) {
@@ -182,6 +182,10 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     await page.click(`${modal} [data-task="${primary.task_id}"]`);
     await text(page, message(4512), 'T-31 Review synthetic samples');
 
+    if (phone) {
+      assert.ok(await page.$eval(`${message(4511)} .owner-task-message-chip`,
+        node => node.offsetWidth >= 44 && node.offsetHeight >= 44), 'The linked chip has a 44px touch target');
+    }
     await clickLabel(page, message(4511), 'T-31 Review synthetic samples');
     await page.waitForSelector(`${modal} button[aria-pressed=true]`);
     assert.equal(await page.$eval(`${modal} button[aria-pressed=true]`, node => node.textContent), 'Active');
@@ -200,8 +204,7 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     assert.equal(fixture.commands[2].command.expected_revision, 3);
 
     await clickLabel(page, message(4512), 'T-31 Review synthetic samples');
-    await page.waitForSelector(`${modal} .owner-task-links > li:nth-child(2) button`);
-    await page.click(`${modal} .owner-task-links > li:nth-child(2) button`);
+    await page.locator(`${modal} .owner-task-links > li:nth-child(2) button`).click();
     await text(page, modal, 'Linked messages (1)');
     await clickLabel(page, modal, 'Save');
     await page.waitForSelector(modal, { hidden: true });
