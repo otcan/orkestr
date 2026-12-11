@@ -172,6 +172,7 @@ pub(super) async fn cancel(
         }
         _ => {}
     }
+    super::command::check_revision(command.expected_request_revision, request.revision)?;
     let mut receipt = ctx.receipt("request.cancel");
     if request.state.is_unresolved() {
         sqlx::query("UPDATE ledger_requests SET state='cancelled',updated_ms=? WHERE id=?")

@@ -22,7 +22,9 @@ export async function needsYou({ page, state, origin, phone }) {
   const next = request(3, A, 'Assistant', 'choice', 'Which sample format?', {
     options: [{ key: 'plain', label: 'Plain text' }, { key: 'table', label: 'Table' }],
   });
-  const elsewhere = request(2, B, 'Research notes', 'information', 'What is the sample title?');
+  const elsewhere = request(2, B, 'Research notes', 'information', 'What is the sample title?', {
+    blocking: false,
+  });
   state.ledgerItems = [next, elsewhere, oldest];
 
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
@@ -131,6 +133,21 @@ export async function needsYou({ page, state, origin, phone }) {
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
   await operatorAlerts({ page, state, origin, phone });
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await badge(2);
+  const card = '.ledger-thread [data-request="R-2"]';
+  const clearAnswered = `${card} .ledger-clear-request`;
+  await page.waitForSelector(clearAnswered, { visible: true });
+  assert.equal(await page.$(`${card} button[type=submit]:enabled`), null);
+  await page.click(clearAnswered);
+  await badge(1);
+  await page.waitForSelector(card, { hidden: true });
+  assert.deepEqual(state.ledgerPosts.at(-1).command, {
+    kind: 'request.cancel', request_id: requestId(2), expected_request_revision: 1,
+    reason: 'Owner already answered in chat.',
+  });
+  assert.equal(state.ledgerPosts.length, 3);
 }
 
 export async function needsYouTablet({ page, state, origin }) {

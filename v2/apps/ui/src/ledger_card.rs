@@ -2,7 +2,8 @@
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestKind, RequestState,
+    ApprovalDecision, LedgerCommand, LedgerTaskId, NeedsYouRequest, RequestCancel, RequestKind,
+    RequestState,
 };
 use orkestr_v2_ui::ledger;
 
@@ -128,6 +129,28 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                     }
                     div { class: "ledger-actions",
                         button { r#type: "submit", disabled: busy || changed || ledger::text_response(&text()).is_none(), "Send" }
+                        if request.kind == RequestKind::Information && !request.blocking {
+                            button { class: "ledger-clear-request", r#type: "button", disabled: busy || changed,
+                                onclick: {
+                                    let request = request.clone();
+                                    move |_| {
+                                        let key = request.id.to_string();
+                                        if ledger.busy.peek().contains(&key) || request.revision != *seen.peek() {
+                                            return;
+                                        }
+                                        ledger.send.call((
+                                            Some(request.conversation_id.to_string()),
+                                            (key, request.short_ref.clone(), LedgerCommand::RequestCancel(RequestCancel {
+                                                request_id: request.id,
+                                                reason: Some("Owner already answered in chat.".into()),
+                                                expected_request_revision: Some(request.revision),
+                                            })),
+                                        ));
+                                    }
+                                },
+                                "Already answered in chat"
+                            }
+                        }
                     }
                 }
             }

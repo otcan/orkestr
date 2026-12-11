@@ -228,6 +228,7 @@ async fn cancelling_the_direction_request_admits_nothing() {
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: asked.id,
             reason: None,
+            expected_request_revision: None,
         }),
     )
     .await
