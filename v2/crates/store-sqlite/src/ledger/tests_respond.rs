@@ -243,6 +243,50 @@ async fn an_approval_binds_to_its_exact_action_digest() {
 }
 
 #[tokio::test]
+async fn closing_an_already_answered_question_checks_the_revision_and_does_not_continue() {
+    let lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let question = RequestOpen {
+        blocking: false,
+        ..ask("address", Some(task))
+    };
+    let original = lab.open("ask-original", question.clone()).await;
+    let revised = lab
+        .open(
+            "ask-revised",
+            RequestOpen {
+                question: "Which office address goes on the report?".into(),
+                ..question
+            },
+        )
+        .await;
+    let close = |expected| {
+        LedgerCommand::RequestCancel(RequestCancel {
+            request_id: original.id,
+            reason: Some("Owner already answered in chat.".into()),
+            expected_request_revision: Some(expected),
+        })
+    };
+    assert!(matches!(
+        lab.owner("close-stale", close(original.revision)).await,
+        Err(ResourceError::Conflict("ledger_revision_conflict"))
+    ));
+    let cleared = lab
+        .owner("close-current", close(revised.revision))
+        .await
+        .unwrap();
+    assert!(cleared.applied);
+    assert_eq!(cleared.request.unwrap().state, RequestState::Cancelled);
+    assert!(cleared.response.is_none());
+    assert!(cleared.continuation.is_none());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations").await,
+        0
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn two_blockers_give_exactly_one_continuation() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;

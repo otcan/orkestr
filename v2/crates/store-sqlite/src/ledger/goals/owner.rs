@@ -166,6 +166,7 @@ async fn cancel_previous_proposal(c: &mut Conn, ctx: &Ctx<'_>, id: LedgerGoalId)
             &RequestCancel {
                 request_id: LedgerRequestId(Uuid::parse_str(&request).map_err(unavailable)?),
                 reason: Some("Owner edited the goal".into()),
+                expected_request_revision: None,
             },
         )
         .await?;
