@@ -220,6 +220,13 @@ fn TaskItem(row: TaskRow) -> Element {
             }
         }
     });
+    let verified_progress = row.last_verified_progress.as_ref().map(|mark| {
+        let age = ledger::ago((ledger.clock)(), mark.occurred_ms);
+        format!("{} · {age}", mark.summary)
+    });
+    let status_reason = row
+        .status
+        .filter(|reason| row.waiting_for.as_ref() != Some(reason));
     rsx! {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
             div { class: "task-center-row-heading",
@@ -235,10 +242,27 @@ fn TaskItem(row: TaskRow) -> Element {
                 "{conversation_title(&row.conversation)}"
             }
             dl { class: "task-center-fields",
+                if status_reason.is_some() {
+                    Field { label: "Status detail", value: status_reason }
+                }
                 Field { label: "Waiting for", value: row.waiting_for }
                 Field { label: "Responsible", value: row.responsible }
                 Field { label: "Next action", value: row.next_action }
-                Field { label: "Last activity", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
+                if verified_progress.is_some() {
+                    Field { label: "Last verified progress", value: verified_progress }
+                } else {
+                    Field { label: "Last recorded activity", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
+                }
+            }
+            if let Some(evidence) = row.evidence.as_ref().filter(|items| !items.is_empty()) {
+                details { class: "task-center-row-evidence",
+                    summary { "Evidence ({evidence.len()})" }
+                    ul { class: "ledger-list",
+                        for (index, item) in evidence.iter().enumerate() {
+                            li { key: "{index}", "{item.reference} · {item.validation}" }
+                        }
+                    }
+                }
             }
             if !cards.is_empty() {
                 ul { class: "ledger-cards",

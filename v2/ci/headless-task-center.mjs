@@ -38,7 +38,12 @@ export async function taskCenter({ page, state, origin, phone }) {
       row(2, assistant, 'working', 'First working task', { next_action: 'Prepare a sample' }),
       row(3, research, 'working', 'Second working task'),
       row(4, assistant, 'working', 'Third working task'),
-      row(5, assistant, 'waiting', 'Waiting for an input', { waiting_for: 'A sample receipt', responsible: 'Example agent' }),
+      row(5, assistant, 'waiting', 'Waiting for an input', {
+        status: 'External receipt pending', waiting_for: 'A sample receipt',
+        responsible: 'Example agent', next_action: 'Recheck the receipt',
+        last_progress_ms: Date.now() - 300000,
+        evidence: [{ kind: 'artifact', reference: 'sample-receipt.json', validation: 'Digest verified' }],
+      }),
       row(6, assistant, 'unknown', null),
       row(7, assistant, 'needs_you', 'Name a sample', { request_ids: [ask.request.id] }),
     ],
@@ -95,12 +100,20 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(state.taskCenterQueries.at(-1).cursor, 'page+2&fixture');
   assert.deepEqual(await page.$$eval('.task-center-row', nodes => nodes.map(n => n.dataset.state)),
     ['working', 'working', 'working']);
+  await text(`[data-task="${id(2002)}"] .ledger-open-thread`, 'Assistant');
+  await text(`[data-task="${id(2003)}"] .ledger-open-thread`, 'Research notes');
   await noOverflow();
 
   await page.select('.task-center-filters label:first-child select', 'waiting');
   await view('#ledger/all?status=waiting');
   await visibleRows(1);
   await text('.task-center-row', 'A sample receipt');
+  await text('.task-center-row', 'External receipt pending');
+  await text('.task-center-row', 'Example agent');
+  await text('.task-center-row', 'Recheck the receipt');
+  await text('.task-center-row', 'Last recorded activity');
+  await page.click('.task-center-row-evidence summary');
+  await text('.task-center-row-evidence[open]', 'sample-receipt.json · Digest verified');
   await page.waitForSelector(`.task-center-row a[href="#conversation/${A}"]`);
   await page.select('.task-center-filters label:nth-child(2) select', B);
   await view(`#ledger/all?status=waiting&conversation=${B}`);
