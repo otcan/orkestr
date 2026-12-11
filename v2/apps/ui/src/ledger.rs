@@ -18,6 +18,7 @@ pub struct NeedsYou {
     counts: BTreeMap<String, u32>,
     total: u64,
     omitted: u64,
+    optional_goal_reviews: u64,
     sequence: i64,
 }
 
@@ -44,6 +45,7 @@ impl NeedsYou {
             counts: snapshot.by_conversation,
             total: snapshot.total,
             omitted: snapshot.total.saturating_sub(shown),
+            optional_goal_reviews: snapshot.optional_goal_reviews,
             sequence: snapshot.snapshot_sequence,
         }
     }
@@ -62,6 +64,10 @@ impl NeedsYou {
 
     pub fn omitted(&self) -> u64 {
         self.omitted
+    }
+
+    pub fn optional_goal_reviews(&self) -> u64 {
+        self.optional_goal_reviews
     }
 
     pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {

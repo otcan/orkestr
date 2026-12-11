@@ -45,6 +45,7 @@ fn card(task: Option<&str>) -> NeedsYouRequest {
         task_title: item.task_title,
         task_short_ref: item.task_short_ref,
         conversation_title: item.conversation_title,
+        goal_review: None,
     }
 }
 
@@ -273,6 +274,7 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
         ],
         by_conversation: [(C1.into(), 2), (c2.into(), 1)].into(),
         total: 3,
+        optional_goal_reviews: 0,
         truncated: false,
         snapshot_sequence: 0,
     });
@@ -307,6 +309,7 @@ fn omitted_cards_still_contribute_to_global_and_thread_counts() {
         items: vec![card(None)],
         by_conversation: [(C1.into(), 2), (c2.into(), 200)].into(),
         total: 202,
+        optional_goal_reviews: 0,
         truncated: true,
         snapshot_sequence: 1,
     });

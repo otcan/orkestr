@@ -185,6 +185,20 @@ pub struct NeedsYouRequest {
     pub task_short_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_review: Option<GoalReview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalReview {
+    pub goal_id: LedgerGoalId,
+    pub current_objective: Option<String>,
+}
+
+impl NeedsYouRequest {
+    pub fn is_optional_goal_review(&self) -> bool {
+        self.goal_review.is_some() && !self.request.blocking
+    }
 }
 
 /// `GET /api/v2/ledger/needs-you`. Counts include requests outside the card limit.
@@ -193,6 +207,8 @@ pub struct NeedsYouSnapshot {
     pub items: Vec<NeedsYouRequest>,
     pub by_conversation: std::collections::BTreeMap<String, u32>,
     pub total: u64,
+    #[serde(default)]
+    pub optional_goal_reviews: u64,
     pub truncated: bool,
     /// Also wakes an open Tasks view when a ledger event changes its details.
     pub snapshot_sequence: i64,
