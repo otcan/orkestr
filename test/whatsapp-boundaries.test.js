@@ -46,7 +46,7 @@ test("WhatsApp debug footer covers replies mirrored from a remote runtime", () =
 
   const plain = appendWhatsAppDebugFooter("Done", { env, thread, message: base });
   assert.match(plain, /^Done\n\n🤖 Agent · msg:\*final\*\n/);
-  assert.match(plain, /\nq:0 · load:\d+% · api:\d+% · help:\/help$/);
+  assert.match(plain, /\nq:0 · load:\d+% · api:\d+% · help:\/switch$/);
   assert.doesNotMatch(plain, /local-model|mode:plan|fast:on|rt:api/);
   assert.equal(stripWhatsAppDebugFooter(plain), "Done");
 
@@ -61,10 +61,24 @@ test("WhatsApp debug footer covers replies mirrored from a remote runtime", () =
     message: { role: "assistant", source: "rust-v2-pilot", phase: "final_answer" },
   });
   assert.match(bySource, /\n🤖 Agent · msg:\*final\*\n/);
+  assert.match(bySource, /help:\/switch$/);
 
   assert.equal(appendWhatsAppDebugFooter("Done", { env, message: { role: "assistant", source: "rust-v2-pilot" } }), "Done");
   assert.equal(appendWhatsAppDebugFooter("Hi", { env, message: { ...base, role: "user" } }), "Hi");
   assert.equal(appendWhatsAppDebugFooter("Done", { env: { ...env, ORKESTR_WHATSAPP_DEBUG_FOOTER: "0" }, message: base }), "Done");
+});
+
+test("WhatsApp notice help follows the chat binding and replaces the previous footer", () => {
+  const env = { ORKESTR_WHATSAPP_DEBUG_FOOTER: "1" };
+  const options = { env, deliveryType: "router_update", message: { role: "assistant", kind: "notice" } };
+  const v1 = appendWhatsAppDebugFooter("Notice", options);
+  assert.match(v1, /help:\/help$/);
+
+  const thread = { binding: { connector: "whatsapp", remoteBackend: "rust-v2", remoteThreadId: "fixture" } };
+  const v2 = appendWhatsAppDebugFooter(v1, { ...options, thread });
+  assert.match(v2, /help:\/switch$/);
+  assert.equal(stripWhatsAppDebugFooter(v2), "Notice");
+  assert.equal(deliveryTextKey("fixture", v2), deliveryTextKey("fixture", v1));
 });
 
 test("WhatsApp debug footer is gated and marks progress as update", () => {

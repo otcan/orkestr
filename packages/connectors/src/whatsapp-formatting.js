@@ -4,6 +4,7 @@ import { singleAgentFooter } from "./whatsapp-agent-footer.js";
 import { dualProviderQuotaLines } from "./whatsapp-quota-footer.js";
 import { threadQuotaProvider } from "../../core/src/provider-quota-snapshot.js";
 import { threadRequiresTenantIsolation } from "../../core/src/tenant-policy.js";
+import { remoteWhatsAppRuntimeBinding } from "../../core/src/thread-remote-runtime-binding.js";
 import { codexAssistantSource, threadSuppressesWhatsAppDebugFooter } from "./whatsapp-mirror-policy.js";
 
 const proposedPlanOpenTagPattern = /^\s*<\s*proposed[\s_-]*plan\s*>\s*/i;
@@ -104,7 +105,7 @@ function footerEnabled(env = process.env) {
 // Matches the multi-line footer ("🤖 ..." or "dbg: ..." then provider quota
 // lines and the queue/load line), the older layer lines and the older
 // single-line "dbg: m:..." footer, so a re-sent text never keeps an old footer.
-const WHATSAPP_DEBUG_FOOTER_PATTERN = /\s*(?:\n(?:dbg:|🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n(?:codex|claude)\b[^\n]*){0,2}(?:\n(?:q|queue):[^\n]*)?|\n(?:(?:codex|claude)\b[^\n]*\n){0,2}(?:q|queue):[^\n]*help:\/help)\s*$/i;
+const WHATSAPP_DEBUG_FOOTER_PATTERN = /\s*(?:\n(?:dbg:|🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n(?:codex|claude)\b[^\n]*){0,2}(?:\n(?:q|queue):[^\n]*)?|\n(?:(?:codex|claude)\b[^\n]*\n){0,2}(?:q|queue):[^\n]*help:\/(?:help|switch))\s*$/i;
 
 export function stripWhatsAppDebugFooter(text) {
   let current = String(text || "");
@@ -366,7 +367,7 @@ function footerMessageType(deliveryType = "", message = {}) {
 // Four lines: the model line and message type, one quota line per provider
 // (with time left until each reset), then queue and host load. A remote reply's
 // model line is "🤖 <provider> <model>/<effort> · <Coordinator|Agent>".
-// Commands are listed by /help.
+// The help hint follows the backend that handles incoming commands.
 export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], deliveryType = "final", env = process.env } = {}) {
   const isClaude = claudeCodeThread(thread);
   const agent = threadQuotaProvider(thread) || "api-agent";
@@ -386,7 +387,7 @@ export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], 
   return noticeMessage(message, deliveryType) ? quota : [identity.join(" · "), quota].join("\n");
 }
 
-function queueLoadLine(message, messages, deliveryType) {
+function queueLoadLine(message, messages, deliveryType, helpHint) {
   const queueNotice = String(deliveryType || "").trim() === "queue_notice";
   return [
     ...(queueNotice
@@ -394,13 +395,16 @@ function queueLoadLine(message, messages, deliveryType) {
       : [`q:${queueDebugCount(messages, message)}`]),
     `load:${loadDebugPercent()}%`,
     `api:${processCpuDebugPercent()}%`,
-    "help:/help",
+    helpHint,
   ].join(" · ");
 }
 
 // System notices have no model run; retain main's compact quota/load form.
 export function whatsappNoticeFooter({ message = {}, thread = {}, messages = [], deliveryType = "", env = process.env } = {}) {
-  return [...dualProviderQuotaLines(thread, env), queueLoadLine(message, messages, deliveryType)].join("\n");
+  const binding = remoteWhatsAppRuntimeBinding(thread, env);
+  const backend = binding?.backendId ?? remoteRuntimeBackendLabel(message, env);
+  const helpHint = backend === "rust-v2" ? "help:/switch" : "help:/help";
+  return [...dualProviderQuotaLines(thread, env), queueLoadLine(message, messages, deliveryType, helpHint)].join("\n");
 }
 
 export function appendWhatsAppDebugFooter(text, options = {}) {

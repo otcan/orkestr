@@ -14,8 +14,11 @@ timer answer, a health-probe answer, a V1-native reply) carry one model line:
 🤖 <provider> <model>/<effort> · <Coordinator|Agent> · msg:*<final|update>*
 codex <5h/wk quota | no data>
 claude <5h/wk quota | no data>
-q:<n> · load:<n>% · api:<n>% · help:/help
+q:<n> · load:<n>% · api:<n>% · help:/switch
 ```
+
+Rust V2 chats point to `/switch`, which opens their model command help.
+V1-native chats point to `/help`.
 
 The role is `Coordinator` for a coordinator post and `Agent` for every other
 reply. Only the reply's own observed identity fills the line, never another
