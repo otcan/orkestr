@@ -135,3 +135,59 @@
 .task-center-goal-detail { display: grid; gap: .55rem; min-width: 0; padding-block-end: .55rem; }
 .task-center-goal-detail .task-center-fields { display: grid; }
 .task-center-goal-detail .ledger-card { min-width: 0; }
+.task-center-goal-editor { min-width: 0; width: 100%; }
+.task-center-goal-editor fieldset {
+    display: grid;
+    gap: .55rem;
+    min-inline-size: 0;
+    margin: 0;
+    padding: .65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.task-center-goal-editor label { display: grid; gap: .2rem; min-width: 0; }
+.task-center-goal-editor :is(input, select, textarea) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: .35rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.task-center-goal-editor textarea { resize: vertical; }
+.task-center-goal-thread {
+    display: grid;
+    gap: .55rem;
+    min-width: 0;
+    padding: .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.task-center-goal-thread h3 { margin: 0; }
+.task-center-goal-search { min-height: 44px; width: min(100%, 22rem); }
+.task-center-goal-filters { display: flex; flex-wrap: wrap; gap: .35rem; margin-block: .65rem; }
+.task-center-goal-filters [aria-pressed=true],
+.task-center-chip[data-priority="1"] { background: var(--info-soft); color: var(--info-text); }
+.task-center-goal-dialog {
+    box-sizing: border-box;
+    width: min(40rem, calc(100% - 1rem));
+    max-height: calc(100dvh - 1rem);
+    padding: 1rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.task-center-goal-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.task-center-goal-editor label.task-center-goal-check { display: flex; gap: .45rem; align-items: center; }
+.task-center-goal-check input { width: auto; min-height: auto; }
+
+.task-center-row > [data-task-slot]:empty, .task-center-row > [hidden] { display: none; }
+
+.task-center-goal-dialog .ledger-error { white-space: pre-wrap; overflow-wrap: anywhere; }

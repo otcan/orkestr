@@ -88,6 +88,7 @@ fn task_center_bookmarks_round_trip_status_and_thread_filters() {
         "#ledger",
         "#ledger/all",
         "#ledger/threads",
+        "#ledger/goals",
         "#ledger/coverage",
         filtered,
     ] {
@@ -109,6 +110,7 @@ fn task_center_bookmarks_round_trip_status_and_thread_filters() {
 #[test]
 fn paging_retains_unique_rows_and_replaces_the_server_total_and_cursor() {
     let mut first = Page {
+        goal_counts: None,
         rows: vec![row(1, NeedsYou), row(2, Working)],
         next_cursor: Some("page+2&fixture".into()),
         total: 10,
@@ -116,6 +118,7 @@ fn paging_retains_unique_rows_and_replaces_the_server_total_and_cursor() {
     };
     first.append(
         Page {
+            goal_counts: None,
             rows: vec![row(2, Working), row(3, Unknown)],
             next_cursor: Some("next".into()),
             total: 9,
@@ -135,6 +138,7 @@ fn paging_retains_unique_rows_and_replaces_the_server_total_and_cursor() {
     assert_eq!(first.next_cursor.as_deref(), Some("next"));
     first.append(
         Page {
+            goal_counts: None,
             rows: vec![],
             next_cursor: Some("next".into()),
             total: 9,
