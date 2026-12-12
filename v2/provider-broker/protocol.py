@@ -55,6 +55,23 @@ CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ul
 ROLLOUT_READ_LIMIT = 1024 * 1024
 
 
+def context_and_input(items, *, codex):
+    """One observation block plus one original input, never extra turns/tools.
+
+    The private consumed-input pipe supplies authority; a marker is only a
+    closed content shape. Owner input keeps its existing 32 KiB limit.
+    """
+    require(isinstance(items, list) and len(items) == 2)
+    for item in items:
+        exact(item, ("type", "text", "text_elements") if codex else ("type", "text"))
+        require(item["type"] == "text" and isinstance(item["text"], str)
+                and "\0" not in item["text"])
+        require(not codex or item["text_elements"] == [])
+    require(items[0]["text"].startswith("[Orkestr current work v1.")
+            and len(items[0]["text"].encode()) <= 8192
+            and 0 < len(items[1]["text"].encode()) <= 32768)
+
+
 def owned_rollout(sessions, native, value):
     if sessions is None or not isinstance(value, str):
         return None
@@ -480,12 +497,15 @@ class Channel:
             exact(frame["params"], ("threadId", "expectedTurnId", "input"))
             params = frame["params"]
             require(params["threadId"] == self.native and params["expectedTurnId"] == self.turn)
-            require(isinstance(params["input"], list) and len(params["input"]) == 1)
-            item = params["input"][0]
-            exact(item, ("type", "text", "text_elements"))
-            require(item["type"] == "text" and isinstance(item["text"], str)
-                    and 0 < len(item["text"].encode()) <= 32768 and "\0" not in item["text"]
-                    and item["text_elements"] == [])
+            require(isinstance(params["input"], list))
+            if len(params["input"]) == 1:
+                item = params["input"][0]
+                exact(item, ("type", "text", "text_elements"))
+                require(item["type"] == "text" and isinstance(item["text"], str)
+                        and 0 < len(item["text"].encode()) <= 32768 and "\0" not in item["text"]
+                        and item["text_elements"] == [])
+            else:
+                context_and_input(params["input"], codex=True)
             self.steer_ids.add(request_id)  # burn before preparation/partial write
             kind = "turn/steer"
         elif method == "CancelExecution":
@@ -601,10 +621,13 @@ class Channel:
             require(params["effort"] in CODEX_EFFORTS)
         exact(params, ("threadId", "clientUserMessageId", "input") + overrides)
         require(params["threadId"] == self.native and identifier(params["clientUserMessageId"]))
-        require(isinstance(params["input"], list) and len(params["input"]) == 1)
-        item = params["input"][0]
-        exact(item, ("type", "text", "text_elements"))
-        require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
+        require(isinstance(params["input"], list))
+        if len(params["input"]) == 1:
+            item = params["input"][0]
+            exact(item, ("type", "text", "text_elements"))
+            require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
+        else:
+            context_and_input(params["input"], codex=True)
 
     def observed_model(self, params):
         # Settings lack a turnId. Bind matching native evidence to the current

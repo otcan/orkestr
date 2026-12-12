@@ -2,7 +2,8 @@
 use crate::{
     ledger::{
         AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
-        LedgerTaskId, OwnerTaskStatus, ProgressMark, WorkDependencies, WorkFields,
+        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, WorkDependencies,
+        WorkFields,
     },
     ConversationId,
 };
@@ -66,6 +67,11 @@ pub struct TaskRow {
     pub current_task: Option<String>,
     /// Reason for the derived state, when Core has a recorded signal.
     pub status: Option<String>,
+    /// Observed execution of the latest linked run, separate from responsibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_disposition: Option<TaskDispositionView>,
     pub waiting_for: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,

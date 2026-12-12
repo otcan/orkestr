@@ -16,6 +16,8 @@ mod task_owner;
 pub use task_owner::*;
 mod command;
 mod coordinator;
+mod decision;
+mod disposition;
 mod goal;
 mod orientation;
 #[macro_use]
@@ -27,6 +29,8 @@ mod work_dependencies;
 mod work_evidence;
 pub use command::*;
 pub use coordinator::*;
+pub use decision::*;
+pub use disposition::*;
 pub use goal::*;
 pub use orientation::*;
 pub use state::*;

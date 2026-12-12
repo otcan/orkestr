@@ -61,7 +61,7 @@ pub(super) struct Schedule<'a> {
     pub parent: Option<String>,
     pub hop: i64,
     pub due_ms: i64,
-    pub run: Uuid,
+    pub run: Option<Uuid>,
 }
 
 /// Replace the task's scheduled system continuation of the same cause (if
@@ -73,8 +73,18 @@ pub(super) async fn schedule(
     ctx: &Ctx<'_>,
     s: Schedule<'_>,
 ) -> Result<SystemContinuationRef> {
-    let log = ctx.log();
-    replace_scheduled(c, &log, s.task, SystemClosed::Replaced, Some(s.cause)).await?;
+    schedule_with_log(c, &ctx.log(), s, None).await
+}
+
+/// Core may recover a recorded completion under the timer supervisor's own
+/// authority. The causal run is metadata; no agent or owner is impersonated.
+pub(super) async fn schedule_with_log(
+    c: &mut Conn,
+    log: &Log<'_>,
+    s: Schedule<'_>,
+    recorded_stop_cut: Option<i64>,
+) -> Result<SystemContinuationRef> {
+    replace_scheduled(c, log, s.task, SystemClosed::Replaced, Some(s.cause)).await?;
     let epoch: i64 = sqlx::query_scalar(
         "UPDATE ledger_tasks SET eligibility_epoch=eligibility_epoch+1 WHERE id=? RETURNING eligibility_epoch",
     )
@@ -85,13 +95,14 @@ pub(super) async fn schedule(
     let conversation = s.task.conversation_id.to_string();
     // The same Stop watermark a timer enable captures (timers `watermark`).
     let cut: i64 = sqlx::query_scalar("SELECT COALESCE(max(e.sequence),0) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=?")
-        .bind(&ctx.owner).bind(&conversation)
+        .bind(log.owner).bind(&conversation)
         .fetch_one(&mut *c).await.map_err(unavailable)?;
+    let cut = recorded_stop_cut.unwrap_or(cut);
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO ledger_system_continuations(id,owner_id,conversation_id,task_id,task_epoch,cause,dependency_id,parent_id,hop,stop_cut,due_ms,state,created_by,created_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,'scheduled',?,?,?,?)")
-        .bind(&id).bind(&ctx.owner).bind(&conversation).bind(s.task.id.to_string()).bind(epoch)
+        .bind(&id).bind(log.owner).bind(&conversation).bind(s.task.id.to_string()).bind(epoch)
         .bind(s.cause.as_str()).bind(s.dependency).bind(&s.parent).bind(s.hop).bind(cut).bind(s.due_ms)
-        .bind(ctx.caller.actor().as_str()).bind(s.run.to_string()).bind(ctx.now).bind(ctx.now)
+        .bind(log.actor.as_str()).bind(s.run.map(|run| run.to_string())).bind(log.now).bind(log.now)
         .execute(&mut *c).await.map_err(unavailable)?;
     log.append(
         c,
@@ -238,7 +249,7 @@ pub(super) async fn task_wait(
             parent,
             hop,
             due_ms: command.until_ms,
-            run,
+            run: Some(run),
         },
     )
     .await?;

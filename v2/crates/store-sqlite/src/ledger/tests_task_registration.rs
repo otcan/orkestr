@@ -3,6 +3,7 @@ use super::*;
 use orkestr_v2_contracts::task_center::{TaskListQuery, TasksForMessagesQuery};
 use orkestr_v2_contracts::InputAuthor;
 
+mod delegation;
 mod intake;
 mod owner_edit;
 mod page;

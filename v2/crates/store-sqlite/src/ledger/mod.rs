@@ -34,20 +34,34 @@ mod bind;
 mod binding;
 mod binding_pass;
 mod binding_text;
+mod binding_web;
 mod caller;
 mod command;
+pub(crate) mod disposition;
+mod disposition_goal;
+mod disposition_record;
+mod disposition_rollback;
+mod disposition_validate;
+mod disposition_wait;
+pub use disposition_rollback::*;
 mod continue_web;
 mod control;
 mod coordinator;
 pub(crate) mod cut_pass;
 pub mod enrollment;
 pub(crate) mod fence;
+mod goal_completion;
+mod goal_completion_fence;
+pub(crate) mod goal_recovery;
 mod goals;
 mod observe;
 pub(crate) mod orientation;
 mod query;
 pub(crate) mod rebind;
 mod request;
+mod request_publish;
+mod request_source;
+mod request_source_rollback;
 mod respond;
 mod retire;
 mod rollback;
@@ -93,9 +107,13 @@ mod tests_coordinator;
 #[cfg(test)]
 mod tests_cut_pass;
 #[cfg(test)]
+mod tests_disposition;
+#[cfg(test)]
 mod tests_enrolled_turns;
 #[cfg(test)]
 mod tests_fixture;
+#[cfg(test)]
+mod tests_goal_completion;
 #[cfg(test)]
 mod tests_goals;
 #[cfg(test)]
@@ -108,6 +126,12 @@ mod tests_rebind_hold;
 mod tests_rebind_release;
 #[cfg(test)]
 mod tests_rebind_resume;
+#[cfg(test)]
+mod tests_request_migration;
+#[cfg(test)]
+mod tests_request_replies;
+#[cfg(test)]
+mod tests_request_sources;
 #[cfg(test)]
 mod tests_respond;
 #[cfg(test)]
@@ -144,6 +168,7 @@ pub use whatsapp::WhatsappLedgerFooter;
 pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
 pub(crate) use goals::{enabled as goals_enabled, take_notice as take_goal_notice};
+pub use request_source_rollback::*;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
@@ -470,6 +495,9 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
+        if self.goal_completion_pilot.as_ref() == Some(conversation) {
+            goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(receipt)
     }

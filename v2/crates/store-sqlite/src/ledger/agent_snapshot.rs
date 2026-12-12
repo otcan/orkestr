@@ -26,7 +26,9 @@ pub(crate) async fn read(
         .bind(i64::from(LEDGER_PAGE_MAX)).fetch_all(&mut *c).await.map_err(unavailable)?;
     let requests = requests_with_answers(c, owner, &rows).await?;
     let goals = super::goals::list(c, owner, &here, now).await?;
+    let turn_dispositions = super::disposition::snapshot(c, owner, &here).await?;
     Ok(LedgerAgentSnapshot {
+        turn_dispositions,
         conversation_id: conversation.0,
         run_id: run,
         enrolled,

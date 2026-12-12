@@ -530,6 +530,7 @@ fn GoalDecisionCard(
             NeedsYouCard {
                 key: "{request.id}",
                 item: NeedsYouRequest {
+                    source: None,
                     request, conversation_title: None, task_short_ref: None, task_title: None,
                     goal_review: Some(review),
                 },

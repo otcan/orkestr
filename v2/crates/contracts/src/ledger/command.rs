@@ -13,6 +13,8 @@ pub struct LedgerCommandEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum LedgerCommand {
+    #[serde(rename = "turn.disposition")]
+    TurnDisposition(TurnDispositionRecord),
     #[serde(rename = "task.create")]
     TaskCreate(TaskCreate),
     #[serde(rename = "task.checkpoint")]
@@ -23,6 +25,10 @@ pub enum LedgerCommand {
     TaskControl(TaskControlCommand),
     #[serde(rename = "request.open")]
     RequestOpen(RequestOpen),
+    #[serde(rename = "request.publish")]
+    RequestPublish(RequestPublish),
+    #[serde(rename = "request.attach_source")]
+    RequestAttachSource(RequestAttachSource),
     #[serde(rename = "request.cancel")]
     RequestCancel(RequestCancel),
     #[serde(rename = "request.respond")]
@@ -71,11 +77,14 @@ pub enum LedgerCommand {
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::TurnDisposition(_) => "turn.disposition",
             Self::TaskCreate(_) => "task.create",
             Self::TaskCheckpoint(_) => "task.checkpoint",
             Self::TaskComplete(_) => "task.complete",
             Self::TaskControl(_) => "task.control",
             Self::RequestOpen(_) => "request.open",
+            Self::RequestPublish(_) => "request.publish",
+            Self::RequestAttachSource(_) => "request.attach_source",
             Self::RequestCancel(_) => "request.cancel",
             Self::RequestRespond(_) => "request.respond",
             Self::RequestBindMessage(_) => "request.bind_message",
@@ -100,11 +109,14 @@ impl LedgerCommand {
     /// Shape validation only; state rules are the store's.
     pub fn is_valid(&self) -> bool {
         match self {
+            Self::TurnDisposition(c) => c.is_valid(),
             Self::TaskCreate(c) => c.is_valid(),
             Self::TaskCheckpoint(c) => c.is_valid(),
             Self::TaskComplete(c) => c.is_valid(),
             Self::TaskControl(c) => c.is_valid(),
             Self::RequestOpen(c) => c.is_valid(),
+            Self::RequestPublish(c) => c.is_valid(),
+            Self::RequestAttachSource(c) => c.is_valid(),
             Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
             Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
             Self::RequestBindMessage(c) => {
@@ -449,6 +461,8 @@ impl ResponseValue {
 /// Durable result of one command; replayed verbatim for a repeated command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_disposition: Option<LedgerTurnDisposition>,
     pub command_id: String,
     pub kind: String,
     /// A state change was applied by this command.

@@ -25,6 +25,12 @@
 .ledger-group-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem .8rem; }
 .ledger-group-heading h3 { margin: 0; overflow-wrap: anywhere; }
 .ledger-open-thread { display: inline-flex; align-items: center; min-height: 2.5rem; font-size: .85rem; }
+.ledger-open-request { justify-self: start; display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
+.request-thread-context { min-width: 0; margin-bottom: 1.2rem; padding: 1rem; border: 1px solid var(--info-border); border-radius: var(--radius); display: grid; gap: .6rem; overflow-wrap: anywhere; }
+.request-thread-context > :is(p,h3) { margin: 0; }
+.request-thread-context > button { justify-self: start; min-height: 44px; }
+.request-original-question { min-width: 0; max-height: 45dvh; overflow: auto; }
+.request-original-question > summary { cursor: pointer; min-height: 2rem; font-weight: 600; }
 .ledger-task { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: .15rem .6rem; text-align: left; padding: .6rem .8rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .ledger-task[aria-pressed=true] { border-color: var(--accent); }
 .ledger-task-title { font-weight: 600; overflow-wrap: anywhere; }
@@ -37,6 +43,10 @@
 .ledger-count { flex: none; border-radius: 1rem; padding: .05rem .4rem; background: var(--warn-soft); color: var(--warn-text); font-size: .73rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .chat-needs-you { background: #ffddb8; color: #813a00; }
 .ledger-update-error { flex: none; color: var(--danger-text); font-weight: 700; }
+.composer-answer-mode { padding: .6rem; border: 1px solid var(--warn-border); border-radius: .5rem; background: var(--warn-soft); overflow-wrap: anywhere; }
+.composer-answer-mode p, .request-recorded-answer p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-answer-mode p { margin: .3rem 0; }
+.request-recorded-answer { margin-top: .6rem; padding: .6rem; border: 1px solid var(--border); border-radius: .5rem; }
 @media (prefers-color-scheme: dark) {
  .chat-needs-you { background: #593019; color: #ffbd82; }
 }

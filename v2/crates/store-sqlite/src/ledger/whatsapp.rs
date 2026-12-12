@@ -48,7 +48,16 @@ impl Store {
                 .bind(&owner).bind(&conversation).bind(now_ms())
                 .fetch_all(&mut *tx).await.map_err(unavailable)?;
             let requests = rows.iter().map(request).collect::<Result<Vec<_>>>()?;
-            render(&requests, final_text)
+            let mut sourced = std::collections::HashSet::new();
+            for request in &requests {
+                if super::request_source::source(&mut tx, request, &owner)
+                    .await?
+                    .is_some()
+                {
+                    sourced.insert(request.id);
+                }
+            }
+            render(&requests, final_text, &sourced)
         } else {
             None
         };
@@ -68,7 +77,11 @@ pub(super) fn answerable(request: &LedgerRequest) -> bool {
         )
 }
 
-fn render(requests: &[LedgerRequest], final_text: &str) -> Option<WhatsappLedgerFooter> {
+fn render(
+    requests: &[LedgerRequest],
+    final_text: &str,
+    sourced: &std::collections::HashSet<LedgerRequestId>,
+) -> Option<WhatsappLedgerFooter> {
     let normalized = question_words(final_text);
     let mut items = Vec::new();
     let mut lines = Vec::new();
@@ -90,6 +103,9 @@ fn render(requests: &[LedgerRequest], final_text: &str) -> Option<WhatsappLedger
         }
         let hint = match request.kind {
             RequestKind::Approval => format!("Reply {number} yes / {number} no"),
+            RequestKind::Information if sourced.contains(&request.id) => {
+                format!("Reply {number} answer: your answer")
+            }
             RequestKind::Information => format!("Reply {number} + answer"),
             RequestKind::Choice => {
                 let options = request

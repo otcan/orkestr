@@ -95,8 +95,19 @@ fn task_columns() -> String {
           (SELECT s.deferral FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
               WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
               ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
-          EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-              AND w.state='waiting') AS dependency")
+          (EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
+              AND w.state='waiting') OR EXISTS(SELECT 1 FROM ledger_work_fields f
+                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND json_extract(f.fields,'$.wait.kind')='conditions'
+                  AND json_array_length(f.fields,'$.wait.conditions')>0)) AS dependency,
+          (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
+              WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
+                  SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j
+                  WHERE json_extract(j.value,'$.task_id')=t.id
+                    AND json_extract(j.value,'$.expected_revision')=t.revision LIMIT 1)
+              ELSE NULL END
+           FROM ledger_turn_affected_tasks a JOIN ledger_turn_dispositions d ON d.run_id=a.run_id
+           WHERE a.task_id=t.id AND d.owner_id=t.owner_id
+           ORDER BY d.created_ms DESC,d.rowid DESC LIMIT 1) AS work_disposition")
 }
 
 pub(super) fn task_by_id() -> String {

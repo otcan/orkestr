@@ -70,7 +70,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   const text = (selector, value) => page.waitForFunction(
     (target, expected) => document.querySelector(target)?.textContent.includes(expected),
     { timeout: 10000 }, selector, value);
-  const card = '.task-center-row [data-request="R-11"]';
+  const card = '.request-thread-context [data-request="R-11"]';
   const counter = status => `.task-center-counter-grid a[href*="status=${status}"]`;
   const visibleRows = count => page.waitForFunction(n => document.querySelectorAll('.task-center-row').length === n, {}, count);
   const view = hash => page.waitForFunction(h => location.hash === h, {}, hash);
@@ -94,7 +94,8 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text(`${counter('working')} small`, 'tasks');
   await text('.global-needs-you .ledger-count', '3');
   await text('.ledger-thread [data-request="R-12"]', 'Which sample');
-  await text('.ledger-thread [data-request="R-11"] .ledger-context', 'The sample checks passed');
+  assert.equal(await page.$('.ledger-thread .ledger-actions'), null);
+  await text('.ledger-thread [data-request="R-11"] .ledger-open-request', 'Open in thread');
   await page.waitForSelector('.task-center-views a[href="#ledger"][aria-current="page"]');
 
   await page.focus(counter('working'));
@@ -171,10 +172,9 @@ export async function taskCenter({ page, state, origin, phone }) {
 
   await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector(`${card} textarea`);
+  await page.waitForSelector('.task-center-row [data-request="R-11"] .ledger-open-request');
   await view('#ledger/all');
-  await text(card, 'The sample checks passed');
-  await page.type(`${card} textarea`, 'Sample review answer');
+  assert.equal(await page.$('.task-center-row textarea'), null);
   await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
     globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);
   const readCount = () => state.requests.filter(call => call === `GET ${COUNTERS}` || call === 'GET /api/v2/task-center/tasks').length;
@@ -191,31 +191,64 @@ export async function taskCenter({ page, state, origin, phone }) {
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, COUNTERS) > 0);
   await page.waitForSelector(counter('unknown'), { hidden: true });
+  await page.click('.task-center-row [data-request="R-11"] .ledger-open-request');
+  await page.waitForSelector(`${card} .request-answer-start`);
+  assert.equal(await page.$('.request-thread-context textarea'), null, 'request context has no second composer');
+  assert.equal((await page.$$('.message-composer textarea')).length, 1);
+  await text(card, 'The sample checks passed');
+  assert.equal(await page.$('.composer-answer-mode'), null, 'opening a request remains discussion');
+  const postsBeforeMode = state.ledgerPosts.length;
+  await page.click(`${card} .request-answer-start`);
+  await text('.composer-answer-mode', 'Answering R-11');
+  await page.type('#composer', 'Sample review answer');
+  await page.click('.composer-discuss');
+  assert.equal(await page.$('.composer-answer-mode'), null);
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  assert.equal(state.ledgerPosts.length, postsBeforeMode, 'switching answer intent is read-only');
+  await page.click(`${card} .request-answer-start`);
   review.request.revision = 2;
   review.request.question = 'Review the revised synthetic result?';
   assert.ok(pushChanged(state, WATCH) > 0);
   await text(card, 'This request changed');
-  assert.equal(await page.$eval(`${card} textarea`, node => node.value), 'Sample review answer');
-  assert.equal(await page.$eval(`${card} textarea`, node => document.activeElement === node), true);
-  assert.equal(await page.$eval(`${card} [type=submit]`, node => node.disabled), true);
+  await text('.composer-answer-mode', 'This request changed');
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
+  assert.equal(await page.$eval('.message-composer [type=submit]', node => node.disabled), true);
   await page.click(`${card} .ledger-error button`);
-  await page.click(`${card} [type=submit]`);
-  await text('.ledger-page .ledger-receipts', 'The answer is saved. The task is paused.');
+  await page.waitForSelector('.message-composer [type=submit]:not(:disabled)');
+  await page.click('.message-composer [type=submit]');
+  await text('.ledger-receipts', 'The answer is saved. The task is paused.');
   assert.equal(state.ledgerPosts.at(-1).command.kind, 'request.respond');
   assert.equal(state.ledgerPosts.at(-1).command.expected_request_revision, 2);
+  await text('.request-recorded-answer', 'Sample review answer');
+  assert.equal(await page.$('.composer-answer-mode'), null);
   await text('.global-needs-you .ledger-count', '2');
 
   // A synthetic WhatsApp answer wins the race after the browser owner begins typing.
-  await page.select('.task-center-filters label:first-child select', 'needs_you');
-  const ordinary = '.task-center-row [data-request="R-10"]';
-  await page.waitForSelector(`${ordinary} textarea`);
-  await page.type(`${ordinary} textarea`, 'Sample title');
+  await page.goto(`${origin}/#ledger/all?status=needs_you`, {waitUntil:'domcontentloaded'});
+  await page.waitForSelector('.task-center-row [data-request="R-10"] .ledger-open-request');
+  await page.click('.task-center-row [data-request="R-10"] .ledger-open-request');
+  const ordinary = '.request-thread-context [data-request="R-10"]';
+  await page.waitForSelector(`${ordinary} .request-answer-start`);
+  await page.click(`${ordinary} .request-answer-start`);
+  await page.type('#composer', 'Sample title');
+  await page.evaluate(hash => { location.hash = hash; }, `#conversation/${B}`);
+  await text('.conversation-heading h2', 'Research notes');
+  assert.equal(await page.$('.composer-answer-mode'), null, 'answer mode clears on thread change');
+  await page.evaluate(hash => { location.hash = hash; }, `#conversation/${A}/request/${ask.request.id}`);
+  await page.waitForSelector(`${ordinary} .request-answer-start`);
+  assert.equal(await page.$('.composer-answer-mode'), null, 'returning does not re-arm an answer');
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample title');
+  await page.click(`${ordinary} .request-answer-start`);
   state.taskCenter.whatsappAnswers = { [ask.request.id]: 'Sample title' };
+  (state.ledgerHistory ??= {})[ask.request.id] = {...ask, request: {...ask.request, state: 'satisfied'}};
   state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== ask.request.id);
-  await page.click(`${ordinary} [type=submit]`);
-  await text('.ledger-page .ledger-receipts', 'Already recorded; nothing new was started.');
+  await page.click('.message-composer [type=submit]');
+  await text('.ledger-receipts', 'Already recorded; nothing new was started.');
   await text('.global-needs-you .ledger-count', '1');
 
+  await page.goto(`${origin}/#ledger/all`, {waitUntil:'domcontentloaded'});
+  await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) && globalThis.orkestrLive?.current(counters), {timeout:10000}, WATCH, COUNTERS);
   state.ledgerItems = [];
   state.taskCenter.rows = [];
   state.taskCenter.threads = [];

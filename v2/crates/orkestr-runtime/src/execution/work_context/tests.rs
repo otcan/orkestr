@@ -45,6 +45,42 @@ fn actual_identity_and_scoped_refresh_precede_unchanged_input() {
 }
 
 #[test]
+fn compact_context_keeps_the_current_obligation_and_exposes_coverage_limits() {
+    let mut context = context();
+    let tasks = (20..37).map(Uuid::from_u128).collect::<Vec<_>>();
+    context.snapshot = Some(
+        serde_json::from_value(json!({
+            "conversation_id": context.conversation_id, "run_id": context.run_id,
+            "input_message_id": context.input_message_id, "enrolled": true,
+            "goals_enabled": true, "goals_total": 0, "goals": [],
+            "tasks": [], "requests": [], "snapshot_sequence": 42,
+            "turn_dispositions": [{
+                "run_id": context.run_id, "conversation_id": context.conversation_id,
+                "input_message_id": context.input_message_id, "status": "pending",
+                "revision": 3, "affected_task_ids": tasks,
+                "repair_owner": {"kind": "agent", "conversation_id": context.conversation_id},
+                "created_ms": 1, "updated_ms": 2,
+            }],
+        }))
+        .unwrap(),
+    );
+    let rendered = projection(&context, Role::Deep, 0);
+    assert_eq!(rendered["current_turn"]["revision"], 3);
+    assert_eq!(rendered["current_turn"]["affected_tasks_total"], 17);
+    assert_eq!(
+        rendered["current_turn"]["affected_task_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    assert_eq!(rendered["current_turn"]["affected_tasks_truncated"], true);
+    assert_eq!(rendered["omitted"]["turn_dispositions_from_snapshot"], 1);
+    assert!(refresh(&context, Role::Deep, Some(&rules())).contains("turn-disposition"));
+    assert!(!refresh(&context, Role::Worker, Some(&rules())).contains("record turn-disposition"));
+}
+
+#[test]
 fn input_budget_falls_back_without_truncating_the_owner_message() {
     let context = context();
     let raw = "x".repeat(MAX_INPUT_BYTES - 850);
@@ -53,12 +89,22 @@ fn input_budget_falls_back_without_truncating_the_owner_message() {
     assert!(rendered.contains("state omitted by input budget"));
     assert!(rendered.ends_with(&raw));
     assert!(rendered.len() <= MAX_INPUT_BYTES);
-    // At the exact bound no honest inline notice can fit. Preserve the input,
-    // return explicit telemetry, and rely on the startup fallback contract.
+    // At the exact bound, a separate native text block carries the observation
+    // under the same consumed input identity. The owner block is byte-exact.
     let raw = "x".repeat(MAX_INPUT_BYTES);
     let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    assert_eq!(delivery, Delivery::OmittedInputBudget);
+    assert_eq!(delivery, Delivery::SeparateContext);
     assert_eq!(rendered, raw);
+    let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
+    let codex = input.codex();
+    let claude = input.claude();
+    assert_eq!(codex[1]["text"], raw);
+    assert_eq!(claude[1]["text"], raw);
+    assert_eq!(codex[0]["text"], claude[0]["text"]);
+    let note = codex[0]["text"].as_str().unwrap();
+    assert!(note.contains("\"sampled_ms\":123"));
+    assert!(note.contains("snapshot --json"));
+    assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
 }
 
 #[test]
@@ -147,8 +193,32 @@ fn escaped_input_keeps_broker_frame_room_without_losing_original_text() {
     assert!(serde_json::to_string(&rendered).unwrap().len() <= MAX_ESCAPED_BYTES);
     let raw = "\u{1}".repeat(MAX_ESCAPED_BYTES / 6);
     let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    assert_eq!(delivery, Delivery::OmittedInputBudget);
+    assert_eq!(delivery, Delivery::SeparateContext);
     assert_eq!(rendered, raw);
+    let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
+    assert!(input.codex()[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("sampled_ms"));
+    assert_eq!(input.codex()[1]["text"], raw);
+    assert!(input.codex().to_string().len() < 65_536 - 1_024);
+}
+
+#[test]
+fn full_escaped_input_reaches_both_native_shapes_with_one_context_block() {
+    let raw = format!("{}{}", "\"\\\n".repeat(4_096), "x".repeat(20_480));
+    assert_eq!(raw.len(), MAX_INPUT_BYTES);
+    let context = context();
+    let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
+    for blocks in [input.codex(), input.claude()] {
+        assert_eq!(blocks.as_array().unwrap().len(), 2);
+        assert_eq!(blocks[1]["text"], raw);
+        assert!(blocks.to_string().len() < 65_536 - 1_024);
+        assert!(blocks[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("current work v1"));
+    }
 }
 
 #[test]
@@ -168,6 +238,31 @@ fn fast_and_parallel_context_never_advertise_a_mutation_or_refresh_grant() {
         if role == Role::Fast {
             assert!(rendered.contains(FAST_TURN_NOTE));
         }
+    }
+}
+
+#[test]
+fn full_fast_input_puts_mandatory_role_note_in_context_not_owner_block() {
+    let mut context = context();
+    context.read_only = true;
+    let raw = "x".repeat(MAX_INPUT_BYTES);
+    let input = render(
+        &context,
+        Role::Fast,
+        &raw,
+        format!("{FAST_TURN_NOTE}\n\n{raw}"),
+        Some(&rules()),
+    );
+    for blocks in [input.codex(), input.claude()] {
+        assert_eq!(blocks.as_array().unwrap().len(), 2);
+        assert_eq!(blocks[1]["text"], raw);
+        let note = blocks[0]["text"].as_str().unwrap();
+        assert!(note.starts_with("[Orkestr current work v1."));
+        assert!(note.contains(FAST_TURN_NOTE));
+        assert!(note.contains("no ledger write grant"));
+        assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
+        assert!(blocks.to_string().len() < 65_536 - 1_024);
+        assert!(!note.contains("python3"));
     }
 }
 

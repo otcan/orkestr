@@ -23,6 +23,7 @@ export async function needsYou({ page, state, origin, phone }) {
     options: [{ key: 'plain', label: 'Plain text' }, { key: 'table', label: 'Table' }],
   });
   const elsewhere = request(2, B, 'Research notes', 'information', 'What is the sample title?');
+  oldest.source = { reference: {kind: 'post', id: requestId(80)}, request_revision: 1, text_sha256: 'a'.repeat(64) };
   state.ledgerItems = [next, elsewhere, oldest];
 
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
@@ -58,12 +59,12 @@ export async function needsYou({ page, state, origin, phone }) {
   ]);
   assert.equal(state.ledgerPosts.length, 0, 'opening approval cards sends nothing');
   await page.click('.ledger-thread a');
-  await page.waitForSelector('#needs-you-here [data-request="R-1"] button');
+  await page.waitForSelector('#needs-you-here [data-request="R-1"] .ledger-open-request');
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}`);
   const secondVisible = () => page.$eval('#needs-you-here [data-request="R-3"]', n => n.getClientRects().length > 0);
   assert.equal(await secondVisible(), !phone);
   if (phone) {
-    await page.waitForSelector('#needs-you-here [data-request="R-1"] .ledger-actions', { visible: true });
+    await page.waitForSelector('#needs-you-here [data-request="R-1"] .ledger-open-request', { visible: true });
     assert.equal(await page.$eval('.ledger-more button', n => n.textContent), '1 more: Which sample format?');
     await page.click('.ledger-more button');
     await page.waitForSelector('.ledger-more button[aria-expanded=true]');
@@ -115,8 +116,18 @@ export async function needsYou({ page, state, origin, phone }) {
     await page.click('.ledger-pill');
     await page.waitForSelector('#needs-you-here [data-request="R-1"]');
   }
+  assert.equal(await page.$('#needs-you-here .ledger-actions'), null, 'overview cards only navigate');
+  await page.click('#needs-you-here [data-request="R-1"] .ledger-open-request');
+  await page.waitForSelector('.request-thread-context .request-original-question');
+  await page.waitForSelector('.request-thread-context .ledger-actions button');
+  assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}/request/${requestId(1)}`);
+  assert.equal(state.ledgerPosts.length, 0, 'opening exact question is read only');
+  assert.equal(await page.$$eval('#composer', nodes => nodes.length), 1, 'one original thread composer');
+  assert.ok(await page.$eval('.request-original-question', node => node.textContent.includes('Approve the sample report?')));
+  await page.click('.request-thread-context > button');
+  assert.equal(await page.$eval('#composer', node => node === document.activeElement), true);
   state.ledgerLoseNext = true;
-  const approve = '#needs-you-here [data-request="R-1"] .ledger-actions button:first-child';
+  const approve = '.request-thread-context [data-request="R-1"] .ledger-actions button:first-child';
   await page.click(approve);
   await page.waitForSelector('#needs-you-here [role="alert"]');
   await page.click(approve);

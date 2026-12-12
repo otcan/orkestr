@@ -171,6 +171,10 @@ pub enum Route {
         id: String,
         tab: Tab,
     },
+    ConversationRequest {
+        id: String,
+        request: String,
+    },
     V1Thread {
         thread: String,
     },
@@ -221,6 +225,10 @@ impl Route {
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
+            ["conversation", id, "request", request] => Some(Route::ConversationRequest {
+                id: uuid(id)?,
+                request: uuid(request)?,
+            }),
             ["conversation", id] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::Chat,
@@ -288,6 +296,9 @@ impl Route {
             Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
+            Route::ConversationRequest { id, request } => {
+                format!("#conversation/{id}/request/{request}")
+            }
             Route::V1Thread { thread } => format!("#v1/{thread}"),
             Route::Host { charts: false, .. } => "#host".into(),
             Route::Host {

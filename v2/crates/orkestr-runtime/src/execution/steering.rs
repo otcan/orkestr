@@ -188,7 +188,7 @@ impl CodexPump {
     }
 }
 fn frame(delivery: &ConsumedSteering) -> serde_json::Value {
-    let (text, _) = super::work_context::with_text(
+    let input = super::work_context::render(
         delivery.work_context(),
         delivery.provider().run.role,
         delivery.text(),
@@ -197,5 +197,5 @@ fn frame(delivery: &ConsumedSteering) -> serde_json::Value {
     );
     json!({"id":delivery.request_id().to_string(),"method":"turn/steer","params":{
         "threadId":delivery.thread_id(),"expectedTurnId":delivery.expected_turn_id(),
-        "input":[{"type":"text","text":text,"text_elements":[]}]}})
+        "input":input.codex()}})
 }

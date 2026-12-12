@@ -20,7 +20,7 @@ pub const STATES: [TaskCenterState; 7] = [
 pub fn state_label(state: TaskCenterState) -> &'static str {
     match state {
         NeedsYou => "Needs you",
-        Working => "Working",
+        Working => "Working internally",
         Waiting => "Waiting",
         ReadyForReview => "Ready for review",
         Stalled => "Stalled",

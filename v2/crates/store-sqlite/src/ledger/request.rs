@@ -8,7 +8,7 @@ use super::command::Ctx;
 use super::rows::{load_request, load_task, ref_of_request};
 use super::*;
 
-fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
+pub(super) fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
     request.task_id == command.task_id
         && request.kind == command.request_kind
         && request.question == command.question

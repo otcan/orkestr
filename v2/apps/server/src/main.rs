@@ -141,6 +141,20 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref(),
     ))
     .with_coordinator_config(Some(coordinator_config_path()));
+    // Explicit, startup-only pilot selection. The protected release configuration
+    // owns this value; no browser, provider or ordinary agent may enable it.
+    let store = match std::env::var("ORKESTR_V2_GOAL_COMPLETION_PILOT") {
+        Ok(value) if !value.trim().is_empty() => {
+            let id = uuid::Uuid::parse_str(value.trim())
+                .map_err(|_| "ORKESTR_V2_GOAL_COMPLETION_PILOT must be a conversation UUID")?;
+            if id.is_nil() {
+                return Err("ORKESTR_V2_GOAL_COMPLETION_PILOT must not be nil".into());
+            }
+            store.with_goal_completion_pilot(orkestr_v2_contracts::ConversationId(id))
+        }
+        Ok(_) | Err(std::env::VarError::NotPresent) => store,
+        Err(_) => return Err("ORKESTR_V2_GOAL_COMPLETION_PILOT must be valid text".into()),
+    };
     // Import operator-supplied V1 browser recipients and seal plaintext residue.
     orkestr_v2_server::attachment_keys_http::startup(&store, &home).await;
     let origin = config.origin;

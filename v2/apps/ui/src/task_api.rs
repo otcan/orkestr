@@ -318,6 +318,9 @@ pub struct TaskMeta {
 }
 
 impl TaskMeta {
+    pub fn turn_dispositions(&self) -> &[orkestr_v2_contracts::ledger::LedgerTurnDisposition] {
+        &self.detail.turn_dispositions
+    }
     pub fn created_ms(&self) -> i64 {
         self.detail.task.created_ms
     }

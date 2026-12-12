@@ -1,0 +1,311 @@
+use super::tests_fixture::*;
+use super::*;
+
+async fn setup(lab: &Lab) -> (LedgerGoalId, LedgerTaskId, LedgerTaskId) {
+    lab.store()
+        .set_task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c, true)
+        .await
+        .unwrap();
+    let goal = lab
+        .owner(
+            "goal",
+            LedgerCommand::GoalSet(GoalSet {
+                target: GoalSetTarget::Create {
+                    conversation_id: lab.c.clone(),
+                },
+                position: None,
+                tell_thread: false,
+                fields: GoalFields {
+                    title: "Complete a sample review".into(),
+                    objective: "Verify both steps of the sample review.".into(),
+                    status: GoalStatus::Active,
+                    progress: None,
+                    next_step: None,
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .goal
+        .unwrap()
+        .id;
+    let source = lab.task("source").await;
+    let revision = lab.detail(source).await.task.revision;
+    lab.owner(
+        "link-source",
+        LedgerCommand::TaskSetGoal(TaskSetGoal {
+            task_id: source,
+            expected_revision: revision,
+            goal_id: Some(goal),
+        }),
+    )
+    .await
+    .unwrap();
+    let target = lab
+        .owner(
+            "next-task",
+            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                conversation_id: lab.c.clone(),
+                title: "Review the verified sample".into(),
+                done_when: "Check the sample receipt.".into(),
+                due_ms: None,
+                goal_id: Some(goal),
+                source_message_ids: Vec::new(),
+                origin: TaskLinkOrigin::Owner,
+                start_now: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap()
+        .id;
+    lab.agent("depends", record(target, "source-complete", Some(source)))
+        .await
+        .unwrap();
+    (goal, source, target)
+}
+
+#[tokio::test]
+async fn goal_completion_pilot_admits_one_owned_successor() {
+    let mut lab = Lab::new().await;
+    let (_, source, target) = setup(&lab).await;
+    let pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(lab.c.clone());
+    let command = env("complete-source", complete(source));
+    let completed = pilot
+        .ledger_agent_command(&lab.grant, &lab.c, &command)
+        .await
+        .unwrap();
+    assert!(completed.applied);
+    let source_event: String =
+        sqlx::query_scalar("SELECT event FROM ledger_events WHERE sequence=?")
+            .bind(completed.event_sequence)
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(source_event, "task.completed");
+    let detail = lab.detail(target).await;
+    assert_eq!(detail.system_continuations.len(), 1);
+    let id = detail.system_continuations[0].id;
+    assert_eq!(detail.dependencies[0].state, DependencyState::Satisfied);
+    let disabled = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    assert_eq!(
+        disabled
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
+    disabled.retire_timer_supervisor().await.unwrap();
+    sqlx::query("UPDATE ledger_system_continuations SET retry_ms=NULL WHERE id=?")
+        .bind(id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let supervisor = pilot
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
+    supervisor.retire_timer_supervisor().await.unwrap();
+    let reopened = crate::Store::open(&lab.case.database())
+        .await
+        .unwrap()
+        .with_goal_completion_pilot(lab.c.clone());
+    // The caller lost the completion response and retries after a reopen.
+    // Core returns the original receipt instead of scheduling more work.
+    let replayed = reopened
+        .ledger_agent_command(&lab.grant, &lab.c, &command)
+        .await
+        .unwrap();
+    assert!(replayed.duplicate);
+    assert_eq!(replayed.event_sequence, completed.event_sequence);
+    let restarted = reopened
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
+    restarted.retire_timer_supervisor().await.unwrap();
+    let detail = lab.detail(target).await;
+    assert_eq!(
+        detail.system_continuations[0].state,
+        SystemContinuationState::Admitted
+    );
+    let input = detail.system_continuations[0].message_id.unwrap();
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM execution_window_queue WHERE message_id=? AND state='queued'",
+    )
+    .bind(input.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(queued, 1);
+    lab.next_turn("goal-follow-up").await;
+    assert_eq!(lab.input, input);
+    lab.case.observe_turn_started(&lab.c).await;
+    let next = lab
+        .agent(
+            "record-follow-up",
+            LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+                task_id: target,
+                expected_revision: None,
+                checkpoint: "Opened the recorded sample receipt.".into(),
+                next_step: Some("Review the sample against the acceptance criteria.".into()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(next.applied);
+    let receipt: (String, String) = sqlx::query_as(
+        "SELECT r.state,r.message_id FROM ledger_task_runs tr
+         JOIN production_runs r ON r.id=tr.run_id AND r.owner_id=tr.owner_id
+         WHERE tr.task_id=? AND tr.run_id=?",
+    )
+    .bind(target.to_string())
+    .bind(lab.run.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(receipt, ("running".into(), input.to_string()));
+    eprintln!(
+        "goal completion fixture source_event={} target={} continuation={} input={} run={}",
+        completed.event_sequence, target, id, lab.input, lab.run
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn goal_completion_pilot_rechecks_goal_revision_before_admission() {
+    let lab = Lab::new().await;
+    let (goal, source, target) = setup(&lab).await;
+    let pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(lab.c.clone());
+    pilot
+        .ledger_agent_command(
+            &lab.grant,
+            &lab.c,
+            &env("complete-source", complete(source)),
+        )
+        .await
+        .unwrap();
+    lab.owner(
+        "pause-goal",
+        LedgerCommand::GoalSet(GoalSet {
+            target: GoalSetTarget::Edit {
+                goal_id: goal,
+                expected_revision: 1,
+            },
+            position: None,
+            tell_thread: false,
+            fields: GoalFields {
+                title: "Complete a sample review".into(),
+                objective: "Verify both steps of the sample review.".into(),
+                status: GoalStatus::Paused,
+                progress: None,
+                next_step: None,
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let supervisor = pilot
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(true, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.closed), (0, 1));
+    assert!(lab.detail(target).await.system_continuations[0]
+        .message_id
+        .is_none());
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn goal_completion_pilot_preserves_an_explicit_dependency_wait() {
+    let lab = Lab::new().await;
+    let (_, source, target) = setup(&lab).await;
+    lab.agent("wait", record(target, "external-response", None))
+        .await
+        .unwrap();
+    let pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(lab.c.clone());
+    pilot
+        .ledger_agent_command(
+            &lab.grant,
+            &lab.c,
+            &env("complete-source", complete(source)),
+        )
+        .await
+        .unwrap();
+    let detail = lab.detail(target).await;
+    assert!(detail.system_continuations.is_empty());
+    assert!(detail
+        .dependencies
+        .iter()
+        .all(|d| d.state == DependencyState::Waiting));
+    lab.finish().await;
+}
+
+#[path = "tests_goal_completion_recovery.rs"]
+mod recovery;
+
+#[tokio::test]
+async fn goal_completion_admission_refuses_a_reopened_prerequisite() {
+    let lab = Lab::new().await;
+    let (_, source, target) = setup(&lab).await;
+    let pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(lab.c.clone());
+    pilot
+        .ledger_agent_command(
+            &lab.grant,
+            &lab.c,
+            &env("complete-prerequisite", complete(source)),
+        )
+        .await
+        .unwrap();
+    lab.owner(
+        "reopen-prerequisite",
+        control(source, TaskControlOp::Reopen, None),
+    )
+    .await
+    .unwrap();
+    let supervisor = pilot
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(true, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.closed), (0, 1));
+    assert!(lab.detail(target).await.system_continuations[0]
+        .message_id
+        .is_none());
+    supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}

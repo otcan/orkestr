@@ -72,10 +72,11 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
-        .fetch_all(c)
+        .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
-    rows.iter()
+    let mut items = rows
+        .iter()
         .map(|row| {
             let number: Option<i64> = column(row, "task_number")?;
             let goal_id: Option<String> = column(row, "review_goal_id")?;
@@ -93,9 +94,14 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
                 task_short_ref: number.map(task_ref),
                 conversation_title: column(row, "conversation_title")?,
                 goal_review,
+                source: None,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    for item in &mut items {
+        item.source = super::request_source::source(c, &item.request, owner).await?;
+    }
+    Ok(items)
 }
 
 impl Store {
@@ -289,8 +295,10 @@ impl Store {
         let system_continuations = sqlx::query("SELECT * FROM ledger_system_continuations WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
             .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(system_continuation).collect::<Result<Vec<_>>>()?;
+        let turn_dispositions = super::disposition::for_task(c, &me, &key).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(LedgerTaskDetail {
+            turn_dispositions,
             task,
             requests,
             responses,

@@ -342,6 +342,7 @@ pub fn Conversation(
                 crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer }
             }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
+                crate::request_thread_view::RequestInThread { conversation: id.clone() }
                 if !opened() && connection().bar().is_some() {
                     p { class: "empty-conversation", role: "alert", "Conversation history is unavailable." }
                 }

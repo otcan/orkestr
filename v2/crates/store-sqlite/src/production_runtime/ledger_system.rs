@@ -28,6 +28,8 @@ const PASS_LIMIT: i64 = 8;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LedgerSystemTick {
+    /// Missed canonical completions recovered into the existing scheduler.
+    pub recovered: u32,
     /// Inputs admitted (with their window intent when a dispatcher runs).
     pub admitted: u32,
     /// Due but held back (paused, caps, unavailable); retried later.
@@ -69,13 +71,17 @@ impl Store {
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
         let now = crate::conversation_resources::now_ms();
+        let recovered = self.recover_goal_completions(&owner, now).await?;
         let mut tx = self.pool.begin().await.map_err(db)?;
         context.validate(&mut tx).await?;
         let due = system_admit::due(&mut tx, &owner, now, PASS_LIMIT)
             .await
             .map_err(runtime)?;
         tx.commit().await.map_err(db)?;
-        let mut tick = LedgerSystemTick::default();
+        let mut tick = LedgerSystemTick {
+            recovered,
+            ..Default::default()
+        };
         for id in due {
             match self
                 .admit_ledger_system(&owner, &id, queue_window, release_cuts, now)
@@ -108,6 +114,26 @@ impl Store {
             }
         }
         Ok(tick)
+    }
+
+    async fn recover_goal_completions(&self, owner: &OwnerId, now: i64) -> Result<u32> {
+        let Some(conversation) = &self.goal_completion_pilot else {
+            return Ok(0);
+        };
+        let context = self.context()?;
+        context.require_timer_supervisor()?;
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        let recovered = crate::ledger::goal_recovery::recover(
+            &mut tx,
+            &owner.to_string(),
+            &conversation.to_string(),
+            now,
+        )
+        .await
+        .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        Ok(recovered)
     }
 
     async fn ledger_system_backoff(&self, owner: &OwnerId, id: &str, retry: i64) -> Result<()> {
@@ -154,6 +180,7 @@ impl Store {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
             held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
+            goal_completion_enabled: self.goal_completion_pilot.as_ref() == Some(&due.conversation),
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)

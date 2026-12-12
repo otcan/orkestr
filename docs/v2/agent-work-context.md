@@ -34,9 +34,9 @@ remain unchanged. A failed read is unavailable, never an empty ledger.
 
 ## Input budget and refresh
 
-The renderer reserves at most 8 KiB for orientation within the providers' existing
-32 KiB input bound. It tries the bounded snapshot, a smaller projection, then an
-explicit refresh-only notice. Optional house-rule hints can give way to the work
+The renderer first reserves at most 8 KiB for inline orientation within the
+existing 32 KiB input bound. It tries the bounded snapshot, a smaller projection,
+then an explicit refresh-only notice. Optional house-rule hints can give way to the work
 context; the Fast role boundary remains mandatory. The stored owner message and
 its exact text are never shortened or rewritten.
 
@@ -45,13 +45,20 @@ conversation-scoped `ledger.py snapshot --json` command. The existing grant and
 running-turn checks still govern that read. Other roles receive no substitute
 grant or instruction to borrow one.
 
-At the exact provider bound, even the smallest inline notice may not fit. The
-input is preserved, the renderer returns `omitted_input_budget`, and a fixed
-diagnostic records conversation/run identities without message contents. Managed
-initialization and `orkestr_capabilities` refresh instructions explicitly define
-missing inline context as unavailable or unenrolled. The agent must use its
-already advertised scoped snapshot helper when permitted, or report unavailable
-context. This release does not add a separate task-state MCP endpoint;
+At the exact 32 KiB input bound, orientation uses a separate native text block
+with its own 8 KiB ceiling. Codex receives two text inputs; Claude receives two
+text content blocks in the same user message. The original owner block stays
+byte-exact and retains the same consumed input identity. This is one inference,
+not an additional conversation or user turn. Both Rust and Python broker checks
+allow only that closed pair, with the original 32 KiB owner-text limit and the
+existing 64 KiB frame gate. A smaller observation or an explicit unavailable
+notice is selected when JSON escaping leaves less frame room. The note reserves
+1 KiB for a capacity retry. A continuation after side effects replaces the
+entire input array and never carries the old owner block forward.
+
+There is no log-only context omission. Managed initialization and capability
+refresh instructions describe the same separate-block delivery. This release
+does not add a separate task-state MCP endpoint;
 `orkestr_capabilities` itself remains capability discovery, not a ledger read.
 
 State is current at dispatch or steering consumption, not continuously refreshed
@@ -64,7 +71,9 @@ Focused store tests compare the orientation with the authenticated canonical
 snapshot, exercise new dispatch observations, conversation isolation, Worker
 exclusion, unenrollment, missing storage and the distinction between reported
 and verified progress. Renderer tests cover UTF-8 excerpts, read-only roles,
-explicit refresh fallback and the exact 32 KiB input case. Managed-context tests
+explicit refresh fallback, escaped frame bounds and the exact 32 KiB input case.
+Broker tests check both native shapes, independent context/input limits and
+unchanged correlation. Managed-context tests
 verify the same instructions across fresh/resumed Codex and Claude sessions.
 
 This context feature alone does not enforce turn disposition, complete a task,

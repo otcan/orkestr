@@ -235,6 +235,25 @@ impl Store {
             )
             .await
             .unwrap_or(false);
+        let won = ledger::consume(
+            &mut tx,
+            Ledger::Production,
+            &claim.provider.run.run_id.to_string(),
+        )
+        .await?;
+        if won && ledger_enrolled && row.try_get::<i64, _>("deep_slot").unwrap_or(0) == 0 {
+            crate::ledger::disposition::start(
+                &mut tx,
+                row.get("owner_id"),
+                row.get("conversation_id"),
+                &claim.provider.run.run_id.to_string(),
+                &message_id,
+                crate::conversation_resources::now_ms(),
+            )
+            .await
+            .map_err(|_| RuntimeStoreError::Unavailable)?;
+        }
+        // Capture after starting this turn obligation, so orientation includes its current revision.
         let work_context = crate::ledger::orientation::capture(
             &mut tx,
             &context.owner,
@@ -264,12 +283,6 @@ impl Store {
             namespace: context.namespace.clone(),
             incarnation: context.incarnation.clone(),
         };
-        let won = ledger::consume(
-            &mut tx,
-            Ledger::Production,
-            &claim.provider.run.run_id.to_string(),
-        )
-        .await?;
         let notice = orkestr_v2_contracts::ledger::GOAL_CHANGE_NOTE;
         capability.goal_notice = won
             && goals_enabled

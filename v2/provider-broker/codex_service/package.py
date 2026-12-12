@@ -84,6 +84,7 @@ DESKTOP_BROKER_ENV = "ORKESTR_V2_DESKTOP_BROKER_CONFIG"
 # Private durable-timer scheduler config (0600, service user; names the machine
 # token file). The server validates and reads it, the package never does.
 TIMER_CONFIG_ENV = "ORKESTR_V2_TIMER_CONFIG"
+GOAL_COMPLETION_PILOT_ENV = "ORKESTR_V2_GOAL_COMPLETION_PILOT"
 # Read-only V1 chat icon directory (operator-granted read access only).
 V1_CHAT_ICONS_ENV = "ORKESTR_V2_V1_CHAT_ICONS_DIR"
 # Private "New WhatsApp chat" file (adapter token, owner numbers); the server
@@ -190,7 +191,7 @@ class Package:
 
     def _bind(self):
         value = self.runtime
-        require(set(value) - IDENTITY_FIELDS - {"resource_namespace", "agent_timer_grants", "qualification_record", "operator_recovery", "desk_login", "managed_operations", "managed_limits", "managed_workers", "managed_worker_execution_budget_ms", "password_rotation_ready", "attachment_export_dir", "live_map", "desktop_broker", "provider_quota", "timer_config", "v1_chat_icons_dir", "whatsapp_chats", "claude_quota_projection", "codex_quota_projection", "metrics_port", "trusted_loopback_proxy"} == {"format", "uid", "gid", "owner_id", "conversation_id", "home",
+        require(set(value) - IDENTITY_FIELDS - {"resource_namespace", "agent_timer_grants", "qualification_record", "operator_recovery", "desk_login", "managed_operations", "managed_limits", "managed_workers", "managed_worker_execution_budget_ms", "password_rotation_ready", "attachment_export_dir", "live_map", "desktop_broker", "provider_quota", "timer_config", "goal_completion_pilot", "v1_chat_icons_dir", "whatsapp_chats", "claude_quota_projection", "codex_quota_projection", "metrics_port", "trusted_loopback_proxy"} == {"format", "uid", "gid", "owner_id", "conversation_id", "home",
                 "bootstrap_file", "ledger_directory", "endpoint_directory", "port", "trusted_origin"}
                 and value["format"] == "orkestr-v2-codex-service-v1", "service_format")
         require("password_rotation_ready" not in value or type(value["password_rotation_ready"]) is bool,
@@ -209,6 +210,8 @@ class Package:
                                if "provider_quota" in value else None)
         self.timer_config = (live_map_path(value["timer_config"])
                              if "timer_config" in value else None)
+        self.goal_completion_pilot = (identifier(value["goal_completion_pilot"])
+                                      if "goal_completion_pilot" in value else None)
         self.v1_chat_icons_dir = (live_map_path(value["v1_chat_icons_dir"])
                                   if "v1_chat_icons_dir" in value else None)
         self.whatsapp_chats = (live_map_path(value["whatsapp_chats"])
@@ -518,6 +521,8 @@ class Package:
                    if getattr(self, "provider_quota", None) else {}),
                 **({TIMER_CONFIG_ENV: self.timer_config}
                    if getattr(self, "timer_config", None) else {}),
+                **({GOAL_COMPLETION_PILOT_ENV: self.goal_completion_pilot}
+                   if getattr(self, "goal_completion_pilot", None) else {}),
                 **({WHATSAPP_CHATS_ENV: self.whatsapp_chats}
                    if getattr(self, "whatsapp_chats", None) else {}),
                 **({V1_CHAT_ICONS_ENV: self.v1_chat_icons_dir}

@@ -139,6 +139,15 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
+        crate::ledger::disposition::finish(
+            &mut tx,
+            &owner.to_string(),
+            &input.run_id.to_string(),
+            "succeeded",
+            crate::conversation_resources::now_ms(),
+        )
+        .await
+        .map_err(|_| RuntimeStoreError::Unavailable)?;
         sqlx::query("UPDATE production_runs SET state='succeeded' WHERE id=? AND state='awaiting_acceptance'")
             .bind(input.run_id.to_string()).execute(&mut *tx).await.map_err(db)?;
         let sequence:i64=sqlx::query_scalar("UPDATE conversations SET sequence=sequence+1 WHERE id=? AND owner_id=? RETURNING sequence")

@@ -170,6 +170,7 @@ struct CauseRow {
     description: String,
     until_ms: Option<i64>,
     timezone: Option<String>,
+    satisfied_by: Option<String>,
     satisfied_run_id: Option<String>,
     satisfied_reason: Option<String>,
 }
@@ -181,7 +182,7 @@ pub(super) async fn render(
     task: &LedgerTask,
     max_hops: u8,
 ) -> Result<String> {
-    let row: CauseRow = sqlx::query_as("SELECT dependency_key,description,until_ms,timezone,satisfied_run_id,satisfied_reason FROM ledger_dependencies WHERE id=? AND owner_id=?")
+    let row: CauseRow = sqlx::query_as("SELECT dependency_key,description,until_ms,timezone,satisfied_by,satisfied_run_id,satisfied_reason FROM ledger_dependencies WHERE id=? AND owner_id=?")
         .bind(&due.dependency).bind(owner)
         .fetch_one(c).await.map_err(unavailable)?;
     let CauseRow {
@@ -189,6 +190,7 @@ pub(super) async fn render(
         description,
         until_ms: until,
         timezone: zone,
+        satisfied_by: actor,
         satisfied_run_id: run,
         satisfied_reason: reason,
     } = row;
@@ -198,11 +200,21 @@ pub(super) async fn render(
                 .unwrap_or_else(|| format!("{until} ms UTC"));
             format!("the wait until {at} ({zone}) was reached: {description}")
         }
-        _ => format!(
-            "dependency \"{key}\" ({description}) was satisfied by this conversation's agent (run {}): {}",
-            run.as_deref().and_then(|r| r.get(..8)).unwrap_or("unknown"),
-            reason.as_deref().unwrap_or("no reason recorded")
-        ),
+        _ => {
+            let attribution = match actor.as_deref() {
+                Some("agent") => format!(
+                    "this conversation's agent (run {})",
+                    run.as_deref().and_then(|r| r.get(..8)).unwrap_or("unknown")
+                ),
+                Some("system") => "the system from a recorded ledger fact".into(),
+                Some("owner") => "the owner".into(),
+                _ => "an unrecorded actor".into(),
+            };
+            format!(
+                "dependency \"{key}\" ({description}) was satisfied by {attribution}: {}",
+                reason.as_deref().unwrap_or("no reason recorded")
+            )
+        }
     };
     Ok(format!(
         "[Automatic continuation by the system, not an owner message] {} \"{}\"\n\

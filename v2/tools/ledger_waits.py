@@ -20,6 +20,12 @@ Rules
   outcome and checkable acceptance criteria. Add --goal-id only for a goal
   shown in snapshot. Reuse an existing task for the same work. Core creates
   Task: and /task inputs, so use the task already shown for those messages.
+- For permitted internal work from a connected assistant or a peer, use
+  ordinary task-create with a stable task key. Link the current Core message
+  with task-link-message as context and use task-set-goal for an existing
+  same-thread goal when appropriate. Keep the existing source author and
+  reuse the task on retry. Reserved owner registration and owner answers
+  require a current verified owner input.
 - Start your reply with the registration_confirmation from the receipt as a
   plain line: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
   Use only T-n references from the ledger. Never invent one.
@@ -34,16 +40,25 @@ Rules
   the question: state the exact missing thing, why, and what you do after the
   answer. Choices need 2-8 --option KEY=LABEL; an approval needs
   --action-digest and --action-summary.
-- If a question you already asked the owner in this chat (before the ledger
-  or outside it) is still unanswered, do not open a request for it and
-  never ask it again. Handle the owner's answer as before when it comes.
-  Open requests only for new questions.
-- request-open prints a reference such as R-4. Your reply is the ONLY delivery
-  to WhatsApp: include that reference and the question in your reply text.
+- Use request-publish for new questions: Core records the question in this
+  conversation and its delivery journal in the same transaction. Include a
+  task link and useful context. Do not repeat the question in your final reply.
+- For a question already asked in this chat, never ask it again. Adopt the
+  existing question with request-publish --source-kind result|update|post
+  --source-id ID, or repair an existing request with request-attach-source
+  REQUEST_ID --revision REV --source-kind KIND --source-id ID [--task ID].
+  Use the exact original question and a verified source from this thread.
+  Adoption changes neither the original message nor an existing decision.
+- Thread-native questions keep discussion separate from explicit answers.
+  The owner can ask for context in the normal conversation and answer using
+  its contextual controls. A clarification is never an answer or approval.
+- Legacy request-open only registers a request. If that path is required,
+  your reply is its ONLY delivery: include its reference (such as R-4) and question.
+  New thread-native questions use request-publish.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
   in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
   never bind one. The ledger records numbered replies to a Needs you footer
-  automatically. For other forms, use `bind` only for the owner's own
+  automatically. For legacy unlinked requests only, use `bind` for the owner's own
   message you are serving in this turn, when it clearly answers the
   request. It must name the R-n unless it is the only open request. The
   server records the owner's words. For a choice request add --choice KEY.
@@ -72,7 +87,7 @@ Waits, dependencies and automatic continuations
   message: it answers no request, approves nothing and relays no owner
   instruction. Sends or outreach to third parties, money, production
   changes, credentials and deletions still need an owner approval request
-  for the exact action (request-open --kind approval with its action
+  for the exact action (request-publish --kind approval with its action
   digest), then the owner's answer.
 - Automatic continuations without the owner stop after 3 in a row (the
   owner's own setting may differ); the owner is then asked for direction. If a check finds nothing new, record a later wait or
@@ -219,3 +234,65 @@ def task_lines(task):
     if not until:
         return []
     return [f'    waits until: {utc(until)} ({task.get("next_check_timezone") or "UTC"})']
+
+
+REQUEST_ACTIONS = ('request-open', 'request-publish', 'request-attach-source')
+
+
+def add_request_parsers(mutation, kinds):
+    for action in ('request-open', 'request-publish'):
+        p = mutation(action)
+        p.add_argument('--key', required=True, help='stable request key')
+        p.add_argument('--task', metavar='TASK_ID')
+        p.add_argument('--kind', required=True, choices=kinds)
+        p.add_argument('--question', required=True)
+        p.add_argument('--context')
+        p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL')
+        p.add_argument('--recommended')
+        p.add_argument('--after-answer', required=True)
+        p.add_argument('--non-blocking', action='store_true')
+        p.add_argument('--action-digest')
+        p.add_argument('--action-summary')
+        p.add_argument('--expires')
+        if action == 'request-publish':
+            p.add_argument('--source-kind', choices=('post', 'result', 'update'))
+            p.add_argument('--source-id')
+    p = mutation('request-attach-source', 'Link the existing question without sending it again.')
+    p.add_argument('request_id')
+    p.add_argument('--revision', type=int, required=True)
+    p.add_argument('--source-kind', choices=('post', 'result', 'update'), required=True)
+    p.add_argument('--source-id', required=True)
+    p.add_argument('--task')
+
+
+def request_command(args, uuid_arg, instant_ms, parse_option, is_digest, error):
+    if args.action == 'request-attach-source':
+        return {'kind': 'request.attach_source', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
+                'expected_request_revision': args.revision,
+                'source': {'kind': args.source_kind, 'id': uuid_arg(args.source_id, 'invalid_message_id')},
+                **({'task_id': uuid_arg(args.task, 'invalid_task_id')} if args.task else {})}
+    body = {'request_key': args.key, 'request_kind': args.kind, 'question': args.question,
+            'after_answer': args.after_answer}
+    if args.task:
+        body['task_id'] = uuid_arg(args.task, 'invalid_task_id')
+    for field in ('context', 'recommended'):
+        if getattr(args, field) is not None:
+            body[field] = getattr(args, field)
+    if args.option:
+        body['options'] = [parse_option(spec) for spec in args.option]
+    if args.non_blocking:
+        body['blocking'] = False
+    if (args.action_digest is None) != (args.action_summary is None):
+        raise error(0, 'action_needs_digest_and_summary')
+    if args.action_digest is not None:
+        if not is_digest(args.action_digest):
+            raise error(0, 'invalid_digest')
+        body['action'] = {'digest': args.action_digest, 'summary': args.action_summary}
+    if args.expires is not None:
+        body['expires_ms'] = instant_ms(args.expires)
+    if args.action == 'request-open':
+        return {'kind': 'request.open', **body}
+    if (args.source_kind is None) != (args.source_id is None):
+        raise error(0, 'question_source_needs_kind_and_id')
+    source = {'kind': args.source_kind, 'id': uuid_arg(args.source_id, 'invalid_message_id')} if args.source_id else None
+    return {'kind': 'request.publish', 'request': body, **({'source': source} if source else {})}
