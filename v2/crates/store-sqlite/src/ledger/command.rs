@@ -36,6 +36,7 @@ impl Ctx<'_> {
             goal: None,
             request: None,
             staged_question: None,
+            unassigned_work: None,
             response: None,
             continuation: None,
             system_continuation: None,
@@ -102,9 +103,10 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _)
-        | (Caller::Owner { .. }, C::RequestStage(_) | C::RequestAdoptQuestion(_)) => {
-            Err(ResourceError::Unauthorized)
-        }
+        | (
+            Caller::Owner { .. },
+            C::RequestStage(_) | C::RequestAdoptQuestion(_) | C::WorkUnassigned(_),
+        ) => Err(ResourceError::Unauthorized),
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
             Err(ResourceError::Unauthorized)
         }
@@ -215,6 +217,9 @@ pub(super) async fn apply_unstored(
     ) {
         super::goals::check_enabled(c, &ctx).await?;
     }
+    if let C::WorkUnassigned(command) = &envelope.command {
+        super::unassigned_work::authorize(c, &ctx, command).await?;
+    }
     let scope = caller.scope();
     let digest = command_digest(&envelope.command)?;
     if let Some(receipt) = replay(c, &ctx.owner, &scope, ctx.command_id, &digest).await? {
@@ -284,6 +289,7 @@ pub(super) async fn apply_unstored(
         C::WorkFieldsUpdate(command) => super::work::update_fields(c, &ctx, command).await,
         C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
         C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,
+        C::WorkUnassigned(command) => super::unassigned_work::record(c, &ctx, command).await,
     }?;
     let now = ctx.now;
     Ok(Applied::Fresh(Fresh {

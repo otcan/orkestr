@@ -67,6 +67,7 @@ mod task_links;
 mod task_owner;
 mod task_rollback;
 mod task_whatsapp;
+mod unassigned_work;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
 #[cfg(test)]

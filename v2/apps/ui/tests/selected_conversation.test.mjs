@@ -36,6 +36,15 @@ test('a question permalink selects and preserves only its source conversation',(
  assert.equal(selectedConversation(`#conversation/${id}?question=${event}&at=0`),null);
  assert.equal(selectedConversation(`${link}&owner=x`),null);
 });
+test('an original input bookmark retains the exact history location',()=>{
+ const message='00000000-0000-4000-8000-00000000000b';
+ const link=`#conversation/${id}/history?input=${message}&at=15`;
+ assert.equal(selectedConversation(link),id);
+ assert.equal(keepsFragment(link,id),true);
+ assert.equal(keepsFragment(link,message),false);
+ assert.equal(selectedConversation(`${link}&extra=1`),null);
+ assert.equal(selectedConversation(`#conversation/${id}/history?input=${message}&at=0`),null);
+});
 test('Orkestr settings are global: no conversation pointer, kept when the default conversation is selected (ORK-789)',()=>{
  assert.equal(selectedConversation('#settings'),null);
  for(const selected of [null,id]) assert.equal(keepsFragment('#settings',selected),true);

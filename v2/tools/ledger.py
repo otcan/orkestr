@@ -5,7 +5,7 @@ Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
-work-fields, work-evidence, work-progress, instructions (see `ledger.py SUBCOMMAND
+work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
@@ -84,6 +84,9 @@ HINTS = {
     'ledger_task_key_conflict': 'That task key is already used for a different task.',
     'ledger_request_task_changed': 'The request belongs to a different task than before.',
     'ledger_conversation_unavailable': 'This conversation is not available to the ledger.',
+    'ledger_unassigned_source_mismatch': 'Use the current primary run and its original owner input.',
+    'ledger_unassigned_source_unverified': 'The original owner input could not be verified.',
+    'ledger_unassigned_existing_work': 'This work already has a task or an explicit owner disposition.',
     **WAITS.HINTS,
     **GOALS.HINTS,
 }
@@ -214,6 +217,10 @@ def build_command(args):
         return GOALS.build(args, uuid_arg)
     if action in WAITS.ACTIONS:
         return WAITS.build(args, uuid_arg, instant_ms, parse_evidence, LedgerError)
+    if action == 'work-unassigned':
+        return {'kind': 'work.unassigned', 'run_id': uuid_arg(args.run, 'invalid_run_id'),
+                'source_message_id': uuid_arg(args.source_message, 'invalid_message_id'),
+                'next_action': args.next_action}
     revision = {} if getattr(args, 'expected_revision', None) is None \
         else {'expected_revision': args.expected_revision}
     if action == 'task-create':
@@ -339,6 +346,8 @@ def summary_lines(args, receipt):
                      'to the owner on WhatsApp.')
     if args.action == 'request-adopt-question' and req and effective:
         lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
+    if receipt.get('unassigned_work') and effective:
+        lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective
 
 
@@ -390,6 +399,11 @@ def parser():
 
     sub.add_parser('snapshot').add_argument('--json', action='store_true', help='print the raw snapshot JSON')
     sub.add_parser('instructions')
+
+    p = mutation('work-unassigned')
+    p.add_argument('--run', required=True, metavar='RUN_ID')
+    p.add_argument('--source-message', required=True, metavar='MESSAGE_ID')
+    p.add_argument('--next-action', required=True, help='one short step to reconcile the missing task')
 
     p = mutation('task-create')
     p.add_argument('--key', required=True, help='stable task key (printable ASCII, no spaces)')
@@ -474,8 +488,11 @@ def main(argv=None):
             return 0
         command = build_command(args)
         fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'
-        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if fresh_id
-                                         else default_command_id(args.action, command))
+        if command['kind'] == 'work.unassigned':
+            command_id = args.command_id or f'unassigned-work:{command["source_message_id"]}'
+        else:
+            command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if fresh_id
+                                             else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)
         if not isinstance(receipt, dict):

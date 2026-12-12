@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use orkestr_v2_contracts::{ledger::QuestionAnchor, HostMetricsRange, SidebarEntry};
 use orkestr_v2_ui::{
     execution::Execution,
-    route::{Route, Tab},
+    route::{InputBookmark, Route, Tab},
 };
 
 pub struct WorkspaceNavigation {
@@ -18,6 +18,7 @@ pub struct WorkspaceNavigation {
     pub execution: Signal<Execution>,
     pub reload: Signal<u64>,
     pub question_focus: Signal<Option<(String, QuestionAnchor)>>,
+    pub input_focus: Signal<Option<(String, InputBookmark)>>,
 }
 
 pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
@@ -33,6 +34,7 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
         mut execution,
         mut reload,
         mut question_focus,
+        mut input_focus,
     } = navigation;
     // The URL follows the view: each change the owner makes is a history entry.
     let mut shown = use_signal(|| None::<Route>);
@@ -42,6 +44,14 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 Some(Route::ConversationQuestion { id, anchor })
             } else {
                 question_focus.set(None);
+                None
+            }
+        });
+        let input = input_focus().and_then(|(id, anchor)| {
+            if linked().is_none() && tab() == Tab::History && id == current() {
+                Some(Route::ConversationInput { id, anchor })
+            } else {
+                input_focus.set(None);
                 None
             }
         });
@@ -61,7 +71,7 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 range: host_range(),
             },
             None if current().is_empty() => return,
-            None => question.unwrap_or_else(|| Route::Conversation {
+            None => question.or(input).unwrap_or_else(|| Route::Conversation {
                 id: current(),
                 tab: tab(),
             }),
@@ -87,9 +97,13 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
             };
             shown.set(Some(route.clone()));
             let mut select_conversation =
-                |id: String, wanted_tab: Tab, anchor: Option<QuestionAnchor>| {
+                |id: String,
+                 wanted_tab: Tab,
+                 question: Option<QuestionAnchor>,
+                 input: Option<InputBookmark>| {
                     linked.set(None);
-                    question_focus.set(anchor.map(|anchor| (id.clone(), anchor)));
+                    question_focus.set(question.map(|anchor| (id.clone(), anchor)));
+                    input_focus.set(input.map(|anchor| (id.clone(), anchor)));
                     if *current.peek() != id {
                         execution.write().select(&id, "");
                         current.set(id);
@@ -101,9 +115,12 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 Route::Conversation {
                     id,
                     tab: wanted_tab,
-                } => select_conversation(id, wanted_tab, None),
+                } => select_conversation(id, wanted_tab, None, None),
                 Route::ConversationQuestion { id, anchor } => {
-                    select_conversation(id, Tab::Chat, Some(anchor));
+                    select_conversation(id, Tab::Chat, Some(anchor), None);
+                }
+                Route::ConversationInput { id, anchor } => {
+                    select_conversation(id, Tab::History, None, Some(anchor));
                 }
                 Route::VirtualDesks => {
                     linked.set(None);

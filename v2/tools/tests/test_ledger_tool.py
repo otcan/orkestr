@@ -103,6 +103,24 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
 
+    def test_unassigned_uses_original_source_key_and_scoped_readback(self):
+        state = {'run_id': TASK, 'source_message_id': MESSAGE, 'source_sequence': 8, 'declared_ms': 1000,
+                 'next_action': 'Verify the synthetic task link'}
+        FakeV2.answer = (201, receipt(kind='work.unassigned', unassigned_work=state))
+        code, _, err = self.run_cli('work-unassigned', '--run', TASK, '--source-message', MESSAGE,
+                                    '--next-action', state['next_action'])
+        self.assertEqual(code, 0)
+        self.assertIn('thread agent owns reconciliation', err)
+        self.assertEqual(self.sent(), {
+            'command_id': f'unassigned-work:{MESSAGE}',
+            'command': {'kind': 'work.unassigned', 'run_id': TASK, 'source_message_id': MESSAGE,
+                        'next_action': state['next_action']},
+        })
+        scoped = dict(snapshot(), run_id=TASK, input_message_id=MESSAGE,
+                      current_work={'state': 'available', 'unassigned_work': [state]})
+        self.assertIn(f'Unassigned work (input {MESSAGE}): {state["next_action"]}',
+                      LEDGER.snapshot_text(scoped))
+
     def test_staged_question_reuses_explicit_transport_key_and_prints_exact_line(self):
         FakeV2.answer = (201, receipt(kind='request.stage', applied=False, note='already_staged',
                                       staged_question={'number': 4, 'draft': {'question': 'Which format?'}}))

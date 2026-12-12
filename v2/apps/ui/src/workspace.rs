@@ -35,6 +35,10 @@ pub fn Workspace(
         Some(Route::ConversationQuestion { id, anchor }) => Some((id.clone(), anchor.clone())),
         _ => None,
     });
+    let input_focus = use_signal(|| match &initial {
+        Some(Route::ConversationInput { id, anchor }) => Some((id.clone(), *anchor)),
+        _ => None,
+    });
     let mut title = use_signal(|| "Assistant".to_string());
     let mut ledger_route = use_signal(|| {
         initial
@@ -44,6 +48,7 @@ pub fn Workspace(
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
+        Some(Route::ConversationInput { .. }) => Tab::History,
         Some(Route::Host { .. }) => Tab::Host,
         Some(Route::VirtualDesks) => Tab::VirtualDesks,
         Some(Route::OrkestrSettings) => Tab::OrkestrSettings,
@@ -166,6 +171,7 @@ pub fn Workspace(
             execution,
             reload,
             question_focus,
+            input_focus,
         },
     );
     let mut link_notice = use_signal(String::new);
@@ -356,7 +362,11 @@ pub fn Workspace(
                         if tab() == Tab::Work {
                             crate::work_view::WorkView { key: "{current()}-{session_scope.read().generation()}", id: current(), csrf, session_scope, execution, held_inputs, onexpired }
                         } else if tab() == Tab::History {
-                            crate::history::History { key: "{current()}", id: current(), csrf, session_scope, onexpired }
+                            {
+                                let anchor = input_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor));
+                                let key = format!("{}:{}", current(), anchor.map(|anchor| anchor.message).unwrap_or_default());
+                                rsx! { crate::history::History { key: "{key}", id: current(), csrf, session_scope, onexpired, anchor } }
+                            }
                         } else if tab() == Tab::Projects {
                             crate::projects_view::Projects { key: "{session_scope.read().generation()}", csrf, session_scope, onexpired,
                                 onopen: move |(id, name): (String, String)| {
