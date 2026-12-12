@@ -155,18 +155,18 @@ async fn schedule_successor(
     .fetch_all(&mut **c)
     .await
     .map_err(unavailable)?;
-    // Multiple ready successors need an explicit selection. Do not select
-    // different work merely because an event or sweep examined it first.
+    // Matching successors still need the exact blocker checks below.
+    // Do not pick among several based on the order of the query.
     let candidate = match candidates.as_slice() {
         [candidate] => candidate,
         [] => {
             return Ok(Decision::NoSelection(
-                GoalCompletionFinding::NoEligibleSuccessor,
+                GoalCompletionFinding::NoMatchingSuccessor,
             ))
         }
         _ => {
             return Ok(Decision::NoSelection(
-                GoalCompletionFinding::AmbiguousSuccessors,
+                GoalCompletionFinding::MultipleMatchingSuccessors,
             ))
         }
     };

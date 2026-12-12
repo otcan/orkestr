@@ -29,7 +29,7 @@ async fn unlink(lab: &Lab, target: LedgerTaskId) {
 }
 
 #[tokio::test]
-async fn completion_check_records_no_eligible_successor_and_reuses_the_original_claim() {
+async fn completion_check_records_no_matching_successor_and_reuses_the_original_claim() {
     let lab = Lab::new().await;
     let (_, source, target) = setup(&lab).await;
     unlink(&lab, target).await;
@@ -50,7 +50,7 @@ async fn completion_check_records_no_eligible_successor_and_reuses_the_original_
     assert!(visible(&lab, lab.store()).await.completion_check.is_none());
     let goal = visible(&lab, &pilot).await;
     let check = goal.completion_check.unwrap();
-    assert_eq!(check.finding, GoalCompletionFinding::NoEligibleSuccessor);
+    assert_eq!(check.finding, GoalCompletionFinding::NoMatchingSuccessor);
     assert_eq!(check.task_id, source);
     assert_eq!(check.task_revision, completion.task.unwrap().revision);
     assert_eq!(check.completion_event_sequence, completion.event_sequence);
@@ -100,7 +100,7 @@ async fn completion_check_exposes_ambiguity_without_selecting_work_and_clears_af
     let before = visible(&lab, &pilot).await;
     assert_eq!(
         before.completion_check.unwrap().finding,
-        GoalCompletionFinding::AmbiguousSuccessors
+        GoalCompletionFinding::MultipleMatchingSuccessors
     );
     for candidate in [target, alternative] {
         let detail = lab.detail(candidate).await;

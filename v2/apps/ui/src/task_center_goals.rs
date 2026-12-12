@@ -345,9 +345,9 @@ fn no_open_work(goal: &LedgerGoal) -> Option<&'static str> {
 
 fn completion_label(check: &GoalCompletionCheck, now: i64) -> String {
     let detail = match check.finding {
-        GoalCompletionFinding::NoEligibleSuccessor => "Core found no eligible next task.",
-        GoalCompletionFinding::AmbiguousSuccessors => {
-            "Core found more than one eligible next task."
+        GoalCompletionFinding::NoMatchingSuccessor => "Core found no matching next task.",
+        GoalCompletionFinding::MultipleMatchingSuccessors => {
+            "More than one next task matched. Core selected none."
         }
     };
     format!(
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn completion_check_label_names_the_source_task_and_distinguishes_the_findings() {
         let mut check: GoalCompletionCheck = serde_json::from_value(json!({
-            "finding": "no_eligible_successor",
+            "finding": "no_matching_successor",
             "task_id": "00000000-0000-4000-8000-000000000001",
             "task_short_ref": "T-7",
             "task_revision": 5,
@@ -613,10 +613,10 @@ mod tests {
         let label = completion_label(&check, 121_000);
         assert!(label.starts_with("T-7 completed"));
         assert!(label.contains("2 min ago"));
-        assert!(label.ends_with("Core found no eligible next task."));
-        check.finding = GoalCompletionFinding::AmbiguousSuccessors;
+        assert!(label.ends_with("Core found no matching next task."));
+        check.finding = GoalCompletionFinding::MultipleMatchingSuccessors;
         assert!(completion_label(&check, 121_000)
-            .ends_with("Core found more than one eligible next task."));
+            .ends_with("More than one next task matched. Core selected none."));
     }
 
     #[test]

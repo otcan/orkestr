@@ -6,8 +6,8 @@ use super::*;
 mod tests;
 
 const EVENT: &str = "task.goal_completion_disposition";
-const NO_SUCCESSOR: &str = "no_eligible_successor";
-const AMBIGUOUS: &str = "ambiguous_successors";
+const NO_SUCCESSOR: &str = "no_matching_successor";
+const AMBIGUOUS: &str = "multiple_matching_successors";
 
 pub(super) async fn record(
     c: &mut Conn,
@@ -42,8 +42,8 @@ pub(super) async fn record(
         return Ok(());
     };
     let reason = match finding {
-        GoalCompletionFinding::NoEligibleSuccessor => NO_SUCCESSOR,
-        GoalCompletionFinding::AmbiguousSuccessors => AMBIGUOUS,
+        GoalCompletionFinding::NoMatchingSuccessor => NO_SUCCESSOR,
+        GoalCompletionFinding::MultipleMatchingSuccessors => AMBIGUOUS,
     };
     // Keep the existing claim key intact so older runtimes still deduplicate
     // this completion after a rollback. This event only carries readback.
@@ -125,8 +125,8 @@ async fn latest(
     checked
         .map(|row| {
             let finding = match row.reason.as_str() {
-                NO_SUCCESSOR => GoalCompletionFinding::NoEligibleSuccessor,
-                AMBIGUOUS => GoalCompletionFinding::AmbiguousSuccessors,
+                NO_SUCCESSOR => GoalCompletionFinding::NoMatchingSuccessor,
+                AMBIGUOUS => GoalCompletionFinding::MultipleMatchingSuccessors,
                 _ => return Err(ResourceError::Unavailable),
             };
             Ok(GoalCompletionCheck {
