@@ -69,7 +69,7 @@ impl Store {
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
         let mut tick = LedgerSystemTick::default();
-        if let Some(conversation) = &self.goal_completion_pilot {
+        if let Some(conversation) = self.goal_completion_pilot.as_deref() {
             if let Err(error) = self
                 .recover_ledger_goal_completion(&owner, conversation, release_cuts)
                 .await
@@ -196,7 +196,8 @@ impl Store {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
             held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
-            goal_completion_enabled: self.goal_completion_pilot.as_ref() == Some(&due.conversation),
+            goal_completion_enabled: self.goal_completion_pilot.as_deref()
+                == Some(&due.conversation),
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)

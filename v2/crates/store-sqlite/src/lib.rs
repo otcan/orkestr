@@ -152,7 +152,7 @@ pub struct Store {
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
     /// One explicitly configured conversation for the completion pilot.
-    goal_completion_pilot: Option<orkestr_v2_contracts::ConversationId>,
+    goal_completion_pilot: Option<std::sync::Arc<orkestr_v2_contracts::ConversationId>>,
     /// Commit revision for the browser live channel (hooks on every pooled
     /// connection; shared by every handle of the same pool).
     changes: ChangeFeed,
@@ -288,7 +288,8 @@ impl Store {
         mut self,
         conversation: orkestr_v2_contracts::ConversationId,
     ) -> Self {
-        self.goal_completion_pilot = (!conversation.0.is_nil()).then_some(conversation);
+        self.goal_completion_pilot =
+            (!conversation.0.is_nil()).then(|| std::sync::Arc::new(conversation));
         self
     }
     /// Set the Deep burst quiet window (ms, clamped to

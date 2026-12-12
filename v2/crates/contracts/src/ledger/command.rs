@@ -484,7 +484,7 @@ pub struct LedgerReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub staged_question: Option<StagedQuestion>,
+    pub staged_question: Option<Box<StagedQuestion>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

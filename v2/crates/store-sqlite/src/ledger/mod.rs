@@ -476,7 +476,7 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
-        if self.goal_completion_pilot.as_ref() == Some(conversation) {
+        if self.goal_completion_pilot.as_deref() == Some(conversation) {
             goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
         }
         tx.commit().await.map_err(unavailable)?;

@@ -70,7 +70,7 @@ pub(super) async fn stage(
             if prior.task_revision != task.revision || prior.goal_revision != goal_revision {
                 return Err(ResourceError::Conflict("ledger_staged_question_conflict"));
             }
-            receipt.staged_question = Some(prior);
+            receipt.staged_question = Some(Box::new(prior));
             receipt.note = Some("already_staged".into());
             return Ok(receipt);
         }
@@ -116,7 +116,7 @@ pub(super) async fn stage(
         .append(c, &here, "request", &id.to_string(), 0, "request.staged")
         .await?;
     receipt.applied = true;
-    receipt.staged_question = Some(StagedQuestion {
+    receipt.staged_question = Some(Box::new(StagedQuestion {
         id,
         number,
         run_id: *run_id,
@@ -124,7 +124,7 @@ pub(super) async fn stage(
         goal_revision,
         task_revision: task.revision,
         draft: draft.clone(),
-    });
+    }));
     Ok(receipt)
 }
 
