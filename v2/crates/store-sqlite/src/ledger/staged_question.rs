@@ -26,6 +26,11 @@ pub(super) async fn stage(
     if super::coordinator::scoped_key(&draft.request_key) {
         return Err(ResourceError::Conflict("ledger_coordinator_key_reserved"));
     }
+    if super::request_adoption::reserved_key(&draft.request_key) {
+        return Err(ResourceError::Conflict(
+            "ledger_question_source_key_reserved",
+        ));
+    }
     if draft.expires_ms.is_some_and(|expires| expires <= ctx.now) {
         return Err(ResourceError::Conflict("ledger_question_expired"));
     }
@@ -141,15 +146,16 @@ async fn request_exists(c: &mut Conn, owner: &str, conversation: &str, key: &str
     .map_err(unavailable)
 }
 
-async fn active_goal_revision(
+pub(super) async fn active_goal_revision(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
     goal: LedgerGoalId,
 ) -> Result<Option<i64>> {
     sqlx::query_scalar(
-        "SELECT revision FROM ledger_goals WHERE owner_id=? AND conversation_id=? AND id=?
-         AND json_extract(state,'$.status')='active'",
+        "SELECT g.revision FROM ledger_goals g JOIN ledger_goal_settings s
+         USING(owner_id,conversation_id) WHERE g.owner_id=? AND g.conversation_id=? AND g.id=?
+         AND json_extract(g.state,'$.status')='active'",
     )
     .bind(owner)
     .bind(conversation)

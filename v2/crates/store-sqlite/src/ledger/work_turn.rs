@@ -10,6 +10,13 @@ use uuid::Uuid;
 
 const PREFIX: &str = "work-turn:";
 const CHECKPOINT: &str = "task.work_turn_checkpoint";
+// Advisory dates describe a recorded review. They do not admit a timer.
+const STRUCTURED_WAIT: &str = "EXISTS(
+    SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=t.owner_id
+      AND w.conversation_id=t.conversation_id AND w.task_id=t.id
+      AND (json_extract(w.fields,'$.wait.kind')='conditions'
+        OR json_extract(w.fields,'$.next_check.kind')='date')
+)";
 
 /// Mark a newly written, changed checkpoint with a next action and the exact
 /// authenticated run. The ordinary checkpoint event remains the command's
@@ -100,7 +107,7 @@ pub(crate) async fn record(c: &mut Conn, run: &str, interrupted: bool) -> Result
                    SELECT 1 FROM ledger_requests q
                    WHERE q.owner_id=t.owner_id AND q.task_id=t.id AND q.conversation_id=t.conversation_id
                      AND q.state='open' AND q.blocking=1 AND (q.expires_ms IS NULL OR q.expires_ms>?3)
-                 ) THEN 'task.work_turn_waiting'
+                 ) OR {STRUCTURED_WAIT} THEN 'task.work_turn_waiting'
                  WHEN EXISTS(
                    SELECT 1 FROM ledger_events e
                    WHERE e.owner_id=t.owner_id AND e.conversation_id=t.conversation_id
@@ -147,8 +154,9 @@ async fn schema_present(c: &mut Conn) -> Result<bool> {
             AND (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN (
               'ledger_enrollments','ledger_enrollment_policy','ledger_tasks','ledger_task_runs',
               'ledger_task_message_links','ledger_continuations','ledger_system_continuations',
-              'ledger_dependencies','ledger_requests','ledger_events','production_steering'
-            ))=11",
+              'ledger_dependencies','ledger_requests','ledger_events','production_steering',
+              'ledger_work_fields'
+            ))=12",
     )
     .fetch_one(c)
     .await
@@ -221,7 +229,7 @@ impl Outcome {
 }
 
 async fn outcome(c: &mut Conn, owner: &str, task: &str, now: i64) -> Result<Option<Outcome>> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT e.event,e.command_id,e.sequence,e.occurred_ms
          FROM ledger_tasks t JOIN ledger_events e ON e.entity_id=t.id AND e.owner_id=t.owner_id
                AND e.conversation_id=t.conversation_id AND e.entity_revision=t.revision
@@ -231,11 +239,12 @@ async fn outcome(c: &mut Conn, owner: &str, task: &str, now: i64) -> Result<Opti
                  AND q.blocking=1 AND (q.expires_ms IS NULL OR q.expires_ms>?3))
            AND NOT EXISTS(SELECT 1 FROM ledger_dependencies d WHERE d.owner_id=t.owner_id
                  AND d.conversation_id=t.conversation_id AND d.task_id=t.id AND d.state='waiting')
+           AND NOT {STRUCTURED_WAIT}
            AND e.entity='task' AND e.event IN ('task.work_turn_completed','task.work_turn_already_closed',
                 'task.work_turn_waiting','task.work_turn_continuing','task.work_turn_interrupted',
                 'task.work_turn_repair_required')
          ORDER BY e.sequence DESC LIMIT 1",
-    )
+    ))
     .bind(owner)
     .bind(task)
     .bind(now)
@@ -287,9 +296,7 @@ async fn continuing(
                AND q.blocking=1 AND (q.expires_ms IS NULL OR q.expires_ms>?6))
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=t.owner_id
                AND w.conversation_id=t.conversation_id AND w.task_id=t.id
-               AND (json_extract(w.fields,'$.wait.kind')='conditions'
-                 OR json_extract(w.fields,'$.responsible.kind') IN ('owner','external')
-                 OR json_extract(w.fields,'$.next_check.kind')='date'))",
+               AND json_extract(w.fields,'$.responsible.kind') IN ('owner','external'))",
         super::enrollment::PARTICIPATING,
     ))
     .bind(owner)

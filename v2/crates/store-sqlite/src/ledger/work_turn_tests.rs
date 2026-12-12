@@ -2,6 +2,7 @@ use super::super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::{
     TaskCenterState, TaskListQuery, TaskRow, TaskRuntimeObservation, WorkTurnRepairReason,
 };
+use orkestr_v2_contracts::InputAuthor;
 
 async fn owner_task(lab: &Lab, key: &str, source: Vec<Uuid>) -> LedgerTaskId {
     lab.owner(
@@ -60,6 +61,30 @@ fn checkpoint(task_id: LedgerTaskId, revision: i64, next_step: Option<&str>) -> 
     })
 }
 
+fn work_fields(task_id: LedgerTaskId) -> WorkFieldsUpdate {
+    WorkFieldsUpdate {
+        subject: WorkSubject::Task { id: task_id },
+        expected_revision: 1,
+        responsible: None,
+        next_check: None,
+        goal: None,
+        wait: None,
+    }
+}
+
+fn review_condition() -> RecordedWait {
+    RecordedWait::Conditions {
+        conditions: vec![RecordedCondition {
+            condition: "Synthetic reviewer returns the sample review".into(),
+            actor: ResponsibleParty::External {
+                label: "Synthetic reviewer".into(),
+            },
+            reason: "The result is required before the sample can continue".into(),
+            evidence_ids: Vec::new(),
+        }],
+    }
+}
+
 #[tokio::test]
 async fn accepted_final_keeps_its_delivery_and_flags_only_associated_missing_work() {
     let lab = Lab::new().await;
@@ -99,6 +124,62 @@ async fn accepted_final_keeps_its_delivery_and_flags_only_associated_missing_wor
     assert_eq!(repair.run_id, lab.run);
     assert_eq!(row(associated).last_progress_ms, None);
     assert!(row(unrelated).work_turn_repair.is_none());
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn unlinked_primary_replies_do_not_infer_work_from_chat_or_final_text() {
+    let mut lab = Lab::new().await;
+    let brief = lab
+        .message(
+            "brief",
+            "How is the synthetic sample?",
+            Some(InputAuthor::Owner),
+        )
+        .await;
+    lab.next_turn("brief").await;
+    assert_eq!(lab.input, brief);
+    let brief_run = lab.run;
+    let implementation = lab
+        .message(
+            "implementation",
+            "Implement the synthetic sample checker and run its fixture.",
+            Some(InputAuthor::Owner),
+        )
+        .await;
+    lab.next_turn("implementation").await;
+    assert_eq!(lab.input, implementation);
+    lab.case
+        .finish_turn_with_parts(
+            &lab.c,
+            "unlinked",
+            &["I implemented the synthetic checker and ran its fixture."],
+        )
+        .await;
+
+    let accepted: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM production_acceptances a
+         JOIN production_runs r ON r.id=a.run_id AND r.role='deep' AND r.deep_slot=0
+         JOIN message_authors m ON m.message_id=r.message_id AND m.author='owner'
+         JOIN outbox o ON o.event_id=a.event_id
+         WHERE r.state='succeeded' AND r.id IN (?,?)",
+    )
+    .bind(brief_run.to_string())
+    .bind(lab.run.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(accepted, 2);
+    assert!(results(&lab).await.is_empty());
+    let brief_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_events WHERE command_id=? AND event LIKE 'task.work_turn_%'",
+    )
+    .bind(format!("work-turn:{brief_run}"))
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(brief_events, 0);
+    assert!(rows(&lab).await.is_empty());
     lab.finish().await;
 }
 
@@ -159,6 +240,90 @@ async fn changed_checkpoint_completion_and_current_wait_have_distinct_outcomes()
         .await
         .iter()
         .all(|row| row.internal_work.is_none()));
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn applied_structured_waits_and_reviews_are_recorded_without_a_timer_or_checkpoint() {
+    let lab = Lab::new().await;
+    let condition_task = owner_task(&lab, "condition-task", vec![]).await;
+    let review_task = owner_task(&lab, "review-task", vec![]).await;
+    let unchanged_task = owner_task(&lab, "unchanged-task", vec![]).await;
+    let linked_task = owner_task(&lab, "linked-task", vec![lab.input]).await;
+
+    lab.agent(
+        "wait-condition",
+        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            wait: Some(review_condition()),
+            ..work_fields(condition_task)
+        }),
+    )
+    .await
+    .unwrap();
+    lab.agent(
+        "review-date",
+        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            next_check: Some(AdvisoryCheck::Date {
+                date: "2098-01-02".into(),
+                timezone: "Europe/Berlin".into(),
+                note: Some("Review synthetic evidence".into()),
+            }),
+            ..work_fields(review_task)
+        }),
+    )
+    .await
+    .unwrap();
+    let mut existing = WorkFieldsUpdate {
+        wait: Some(review_condition()),
+        ..work_fields(unchanged_task)
+    };
+    lab.owner(
+        "owner-wait",
+        LedgerCommand::WorkFieldsUpdate(existing.clone()),
+    )
+    .await
+    .unwrap();
+    existing.expected_revision += 1;
+    let repeated = lab
+        .agent("unchanged-wait", LedgerCommand::WorkFieldsUpdate(existing))
+        .await
+        .unwrap();
+    assert!(!repeated.applied);
+    lab.owner(
+        "metadata-only",
+        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            responsible: Some(ResponsibleParty::Agent {
+                conversation_id: lab.c.clone(),
+            }),
+            ..work_fields(linked_task)
+        }),
+    )
+    .await
+    .unwrap();
+    lab.case.finish_turn(&lab.c, "structured-wait").await;
+
+    let actual: std::collections::BTreeMap<_, _> = results(&lab).await.into_iter().collect();
+    assert_eq!(
+        actual[&condition_task.to_string()],
+        "task.work_turn_waiting"
+    );
+    assert_eq!(actual[&review_task.to_string()], "task.work_turn_waiting");
+    assert!(!actual.contains_key(&unchanged_task.to_string()));
+    assert_eq!(
+        actual[&linked_task.to_string()],
+        "task.work_turn_repair_required"
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_system_continuations")
+            .await,
+        0
+    );
+    let page = rows(&lab).await;
+    assert!(page.iter().all(|row| row.internal_work.is_none()));
+    assert!(page
+        .iter()
+        .filter(|row| row.task_id != linked_task)
+        .all(|row| row.work_turn_repair.is_none()));
     lab.finish().await;
 }
 

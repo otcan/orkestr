@@ -15,8 +15,9 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        AdvisoryCheck, GoalEvidence, GoalOwner, GoalReview, GoalStatus, LedgerActor, LedgerGoal,
-        LedgerRequest, NeedsYouRequest, RecordedWait, RequestState,
+        AdvisoryCheck, GoalCompletionCheck, GoalCompletionFinding, GoalEvidence, GoalOwner,
+        GoalReview, GoalStatus, LedgerActor, LedgerGoal, LedgerRequest, NeedsYouRequest,
+        RecordedWait, RequestState,
     },
     task_center::{
         GoalThreadCounts, GoalThreadFilter, TaskCenterConversation, ThreadListQuery, ThreadSummary,
@@ -230,6 +231,10 @@ fn GoalItem(
     let mut dialog = tasks.dialog;
     let now = (access.ledger.clock)();
     let author = change_label(&goal, now);
+    let completion = goal
+        .completion_check
+        .as_ref()
+        .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
     let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation));
     let next_check = check_label(goal.work_fields.next_check);
@@ -246,6 +251,7 @@ fn GoalItem(
         || verified.is_some()
         || next_step.is_some()
         || disposition.is_some()
+        || completion.is_some()
         || responsible.is_some()
         || next_check.is_some()
         || !state.blockers.is_empty()
@@ -273,6 +279,9 @@ fn GoalItem(
                     }
                     if let Some(disposition) = disposition {
                         Field { label: "Disposition", value: Some(disposition.into()) }
+                    }
+                    if completion.is_some() {
+                        Field { label: "Last completion check", value: completion }
                     }
                     if responsible.is_some() {
                         Field { label: "Responsible", value: responsible }
@@ -332,6 +341,20 @@ fn no_open_work(goal: &LedgerGoal) -> Option<&'static str> {
         return Some("Scheduled review");
     }
     Some("Needs next-task reconciliation")
+}
+
+fn completion_label(check: &GoalCompletionCheck, now: i64) -> String {
+    let detail = match check.finding {
+        GoalCompletionFinding::NoMatchingSuccessor => "Core found no matching next task.",
+        GoalCompletionFinding::MultipleMatchingSuccessors => {
+            "More than one next task matched. Core selected none."
+        }
+    };
+    format!(
+        "{} completed · {}. {detail}",
+        check.task_short_ref,
+        ledger::ago(now, check.checked_ms),
+    )
 }
 
 pub(crate) fn change_label(goal: &LedgerGoal, now: i64) -> String {
@@ -395,6 +418,11 @@ fn GoalPanel(
     total: usize,
 ) -> Element {
     let access = use_context::<TaskCenterAccess>();
+    let now = (access.ledger.clock)();
+    let completion = goal
+        .completion_check
+        .as_ref()
+        .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
     let state = goal.state;
     let review = GoalReview {
@@ -423,9 +451,7 @@ fn GoalPanel(
         };
         Some(format!("{status} ({})", request.short_ref))
     });
-    let known_at = state
-        .as_of_ms
-        .map(|ms| ledger::ago((access.ledger.clock)(), ms));
+    let known_at = state.as_of_ms.map(|ms| ledger::ago(now, ms));
     rsx! {
         details { class: "task-center-goal", "data-goal": "{goal.id}",
             summary {
@@ -443,6 +469,9 @@ fn GoalPanel(
                     }
                     Field { label: "Next check", value: next_check }
                     Field { label: "Verified progress", value: verified }
+                    if completion.is_some() {
+                        Field { label: "Last completion check", value: completion }
+                    }
                     Field { label: "As of", value: known_at }
                     if state.progress.is_some() {
                         Field { label: "Reported progress", value: state.progress }
@@ -569,6 +598,26 @@ pub(super) fn check_label(check: AdvisoryCheck) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn completion_check_label_names_the_source_task_and_distinguishes_the_findings() {
+        let mut check: GoalCompletionCheck = serde_json::from_value(json!({
+            "finding": "no_matching_successor",
+            "task_id": "00000000-0000-4000-8000-000000000001",
+            "task_short_ref": "T-7",
+            "task_revision": 5,
+            "completion_event_sequence": 24,
+            "checked_ms": 1_000,
+        }))
+        .unwrap();
+        let label = completion_label(&check, 121_000);
+        assert!(label.starts_with("T-7 completed"));
+        assert!(label.contains("2 min ago"));
+        assert!(label.ends_with("Core found no matching next task."));
+        check.finding = GoalCompletionFinding::MultipleMatchingSuccessors;
+        assert!(completion_label(&check, 121_000)
+            .ends_with("More than one next task matched. Core selected none."));
+    }
 
     #[test]
     fn goal_without_open_work_explains_waits_reviews_and_missing_next_tasks() {

@@ -5,6 +5,7 @@ use orkestr_v2_contracts::{
         GoalThreadCounts, GoalThreadFilter, TaskCenterConversation, TaskCenterProgress,
         TaskCenterState, ThreadListPage, ThreadListQuery, ThreadSummary,
     },
+    ConversationId,
 };
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -23,6 +24,7 @@ pub(super) async fn list(
     now: i64,
     query: &ThreadListQuery,
     cuts: &str,
+    pilot: Option<&ConversationId>,
 ) -> Result<ThreadListPage> {
     let search = query.search.as_deref().unwrap_or("").trim();
     if search.len() > 200 || search.contains('\0') {
@@ -99,6 +101,12 @@ pub(super) async fn list(
         };
         let mut row = project(c, owner, now, directory, conversation, grouped).await?;
         row.signals = previews.remove(&row.conversation.id.0).unwrap_or_default();
+        if pilot == Some(&row.conversation.id) && row.enrolled && row.goals_enabled {
+            let here = row.conversation.id.to_string();
+            for goal in &mut row.goals {
+                super::super::goal_completion::disposition::attach(c, owner, &here, goal).await;
+            }
+        }
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;

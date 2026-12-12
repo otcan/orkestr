@@ -19,6 +19,10 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn occurred_ms(&self) -> i64 {
+        self.occurred_ms
+    }
+
     pub(super) async fn still_authorized(
         &self,
         c: &mut Conn,

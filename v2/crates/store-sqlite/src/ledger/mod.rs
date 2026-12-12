@@ -48,6 +48,7 @@ mod observe;
 mod query;
 pub(crate) mod rebind;
 mod request;
+mod request_adoption;
 mod request_link;
 mod respond;
 mod retire;

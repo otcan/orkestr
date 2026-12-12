@@ -34,7 +34,7 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, answer.request.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
-    if let Some(source) = answer.source {
+    if answer.source.is_some() || request.requires_historical_question_anchor() {
         if !matches!(
             ctx.caller,
             Caller::Owner {
@@ -45,6 +45,9 @@ pub(super) async fn respond(
         ) {
             return Err(ResourceError::Unauthorized);
         }
+        let source = answer.source.ok_or(ResourceError::Conflict(
+            "ledger_request_response_source_unverified",
+        ))?;
         if !super::request::source_matches(c, &ctx.owner, &request, source).await? {
             return Err(ResourceError::Conflict(
                 "ledger_request_response_source_unverified",
@@ -193,6 +196,7 @@ pub(super) async fn respond(
                     task.as_ref(),
                     response_id,
                     recorder.source_message,
+                    &mut receipt.note,
                 )
                 .await?
             };
@@ -310,6 +314,7 @@ async fn continue_after(
     task: Option<&LedgerTask>,
     response: Uuid,
     carrier: Option<Uuid>,
+    note: &mut Option<String>,
 ) -> Result<(Option<ContinuationRef>, Vec<String>)> {
     if request.asked_by_coordinator {
         // The owner message remains an ordinary input. Web card answers
@@ -329,6 +334,14 @@ async fn continue_after(
             let remaining = blockers(c, log.owner, task.id, Some(request.id)).await?;
             if !remaining.is_empty() {
                 return Ok((None, remaining));
+            }
+            if request.requires_historical_question_anchor() {
+                if let Some(wait) =
+                    super::request_adoption::continuation_wait(c, log.owner, task).await?
+                {
+                    *note = Some(wait.into());
+                    return Ok((None, Vec::new()));
+                }
             }
             // Reuse only a continuation nothing has taken over yet (pending
             // or held). The owner's own message takes a pending one over:

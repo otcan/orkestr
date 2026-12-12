@@ -75,7 +75,7 @@ impl NeedsYou {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
     }
 
-    pub fn anchored_reviews<'a>(
+    pub fn anchored_requests<'a>(
         &'a self,
         thread: &str,
         anchor: &'a QuestionAnchor,
@@ -86,10 +86,16 @@ impl NeedsYou {
             let request = &item.request;
             item.question_anchor.as_ref() == Some(anchor)
                 && request.state == RequestState::Open
-                && request.delivery == RequestDelivery::InReply
                 && request.expires_ms.is_none_or(|expires| expires > now)
-                && matches!(request.kind, RequestKind::Approval | RequestKind::Review)
-                && opening_question(source_text, &request.short_ref, &request.question)
+                && match (request.delivery, request.kind) {
+                    (RequestDelivery::InReply, RequestKind::Approval | RequestKind::Review) => {
+                        opening_question(source_text, &request.short_ref, &request.question)
+                    }
+                    (RequestDelivery::WebOnly, RequestKind::Information) => {
+                        anchor.matches_historical_request(request, source_text)
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -326,6 +332,25 @@ fn accepted_text(receipt: &LedgerReceipt) -> String {
             "Recorded. This still waits for {}.",
             receipt.remaining_blockers.join(", ")
         );
+    }
+    let independent_wait = match receipt.note.as_deref() {
+        Some("waiting_on_dependency") => Some("an independent dependency"),
+        Some("waiting_for_scheduled_check") => Some("a scheduled check"),
+        Some("waiting_for_advisory_check") => Some("its recorded review date"),
+        Some("waiting_on_recorded_condition") => Some("a recorded condition"),
+        Some("waiting_on_goal_blocker") => Some("its goal's recorded blocker to be resolved"),
+        Some("waiting_for_goal_recovery") => Some("its goal's recorded failure to be addressed"),
+        Some("waiting_for_task_ledger_enrollment") => {
+            return "The answer is saved. Task Ledger participation is off for this thread.".into()
+        }
+        Some("waiting_for_active_goal") => {
+            return "The answer is saved. The task needs an active goal before work can continue."
+                .into()
+        }
+        _ => None,
+    };
+    if let Some(wait) = independent_wait {
+        return format!("The answer is saved. The task is still waiting for {wait}.");
     }
     match &receipt.continuation {
         Some(c) => match (c.state, c.hold) {

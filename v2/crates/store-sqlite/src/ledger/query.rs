@@ -105,11 +105,17 @@ async fn attach_question_anchors(
     owner: &str,
     items: &mut [NeedsYouRequest],
 ) -> Result<()> {
+    let can_anchor = |item: &NeedsYouRequest| {
+        item.goal_review.is_none()
+            && match item.request.delivery {
+                RequestDelivery::InReply => true,
+                RequestDelivery::WebOnly => item.request.requires_historical_question_anchor(),
+                _ => false,
+            }
+    };
     let opening_runs: Vec<_> = items
         .iter()
-        .filter(|item| {
-            item.request.delivery == RequestDelivery::InReply && item.goal_review.is_none()
-        })
+        .filter(|item| can_anchor(item))
         .filter_map(|item| item.request.opened_run_id)
         .collect();
     let sources = crate::production_runtime::accepted_question_sources(c, owner, &opening_runs)
@@ -117,7 +123,7 @@ async fn attach_question_anchors(
         .map_err(unavailable)?;
     for item in items {
         let request = &item.request;
-        if request.delivery != RequestDelivery::InReply || item.goal_review.is_some() {
+        if !can_anchor(item) {
             continue;
         }
         let Some((conversation, anchor, text)) =
@@ -125,11 +131,19 @@ async fn attach_question_anchors(
         else {
             continue;
         };
+        if *conversation != request.conversation_id {
+            continue;
+        }
+        if request.delivery == RequestDelivery::WebOnly {
+            if anchor.matches_historical_request(request, text) {
+                item.question_anchor = Some(anchor.clone());
+            }
+            continue;
+        }
         // A bare reference can be a status report. Only link the question
         // actually asked by this request revision's accepted reply.
         let question = super::whatsapp::question_words(&request.question);
-        if *conversation == request.conversation_id
-            && question != "  "
+        if question != "  "
             && super::bind::names_request(text, &request.short_ref)
             && super::whatsapp::question_words(text).contains(&question)
         {

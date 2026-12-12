@@ -3,7 +3,7 @@
 
 Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
-task-complete, request-open, request-cancel, bind, pause, resume, cancel, wait,
+task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
 work-fields, work-evidence, work-progress, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
@@ -262,6 +262,8 @@ def build_command(args):
     if action == 'request-cancel':
         return {'kind': 'request.cancel', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
                 **({} if args.reason is None else {'reason': args.reason})}
+    if action == 'request-adopt-question':
+        return WAITS.adoption_command(args, uuid_arg)
     if action == 'bind':
         if args.choice is not None:
             response = {'kind': 'choice', 'option': args.choice}
@@ -335,6 +337,8 @@ def summary_lines(args, receipt):
     if args.action == 'request-open' and req and effective:
         lines.append(f'Include {req["short_ref"]} and the question in your reply: it is the only delivery '
                      'to the owner on WhatsApp.')
+    if args.action == 'request-adopt-question' and req and effective:
+        lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
     return lines, effective
 
 

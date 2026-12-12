@@ -8,7 +8,7 @@ use super::command::Ctx;
 use super::rows::{load_request, load_task, ref_of_request};
 use super::*;
 
-fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
+pub(super) fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
     request.task_id == command.task_id
         && request.kind == command.request_kind
         && request.question == command.question
@@ -44,6 +44,11 @@ pub(super) async fn open_with_delivery(
     command: &RequestOpen,
     delivery: RequestDelivery,
 ) -> Result<LedgerReceipt> {
+    if super::request_adoption::reserved_key(&command.request_key) {
+        return Err(ResourceError::Conflict(
+            "ledger_question_source_key_reserved",
+        ));
+    }
     let (conversation, run, coordinator) = match ctx.caller {
         Caller::Agent {
             conversation,
@@ -211,6 +216,32 @@ pub(super) async fn publish_staged(
     .await
 }
 
+pub(super) async fn insert_adopted(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    draft: &RequestOpen,
+    conversation: &str,
+    run: &str,
+) -> Result<LedgerRequestId> {
+    let id = LedgerRequestId(Uuid::new_v4());
+    let number = next_number(c, true, &ctx.owner).await?;
+    insert_new(
+        c,
+        ctx,
+        draft,
+        &NewRequest {
+            id,
+            number,
+            conversation,
+            run: Some(run),
+            coordinator: false,
+            delivery: RequestDelivery::WebOnly,
+        },
+    )
+    .await?;
+    Ok(id)
+}
+
 /// Verify the current request's accepted, still-retained opening question.
 pub(super) async fn source_matches(
     c: &mut Conn,
@@ -218,7 +249,12 @@ pub(super) async fn source_matches(
     request: &LedgerRequest,
     expected: &QuestionAnchor,
 ) -> Result<bool> {
-    let (RequestDelivery::InReply, Some(run)) = (request.delivery, request.opened_run_id) else {
+    if request.delivery == RequestDelivery::WebOnly
+        && !request.requires_historical_question_anchor()
+    {
+        return Ok(false);
+    }
+    let Some(run) = request.opened_run_id else {
         return Ok(false);
     };
     let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
@@ -229,7 +265,13 @@ pub(super) async fn source_matches(
         .is_some_and(|(conversation, anchor, text)| {
             *conversation == request.conversation_id
                 && anchor == expected
-                && opening_question(text, &request.short_ref, &request.question)
+                && match request.delivery {
+                    RequestDelivery::InReply => {
+                        opening_question(text, &request.short_ref, &request.question)
+                    }
+                    RequestDelivery::WebOnly => anchor.matches_historical_request(request, text),
+                    _ => false,
+                }
         }))
 }
 
