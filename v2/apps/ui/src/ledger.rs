@@ -5,8 +5,9 @@
 use orkestr_v2_contracts::ledger::{
     ApprovalDecision, ContinuationHold, ContinuationState, DisplayState, LedgerCommand,
     LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
-    NeedsYouSnapshot, RequestKind, RequestRespond, ResponseValidation, ResponseValue,
-    TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
+    NeedsYouSnapshot, QuestionAnchor, RequestKind, RequestRespond, RequestSourceKind,
+    ResponseValidation, ResponseValue, TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX,
+    LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -72,6 +73,23 @@ impl NeedsYou {
 
     pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    /// Read-only pointers back to canonical request context, never answers.
+    /// A source repair can refer to an older result than the opening run.
+    pub fn requests_at_source<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            item.question_anchor.as_ref() == Some(anchor)
+                && item.source.as_ref().is_none_or(|source| {
+                    source.request_revision == item.request.revision
+                        && source.reference.kind == RequestSourceKind::Result
+                        && source.reference.id == anchor.completion_event_id.0
+                })
+        })
     }
 
     pub fn threads(&self) -> Vec<(&str, &[NeedsYouRequest])> {

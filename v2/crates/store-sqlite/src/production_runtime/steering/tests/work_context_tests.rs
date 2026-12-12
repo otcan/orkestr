@@ -10,16 +10,22 @@ async fn orientation_reads_current_goal_at_consumption_and_preserves_input() {
         .steer_execution_authenticated(&f.token, &f.conversation, &request, Some(&authority))
         .await
         .unwrap();
-    // Both enrollment and the accepted goal arrive after steering admission.
+    // Enrollment, the scoped grant and accepted goal arrive after admission.
     // The consumed delivery must observe them rather than an older run snapshot.
+    let browser = format!("browser:{}", Uuid::new_v4().simple());
+    f.store.save_session(&browser, &f.owner).await.unwrap();
     f.store
-        .ledger_enroll(&f.token, &f.owner, &f.conversation, true)
+        .ledger_enroll(&browser, &f.owner, &f.conversation, true)
+        .await
+        .unwrap();
+    f.store
+        .issue_agent_timer_grant(&browser, &f.owner, &f.conversation)
         .await
         .unwrap();
     let goal = f
         .store
         .ledger_owner_command(
-            &f.token,
+            &browser,
             &f.owner,
             &LedgerCommandEnvelope {
                 command_id: "synthetic-goal-after-steering".into(),

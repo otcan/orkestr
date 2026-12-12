@@ -29,12 +29,16 @@ first. The expected SHA-384 is:
 make this check pass.
 
 Only then execute `steering_rollback::ROLLBACK_0126_DDL`, backed by
-`src/steering_context_down.sql`. It copies every row and rowid into the original
-bounded schema before replacing the table, recreates the pending index and
-removes only migration 126's SQLx history entry. The restored CHECK independently
-rejects an oversized copy before the original table is dropped. Verify row
-identity, indexes and `PRAGMA foreign_key_check` before committing. Roll back the
-whole transaction on any failure.
+`src/steering_context_down.sql`. It first validates and copies every row and
+rowid into a temporary backup with the original bound. It then recreates
+`production_steering` and its pending index with the exact original migration
+0034 SQL, copies the rows and rowids back, and removes the backup and only
+migration 126's SQLx history entry. It does not rename the backup into place:
+SQLite would quote the renamed table's schema SQL, which historical preflight
+correctly rejects. The original CHECK independently rejects an oversized copy
+before the source table is dropped. Verify row identity, exact raw table/index
+SQL and `PRAGMA foreign_key_check` before committing. Roll back the whole
+transaction on any failure.
 
 The test-only `downgrade_steering_context_limit` verifies the version, checksum
 and oversized-row guard. Historical fixtures call it before migration 0125's

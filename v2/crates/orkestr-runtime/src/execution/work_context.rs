@@ -12,6 +12,7 @@ const MAX_ESCAPED_BYTES: usize = 48 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delivery {
+    OutOfScope,
     NotEnrolled,
     Snapshot,
     Compact,
@@ -301,6 +302,13 @@ pub(super) fn with_text(
     decorated: String,
     rules: Option<&DeepHouseRules>,
 ) -> (String, Delivery) {
+    // The canonical ledger view is scoped to the primary Deep agent. Keep
+    // Fast's leading role note, Worker assignments and parallel read-only
+    // context exactly as prepared, including when capture reports unavailable.
+    // Unavailable ledger state does not expand a role's read authority.
+    if role != Role::Deep || context.read_only {
+        return (decorated, Delivery::OutOfScope);
+    }
     if context.state == WorkContextState::NotEnrolled {
         return (decorated, Delivery::NotEnrolled);
     }

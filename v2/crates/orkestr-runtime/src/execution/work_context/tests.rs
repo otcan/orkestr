@@ -222,70 +222,99 @@ fn full_escaped_input_reaches_both_native_shapes_with_one_context_block() {
 }
 
 #[test]
-fn fast_and_parallel_context_never_advertise_a_mutation_or_refresh_grant() {
+fn fast_worker_and_parallel_inputs_keep_their_existing_role_and_native_shape() {
     let mut context = context();
-    context.read_only = true;
-    for role in [Role::Fast, Role::Deep] {
-        let raw = "Read this status";
-        let decorated = if role == Role::Fast {
-            format!("{FAST_TURN_NOTE}\n\n{raw}")
-        } else {
-            raw.into()
-        };
-        let (rendered, _) = with_text(&context, role, raw, decorated, Some(&rules()));
-        assert!(rendered.contains("no ledger write grant"));
-        assert!(!rendered.contains("python3"));
+    let raw = "Read this exact status\nwith Unicode: ß猫";
+    let fast = super::super::turn_text(Role::Fast, "synthetic", raw, false, false, false);
+    for (role, read_only, state, decorated) in [
+        (Role::Fast, true, WorkContextState::Unavailable, fast),
+        (
+            Role::Worker,
+            false,
+            WorkContextState::DelegatedScope,
+            format!("[Verified Worker assignment]\n\n{raw}"),
+        ),
+        (
+            Role::Deep,
+            true,
+            WorkContextState::Unavailable,
+            format!("[Parallel Deep read-only assignment]\n\n{raw}"),
+        ),
+    ] {
+        context.read_only = read_only;
+        context.state = state;
+        let (rendered, delivery) =
+            with_text(&context, role, raw, decorated.clone(), Some(&rules()));
+        assert_eq!(delivery, Delivery::OutOfScope);
+        assert_eq!(rendered, decorated);
+        let input = render(&context, role, raw, decorated.clone(), Some(&rules()));
+        assert_eq!(
+            input.codex(),
+            json!([{
+                "type":"text", "text":decorated, "text_elements":[],
+            }])
+        );
+        assert_eq!(input.claude(), json!(decorated));
+        assert!(input.supplement.is_none());
+        assert!(!rendered.contains("[Orkestr current work"));
+        assert!(rendered.ends_with(raw));
         if role == Role::Fast {
-            assert!(rendered.contains(FAST_TURN_NOTE));
+            assert!(rendered.starts_with(FAST_TURN_NOTE));
+            assert_eq!(rendered.matches(FAST_TURN_NOTE).count(), 1);
         }
     }
 }
 
 #[test]
-fn full_fast_input_puts_mandatory_role_note_in_context_not_owner_block() {
+fn maximum_admitted_fast_input_preserves_owner_content_and_leading_role_note() {
     let mut context = context();
     context.read_only = true;
-    let raw = "x".repeat(MAX_INPUT_BYTES);
+    context.state = WorkContextState::Unavailable;
+    let suffix = "ß猫";
+    let raw = format!(
+        "{}{suffix}",
+        "x".repeat(orkestr_v2_store_sqlite::FAST_INPUT_BUDGET - suffix.len()),
+    );
+    assert_eq!(raw.len(), orkestr_v2_store_sqlite::FAST_INPUT_BUDGET);
+    let decorated = super::super::turn_text(Role::Fast, "synthetic", &raw, false, false, false);
+    assert!(decorated.len() <= MAX_INPUT_BYTES);
     let input = render(
         &context,
         Role::Fast,
         &raw,
-        format!("{FAST_TURN_NOTE}\n\n{raw}"),
+        decorated.clone(),
         Some(&rules()),
     );
-    for blocks in [input.codex(), input.claude()] {
-        assert_eq!(blocks.as_array().unwrap().len(), 2);
-        assert_eq!(blocks[1]["text"], raw);
-        let note = blocks[0]["text"].as_str().unwrap();
-        assert!(note.starts_with("[Orkestr current work v1."));
-        assert!(note.contains(FAST_TURN_NOTE));
-        assert!(note.contains("no ledger write grant"));
-        assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
-        assert!(blocks.to_string().len() < 65_536 - 1_024);
-        assert!(!note.contains("python3"));
-    }
+    assert_eq!(input.text, decorated);
+    assert!(input.supplement.is_none());
+    let codex = input.codex();
+    assert_eq!(codex.as_array().unwrap().len(), 1);
+    assert_eq!(codex[0]["text"], decorated);
+    assert_eq!(input.claude(), json!(decorated));
+    let (note, body) = input.text.split_once("\n\n").unwrap();
+    assert_eq!(note, FAST_TURN_NOTE);
+    assert_eq!(body, raw);
 }
 
 #[test]
-fn unavailable_and_delegated_context_are_explicit_and_unenrolled_is_unchanged() {
+fn primary_deep_unavailable_context_is_explicit_and_unenrolled_is_unchanged() {
     let mut context = context();
-    for state in [
-        WorkContextState::Unavailable,
-        WorkContextState::DelegatedScope,
-    ] {
-        context.state = state;
-        let role = if context.state == WorkContextState::DelegatedScope {
-            Role::Worker
-        } else {
-            Role::Deep
-        };
-        let (rendered, _) = with_text(&context, role, "input", "input".into(), None);
-        assert!(rendered.contains(&serde_json::to_string(&context.state).unwrap()));
-        assert!(!rendered.contains("\"tasks\":[]"));
-        if context.state == WorkContextState::Unavailable {
-            assert!(rendered.contains("\"current_task_selection\":\"unknown\""));
-        }
-    }
+    context.state = WorkContextState::Unavailable;
+    let (rendered, delivery) = with_text(
+        &context,
+        Role::Deep,
+        "input",
+        "input".into(),
+        Some(&rules()),
+    );
+    assert_eq!(delivery, Delivery::Snapshot);
+    assert_eq!(rendered.matches("[Orkestr current work").count(), 1);
+    assert!(rendered.contains("\"state\":\"unavailable\""));
+    assert!(rendered.contains("\"current_task_selection\":\"unknown\""));
+    assert!(rendered.contains("Scoped ledger authorization or state could not be established"));
+    assert!(!rendered.contains("\"tasks\":[]"));
+    assert!(!rendered.contains("python3"));
+    assert!(rendered.ends_with("input"));
     context.state = WorkContextState::NotEnrolled;
     assert_eq!(
         with_text(&context, Role::Deep, "input", "input".into(), None),

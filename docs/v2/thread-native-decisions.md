@@ -98,6 +98,10 @@ do not expose confirmation controls. Legacy requests without a source still
 show their canonical details and can be repaired separately.
 Accepted-result sources also offer **View original message**, preserving the
 bounded historical transcript fetch and the old accepted-question permalink.
+Beside that focused original message, **Open R-n request** returns to the
+canonical request details and their existing controls. This covers the
+source-adjacent decision flow without adding another answer form or composer.
+Both directions are read-only navigation and leave ordinary discussion active.
 
 Both request and conversation are scoped to the authenticated owner. The
 browser transport permits exactly this GET shape and refuses mutation methods

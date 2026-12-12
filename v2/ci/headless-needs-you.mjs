@@ -164,6 +164,16 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${C}?question=${source}&at=15`);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await focused();
+  const returnLink = `#transcript-message-${source} .request-source-links a`;
+  await page.waitForSelector(returnLink, { visible: true });
+  assert.equal(await page.$eval(returnLink, node => node.getAttribute('href')), `#conversation/${C}/request/${question.request.id}`);
+  assert.equal(await page.$('.request-thread-context'), null, 'the focused source mounts no second decision form');
+  assert.equal(await page.$$eval('#composer', nodes => nodes.length), 1);
+  await page.click(returnLink);
+  await page.waitForSelector('.request-thread-context .request-answer-start');
+  assert.equal(await page.evaluate(() => location.hash), `#conversation/${C}/request/${question.request.id}`);
+  assert.equal(await page.$('.composer-answer-mode'), null, 'returning to request details remains discussion');
+  assert.equal(await page.$$eval('#composer', nodes => nodes.length), 1);
   assert.equal(state.ledgerPosts.length, 2, 'opening the exact question records no decision');
   assert.equal(state.intakePosts.length, intakeBefore, 'opening the exact question sends no input');
   state.ledgerItems = state.ledgerItems.filter(item => item !== question);

@@ -2,9 +2,39 @@
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestDelivery, RequestKind, RequestState,
+    ApprovalDecision, LedgerTaskId, NeedsYouRequest, QuestionAnchor, RequestDelivery, RequestKind,
+    RequestState,
 };
 use orkestr_v2_ui::{ledger, route::Route};
+
+/// Keep a focused original message connected to its current request. The
+/// existing thread route owns the controls; this never mounts another form.
+#[component]
+pub fn SourceRequestLinks(conversation: String, anchor: QuestionAnchor) -> Element {
+    let ledger = use_context::<LedgerState>();
+    if !ledger.requests.read_error.read().is_empty() {
+        return rsx! {};
+    }
+    let snapshot = ledger.requests.snapshot.read();
+    let items: Vec<_> = snapshot
+        .as_ref()
+        .into_iter()
+        .flat_map(|list| list.requests_at_source(&conversation, &anchor))
+        .collect();
+    if items.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        nav { class: "request-source-links", "aria-label": "Requests for this message",
+            for item in items {
+                a { key: "{item.request.id}", class: "ledger-open-request",
+                    href: Route::ConversationRequest { id: conversation.clone(), request: item.request.id.to_string() }.hash(),
+                    title: "{item.request.question}", "Open {item.request.short_ref} request"
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {

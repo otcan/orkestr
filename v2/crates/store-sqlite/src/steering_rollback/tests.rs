@@ -75,14 +75,10 @@ async fn indexes(c: &mut SqliteConnection) -> Vec<(String, Option<String>)> {
 }
 
 async fn schema(c: &mut SqliteConnection) -> String {
-    let sql: String =
-        sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='production_steering'")
-            .fetch_one(c)
-            .await
-            .unwrap();
-    sql.chars()
-        .filter(|c| !c.is_whitespace() && *c != '"')
-        .collect()
+    sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='production_steering'")
+        .fetch_one(c)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -107,8 +103,10 @@ async fn steering_context_bound_round_trip_preserves_rows_and_constraints() {
     assert_eq!(rows(&mut c).await, before);
     assert_eq!(indexes(&mut c).await, before_indexes);
     assert_eq!(
-        schema(&mut c).await.replace("98305", "65536"),
+        schema(&mut c).await,
         before_schema
+            .replacen("production_steering (", "\"production_steering\" (", 1)
+            .replacen("65536", "98305", 1)
     );
     let after_fks: Vec<ForeignKeyRow> =
         sqlx::query_as("PRAGMA foreign_key_list(production_steering)")
@@ -182,7 +180,11 @@ async fn steering_context_bound_round_trip_preserves_rows_and_constraints() {
     sqlx::query("COMMIT").execute(&mut c).await.unwrap();
     assert_eq!(rows(&mut c).await, before);
     assert_eq!(indexes(&mut c).await, before_indexes);
-    assert_eq!(schema(&mut c).await, before_schema);
+    assert_eq!(
+        schema(&mut c).await,
+        before_schema,
+        "historical preflight requires exact raw sqlite_schema SQL"
+    );
     assert!(
         sqlx::query("UPDATE production_steering SET written_bytes=65537 WHERE rowid=101")
             .execute(&mut c)

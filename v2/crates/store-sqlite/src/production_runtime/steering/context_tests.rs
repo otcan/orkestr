@@ -4,8 +4,14 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_steering_keeps_durable_offset_and_ack_across_legacy_frame_boundary() {
     let (f, authority) = running().await;
+    let browser = format!("browser:{}", Uuid::new_v4().simple());
+    f.store.save_session(&browser, &f.owner).await.unwrap();
     f.store
-        .ledger_enroll(&f.token, &f.owner, &f.conversation, true)
+        .ledger_enroll(&browser, &f.owner, &f.conversation, true)
+        .await
+        .unwrap();
+    f.store
+        .issue_agent_timer_grant(&browser, &f.owner, &f.conversation)
         .await
         .unwrap();
     let mut input = request(&f, &authority, "context-frame").await;
@@ -24,9 +30,9 @@ async fn context_steering_keeps_durable_offset_and_ack_across_legacy_frame_bound
         panic!()
     };
     assert_eq!(delivery.text(), input.text);
-    assert_ne!(
+    assert_eq!(
         delivery.work_context().state,
-        orkestr_v2_contracts::ledger::WorkContextState::NotEnrolled
+        orkestr_v2_contracts::ledger::WorkContextState::Available
     );
     let frame_len = 70_000;
     let mut offset = 0;

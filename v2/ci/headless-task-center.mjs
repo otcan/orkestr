@@ -157,7 +157,11 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.select('.task-center-filters label:nth-child(2) select', '');
   await view('#ledger/all?status=unknown');
   await text('.task-center-row .task-center-unknown', 'unknown');
-  assert.equal(await page.$$eval('.task-center-fields .task-center-unknown', fields => fields.length), 4);
+  const unknownFields = await page.$$eval('.task-center-fields .task-center-unknown', fields =>
+    fields.map(field => field.parentElement.querySelector('dt')?.textContent));
+  assert.deepEqual(unknownFields, [
+    'Latest linked run', 'Waiting for', 'Responsible', 'Next action', 'Last recorded activity',
+  ], 'missing runtime and work facts each retain an explicit unknown field');
   await noOverflow();
   if (phone) {
     await page.setViewport({ width: 320, height: 720, isMobile: true, hasTouch: true });

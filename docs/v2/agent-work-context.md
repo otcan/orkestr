@@ -1,10 +1,10 @@
 # Agent current-work orientation
 
-Native dispatch captures a versioned observation of the current conversation's
-ledger in the same transaction that consumes the dispatch. Codex and Claude use
-the same renderer for fresh and resumed turns. A consumed Codex steer captures
-new state before its immutable delivery is issued; it does not reuse the initial
-turn's older observation.
+An eligible primary Deep dispatch captures a versioned observation of the current
+conversation's ledger in the same transaction that consumes the dispatch. Codex
+and Claude use the same renderer for fresh and resumed turns. A consumed Codex
+steer captures new state before its immutable delivery is issued; it does not
+reuse the initial turn's older observation.
 
 The authenticated agent snapshot endpoint and dispatch use the same canonical
 snapshot queries and typed CurrentWork facts. One native projection adds
@@ -29,29 +29,37 @@ eight tasks receive additional work metadata. Snapshot pages, metadata limits,
 text excerpts and omitted entries are disclosed.
 
 Only a primary Deep turn with an active scoped ledger grant receives recorded
-ledger facts. Fast and parallel Deep turns receive no ledger facts, mutation or
-refresh command. Workers retain their verified delegated instructions and receive
-only a delegation-scope marker, not the parent's ledger. Unenrolled conversations
-remain unchanged. A failed read is unavailable, never an empty ledger.
+ledger facts. Fast, Worker and read-only parallel Deep turns keep their prepared
+input byte-for-byte. The leading Fast role note, verified Worker assignment and
+parallel Deep role context stay in their existing positions and native message
+shapes. These roles receive no added orientation marker, ledger facts, mutation
+or refresh command. Unenrolled conversations also remain unchanged. A failed
+scoped read for an eligible primary Deep turn is explicitly unavailable, never
+an empty ledger.
 
 ## Input budget and refresh
 
-The renderer first reserves at most 8 KiB for inline orientation within the
-existing 32 KiB input bound. It tries the bounded snapshot, a smaller projection,
-then an explicit refresh-only notice. Optional house-rule hints can give way to the work
-context; the Fast role boundary remains mandatory. The stored owner message and
+For eligible primary Deep turns, the renderer first reserves at most 8 KiB for
+inline orientation within the existing 32 KiB input bound. It tries the bounded
+snapshot, a smaller projection, then an explicit refresh-only notice. Optional
+house-rule hints can give way to the work context. The stored owner message and
 its exact text are never shortened or rewritten.
+
+Fast retains its existing 28 KiB consumed-input budget (`FAST_INPUT_BUDGET =
+32_768 - 4_096`). The reserved 4 KiB accommodates its mandatory leading role note
+within the providers' 32 KiB input bound. Current-work orientation leaves this
+budget and note unchanged and adds no second text block to a Fast turn.
 
 For eligible primary Deep turns, the note advertises the configured
 conversation-scoped `ledger.py snapshot --json` command. The existing grant and
 running-turn checks still govern that read. Other roles receive no substitute
 grant or instruction to borrow one.
 
-At the exact 32 KiB input bound, orientation uses a separate native text block
-with its own 8 KiB ceiling. Codex receives two text inputs; Claude receives two
-text content blocks in the same user message. The original owner block stays
+At the exact 32 KiB input bound for primary Deep, orientation uses a separate
+native text block with its own 8 KiB ceiling. Codex receives two text inputs;
+Claude receives two text content blocks in the same user message. The original owner block stays
 byte-exact and retains the same consumed input identity. Preexisting Core-added
-slot/history notes in the consumed body also remain intact. This is one inference,
+history notes in the consumed body also remain intact. This is one inference,
 not an additional conversation or user turn. Both Rust and Python broker checks
 allow only that closed pair. Core's original 32 KiB owner admission limit stays
 in place; downstream validation preserves the already-consumed body, including
@@ -80,8 +88,10 @@ state, and ledger writes retain their existing revision and authorization checks
 Focused store tests compare the orientation with the authenticated canonical
 snapshot, exercise new dispatch observations, conversation isolation, Worker
 exclusion, unenrollment, missing storage and the distinction between reported
-and verified progress. Renderer tests cover UTF-8 excerpts, read-only roles,
-explicit refresh fallback, escaped frame bounds and the exact 32 KiB input case.
+and verified progress. Renderer tests cover UTF-8 excerpts, unchanged Fast,
+Worker and parallel Deep input, the maximum admitted Fast input with its leading
+role note, eligible primary Deep unavailable notices, explicit refresh fallback,
+escaped frame bounds and the exact 32 KiB primary Deep input case.
 Broker tests check both native shapes, independent context/input limits and
 unchanged correlation. Managed-context tests
 verify the same instructions across fresh/resumed Codex and Claude sessions.
