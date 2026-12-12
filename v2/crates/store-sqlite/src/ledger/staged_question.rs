@@ -280,7 +280,8 @@ fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     let reference = request_ref(staged.number);
     let mut fence = None;
     let mut web_fence = None;
-    for line in text.lines() {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
         let marker = fence_marker(line);
         // The web transcript also recognizes WhatsApp-style code fences
         // with inline code on the opening line and a bare triple to close.
@@ -300,14 +301,29 @@ fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
             }
             continue;
         }
-        if !in_web_code
-            && line
-                .strip_prefix(&reference)
-                .and_then(|line| line.strip_prefix(' '))
-                .is_some_and(|line| {
-                    line.split_whitespace()
-                        .eq(staged.draft.question.split_whitespace())
-                })
+        if in_web_code {
+            continue;
+        }
+        // The transcript displays a WhatsApp reply excerpt as a quote.
+        if trimmed.starts_with("[Replying to ") {
+            if !trimmed.ends_with(']') {
+                if let Some(end) = lines
+                    .clone()
+                    .take(8)
+                    .position(|line| line.trim_end().ends_with(']'))
+                {
+                    lines.nth(end);
+                }
+            }
+            continue;
+        }
+        if line
+            .strip_prefix(&reference)
+            .and_then(|line| line.strip_prefix(' '))
+            .is_some_and(|line| {
+                line.split_whitespace()
+                    .eq(staged.draft.question.split_whitespace())
+            })
         {
             return true;
         }

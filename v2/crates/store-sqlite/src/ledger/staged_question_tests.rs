@@ -69,6 +69,14 @@ fn question_lines_inside_markdown_and_transcript_fences_do_not_publish() {
         &format!("  ```text\n```example\n{question}\n```"),
         &draft
     ));
+    assert!(!matches_question(
+        &format!("[Replying to an earlier message\n{question}\n]"),
+        &draft,
+    ));
+    assert!(matches_question(
+        &format!("[Replying to an earlier message]\n{question}"),
+        &draft,
+    ));
     assert!(matches_question(
         &format!("```sample```\n{question}"),
         &draft
