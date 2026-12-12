@@ -15,7 +15,7 @@ pub(super) async fn link(
     ctx: &Ctx<'_>,
     command: &RequestLinkTask,
 ) -> Result<LedgerReceipt> {
-    let request = load_request(c, &ctx.owner, command.request_id.0).await?;
+    let mut request = load_request(c, &ctx.owner, command.request_id.0).await?;
     let task = load_task(c, &ctx.owner, command.task_id.0).await?;
     if task.conversation_id != request.conversation_id {
         return Err(ResourceError::NotFound);
@@ -51,29 +51,30 @@ pub(super) async fn link(
         ));
     }
     let mut receipt = ctx.receipt("request.link_task");
-    receipt.request = Some(ref_of_request(&request));
     receipt.task = Some(ref_of_task(&task));
     if request.task_id.is_some() {
+        receipt.request = Some(ref_of_request(&request));
         receipt.note = Some("unchanged".into());
         return Ok(receipt);
     }
-    let changed = sqlx::query(
-        "UPDATE ledger_requests SET task_id=?
+    // The link changes where a future answer continues. A response must
+    // explicitly target this revision even though its action digest stays.
+    request.revision = sqlx::query_scalar(
+        "UPDATE ledger_requests SET task_id=?,revision=revision+1,updated_ms=?
          WHERE owner_id=? AND conversation_id=? AND id=? AND revision=?
-           AND state='open' AND task_id IS NULL",
+           AND state='open' AND task_id IS NULL
+         RETURNING revision",
     )
     .bind(task.id.to_string())
+    .bind(ctx.now)
     .bind(&ctx.owner)
     .bind(&conversation)
     .bind(request.id.to_string())
     .bind(request.revision)
-    .execute(&mut *c)
+    .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?
-    .rows_affected();
-    if changed != 1 {
-        return Err(ResourceError::Conflict("ledger_request_task_changed"));
-    }
+    .ok_or(ResourceError::Conflict("ledger_request_task_changed"))?;
     ctx.log()
         .append(
             c,
@@ -81,9 +82,10 @@ pub(super) async fn link(
             "request",
             &request.id.to_string(),
             request.revision,
-            "request.task_linked",
+            "request.revised",
         )
         .await?;
+    receipt.request = Some(ref_of_request(&request));
     receipt.applied = true;
     Ok(receipt)
 }

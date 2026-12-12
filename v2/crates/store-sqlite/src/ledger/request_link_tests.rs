@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::tests_fixture::{approval, create, env, Lab};
+use crate::ledger::tests_fixture::{approval, create, env, respond, Lab};
 
 #[tokio::test]
 async fn request_link_repairs_exact_existing_approval_without_answering_it() {
@@ -105,7 +105,11 @@ async fn request_link_repairs_exact_existing_approval_without_answering_it() {
         .await
         .unwrap();
     assert!(receipt.applied);
-    assert_eq!(receipt.request, Some(opened.clone()));
+    let linked_ref = RequestRef {
+        revision: opened.revision + 1,
+        ..opened.clone()
+    };
+    assert_eq!(receipt.request.as_ref(), Some(&linked_ref));
     assert!(receipt.response.is_none() && receipt.continuation.is_none());
     let replay = lab
         .owner("link", LedgerCommand::RequestLinkTask(command.clone()))
@@ -113,6 +117,7 @@ async fn request_link_repairs_exact_existing_approval_without_answering_it() {
         .unwrap();
     assert!(replay.duplicate && replay.applied);
     assert_eq!(receipt.event_sequence, replay.event_sequence);
+    assert_eq!(replay.request, receipt.request);
     let snapshot = lab
         .store()
         .ledger_needs_you(lab.case.browser(), lab.case.owner())
@@ -120,14 +125,25 @@ async fn request_link_repairs_exact_existing_approval_without_answering_it() {
         .unwrap();
     let linked = &snapshot.items[0];
     assert_eq!(linked.question_anchor, original.question_anchor);
+    let detail = lab.detail(task).await;
+    let revision_event = detail
+        .events
+        .iter()
+        .find(|event| {
+            event.event == "request.revised" && event.command_id.as_deref() == Some("link")
+        })
+        .unwrap();
+    assert_eq!(revision_event.entity_revision, linked_ref.revision);
+    assert!(revision_event.occurred_ms >= original.request.updated_ms);
     let mut expected = original.request.clone();
     expected.task_id = Some(task);
+    expected.revision = linked_ref.revision;
+    expected.updated_ms = revision_event.occurred_ms;
     assert_eq!(linked.request, expected);
-    let detail = lab.detail(task).await;
     assert_eq!(detail.task.revision, command.expected_task_revision);
     assert_eq!(detail.requests, [expected]);
     assert_eq!(
-        lab.count("SELECT count(*) FROM ledger_events WHERE event='request.task_linked'")
+        lab.count("SELECT count(*) FROM ledger_events WHERE event='request.revised' AND command_id='link'")
             .await,
         1
     );
@@ -138,11 +154,51 @@ async fn request_link_repairs_exact_existing_approval_without_answering_it() {
     );
     command.task_id = alternative;
     command.expected_task_revision = lab.detail(alternative).await.task.revision;
+    command.expected_request_revision = linked_ref.revision;
     assert_eq!(
         lab.owner("relink", LedgerCommand::RequestLinkTask(command))
             .await,
         Err(ResourceError::Conflict("ledger_request_task_changed"))
     );
+
+    let approval = ResponseValue::Approval {
+        decision: ApprovalDecision::Approve,
+        action_digest: draft.action.unwrap().digest,
+        note: None,
+    };
+    let old = lab
+        .owner(
+            "approve-previous-revision",
+            respond(opened.id, opened.revision, approval.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.response.unwrap().validation, ResponseValidation::Stale);
+    assert_eq!(old.note.as_deref(), Some("request_revised"));
+    assert!(old.continuation.is_none());
+    assert_eq!(lab.detail(task).await.requests[0].state, RequestState::Open);
+
+    let current = lab
+        .owner(
+            "approve-linked-revision",
+            respond(opened.id, linked_ref.revision, approval.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        current.response.unwrap().validation,
+        ResponseValidation::Accepted
+    );
+    let detail = lab.detail(task).await;
+    let request = &detail.requests[0];
+    assert_eq!(request.state, RequestState::Satisfied);
+    assert_eq!(request.opened_run_id, original.request.opened_run_id);
+    let answer = request.answer.as_ref().unwrap();
+    assert_eq!(answer.request_revision, linked_ref.revision);
+    assert_eq!(answer.value, approval);
+    assert_eq!(detail.continuations.len(), 1);
+    assert_eq!(detail.continuations[0].task_id, Some(task));
+    assert_eq!(detail.continuations[0].request_id, Some(opened.id));
     lab.finish().await;
 }
 

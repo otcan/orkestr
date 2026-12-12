@@ -28,7 +28,7 @@ pub enum LedgerCommand {
     RequestStage(RequestOpen),
     #[serde(rename = "request.cancel")]
     RequestCancel(RequestCancel),
-    /// Owner browser only: link one existing, unlinked request to its task.
+    /// Owner browser only: link one unlinked request and advance its revision.
     #[serde(rename = "request.link_task")]
     RequestLinkTask(RequestLinkTask),
     #[serde(rename = "request.respond")]

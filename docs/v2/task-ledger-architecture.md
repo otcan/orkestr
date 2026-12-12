@@ -346,6 +346,8 @@ Illustrative request:
 
 The source reference is resolved and checked against the authenticated intake record. It is not proof of identity by itself. A browser request uses the existing owner session and CSRF conventions. Connector and agent calls use the existing scoped capability model.
 
+The owner may use `request.link_task` to repair an unlinked, open request using the current request and destination task revisions, the exact action digest for an approval, and the verified original question for a request delivered in a reply. The command advances the request revision and leaves its identity, question, action and original source intact. The receipt returns the revised request. A later response must target that revision because it now continues the linked task. Linking alone records no answer and schedules no continuation.
+
 Illustrative committed receipt:
 
 ```json
