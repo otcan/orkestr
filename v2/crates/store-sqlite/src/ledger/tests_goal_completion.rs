@@ -1,7 +1,7 @@
 use super::tests_fixture::*;
 use super::*;
 
-async fn setup(lab: &Lab) -> (LedgerGoalId, LedgerTaskId, LedgerTaskId) {
+pub(super) async fn setup(lab: &Lab) -> (LedgerGoalId, LedgerTaskId, LedgerTaskId) {
     lab.store()
         .set_task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c, true)
         .await
@@ -41,9 +41,20 @@ async fn setup(lab: &Lab) -> (LedgerGoalId, LedgerTaskId, LedgerTaskId) {
     )
     .await
     .unwrap();
+    let target = successor(lab, goal, source, "next-task", "source-complete").await;
+    (goal, source, target)
+}
+
+pub(super) async fn successor(
+    lab: &Lab,
+    goal: LedgerGoalId,
+    source: LedgerTaskId,
+    task_key: &str,
+    dependency_key: &str,
+) -> LedgerTaskId {
     let target = lab
         .owner(
-            "next-task",
+            task_key,
             LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
                 conversation_id: lab.c.clone(),
                 title: "Review the verified sample".into(),
@@ -60,10 +71,10 @@ async fn setup(lab: &Lab) -> (LedgerGoalId, LedgerTaskId, LedgerTaskId) {
         .task
         .unwrap()
         .id;
-    lab.agent("depends", record(target, "source-complete", Some(source)))
+    lab.agent(dependency_key, record(target, dependency_key, Some(source)))
         .await
         .unwrap();
-    (goal, source, target)
+    target
 }
 
 #[tokio::test]

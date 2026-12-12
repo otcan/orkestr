@@ -3,12 +3,19 @@
 //! command receipts and the timer supervisor remains the only launcher.
 use super::*;
 
+pub(crate) mod disposition;
 mod recovery;
 pub(crate) use recovery::recover;
 
 const MARKER: &str = "continuation.goal_completion_scheduled";
 const RECONCILED: &str = "task.goal_completion_reconciled";
 const DEFERRED: &str = "task.goal_completion_deferred";
+
+enum Decision {
+    Reconciled,
+    Deferred,
+    NoSelection(GoalCompletionFinding),
+}
 
 #[derive(sqlx::FromRow)]
 struct Candidate {
@@ -66,22 +73,42 @@ async fn reconcile(
     // completion eligible for the timer's bounded retry instead of consuming it.
     let decision =
         schedule_successor(c, caller, &conversation, completed, source, recovery).await?;
-    Log {
+    let log = Log {
         owner: &owner,
         actor: LedgerActor::System,
         channel: LedgerChannel::System,
         command_id: &claim,
         now: now_ms(),
-    }
-    .append(
+    };
+    log.append(
         c,
         &conversation,
         "task",
         &source_id,
         source.revision,
-        decision,
+        match decision {
+            Decision::Deferred => DEFERRED,
+            _ => RECONCILED,
+        },
     )
     .await?;
+    if let Decision::NoSelection(finding) = decision {
+        // This readback is supplemental to the already recorded decision.
+        // Its failure must not make an authenticated completion retry.
+        if let Err(error) = disposition::record(
+            c,
+            &log,
+            &conversation,
+            completed.event_sequence,
+            source,
+            finding,
+            recovery.map(recovery::Source::occurred_ms),
+        )
+        .await
+        {
+            eprintln!("goal completion check evidence unavailable: {error:?}");
+        }
+    }
     Ok(())
 }
 
@@ -92,7 +119,7 @@ async fn schedule_successor(
     completed: &LedgerReceipt,
     source: &TaskRef,
     recovery: Option<&recovery::Source>,
-) -> Result<&'static str> {
+) -> Result<Decision> {
     let owner = caller.owner().to_string();
     let candidates: Vec<Candidate> = sqlx::query_as(
         "SELECT t.id AS target,d.dependency_key AS dependency,g.id AS goal,
@@ -130,15 +157,25 @@ async fn schedule_successor(
     .map_err(unavailable)?;
     // Multiple ready successors need an explicit selection. Do not select
     // different work merely because an event or sweep examined it first.
-    let [candidate] = candidates.as_slice() else {
-        return Ok(RECONCILED);
+    let candidate = match candidates.as_slice() {
+        [candidate] => candidate,
+        [] => {
+            return Ok(Decision::NoSelection(
+                GoalCompletionFinding::NoEligibleSuccessor,
+            ))
+        }
+        _ => {
+            return Ok(Decision::NoSelection(
+                GoalCompletionFinding::AmbiguousSuccessors,
+            ))
+        }
     };
     if let Some(recovery) = recovery {
         if !recovery
             .still_authorized(c, &owner, conversation, source, candidate)
             .await?
         {
-            return Ok(RECONCILED);
+            return Ok(Decision::Reconciled);
         }
     }
     let Candidate {
@@ -150,7 +187,7 @@ async fn schedule_successor(
     } = candidate;
     let target = LedgerTaskId(Uuid::parse_str(target).map_err(unavailable)?);
     let Some(run) = caller.run() else {
-        return Ok(RECONCILED);
+        return Ok(Decision::Reconciled);
     };
     let goal_has_pending_follow_up: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
@@ -172,7 +209,7 @@ async fn schedule_successor(
     .await
     .map_err(unavailable)?;
     if goal_has_pending_follow_up {
-        return Ok(DEFERRED);
+        return Ok(Decision::Deferred);
     }
     let already_caused: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ledger_system_continuations
@@ -189,13 +226,13 @@ async fn schedule_successor(
             .0
             .disabled()
     {
-        return Ok(RECONCILED);
+        return Ok(Decision::Reconciled);
     }
     if !super::command::blockers(c, &owner, target, None)
         .await?
         .is_empty()
     {
-        return Ok(DEFERRED);
+        return Ok(Decision::Deferred);
     }
     let command_id = format!("t32:{}:{goal}:{target_revision}", completed.event_sequence);
     let envelope = LedgerCommandEnvelope {
@@ -231,7 +268,7 @@ async fn schedule_successor(
         )
         .await?;
     }
-    Ok(RECONCILED)
+    Ok(Decision::Reconciled)
 }
 
 pub(super) enum Admission {

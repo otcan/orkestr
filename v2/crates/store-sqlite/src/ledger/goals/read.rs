@@ -89,6 +89,7 @@ impl GoalRead {
             recorded,
             work_fields,
             last_verified_progress,
+            completion_check: None,
         })
     }
 }
@@ -154,15 +155,19 @@ impl Store {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        super::super::task_center::visible_conversation(&mut tx, &owner.to_string(), conversation)
-            .await?;
-        let result = list(
-            &mut tx,
-            &owner.to_string(),
-            &conversation.to_string(),
-            now_ms(),
-        )
-        .await?;
+        let owner = owner.to_string();
+        super::super::task_center::visible_conversation(&mut tx, &owner, conversation).await?;
+        let here = conversation.to_string();
+        let mut result = list(&mut tx, &owner, &here, now_ms()).await?;
+        if self.goal_completion_pilot.as_deref() == Some(conversation)
+            && result.goals_enabled
+            && enrolled(&mut tx, &owner, &here).await.unwrap_or(false)
+        {
+            for goal in &mut result.goals {
+                super::super::goal_completion::disposition::attach(&mut tx, &owner, &here, goal)
+                    .await;
+            }
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(result)
     }
