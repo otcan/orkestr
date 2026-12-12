@@ -46,7 +46,7 @@ async fn task_with_goal(lab: &Lab) -> LedgerTaskId {
 }
 
 #[test]
-fn question_lines_inside_markdown_and_transcript_fences_do_not_publish() {
+fn only_the_first_plain_question_block_can_publish() {
     let draft = StagedQuestion {
         id: LedgerRequestId(Uuid::new_v4()),
         number: 2,
@@ -57,32 +57,26 @@ fn question_lines_inside_markdown_and_transcript_fences_do_not_publish() {
         draft: ask("fence-test", None),
     };
     let question = format!("R-2 {}", draft.draft.question);
-    assert!(!matches_question(
-        &format!("````text\n```\n{question}\n````"),
+    for text in [
+        format!("````text\n```\n{question}\n````"),
+        format!("```text\n```example\n{question}\n```"),
+        format!("[Replying to an earlier message\n{question}\n]"),
+        format!("Intro\\n```text\\ninside\\nmore\n{question}\n\\nfooter\\n```"),
+    ] {
+        assert!(!matches_question(&text, &draft));
+    }
+    assert!(matches_question(
+        &format!("\n{question}\n\nMore context"),
         &draft
     ));
-    assert!(!matches_question(
-        &format!("```text\n````\n{question}\n```"),
-        &draft
-    ));
-    assert!(!matches_question(
-        &format!("  ```text\n```example\n{question}\n```"),
-        &draft
-    ));
-    assert!(!matches_question(
-        &format!("[Replying to an earlier message\n{question}\n]"),
+    assert!(matches_question(
+        &format!(
+            "Task T-3 registered: Prepare a sample.\nR-1 Which color?\n{question}\n\nMore context"
+        ),
         &draft,
     ));
-    assert!(matches_question(
-        &format!("[Replying to an earlier message]\n{question}"),
-        &draft,
-    ));
-    assert!(matches_question(
-        &format!("```sample```\n{question}"),
-        &draft
-    ));
-    assert!(matches_question(
-        &format!("```text\nsample\n```\n{question}"),
+    assert!(!matches_question(
+        &format!("R-1 Which color?\n\n{question}"),
         &draft
     ));
 }

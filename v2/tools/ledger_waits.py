@@ -48,7 +48,7 @@ Rules
   to WhatsApp: include that reference and the question in your reply text.
 - For a new blocking information or choice question on a task linked to an
   active goal, use request-open --in-thread with the task, exact question,
-  context and after-answer. Use the exact prepared R-n line in the final reply.
+  context and after-answer. Place the exact R-n lines together at the start of the final reply.
   The request is visible when Core accepts that reply. The snapshot shows
   unpublished questions for you to reconcile. Check it before retrying.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
@@ -235,7 +235,8 @@ def receipt_lines(receipt):
     if stage and receipt.get('duplicate'):
         lines.append('Existing preparation receipt. Check the current run in snapshot before using it.')
     elif stage:
-        lines.append('Prepared question. To publish it, put this exact line in your final reply:')
+        lines.append('Prepared question. Put this exact line at the start of your final reply, '
+                     'after any required task registration line:')
         lines.append(f'R-{stage["number"]} {stage["draft"]["question"]}')
     note = receipt.get('note')
     if receipt.get('applied') and note in NOTES:

@@ -278,89 +278,41 @@ pub(crate) async fn publish(
 
 fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     let reference = request_ref(staged.number);
-    let mut fence = None;
-    let mut web_fence = None;
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
-        let marker = fence_marker(line);
-        // The web transcript also recognizes WhatsApp-style code fences
-        // with inline code on the opening line and a bare triple to close.
-        let trimmed = line.trim();
-        let in_web_code = update_web_fence(&mut web_fence, trimmed);
-        if let Some((opening, minimum_width)) = fence {
-            if marker.is_some_and(|(mark, width, suffix)| {
-                mark == opening && width >= minimum_width && suffix.trim().is_empty()
-            }) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some((mark, width, suffix)) = marker {
-            if mark == b'~' || !suffix.contains('`') {
-                fence = Some((mark, width));
-            }
-            continue;
-        }
-        if in_web_code {
-            continue;
-        }
-        // The transcript displays a WhatsApp reply excerpt as a quote.
-        if trimmed.starts_with("[Replying to ") {
-            if !trimmed.ends_with(']') {
-                if let Some(end) = lines
-                    .clone()
-                    .take(8)
-                    .position(|line| line.trim_end().ends_with(']'))
-                {
-                    lines.nth(end);
-                }
-            }
-            continue;
-        }
-        if line
-            .strip_prefix(&reference)
-            .and_then(|line| line.strip_prefix(' '))
-            .is_some_and(|line| {
-                line.split_whitespace()
+    // Prepared questions go in the first contiguous plain block, immediately
+    // after any required task registration line. Earlier markup could turn
+    // an otherwise exact line into a code block or quoted excerpt.
+    let mut lines = text
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .peekable();
+    if lines.peek().is_some_and(|line| registration_line(line)) {
+        lines.next();
+    }
+    lines
+        .map_while(|line| {
+            let (label, question) = line.split_once(' ')?;
+            (parse_request_ref(label).is_some() && !contains_literal_line_break(question))
+                .then_some((label, question))
+        })
+        .any(|(label, question)| {
+            label == reference
+                && question
+                    .split_whitespace()
                     .eq(staged.draft.question.split_whitespace())
-            })
-        {
-            return true;
-        }
-    }
-    false
+        })
 }
 
-fn update_web_fence(open: &mut Option<&'static str>, line: &str) -> bool {
-    if let Some(token) = *open {
-        if line == token {
-            *open = None;
-        }
-        return true;
-    }
-    for token in ["```", "~~~"] {
-        if line
-            .strip_prefix(token)
-            .is_some_and(|rest| !rest.contains(token))
-        {
-            *open = Some(token);
-            return true;
-        }
-    }
-    false
+fn registration_line(line: &str) -> bool {
+    line.strip_prefix("Task T-")
+        .and_then(|line| line.split_once(" registered: "))
+        .is_some_and(|(number, tail)| {
+            number.parse::<u64>().is_ok_and(|number| number > 0)
+                && !contains_literal_line_break(tail)
+        })
 }
 
-fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
-    let content = line.trim_start_matches(' ');
-    if line.len() - content.len() > 3 {
-        return None;
-    }
-    let mark = *content.as_bytes().first()?;
-    if !matches!(mark, b'`' | b'~') {
-        return None;
-    }
-    let width = content.bytes().take_while(|byte| *byte == mark).count();
-    (width >= 3).then(|| (mark, width, &content[width..]))
+fn contains_literal_line_break(line: &str) -> bool {
+    line.contains("\\n") || line.contains("\\r")
 }
 
 /// Agent-only readback. A failed stage is repair work, not an owner card.
