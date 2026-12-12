@@ -28,6 +28,21 @@ are placed first, followed by the snapshot's existing priority order. At most
 eight tasks receive additional work metadata. Snapshot pages, metadata limits,
 text excerpts and omitted entries are disclosed.
 
+Task membership is recorded in the canonical task-to-goal relationship. Native
+context, goal task lists, linked-task pauses, goal blockers and resolved-blocker
+progress attribution read that relationship. An explicit task goal change through
+`work.fields.update` uses the same owner-link protection as `task.set_goal` and
+the command's expected task revision. Later owner reassignment or unlinking takes
+precedence over older work-field metadata. Reads leave stored historical data
+and authored goal revisions unchanged.
+
+The legacy `goal.update linked_task_ids` list remains reported metadata. It has
+no task revision check and cannot create, replace or remove authoritative task
+assignments. When a supplied list differs from current membership, its receipt
+directs the agent to `task.set_goal` with the current task revision. No legacy
+list is promoted or backfilled into a grant or an assignment. A request opened
+directly for a goal proposal retains its explicit goal relationship.
+
 Only a primary Deep turn with an active scoped ledger grant receives recorded
 ledger facts. Fast, Worker and read-only parallel Deep turns keep their prepared
 input byte-for-byte. The leading Fast role note, verified Worker assignment and

@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 #[path = "tests_goals/review.rs"]
 mod review;
 
+#[path = "tests_goals/links.rs"]
+mod links;
+
 fn command(value: Value) -> LedgerCommand {
     serde_json::from_value(value).unwrap()
 }
@@ -349,9 +352,19 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         update(
             goal_id,
             json!({
-                "title":"Sample radar coverage","status":"paused","linked_task_ids":[task]
+                "title":"Sample radar coverage","status":"paused"
             }),
         ),
+    )
+    .await
+    .unwrap();
+    lab.owner(
+        "assign-radar-task",
+        LedgerCommand::TaskSetGoal(TaskSetGoal {
+            task_id: task,
+            goal_id: Some(goal_id),
+            expected_revision: lab.detail(task).await.task.revision,
+        }),
     )
     .await
     .unwrap();

@@ -2,7 +2,6 @@
 use super::{
     command::{check_revision, Ctx},
     rows::{load_request, load_task, ref_of_request, ref_of_task},
-    staged_question::opening_question,
     *,
 };
 
@@ -49,15 +48,7 @@ pub(super) async fn link(
         return Err(ResourceError::Conflict("ledger_request_task_changed"));
     }
     let source = super::request_source::source(c, &request, &ctx.owner).await?;
-    if !source_matches(
-        c,
-        &ctx.owner,
-        &request,
-        source.as_ref(),
-        command.source.as_ref(),
-    )
-    .await?
-    {
+    if !super::request::source_matches(c, &ctx.owner, &request, command.source.as_ref()).await? {
         return Err(ResourceError::Conflict(
             "ledger_request_link_source_unverified",
         ));
@@ -109,64 +100,4 @@ pub(super) async fn link(
     receipt.request = Some(ref_of_request(&request));
     receipt.applied = true;
     Ok(receipt)
-}
-
-async fn source_matches(
-    c: &mut Conn,
-    owner: &str,
-    request: &LedgerRequest,
-    source: Option<&RequestSource>,
-    expected: Option<&QuestionAnchor>,
-) -> Result<bool> {
-    if let Some(source) = source {
-        // A later adoption can point to an older run. The canonical source,
-        // owner/conversation scope and current revision are authoritative.
-        let Some(text) = super::request_source::text(
-            c,
-            owner,
-            &request.conversation_id.to_string(),
-            &source.reference,
-        )
-        .await?
-        else {
-            return Ok(false);
-        };
-        if crate::digest(&text) != source.text_sha256
-            || !(text.contains(&request.question)
-                || opening_question(&text, &request.short_ref, &request.question))
-        {
-            return Ok(false);
-        }
-        return match source.reference.kind {
-            RequestSourceKind::Result => {
-                let anchor = super::request_source::question_anchor(
-                    c,
-                    owner,
-                    request.conversation_id,
-                    source,
-                )
-                .await?;
-                Ok(expected.is_some() && anchor.as_ref() == expected)
-            }
-            RequestSourceKind::Post | RequestSourceKind::Update => Ok(expected.is_none()),
-        };
-    }
-    if request.delivery == RequestDelivery::WebOnly {
-        return Ok(expected.is_none());
-    }
-    let (RequestDelivery::InReply, Some(run), Some(expected)) =
-        (request.delivery, request.opened_run_id, expected)
-    else {
-        return Ok(false);
-    };
-    let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
-        .await
-        .map_err(unavailable)?;
-    Ok(sources
-        .get(&run)
-        .is_some_and(|(conversation, anchor, text)| {
-            *conversation == request.conversation_id
-                && anchor == expected
-                && opening_question(text, &request.short_ref, &request.question)
-        }))
 }

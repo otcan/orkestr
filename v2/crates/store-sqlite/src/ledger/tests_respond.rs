@@ -2,6 +2,9 @@
 //! approval digests, several blockers, and agent-bound owner messages.
 use super::tests_fixture::*;
 use super::*;
+
+#[path = "tests_respond_sources.rs"]
+mod sources;
 use orkestr_v2_contracts::InputAuthor;
 
 fn approve(digest: char, decision: ApprovalDecision) -> ResponseValue {
@@ -10,6 +13,88 @@ fn approve(digest: char, decision: ApprovalDecision) -> ResponseValue {
         action_digest: digest.to_string().repeat(64),
         note: None,
     }
+}
+
+#[tokio::test]
+async fn anchored_response_refuses_a_source_removed_after_focus() {
+    let lab = Lab::new().await;
+    let task = lab.task("synthetic-answer-at-source").await;
+    let draft = approval("synthetic-source-approval", Some(task), 'a');
+    let opened = lab.open("open-source-approval", draft.clone()).await;
+    let text = format!("{} {}", opened.short_ref, draft.question);
+    lab.case
+        .finish_turn_with_parts(&lab.c, "publish-question", &[&text])
+        .await;
+    let owner = lab.case.owner();
+    let browser = lab.case.browser();
+    let snapshot = lab.store().ledger_needs_you(browser, owner).await.unwrap();
+    let focus = snapshot.items[0].question_anchor.as_ref().unwrap();
+    let accepted = lab
+        .store()
+        .accepted_results_authenticated(browser, &lab.c, 0, 20)
+        .await
+        .unwrap();
+    let reply = accepted.results.last().unwrap();
+    assert_eq!(focus.completion_event_id, reply.completion_event_id);
+    assert_eq!(focus.acceptance_sequence, reply.acceptance_sequence);
+    let value = approve('a', ApprovalDecision::Approve);
+    let anchored = |source| {
+        LedgerCommand::RequestRespond(RequestRespond {
+            request_id: opened.id,
+            expected_request_revision: opened.revision,
+            response: value.clone(),
+            source: Some(source),
+        })
+    };
+    assert_eq!(
+        lab.owner(
+            "wrong-source",
+            anchored(QuestionAnchor {
+                acceptance_sequence: focus.acceptance_sequence + 1,
+                ..focus.clone()
+            })
+        )
+        .await,
+        Err(ResourceError::Conflict(
+            "ledger_request_response_source_unverified"
+        ))
+    );
+
+    lab.store()
+        .remove_provider_payload(owner, &lab.c, reply.payload_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    let snapshot = lab.store().ledger_needs_you(browser, owner).await.unwrap();
+    assert!(snapshot.items[0].question_anchor.is_none());
+    assert_eq!(
+        lab.owner("answer-from-old-focus", anchored(focus.clone()))
+            .await,
+        Err(ResourceError::Conflict(
+            "ledger_request_response_source_unverified"
+        ))
+    );
+    let detail = lab.detail(task).await;
+    assert_eq!(detail.requests[0].state, RequestState::Open);
+    assert_eq!(detail.requests[0].revision, opened.revision);
+    assert!(detail.responses.is_empty());
+    assert!(detail.continuations.is_empty());
+
+    let normal = lab
+        .owner(
+            "answer-from-needs-you",
+            respond(opened.id, opened.revision, value),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        normal.response.unwrap().validation,
+        ResponseValidation::Accepted
+    );
+    assert_eq!(
+        lab.detail(task).await.requests[0].state,
+        RequestState::Satisfied
+    );
+    lab.finish().await;
 }
 
 #[tokio::test]

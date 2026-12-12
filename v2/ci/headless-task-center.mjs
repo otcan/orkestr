@@ -5,6 +5,7 @@ import { request } from './headless-needs-you.mjs';
 import { goalBar } from './headless-thread-goals.mjs';
 import { goalAuthoring } from './headless-task-center-goal-authoring.mjs';
 import { allGoals, jobsDecisionCards, taskCenterGoals } from './headless-task-center-goals.mjs';
+import { answerLayout, visibleClick } from './headless-request-answer-layout.mjs';
 
 const WATCH = '/api/v2/ledger/needs-you';
 const COUNTERS = '/api/v2/task-center/counters';
@@ -199,6 +200,8 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.waitForSelector(`${card} .request-answer-start`);
   assert.equal(await page.$('.request-thread-context textarea'), null, 'request context has no second composer');
   assert.equal((await page.$$('.message-composer textarea')).length, 1);
+  assert.equal(await page.$('.ledger-strip .ledger-cards'), null,
+    'opening an exact request collapses the duplicated cards, without persisting Hide');
   await text(card, 'The sample checks passed');
   assert.equal(await page.$('.composer-answer-mode'), null, 'opening a request remains discussion');
   const postsBeforeMode = state.ledgerPosts.length;
@@ -210,6 +213,11 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
   assert.equal(state.ledgerPosts.length, postsBeforeMode, 'switching answer intent is read-only');
   await page.click(`${card} .request-answer-start`);
+  await page.click('.ledger-pill');
+  await page.waitForSelector('.ledger-strip .ledger-cards');
+  await text(card, 'Review the synthetic result?');
+  await text('.composer-answer-mode', 'Answering R-11');
+  await page.focus('#composer');
   review.request.revision = 2;
   review.request.question = 'Review the revised synthetic result?';
   assert.ok(pushChanged(state, WATCH) > 0);
@@ -218,9 +226,13 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
   assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
   assert.equal(await page.$eval('.message-composer [type=submit]', node => node.disabled), true);
-  await page.click(`${card} .ledger-error button`);
+  await answerLayout(page);
+  await visibleClick(page, `${card} .ledger-error button`);
+  await page.waitForFunction(target => !document.querySelector(target), {}, `${card} .ledger-error button`);
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  assert.equal(state.ledgerPosts.length, postsBeforeMode, 'reading a new revision never sends an answer');
   await page.waitForSelector('.message-composer [type=submit]:not(:disabled)');
-  await page.click('.message-composer [type=submit]');
+  await visibleClick(page, '.message-composer [type=submit]');
   await text('.ledger-receipts', 'The answer is saved. The task is paused.');
   assert.equal(state.ledgerPosts.at(-1).command.kind, 'request.respond');
   assert.equal(state.ledgerPosts.at(-1).command.expected_request_revision, 2);

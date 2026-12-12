@@ -64,6 +64,19 @@ pub fn Composer(
     let escape_id = id.clone();
     rsx! {
         crate::outbox_view::ReplyPreview { draft_key: preview_id, composer: "composer" }
+        if let Some(mode) = answer.as_ref() {
+            div { class: "composer-answer-mode", role: "status",
+                strong { "Answering {mode.request.short_ref}" }
+                p { "{mode.request.question}" }
+                button { r#type: "button", class: "composer-discuss", onclick: move |_| answer_mode.set(None), "Discuss instead" }
+                if let Some(reason) = answer_blocked {
+                    p { class: "ledger-error", role: "alert", "{reason}" }
+                }
+                if has_context {
+                    p { class: "ledger-error", "Send attachments or a quoted reply as discussion first, then answer this request. Your draft is kept." }
+                }
+            }
+        }
         form { class: "message-composer", onkeydown: move |event| {
             if event.key() == Key::Escape && session_scope.read().is_current(owner)
                 && drafts.write().get_mut(&escape_id).and_then(|draft| draft.quote.take()).is_some()
@@ -79,19 +92,6 @@ pub fn Composer(
             }
             crate::oversized_composer::submit(id.clone(), send_csrf.clone(), session_scope, preparing, drafts, attached, outbox, status);
         },
-            if let Some(mode) = answer.as_ref() {
-                div { class: "composer-answer-mode", role: "status",
-                    strong { "Answering {mode.request.short_ref}" }
-                    p { "{mode.request.question}" }
-                    button { r#type: "button", class: "composer-discuss", onclick: move |_| answer_mode.set(None), "Discuss instead" }
-                    if let Some(reason) = answer_blocked {
-                        p { class: "ledger-error", role: "alert", "{reason}" }
-                    }
-                    if has_context {
-                        p { class: "ledger-error", "Send attachments or a quoted reply as discussion first, then answer this request. Your draft is kept." }
-                    }
-                }
-            }
             label { r#for: "composer", if answering { "Your answer" } else { "Message" } }
             textarea { id: "composer", disabled: preparing(), rows: 3, value: "{text}", "aria-describedby": "composer-help",
                 oninput: move |event| { if session_scope.read().is_current(owner) { drafts.write().entry(input_id.clone()).or_default().edit(event.value()); } }

@@ -278,6 +278,9 @@ mod pilot_recovery;
 #[path = "tests_goal_completion_recovery.rs"]
 mod recovery;
 
+#[path = "tests_goal_completion_disposition_recovery.rs"]
+mod disposition_recovery;
+
 #[tokio::test]
 async fn goal_completion_admission_refuses_a_reopened_prerequisite() {
     let lab = Lab::new().await;

@@ -15,7 +15,10 @@ async fn context_steering_keeps_durable_offset_and_ack_across_legacy_frame_bound
         .await
         .unwrap();
     let mut input = request(&f, &authority, "context-frame").await;
-    input.text = format!("{}{}", "\"".repeat(32_218), "x".repeat(550));
+    input.text = format!("{}{}", "\u{1}".repeat(8_500), "x".repeat(7_884));
+    assert_eq!(input.text.len(), 16_384);
+    assert!(input.is_valid());
+    assert!(serde_json::to_string(&input.text).unwrap().len() < 65_536 - 1_024);
     let (_, reservation) = f
         .handle
         .steer_execution_authenticated(&f.token, &f.conversation, &input, Some(&authority))
@@ -34,6 +37,7 @@ async fn context_steering_keeps_durable_offset_and_ack_across_legacy_frame_bound
         delivery.work_context().state,
         orkestr_v2_contracts::ledger::WorkContextState::Available
     );
+    // Simulate a context-bearing frame; native envelope validation is tested separately.
     let frame_len = 70_000;
     let mut offset = 0;
     while offset < frame_len {

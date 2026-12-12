@@ -31,7 +31,7 @@ pub fn Workspace(
     let open_metrics = use_context::<crate::host_metrics_panel::OpenHostMetrics>().0;
     let mut seen_metrics = use_signal(|| *open_metrics.peek());
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
-    let question_focus = use_signal(|| match &initial {
+    let mut question_focus = use_signal(|| match &initial {
         Some(Route::ConversationQuestion { id, anchor }) => Some((id.clone(), anchor.clone())),
         _ => None,
     });
@@ -318,6 +318,7 @@ pub fn Workspace(
                             }
                             if linked().is_none() {
                                 crate::ledger_strip::NeedsYouPill { thread: current(), onopen: move |_| {
+                                    question_focus.set(None);
                                     if !tab().shows_chat() {
                                         execution.write().select(&current(), "");
                                     }

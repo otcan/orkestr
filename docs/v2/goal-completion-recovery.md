@@ -41,6 +41,13 @@ already carrying the target is left alone. Per-run and conversation limits
 remain in effect. Admission rechecks revisions, goal settings, pauses, waits,
 grants, drain state, capacity and the owner's Stop boundary.
 
+A recorded end-of-turn disposition does not invalidate its own completion.
+Recovery recognizes its audit event only through an applied, recorded
+`turn.disposition` receipt for the same successful run and original input, with
+the exact current task revision included in that record. An event name alone is
+not enough. Later task edits, different runs, missing receipts and unresolved
+dispositions still prevent recovery. The disposition itself grants no admission.
+
 A Stop after completion still applies when the pilot is enabled later. Every
 new task completion atomically stores the canonical runtime Stop watermark.
 Recovery uses that watermark with the ordinary Stop predicate, including its
@@ -76,6 +83,8 @@ Goals, refused unbound callers, and atomic rollback when scheduling fails.
 Additional fixtures cover clock rollback, historical run fences, owner completion,
 a blocked page followed by eligible work, cursor restart, and revisiting an
 earlier item after its blocker is removed.
+Disposition regressions cover successful recovery after a valid audit, exact
+once-only admission, later real task edits and unauthenticated lookalike events.
 The existing pilot tests continue to cover live completion and revision fences.
 Production acceptance must still observe the exact released Core and UI source,
 the selected conversation's actual input and runtime receipt, and rollback

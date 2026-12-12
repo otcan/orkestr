@@ -242,10 +242,12 @@ impl Route {
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
-            ["conversation", id, "request", request] => Some(Route::ConversationRequest {
-                id: uuid(id)?,
-                request: uuid(request)?,
-            }),
+            ["conversation", id, "request", request] if path == rest => {
+                Some(Route::ConversationRequest {
+                    id: uuid(id)?,
+                    request: uuid(request)?,
+                })
+            }
             ["conversation", id] => {
                 let id = uuid(id)?;
                 Some(match question_anchor(query) {

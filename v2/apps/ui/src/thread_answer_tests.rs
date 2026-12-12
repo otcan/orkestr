@@ -19,7 +19,7 @@ fn request() -> LedgerRequest {
 fn answer_intent_is_fenced_to_the_visible_thread_and_owner_session() {
     let mut scope = SessionScope::default();
     scope.activate(THREAD, &mut BTreeMap::new());
-    let answer = ThreadAnswer::new(request(), scope.generation());
+    let answer = ThreadAnswer::new(request(), scope.generation(), None);
     assert!(answer.belongs_to(THREAD, &scope));
     assert!(!answer.belongs_to("00000000-0000-4000-8000-000000000003", &scope));
     scope.invalidate();
@@ -33,7 +33,7 @@ fn answer_intent_is_fenced_to_the_visible_thread_and_owner_session() {
 
 #[test]
 fn a_live_revision_requires_an_explicit_read_acknowledgement() {
-    let mut answer = ThreadAnswer::new(request(), 1);
+    let mut answer = ThreadAnswer::new(request(), 1, None);
     assert_eq!(answer.blocked(10), None);
     answer.request.revision = 2;
     answer.request.question = "Which revised sample should we use?".into();
@@ -44,8 +44,81 @@ fn a_live_revision_requires_an_explicit_read_acknowledgement() {
 }
 
 #[test]
+fn explicit_text_answer_carries_the_exact_accepted_question_anchor() {
+    let source = QuestionAnchor {
+        completion_event_id: orkestr_v2_contracts::EventId(
+            "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        ),
+        acceptance_sequence: 27,
+    };
+    let answer = ThreadAnswer::new(request(), 1, Some(source.clone()));
+    let command = crate::ledger::respond_command(
+        &answer.request,
+        crate::ledger::text_response("Synthetic title").unwrap(),
+        answer.source.clone(),
+    );
+    let body = crate::ledger::command_value(&command);
+    assert_eq!(body["source"], serde_json::to_value(source).unwrap());
+    assert_eq!(body["expected_request_revision"], 1);
+    let changed =
+        crate::ledger::failure_text("R-1", 409, "ledger_request_response_source_unverified");
+    assert!(changed.contains("No answer was recorded") && changed.contains("draft is kept"));
+}
+
+#[test]
+fn refresh_never_downgrades_or_retargets_an_anchored_answer() {
+    let source = QuestionAnchor {
+        completion_event_id: orkestr_v2_contracts::EventId(
+            "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        ),
+        acceptance_sequence: 27,
+    };
+    for next in [
+        None,
+        Some(QuestionAnchor {
+            acceptance_sequence: 28,
+            ..source.clone()
+        }),
+    ] {
+        let mut answer = ThreadAnswer::new(request(), 1, Some(source.clone()));
+        answer.refresh(request(), next, true);
+        assert_eq!(answer.source, Some(source.clone()));
+        assert!(answer.blocked(10).unwrap().contains("unavailable"));
+        // Acknowledging a new revision alone cannot clear a source mismatch.
+        answer.seen_revision = answer.request.revision;
+        assert!(answer.blocked(10).is_some());
+    }
+}
+
+#[test]
+fn canonical_posts_and_updates_need_retained_text_but_no_result_anchor() {
+    let mut value: RequestThreadContext = serde_json::from_value(serde_json::json!({
+        "item": {"request": request()}, "source": null, "source_text": null,
+    }))
+    .unwrap();
+    value.item.request.delivery = RequestDelivery::InReply;
+    assert!(
+        !source_available(&value),
+        "an unlinked legacy reply cannot lose its anchor silently"
+    );
+    for kind in ["post", "update", "result"] {
+        value.source = Some(
+            serde_json::from_value(serde_json::json!({
+                "reference": {"kind":kind,"id":"00000000-0000-4000-8000-000000000003"},
+                "request_revision":1,"text_sha256":"a".repeat(64),
+            }))
+            .unwrap(),
+        );
+        value.source_text = Some("Synthetic retained question".into());
+        assert_eq!(source_available(&value), kind != "result");
+        value.source_text = None;
+        assert!(!source_available(&value));
+    }
+}
+
+#[test]
 fn text_mode_cannot_approve_choose_answer_closed_or_unavailable_requests() {
-    let mut answer = ThreadAnswer::new(request(), 1);
+    let mut answer = ThreadAnswer::new(request(), 1, None);
     for kind in [RequestKind::Approval, RequestKind::Choice] {
         answer.request.kind = kind;
         assert!(answer

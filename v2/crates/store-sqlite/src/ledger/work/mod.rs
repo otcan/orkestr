@@ -163,6 +163,20 @@ pub(super) async fn update_fields(
     if fields == old {
         return Ok(receipt(ctx, KIND, subject, target.revision, None, false));
     }
+    // Explicit membership changes use the same authority as task.set_goal.
+    // The existing work revision check applies to this task; advance once
+    // below so one metadata command cannot consume two task revisions.
+    if command.goal.is_some() && fields.goal != old.goal {
+        let WorkSubject::Task { id } = subject else {
+            return Err(ResourceError::Invalid);
+        };
+        let task = rows::load_task(c, &ctx.owner, id.0).await?;
+        let goal = match fields.goal {
+            GoalLink::Unknown => None,
+            GoalLink::Linked { goal_id } => Some(goal_id),
+        };
+        task_links::assign_goal(c, ctx, &task, goal).await?;
+    }
     let linked_goal_id = match fields.goal {
         GoalLink::Unknown => None,
         GoalLink::Linked { goal_id } => Some(goal_id.to_string()),

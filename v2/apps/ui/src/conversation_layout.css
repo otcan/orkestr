@@ -18,7 +18,7 @@
  grid-template-rows: auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
  grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "composer drawer";
 }
-.native-conversation > .ledger-strip { grid-area: needs-you; }
+.native-conversation > .ledger-strip { grid-area: needs-you; min-height: 0; }
 .native-conversation > .conversation-scroll { grid-area: transcript; padding: 1.25rem max(1.1rem, calc((100% - var(--conversation-column)) / 2)); }
 /* Both scroll areas reserve their scrollbar on both edges, so the column
    lines up whether or not either one scrolls. */
@@ -159,6 +159,17 @@
  grid-template-rows: auto auto auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
  grid-template-areas: "goal-bar drawer" "goal-strip drawer" "needs-you drawer" "transcript drawer"
                       "connection drawer" "composer drawer";
+}
+/* A request's read acknowledgement lives in the transcript. Even with other
+   cards open and a long answer draft, both scroll areas must remain usable. */
+.conversation-pane.native-conversation:has(.request-thread-context) {
+ --composer-max-height: 44%;
+}
+.conversation-pane.native-conversation:has(.request-thread-context):has(> .ledger-strip) {
+ grid-template-rows: fit-content(24%) minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+}
+.conversation-pane.native-conversation:has(.request-thread-context):has(> .chat-goal-bar) {
+ grid-template-rows: auto fit-content(16%) fit-content(16%) minmax(0, 1fr) auto fit-content(var(--composer-max-height));
 }
 .chat-goal-bar {
  grid-area: goal-bar;

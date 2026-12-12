@@ -4,6 +4,7 @@ use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{ApprovalDecision, RequestThreadContext, ResponseValue};
 use orkestr_v2_ui::route::{Route, Tab};
+use orkestr_v2_ui::thread_answer::source_available;
 use serde_json::Value;
 
 #[component]
@@ -59,8 +60,11 @@ fn RequestContext(conversation: String, request: String) -> Element {
         };
         match value.as_ref() {
             Some(Some(Ok(value))) if value.item.request.id == mode.request.id => {
-                mode.request = value.item.request.clone();
-                mode.source_available = value.source.is_none() || value.source_text.is_some();
+                mode.refresh(
+                    value.item.request.clone(),
+                    value.item.question_anchor.clone(),
+                    source_available(value),
+                );
             }
             Some(Some(Err(_))) => mode.source_available = false,
             _ => return,
@@ -100,7 +104,7 @@ fn RequestContext(conversation: String, request: String) -> Element {
                         let _ = document::eval("document.getElementById('composer')?.focus();return null;");
                     }, "Discuss in this conversation" }
                     ul { class: "ledger-cards", crate::ledger_card::RequestControls {
-                        item: value.item.clone(), source_unavailable: value.source.is_some() && value.source_text.is_none(),
+                        item: value.item.clone(), source_unavailable: !source_available(value),
                     } }
                     if let Some(answer) = &value.item.request.answer {
                         section { class: "request-recorded-answer", "aria-label": "Recorded answer",

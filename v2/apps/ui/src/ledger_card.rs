@@ -102,6 +102,7 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
     let changed = request.revision != seen();
     let submit = {
         let request = request.clone();
+        let source = item.question_anchor.clone();
         use_callback(move |response| {
             if busy
                 || incomplete
@@ -113,7 +114,7 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
             {
                 return;
             }
-            let command = ledger::respond_command(&request, response);
+            let command = ledger::respond_command(&request, response, source.clone());
             ledger.send.call((
                 Some(request.conversation_id.to_string()),
                 (request.id.to_string(), request.short_ref.clone(), command),
@@ -142,9 +143,11 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
     let id = request.conversation_id.to_string();
     let thread = item
         .question_anchor
+        .clone()
         .map(|anchor| Route::ConversationQuestion { id, anchor });
     let request_for_approval = request.clone();
     let request_for_answer = request.clone();
+    let source_for_answer = item.question_anchor.clone();
     let checkpoint_task = request.task_id.filter(|_| {
         request.kind == RequestKind::Review
             && request
@@ -262,7 +265,7 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
             } else {
                 button { r#type: "button", class: "request-answer-start", disabled: busy || changed,
                     onclick: move |_| {
-                        answer_mode.set(Some(orkestr_v2_ui::thread_answer::ThreadAnswer::new(request_for_answer.clone(), ledger.scope.peek().generation())));
+                        answer_mode.set(Some(orkestr_v2_ui::thread_answer::ThreadAnswer::new(request_for_answer.clone(), ledger.scope.peek().generation(), source_for_answer.clone())));
                         let _ = document::eval("document.getElementById('composer')?.focus();return null;");
                     },
                     "Answer this request"

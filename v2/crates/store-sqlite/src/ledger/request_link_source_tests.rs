@@ -215,5 +215,23 @@ async fn request_link_uses_the_adopted_original_result_not_the_newer_opening_run
         0
     );
     assert_eq!(lab.count("SELECT count(*) FROM ledger_responses").await, 0);
+    let receipt = lab
+        .owner(
+            "answer-adopted-result",
+            LedgerCommand::RequestRespond(RequestRespond {
+                request_id: linked.item.request.id,
+                expected_request_revision: linked.item.request.revision,
+                response: ResponseValue::Text {
+                    text: "Use the synthetic value".into(),
+                },
+                source: linked.item.question_anchor.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt.response.unwrap().validation,
+        ResponseValidation::Accepted
+    );
     lab.finish().await;
 }

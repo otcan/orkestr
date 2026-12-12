@@ -102,6 +102,9 @@ Beside that focused original message, **Open R-n request** returns to the
 canonical request details and their existing controls. This covers the
 source-adjacent decision flow without adding another answer form or composer.
 Both directions are read-only navigation and leave ordinary discussion active.
+Focusing a request or its accepted source collapses the duplicated Needs you
+cards. The header pill restores access to other requests. This does not save a
+Hide preference, and expanded context leaves room for the original transcript.
 
 Both request and conversation are scoped to the authenticated owner. The
 browser transport permits exactly this GET shape and refuses mutation methods
@@ -130,6 +133,16 @@ A failed or uncertain send keeps the answer draft and idempotent retry key;
 success clears only the submitted draft if it has not been edited meanwhile.
 Navigation is never confirmation. Approval records the owner's decision; it
 does not itself execute the action.
+
+Answers opened with an accepted-message anchor retain that exact identity and
+submit it for transaction-time validation. A refresh that loses or replaces
+the anchor blocks the existing answer intent instead of silently turning it
+into an unanchored answer. Canonical Post and Update sources are re-read with
+their stored conversation, revision and text digest on browser submission.
+Removing or changing source content keeps its source obligation and request
+open; no answer or continuation is recorded. The UI refreshes the context,
+explains the refusal and preserves the draft. Existing unanchored command
+serialization and explicit non-browser answer channels remain compatible.
 
 The original-thread context renders the request's existing durable answer,
 including when a pause or another blocker prevents admitting a continuation

@@ -10,6 +10,10 @@ test('only an exact canonical conversation presentation pointer survives reload'
  assert.equal(keepsFragment(`#conversation/${id}/tracker`,id),true);
  assert.equal(selectedConversation(`#conversation/${id}/request/${id}`),id);
  assert.equal(keepsFragment(`#conversation/${id}/request/${id}`,id),true);
+ for(const query of ['?', '?approve=true', '?answer=yes']) {
+  assert.equal(selectedConversation(`#conversation/${id}/request/${id}${query}`),null);
+  assert.equal(keepsFragment(`#conversation/${id}/request/${id}${query}`,id),false);
+ }
  assert.equal(selectedConversation(`#conversation/${id}/request/00000000-0000-0000-0000-000000000000`),null);
  // Every conversation destination keeps its own URL across reload (ORK-786 adds Files).
  for(const slug of ['chat','work','files','history','projects','timers','tracker','memory','live-map','settings']){

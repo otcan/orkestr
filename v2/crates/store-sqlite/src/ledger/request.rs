@@ -219,6 +219,67 @@ pub(super) async fn publish_staged(
     .await
 }
 
+/// Verify the immutable source for this revision, with legacy reply fallback.
+pub(super) async fn source_matches(
+    c: &mut Conn,
+    owner: &str,
+    request: &LedgerRequest,
+    expected: Option<&QuestionAnchor>,
+) -> Result<bool> {
+    let source = super::request_source::source(c, request, owner).await?;
+    if let Some(source) = source.as_ref() {
+        // A later adoption can point to an older run. The canonical source,
+        // owner/conversation scope and current revision are authoritative.
+        let Some(text) = super::request_source::text(
+            c,
+            owner,
+            &request.conversation_id.to_string(),
+            &source.reference,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        if crate::digest(&text) != source.text_sha256
+            || !(text.contains(&request.question)
+                || opening_question(&text, &request.short_ref, &request.question))
+        {
+            return Ok(false);
+        }
+        return match source.reference.kind {
+            RequestSourceKind::Result => {
+                let anchor = super::request_source::question_anchor(
+                    c,
+                    owner,
+                    request.conversation_id,
+                    source,
+                )
+                .await?;
+                Ok(expected.is_some() && anchor.as_ref() == expected)
+            }
+            RequestSourceKind::Post | RequestSourceKind::Update => Ok(expected.is_none()),
+        };
+    }
+    if request.delivery == RequestDelivery::WebOnly {
+        return Ok(expected.is_none());
+    }
+    let (RequestDelivery::InReply, Some(run), Some(expected)) =
+        (request.delivery, request.opened_run_id, expected)
+    else {
+        return Ok(false);
+    };
+    let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
+        .await
+        .map_err(unavailable)?;
+    Ok(sources
+        .get(&run)
+        .is_some_and(|(conversation, anchor, text)| {
+            *conversation == request.conversation_id
+                && anchor == expected
+                && opening_question(text, &request.short_ref, &request.question)
+        }))
+}
+
 pub(super) async fn cancel(
     c: &mut Conn,
     ctx: &Ctx<'_>,

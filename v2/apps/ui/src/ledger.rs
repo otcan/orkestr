@@ -3,11 +3,11 @@
 //! to `POST /api/v2/ledger/commands`. Receipts never say work "started" or
 //! "resumed": start is observed later, as a continuation in state `started`.
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, ContinuationHold, ContinuationState, DisplayState, LedgerCommand,
-    LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
-    NeedsYouSnapshot, QuestionAnchor, RequestKind, RequestRespond, RequestSourceKind,
-    ResponseValidation, ResponseValue, TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX,
-    LEDGER_TEXT_MAX,
+    opening_question, ApprovalDecision, ContinuationHold, ContinuationState, DisplayState,
+    LedgerCommand, LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem,
+    NeedsYouRequest, NeedsYouSnapshot, QuestionAnchor, RequestDelivery, RequestKind,
+    RequestRespond, RequestSourceKind, RequestState, ResponseValidation, ResponseValue,
+    TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -73,6 +73,25 @@ impl NeedsYou {
 
     pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    /// Accepted-reply review projection retained for existing consumers.
+    pub fn anchored_reviews<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+        source_text: &'a str,
+        now: i64,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            let request = &item.request;
+            item.question_anchor.as_ref() == Some(anchor)
+                && request.state == RequestState::Open
+                && request.delivery == RequestDelivery::InReply
+                && request.expires_ms.is_none_or(|expires| expires > now)
+                && matches!(request.kind, RequestKind::Approval | RequestKind::Review)
+                && opening_question(source_text, &request.short_ref, &request.question)
+        })
     }
 
     /// Read-only pointers back to canonical request context, never answers.
@@ -217,6 +236,8 @@ pub fn failure_text(label: &str, status: u16, message: &str) -> String {
         format!(
             "{label}: {message} It may or may not have been recorded. Sending exactly the same answer again is safe: it is recorded once. A different answer is a new submission."
         )
+    } else if status == 409 && message.contains("ledger_request_response_source_unverified") {
+        format!("{label}: The original question changed or is unavailable. No answer was recorded. Review the refreshed request context; your draft is kept.")
     } else if status == 409 {
         format!("{label}: {message} The page shows the current state.")
     } else {
@@ -405,11 +426,16 @@ pub fn approval_response(
 }
 
 /// `request.respond` against the revision the owner saw.
-pub fn respond_command(request: &LedgerRequest, response: ResponseValue) -> LedgerCommand {
+pub fn respond_command(
+    request: &LedgerRequest,
+    response: ResponseValue,
+    source: Option<QuestionAnchor>,
+) -> LedgerCommand {
     LedgerCommand::RequestRespond(RequestRespond {
         request_id: request.id,
         expected_request_revision: request.revision,
         response,
+        source,
     })
 }
 

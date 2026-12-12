@@ -2,6 +2,7 @@ use super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::{TaskListQuery, ThreadListQuery};
 use serde_json::json;
 
+mod canonical_links;
 mod dependencies;
 mod evidence_review;
 mod fields_review;

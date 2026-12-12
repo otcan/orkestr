@@ -156,8 +156,16 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         }
     }
     let mut receipt = ctx.receipt("goal.update");
+    if let Some(reported) = &cmd.linked_task_ids {
+        let assigned = super::task_links::task_ids_for_goal(c, &ctx.owner, cmd.goal_id).await?;
+        if canonical(reported) != canonical(&assigned) {
+            receipt.note = Some("linked_task_ids records reported metadata; authoritative task assignments are unchanged. Use task.set_goal with each task's current expected_revision to change membership.".into());
+        }
+    }
     if stored.is_some() && state == old {
-        receipt.note = Some("unchanged".into());
+        if receipt.note.is_none() {
+            receipt.note = Some("unchanged".into());
+        }
         return Ok(receipt);
     }
     if let Some(as_of_ms) = cmd.as_of_ms {

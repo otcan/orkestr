@@ -138,7 +138,11 @@ impl LedgerCommand {
             }
             Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
             Self::RequestLinkTask(c) => c.is_valid(),
-            Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
+            Self::RequestRespond(c) => {
+                c.expected_request_revision > 0
+                    && c.response.is_valid()
+                    && c.source.as_ref().is_none_or(valid_question_anchor)
+            }
             Self::RequestBindMessage(c) => {
                 c.expected_request_revision > 0
                     && c.response.is_valid()
@@ -432,10 +436,12 @@ impl RequestLinkTask {
                 .expected_action_digest
                 .as_deref()
                 .is_none_or(valid_ledger_digest)
-            && self.source.as_ref().is_none_or(|source| {
-                !source.completion_event_id.0.is_nil() && source.acceptance_sequence > 0
-            })
+            && self.source.as_ref().is_none_or(valid_question_anchor)
     }
+}
+
+fn valid_question_anchor(source: &QuestionAnchor) -> bool {
+    !source.completion_event_id.0.is_nil() && source.acceptance_sequence > 0
 }
 
 /// The owner's answer to one revision of a request.
@@ -445,6 +451,9 @@ pub struct RequestRespond {
     pub request_id: LedgerRequestId,
     pub expected_request_revision: i64,
     pub response: ResponseValue,
+    /// The original accepted reply for a form opened at that reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<QuestionAnchor>,
 }
 
 /// The agent's reading of an owner message as the answer to one request

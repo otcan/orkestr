@@ -65,12 +65,20 @@ pub fn NeedsYouPill(thread: String, onopen: EventHandler<()>) -> Element {
 }
 
 #[component]
-pub fn NeedsYouStrip(thread: String, viewer: Option<String>) -> Element {
+pub fn NeedsYouStrip(
+    thread: String,
+    viewer: Option<String>,
+    #[props(default)] source_focused: bool,
+) -> Element {
     let ledger = use_context::<LedgerState>();
     let mut jump_to = ledger.jump_to;
     let storage_key = needs_you_hide_key(viewer.as_deref(), &thread);
     let mut hide = use_signal(|| Hide::Loading);
     let mut expanded = use_signal(|| false);
+    // An exact request already shows its context in the transcript. Keep the
+    // other cards collapsed unless the owner explicitly opens the header pill.
+    // This is navigation state, not the persisted Hide preference.
+    let mut expanded_for_request = use_signal(|| None::<String>);
     let load_key = storage_key.clone();
     use_future(move || {
         let key = load_key.clone();
@@ -108,6 +116,14 @@ pub fn NeedsYouStrip(thread: String, viewer: Option<String>) -> Element {
             return;
         }
         jump_to.set(None);
+        expanded_for_request.set(
+            ledger
+                .thread_request
+                .peek()
+                .as_ref()
+                .filter(|(thread, _)| thread == &focus_thread)
+                .map(|(_, request)| request.clone()),
+        );
         hide.set(Hide::Visible);
         Hide::Visible.persist(&show_key);
         let _ = document::eval(
@@ -119,7 +135,16 @@ pub fn NeedsYouStrip(thread: String, viewer: Option<String>) -> Element {
     let items: &[_] = snapshot.as_ref().map_or(&[], |list| list.items(&thread));
     let open = count().unwrap_or_default();
     let omitted = u64::from(open).saturating_sub(items.len() as u64);
-    let visible = hide() == Hide::Visible && open > 0;
+    let focused = ledger
+        .thread_request
+        .read()
+        .as_ref()
+        .filter(|(selected, _)| selected == &thread)
+        .map(|(_, request)| request.clone());
+    let visible = hide() == Hide::Visible
+        && open > 0
+        && !source_focused
+        && (focused.is_none() || focused == expanded_for_request());
     if !visible && !ledger.has_feedback(&thread) {
         return rsx! {};
     }

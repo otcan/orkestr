@@ -44,7 +44,7 @@
 .ledger-count { flex: none; border-radius: 1rem; padding: .05rem .4rem; background: var(--warn-soft); color: var(--warn-text); font-size: .73rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .chat-needs-you { background: #ffddb8; color: #813a00; }
 .ledger-update-error { flex: none; color: var(--danger-text); font-weight: 700; }
-.composer-answer-mode { padding: .6rem; border: 1px solid var(--warn-border); border-radius: .5rem; background: var(--warn-soft); overflow-wrap: anywhere; }
+.composer-answer-mode { margin-bottom: .4rem; padding: .6rem; border: 1px solid var(--warn-border); border-radius: .5rem; background: var(--warn-soft); overflow-wrap: anywhere; }
 .composer-answer-mode p, .request-recorded-answer p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-answer-mode p { margin: .3rem 0; }
 .request-recorded-answer { margin-top: .6rem; padding: .6rem; border: 1px solid var(--border); border-radius: .5rem; }
