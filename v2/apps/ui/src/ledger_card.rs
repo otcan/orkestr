@@ -4,10 +4,7 @@ use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
     ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestDelivery, RequestKind, RequestState,
 };
-use orkestr_v2_ui::{
-    ledger,
-    route::{Route, Tab},
-};
+use orkestr_v2_ui::{ledger, route::Route};
 
 #[component]
 pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
@@ -112,6 +109,10 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
     let age = ledger::ago(now, request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
+    let id = request.conversation_id.to_string();
+    let thread = item
+        .question_anchor
+        .map(|anchor| Route::ConversationQuestion { id, anchor });
     let request_for_approval = request.clone();
     let request_for_answer = request.clone();
     let checkpoint_task = request.task_id.filter(|_| {
@@ -170,6 +171,9 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
             if !request.asked_by_coordinator {
                 p { class: "ledger-after", "After your answer: {request.after_answer}" }
             }
+            if let Some(thread) = thread {
+                a { class: "request-source-link", href: thread.hash(), "View original message" }
+            }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
             } else if !request.state.is_unresolved() {
@@ -178,10 +182,6 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
                 p { class: "ledger-status", role: "status", "This request has expired." }
             } else if incomplete {
                 p { class: "ledger-error", role: "alert", "Decision details unavailable." }
-                a {
-                    href: Route::Conversation { id: request.conversation_id.to_string(), tab: Tab::Chat }.hash(),
-                    "Open thread"
-                }
             } else if request.kind == RequestKind::Choice {
                 div { class: "ledger-answer", role: "group", "aria-label": "Options for {request.short_ref}",
                     label { class: "ledger-label", "Note (optional)"

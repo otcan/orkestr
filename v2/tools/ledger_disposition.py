@@ -20,7 +20,10 @@ Work turn disposition
   agent owns the next action; it does not claim a provider process is running.
 - Waiting names an existing open blocking request_id or waiting dependency_key;
   use the existing request rather than asking it again. next_action says what
-  event/check resumes the work. Complete only via task-complete with evidence,
+  event/check resumes the work. An exact request.stage ID for this turn can be
+  recorded as waiting, but the disposition remains pending until the accepted
+  question is published. A failed publication leaves reconciliation for the agent.
+  Complete only via task-complete with evidence,
   then include a structured goal_next: remaining_task, waiting or completed
   with current goal/task IDs and revisions, or unreconciled with a reason.
   A terminal task needs no invented next_action. Substantial work with no

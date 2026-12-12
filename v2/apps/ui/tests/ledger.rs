@@ -47,6 +47,7 @@ fn card(task: Option<&str>) -> NeedsYouRequest {
         conversation_title: item.conversation_title,
         goal_review: None,
         source: None,
+        question_anchor: None,
     }
 }
 

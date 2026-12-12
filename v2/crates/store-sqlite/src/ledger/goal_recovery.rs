@@ -13,7 +13,8 @@ pub(crate) async fn recover(
     conversation: &str,
     now: i64,
 ) -> Result<u32> {
-    if !goals::enabled(c, owner, conversation).await?
+    if !enrolled(c, owner, conversation).await?
+        || !goals::enabled(c, owner, conversation).await?
         || system_limits::limits_in(c, owner, conversation)
             .await?
             .0
@@ -62,17 +63,32 @@ async fn recover_one(
     source_event: i64,
     now: i64,
 ) -> Result<bool> {
-    let Some(ReadySuccessor {
+    let Some(candidate) = ready_successor(c, owner, conversation, source).await? else {
+        return Ok(false);
+    };
+    if !super::goal_recovery_evidence::current(
+        c,
+        owner,
+        conversation,
+        source,
+        source_event,
+        &candidate,
+        now,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let ReadySuccessor {
         target,
         dependency,
         goal,
         goal_revision,
         target_revision,
-    }) = ready_successor(c, owner, conversation, source).await?
-    else {
-        return Ok(false);
-    };
-    if !command::blockers(c, owner, target, None).await?.is_empty() {
+    } = candidate;
+    if !command::blockers(c, owner, target, None).await?.is_empty()
+        || super::goal_completion::pending_follow_up(c, owner, &goal).await?
+    {
         return Ok(false);
     }
     let task = rows::load_task(c, owner, target.0).await?;
@@ -97,6 +113,24 @@ async fn recover_one(
     .await
     .map_err(unavailable)?;
     if revoked {
+        // This exact completion has been examined and permanently fenced by
+        // the owner. Retain the upstream audit without scheduling any work.
+        Log {
+            owner,
+            actor: LedgerActor::System,
+            channel: LedgerChannel::System,
+            command_id: &format!("t32:{source_event}:reconcile"),
+            now,
+        }
+        .append(
+            c,
+            conversation,
+            "task",
+            &source.to_string(),
+            source_task.revision,
+            super::goal_completion::RECONCILED,
+        )
+        .await?;
         return Ok(false);
     }
     let carried: bool = sqlx::query_scalar(
@@ -184,6 +218,19 @@ async fn recover_one(
         &scheduled.id.to_string(),
         goal_revision,
         MARKER,
+    )
+    .await?;
+    Log {
+        command_id: &format!("t32:{source_event}:reconcile"),
+        ..log
+    }
+    .append(
+        c,
+        conversation,
+        "task",
+        &source.to_string(),
+        source_task.revision,
+        super::goal_completion::RECONCILED,
     )
     .await?;
     Ok(true)

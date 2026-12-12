@@ -36,6 +36,7 @@ impl Ctx<'_> {
             work: None,
             goal: None,
             request: None,
+            staged_question: None,
             response: None,
             continuation: None,
             system_continuation: None,
@@ -91,9 +92,20 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
         (Caller::Owner { .. }, C::TurnDisposition(_)) => Err(ResourceError::Unauthorized),
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::RequestLinkTask(_),
+        ) => Ok(()),
+        (_, C::RequestLinkTask(_)) => Err(ResourceError::Unauthorized),
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
-        (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
+        (Caller::Coordinator { .. }, _) | (Caller::Owner { .. }, C::RequestStage(_)) => {
+            Err(ResourceError::Unauthorized)
+        }
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
             Err(ResourceError::Unauthorized)
         }
@@ -229,7 +241,9 @@ pub(super) async fn apply_unstored(
         C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
         C::RequestPublish(command) => super::request_publish::publish(c, &ctx, command).await,
         C::RequestAttachSource(command) => super::request_source::attach(c, &ctx, command).await,
+        C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
+        C::RequestLinkTask(command) => super::request_link::link(c, &ctx, command).await,
         C::RequestRespond(command) => {
             let answer = super::respond::Answer {
                 request: command.request_id,
@@ -480,6 +494,11 @@ async fn task_checkpoint(
         .bind(&command.checkpoint).bind(&command.next_step).bind(ctx.now).bind(task.id.to_string())
         .execute(&mut *c).await.map_err(unavailable)?;
     let id = task.id.to_string();
+    if command.next_step.is_some()
+        && task.checkpoint.as_deref() != Some(command.checkpoint.as_str())
+    {
+        super::work_turn::checkpoint(c, ctx, &conversation, &id, task.revision + 1).await?;
+    }
     ctx.log()
         .append(
             c,

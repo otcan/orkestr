@@ -4,6 +4,8 @@
 use super::*;
 
 pub(super) const MARKER: &str = "continuation.goal_completion_scheduled";
+pub(super) const RECONCILED: &str = "task.goal_completion_reconciled";
+pub(super) const DEFERRED: &str = "task.goal_completion_deferred";
 
 pub(super) struct ReadySuccessor {
     pub target: LedgerTaskId,
@@ -29,6 +31,7 @@ pub(super) async fn ready_successor(
          JOIN ledger_tasks t ON t.id=d.task_id AND t.owner_id=d.owner_id
            AND t.conversation_id=d.conversation_id
          JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id AND a.owner_id=d.owner_id
+           AND a.set_by='owner'
          JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
            AND b.goal_id=a.goal_id AND b.set_by='owner'
          JOIN ledger_goals g ON g.id=b.goal_id AND g.owner_id=b.owner_id
@@ -43,7 +46,8 @@ pub(super) async fn ready_successor(
                AND other.state='waiting' AND other.id<>d.id)
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id
              AND w.conversation_id=d.conversation_id AND (w.task_id=t.id OR w.goal_id=g.id)
-             AND json_extract(w.fields,'$.wait.kind')='conditions')
+             AND (json_extract(w.fields,'$.wait.kind')='conditions'
+               OR json_extract(w.fields,'$.next_check.kind')='date'))
          ORDER BY t.id,d.id LIMIT 2",
     )
     .bind(owner)
@@ -76,21 +80,83 @@ pub(super) async fn follow_up(
     let Some(source) = &completed.task else {
         return Ok(());
     };
+    reconcile(c, caller, conversation, completed, source).await
+}
+
+async fn reconcile(
+    c: &mut Transaction<'_, Sqlite>,
+    caller: &Caller,
+    conversation: &ConversationId,
+    completed: &LedgerReceipt,
+    source: &TaskRef,
+) -> Result<()> {
     let owner = caller.owner().to_string();
     let conversation = conversation.to_string();
+    let source_id = source.id.to_string();
+    let claim = format!("t32:{}:reconcile", completed.event_sequence);
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_events
+         WHERE entity_id=? AND owner_id=? AND conversation_id=? AND entity='task'
+           AND event=? AND actor='system' AND channel='system' AND command_id=?)",
+    )
+    .bind(&source_id)
+    .bind(&owner)
+    .bind(&conversation)
+    .bind(RECONCILED)
+    .bind(&claim)
+    .fetch_one(&mut **c)
+    .await
+    .map_err(unavailable)?;
+    if claimed {
+        return Ok(());
+    }
+    // Both paths run in a writer transaction. A temporary blocker keeps the
+    // completion eligible for the timer's bounded retry instead of consuming it.
+    let decision = schedule_successor(c, caller, &conversation, completed, source).await?;
+    Log {
+        owner: &owner,
+        actor: LedgerActor::System,
+        channel: LedgerChannel::System,
+        command_id: &claim,
+        now: now_ms(),
+    }
+    .append(
+        c,
+        &conversation,
+        "task",
+        &source_id,
+        source.revision,
+        decision,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn schedule_successor(
+    c: &mut Transaction<'_, Sqlite>,
+    caller: &Caller,
+    conversation: &str,
+    completed: &LedgerReceipt,
+    source: &TaskRef,
+) -> Result<&'static str> {
+    let owner = caller.owner().to_string();
     let Some(ReadySuccessor {
         target,
         dependency,
         goal,
         goal_revision,
         target_revision,
-    }) = ready_successor(c, &owner, &conversation, source.id).await?
+    }) = ready_successor(c, &owner, conversation, source.id).await?
     else {
-        return Ok(());
+        return Ok(RECONCILED);
     };
     let Some(run) = caller.run() else {
-        return Ok(());
+        return Ok(RECONCILED);
     };
+    let goal_has_pending_follow_up = pending_follow_up(c, &owner, &goal).await?;
+    if goal_has_pending_follow_up {
+        return Ok(DEFERRED);
+    }
     let already_caused: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ledger_system_continuations
          WHERE owner_id=? AND created_run_id=? AND cause='dependency_satisfied'",
@@ -101,15 +167,18 @@ pub(super) async fn follow_up(
     .await
     .map_err(unavailable)?;
     if already_caused >= i64::from(LEDGER_SYSTEM_PER_RUN_MAX)
-        || super::system_limits::limits_in(c, &owner, &conversation)
+        || super::system_limits::limits_in(c, &owner, conversation)
             .await?
             .0
             .disabled()
-        || !super::command::blockers(c, &owner, target, None)
-            .await?
-            .is_empty()
     {
-        return Ok(());
+        return Ok(RECONCILED);
+    }
+    if !super::command::blockers(c, &owner, target, None)
+        .await?
+        .is_empty()
+    {
+        return Ok(DEFERRED);
     }
     let command_id = format!("t32:{}:{goal}:{target_revision}", completed.event_sequence);
     let envelope = LedgerCommandEnvelope {
@@ -137,7 +206,7 @@ pub(super) async fn follow_up(
         }
         .append(
             c,
-            &conversation,
+            conversation,
             "continuation",
             &continuation.id.to_string(),
             goal_revision,
@@ -145,7 +214,30 @@ pub(super) async fn follow_up(
         )
         .await?;
     }
-    Ok(())
+    Ok(RECONCILED)
+}
+
+/// A goal advances one already scheduled follow-up at a time.
+pub(super) async fn pending_follow_up(c: &mut Conn, owner: &str, goal: &str) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
+         JOIN ledger_tasks work ON work.owner_id=l.owner_id AND work.id=l.task_id
+           AND work.lifecycle IN ('planned','active')
+         JOIN ledger_system_continuations s ON s.owner_id=l.owner_id AND s.task_id=l.task_id
+         JOIN ledger_events e ON e.owner_id=s.owner_id AND e.conversation_id=s.conversation_id
+           AND e.entity='continuation' AND e.entity_id=s.id AND e.event=?3
+         LEFT JOIN ledger_continuations k ON k.owner_id=s.owner_id AND k.id=s.id
+         LEFT JOIN production_runs r ON r.owner_id=k.owner_id AND r.id=k.run_id
+         WHERE l.owner_id=?1 AND l.goal_id=?2 AND (
+           s.state='scheduled' OR (s.state='admitted' AND (
+             k.state IN ('pending','queued') OR r.state IN ('starting','running','awaiting_acceptance')))))",
+    )
+    .bind(owner)
+    .bind(goal)
+    .bind(MARKER)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 pub(super) enum Admission {
@@ -192,6 +284,7 @@ pub(super) async fn admission(
          JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
            AND b.set_by='owner'
          JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id AND a.owner_id=d.owner_id
+           AND a.set_by='owner'
            AND a.goal_id=b.goal_id
          JOIN ledger_goals g ON g.id=b.goal_id AND g.owner_id=b.owner_id
            AND g.conversation_id=t.conversation_id
@@ -208,7 +301,8 @@ pub(super) async fn admission(
                AND w.task_id=t.id AND w.state='waiting')
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id
                AND w.conversation_id=d.conversation_id AND (w.task_id=t.id OR w.goal_id=g.id)
-               AND json_extract(w.fields,'$.wait.kind')='conditions'))",
+               AND (json_extract(w.fields,'$.wait.kind')='conditions'
+               OR json_extract(w.fields,'$.next_check.kind')='date')))",
     )
     .bind(owner)
     .bind(&due.dependency)

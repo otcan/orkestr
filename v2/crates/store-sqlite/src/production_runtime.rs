@@ -25,7 +25,7 @@ mod acceptance_process_tests;
 #[cfg(test)]
 mod acceptance_tests;
 mod accepted_results;
-pub(crate) use accepted_results::accepted_quote;
+pub(crate) use accepted_results::{accepted_question_sources, accepted_quote};
 #[cfg(test)]
 mod accepted_results_tests;
 mod admission;
@@ -152,7 +152,7 @@ mod worker_tasks;
 pub use worker::*;
 pub use worker_tasks::WorkerTaskClaim;
 mod agent_timers;
-pub(crate) use agent_timers::agent_grant_turn;
+pub(crate) use agent_timers::{agent_grant_turn, agent_has_ledger_read};
 #[cfg(test)]
 pub(crate) mod ledger_fixture;
 mod ledger_system;

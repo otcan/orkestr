@@ -272,6 +272,9 @@ async fn goal_completion_pilot_preserves_an_explicit_dependency_wait() {
     lab.finish().await;
 }
 
+#[path = "tests_goal_completion_pilot_recovery.rs"]
+mod pilot_recovery;
+
 #[path = "tests_goal_completion_recovery.rs"]
 mod recovery;
 

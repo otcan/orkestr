@@ -195,6 +195,11 @@ impl Store {
             sqlx::query("UPDATE session_bindings SET state='ready',generation=generation+1 WHERE id=? AND generation=? AND state='busy'")
                 .bind(input.session_id.to_string()).bind(provider.binding.generation as i64).execute(&mut *tx).await.map_err(db)?;
         }
+        if matches!(target, "cancelled" | "failed" | "blocked") {
+            crate::ledger::work_turn::record(&mut tx, &input.run_id.to_string(), true)
+                .await
+                .map_err(db)?;
+        }
         #[cfg(feature = "fixture-test-controls")]
         store
             .production_checkpoint(if stopping {

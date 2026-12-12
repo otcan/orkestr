@@ -909,11 +909,22 @@ async fn a_slot_turn_is_noted_read_only_with_a_digest_and_a_deep_model() {
     w.activate().await;
     switch(&w, true).await;
     let question = join(&w, 1).await;
+    w.f.store
+        .ledger_enroll(&w.browser_credential, &w.f.owner, &w.f.conversation, true)
+        .await
+        .unwrap();
+    w.f.store
+        .issue_agent_timer_grant(&w.browser_credential, &w.f.owner, &w.f.conversation)
+        .await
+        .unwrap();
     let writing = writer(&w, "note-writer").await;
     // The writer's own first turn is unchanged by the switch.
     assert!(!writing.text().contains("Parallel"));
+    assert_eq!(writing.current_work().unwrap()["state"], "available");
     let (binding, _) = slot(&w, "note-slot").await;
     let cap = parallel(&w, &binding).await;
+    assert!(!cap.ledger_enrolled());
+    assert!(cap.current_work().is_none());
     assert_eq!(cap.source_event_id(), &question.input_event_id);
     let text = cap.text();
     assert!(text.contains(crate::production_runtime::parallel_deep_turns::SLOT_NOTE.trim()));

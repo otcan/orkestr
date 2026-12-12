@@ -1,0 +1,118 @@
+//! Versioned, conversation-scoped work facts for native turns and agent refresh.
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWork {
+    pub version: u8,
+    pub state: CurrentWorkState,
+    pub conversation_id: uuid::Uuid,
+    pub run_id: uuid::Uuid,
+    pub input_message_id: uuid::Uuid,
+    pub observed_ms: Option<i64>,
+    pub snapshot_sequence: Option<i64>,
+    pub current_task_id: Option<LedgerTaskId>,
+    pub current_task_ambiguous: bool,
+    pub selected_goal_id: Option<LedgerGoalId>,
+    pub goals_enabled: bool,
+    pub tasks: Vec<CurrentWorkTask>,
+    pub goals: Vec<CurrentWorkGoal>,
+    pub requests: Vec<CurrentWorkRequest>,
+    pub unpublished_questions: Vec<UnpublishedQuestion>,
+    pub more_rows: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurrentWorkState {
+    Available,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkTask {
+    pub id: LedgerTaskId,
+    #[serde(rename = "ref")]
+    pub short_ref: String,
+    pub revision: i64,
+    pub title: String,
+    pub acceptance: String,
+    pub lifecycle: TaskLifecycle,
+    pub control: TaskControl,
+    pub paused_until_ms: Option<i64>,
+    pub next_step: Option<String>,
+    pub next_check_ms: Option<i64>,
+    pub goal_id: Option<LedgerGoalId>,
+    pub work: WorkFields,
+    pub dependencies: CurrentWorkDependencies,
+    pub reconciliation: Option<crate::task_center::WorkTurnRepair>,
+    pub verified_result: Option<CurrentWorkProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkDependencies {
+    pub waiting: Vec<CurrentWorkDependency>,
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkDependency {
+    pub kind: DependencyKind,
+    pub condition: String,
+    pub until_ms: Option<i64>,
+    pub upstream_task_id: Option<LedgerTaskId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkGoal {
+    pub id: LedgerGoalId,
+    pub title: String,
+    pub revision: i64,
+    pub status: GoalStatus,
+    pub done_when: Option<String>,
+    pub next_step: Option<String>,
+    pub work: WorkFields,
+    pub verified_result: Option<CurrentWorkProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkProgress {
+    pub summary: String,
+    pub occurred_ms: i64,
+    pub evidence_id: uuid::Uuid,
+    pub progress_kind: ProgressKind,
+    pub evidence_kind: WorkEvidenceKind,
+    pub evidence_source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentWorkRequest {
+    pub id: LedgerRequestId,
+    #[serde(rename = "ref")]
+    pub short_ref: String,
+    pub task_id: Option<LedgerTaskId>,
+    pub blocking: bool,
+    pub state: RequestState,
+    pub kind: RequestKind,
+    pub revision: i64,
+    pub question: String,
+    pub after_answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpublishedQuestion {
+    #[serde(rename = "ref")]
+    pub short_ref: String,
+    pub task_id: Option<LedgerTaskId>,
+    pub request_key: String,
+    pub run_id: uuid::Uuid,
+    pub state: QuestionPublicationState,
+    pub receipt_event: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionPublicationState {
+    PendingSource,
+    PublicationUnverified,
+    Unknown,
+}

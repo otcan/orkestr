@@ -21,7 +21,7 @@ pub(super) async fn validate(
         no_change(c, owner, record.run_id).await?;
     }
     for item in &record.tasks {
-        validate_task(c, owner, conversation, item, now).await?;
+        validate_task(c, owner, conversation, record.run_id, item, now).await?;
     }
     Ok(())
 }
@@ -52,6 +52,7 @@ async fn validate_task(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
+    run: Uuid,
     item: &TaskTurnDisposition,
     now: i64,
 ) -> Result<()> {
@@ -129,9 +130,10 @@ async fn validate_task(
                 item.request_id,
                 item.dependency_key.as_deref(),
                 now,
+                Some(run),
             )
             .await?;
-            if request_state.as_deref() == Some("open")
+            if matches!(request_state.as_deref(), Some("open" | "staged"))
                 && item.responsible != ResponsibleParty::Owner
                 || request_state.as_deref() == Some("response_received")
                     && !matches!(
@@ -145,8 +147,16 @@ async fn validate_task(
         _ => {}
     }
     if let Some(goal_next) = &item.goal_next {
-        super::disposition_goal::validate(c, owner, conversation, item.task_id, goal_next, now)
-            .await?;
+        super::disposition_goal::validate(
+            c,
+            owner,
+            conversation,
+            item.task_id,
+            goal_next,
+            now,
+            run,
+        )
+        .await?;
     }
     if let Some(id) = item.continuation_id {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ledger_continuations WHERE owner_id=? AND conversation_id=? AND task_id=? AND id=? AND state IN ('pending','queued','carried','started')) OR EXISTS(SELECT 1 FROM ledger_system_continuations WHERE owner_id=? AND task_id=? AND id=? AND state IN ('scheduled','admitted'))")

@@ -34,6 +34,7 @@ pub(super) async fn record(
         return Err(ResourceError::Conflict("ledger_turn_closed"));
     }
     super::disposition_validate::validate(c, &ctx.owner, &here, command, ctx.now).await?;
+    let pending = super::disposition_wait::publication_pending(c, &ctx.owner, command).await?;
     let reason = command.unreconciled_reason.as_deref().or_else(|| {
         command.tasks.iter().find_map(|task| match &task.goal_next {
             Some(GoalAfterTask::Unreconciled { reason }) => Some(reason.as_str()),
@@ -41,7 +42,7 @@ pub(super) async fn record(
             _ => None,
         })
     });
-    if reason.is_some() && !command.reconciles.is_empty() {
+    if (reason.is_some() || pending) && !command.reconciles.is_empty() {
         return Err(ResourceError::Conflict("ledger_turn_repair_incomplete"));
     }
     for old in &command.reconciles {
@@ -116,9 +117,12 @@ pub(super) async fn record(
     }
     let status = if reason.is_some() {
         "unreconciled"
+    } else if pending {
+        "pending"
     } else {
         "recorded"
     };
+    let reason = reason.or(pending.then_some("staged_question_awaits_publication"));
     sqlx::query("UPDATE ledger_turn_dispositions SET status=?,record=?,reason=?,recorded_mutation_count=mutation_count,revision=revision+1,updated_ms=? WHERE owner_id=? AND run_id=? AND revision=?")
         .bind(status).bind(raw).bind(reason).bind(ctx.now).bind(&ctx.owner).bind(&run).bind(command.expected_revision)
         .execute(&mut *c).await.map_err(unavailable)?;

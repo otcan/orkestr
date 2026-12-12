@@ -1,4 +1,4 @@
-const pattern = /^#conversation\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/(?:chat|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|\/request\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/i;
+const pattern = /^#conversation\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\?question=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}&at=[1-9][0-9]{0,18}|\/(?:chat|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|\/request\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/i;
 const nil = '00000000-0000-0000-0000-000000000000';
 // This is a presentation pointer. Owner-authenticated discovery still gates mounting.
 export function selectedConversation(hash) {

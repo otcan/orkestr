@@ -20,14 +20,6 @@ HEADER=b'\x7fELF\x02\x01'+b'\0'*12+selected.host_machine()
 FOREIGN=b'\x7fELF\x02\x01'+b'\0'*12+(b'\xb7\0' if selected.host_machine()==b'\x3e\0' else b'\x3e\0')
 
 class ProxyPlan(unittest.TestCase):
-    def test_goal_completion_pilot_is_an_optional_non_nil_canonical_uuid(self):
-        selected.optional({'goal_completion_pilot': '33333333-3333-4333-8333-333333333333'})
-        for invalid in (None, '', 1, True, 'not-a-uuid', '0'*32,
-                        '00000000-0000-0000-0000-000000000000',
-                        'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, 'pilot UUID'):
-                selected.optional({'goal_completion_pilot': invalid})
-
     def test_loopback_proxy_requires_an_explicit_boolean(self):
         selected.optional({})
         for enabled in (True, False):
@@ -143,17 +135,6 @@ class Selected(unittest.TestCase):
             for name in manager.CLAUDE_BROKER:
                 self.assertIn('broker/'+name,package.manifest['files'])
                 self.assertEqual(package.manifest['files']['broker/'+name],sha(root/'broker'/name))
-
-    def test_goal_completion_pilot_reaches_the_sealed_server_environment(self):
-        source = self.current_source()
-        selected_id = '33333333-3333-4333-8333-333333333333'
-        self.plan['goal_completion_pilot'] = selected_id
-        selected.prepare(self.plan)
-        root = self.root/'release/package'
-        with authority(REPO, source) as (_, manager, _):
-            package = manager.Package(root, sha(root/'manifest.json'))
-            self.assertEqual(package.runtime['goal_completion_pilot'], selected_id)
-            self.assertEqual(package.environment()['ORKESTR_V2_GOAL_COMPLETION_PILOT'], selected_id)
 
     def test_selected_loopback_proxy_reaches_the_sealed_server_environment(self):
         source = self.current_source()

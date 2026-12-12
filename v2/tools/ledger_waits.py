@@ -40,9 +40,15 @@ Rules
   the question: state the exact missing thing, why, and what you do after the
   answer. Choices need 2-8 --option KEY=LABEL; an approval needs
   --action-digest and --action-summary.
-- Use request-publish for new questions: Core records the question in this
-  conversation and its delivery journal in the same transaction. Include a
-  task link and useful context. Do not repeat the question in your final reply.
+- For a new blocking information or choice question on a task linked to an
+  active goal, use request-open --in-thread with the task, exact question,
+  context and after-answer. Place the exact R-n lines together in the first
+  plain block of the final reply, after any task registration line. The card
+  appears only when Core accepts that reply. Check unpublished questions in
+  snapshot before retrying. Do not also use request-publish for that key.
+- For other new questions, use request-publish: Core records the question in
+  this conversation and its delivery journal in the same transaction. Include
+  a task link and useful context. Do not repeat it in your final reply.
 - For a question already asked in this chat, never ask it again. Adopt the
   existing question with request-publish --source-kind result|update|post
   --source-id ID, or repair an existing request with request-attach-source
@@ -54,7 +60,7 @@ Rules
   its contextual controls. A clarification is never an answer or approval.
 - Legacy request-open only registers a request. If that path is required,
   your reply is its ONLY delivery: include its reference (such as R-4) and question.
-  New thread-native questions use request-publish.
+  Choose one publication path for each question.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
   in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
   never bind one. The ledger records numbered replies to a Needs you footer
@@ -99,6 +105,10 @@ ACTIONS = ('wait', 'dependency-record', 'dependency-satisfy', *TASK_ACTIONS)
 DEPENDENCY_KINDS = ('task_outcome', 'fact')
 
 HINTS = {
+    'ledger_question_publication_pending': 'This key is prepared for an accepted reply. Check snapshot; '
+                                           'do not publish a second question or post.',
+    'ledger_question_publication_unverified': 'The accepted question is obsolete or cannot be published. '
+                                              'Reconcile its task and goal without asking it again.',
     'ledger_wait_out_of_range': 'The wait must be in the future and at most 90 days ahead.',
     'ledger_dependency_key_conflict': 'That dependency key is already used for a different condition.',
     'ledger_dependency_cycle': 'That dependency would let tasks keep unblocking each other; it was refused.',
@@ -216,6 +226,13 @@ def receipt_lines(receipt):
         lines.append(f'Automatic continuation scheduled for {utc(scheduled["due_ms"])} (hop {scheduled["hop"]}, '
                      f'id {scheduled["id"]}). It runs as a system turn unless the task is paused, cancelled or '
                      'stopped by the owner, or the chain needs the owner\'s direction first.')
+    stage = receipt.get('staged_question')
+    if stage and receipt.get('duplicate'):
+        lines.append('Existing preparation receipt. Check the current run in snapshot before using it.')
+    elif stage:
+        lines.append('Prepared question. Put this exact line at the start of your final reply, '
+                     'after any required task registration line:')
+        lines.append(f'R-{stage["number"]} {stage["draft"]["question"]}')
     note = receipt.get('note')
     if receipt.get('applied') and note in NOTES:
         request = (receipt.get('request') or {}).get('short_ref', 'a direction request')
@@ -225,7 +242,18 @@ def receipt_lines(receipt):
 
 def input_lines(snapshot):
     message = snapshot.get('input_message_id')
-    return [f'Current input message: {message}'] if message else []
+    lines = [f'Current input message: {message}'] if message else []
+    work = snapshot.get('current_work') or {}
+    if work.get('state') == 'unavailable':
+        lines.append('Current work context is unavailable.')
+    elif work.get('current_task_ambiguous'):
+        lines.append('Current input links to multiple tasks. Resolve the scope before changing one.')
+    elif work:
+        lines.append(f'Current task: {work.get("current_task_id") or "unassigned"}  '
+                   f'Accepted task goal: {work.get("selected_goal_id") or "unassigned"}')
+    for question in work.get('unpublished_questions') or []:
+        lines.append(f'{question["ref"]} [{question["state"]}] agent publication follow-through')
+    return lines
 
 
 def task_lines(task):
@@ -254,6 +282,9 @@ def add_request_parsers(mutation, kinds):
         p.add_argument('--action-digest')
         p.add_argument('--action-summary')
         p.add_argument('--expires')
+        if action == 'request-open':
+            p.add_argument('--in-thread', action='store_true',
+                           help='publish a linked information or choice question with its accepted reply')
         if action == 'request-publish':
             p.add_argument('--source-kind', choices=('post', 'result', 'update'))
             p.add_argument('--source-id')
@@ -291,7 +322,7 @@ def request_command(args, uuid_arg, instant_ms, parse_option, is_digest, error):
     if args.expires is not None:
         body['expires_ms'] = instant_ms(args.expires)
     if args.action == 'request-open':
-        return {'kind': 'request.open', **body}
+        return {'kind': 'request.stage' if args.in_thread else 'request.open', **body}
     if (args.source_kind is None) != (args.source_id is None):
         raise error(0, 'question_source_needs_kind_and_id')
     source = {'kind': args.source_kind, 'id': uuid_arg(args.source_id, 'invalid_message_id')} if args.source_id else None

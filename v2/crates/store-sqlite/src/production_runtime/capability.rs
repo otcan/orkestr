@@ -30,6 +30,7 @@ pub struct ConsumedProviderDispatch {
     pub(super) goal_notice: bool,
     /// Immutable, conversation-scoped observation captured in this dispatch.
     pub(super) work_context: orkestr_v2_contracts::ledger::AgentWorkContext,
+    pub(super) current_work: Option<serde_json::Value>,
 }
 impl ConsumedProviderDispatch {
     pub fn provider(&self) -> &ProviderAdmission {
@@ -73,6 +74,10 @@ impl ConsumedProviderDispatch {
     /// Whether this enrolled Deep turn opted into the goal reporting note.
     pub fn goals_enabled(&self) -> bool {
         self.goals_enabled
+    }
+    /// Current-conversation facts read under the dispatch transaction.
+    pub fn current_work(&self) -> Option<&serde_json::Value> {
+        self.current_work.as_ref()
     }
     /// An owner goal change was claimed for this Deep turn.
     pub fn goal_notice(&self) -> bool {

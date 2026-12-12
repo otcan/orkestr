@@ -63,6 +63,7 @@ mod production_runtime;
 pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
+pub mod steering_rollback;
 pub use production_runtime::MetadataFenceDiagnostics;
 pub use production_runtime::{
     CutCandidate, CutPassRule, CutReleasePass, ReleasedHold, CUT_RELEASE_SLACK_MS,
@@ -152,7 +153,7 @@ pub struct Store {
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
     /// One explicitly configured conversation for the completion pilot.
-    goal_completion_pilot: Option<orkestr_v2_contracts::ConversationId>,
+    goal_completion_pilot: Option<std::sync::Arc<orkestr_v2_contracts::ConversationId>>,
     /// Commit revision for the browser live channel (hooks on every pooled
     /// connection; shared by every handle of the same pool).
     changes: ChangeFeed,
@@ -281,13 +282,15 @@ impl Store {
         })
     }
 
-    /// Trusted startup enrollment for one reviewed conversation. This does not
-    /// grant any new authority or enroll it in goals/task management.
+    /// Pin goal completion to one conversation in the trusted server bootstrap.
+    /// A plain Store remains off. Scheduling and admission verify the
+    /// conversation's owner opt-in and existing runtime authority separately.
     pub fn with_goal_completion_pilot(
         mut self,
         conversation: orkestr_v2_contracts::ConversationId,
     ) -> Self {
-        self.goal_completion_pilot = (!conversation.0.is_nil()).then_some(conversation);
+        self.goal_completion_pilot =
+            (!conversation.0.is_nil()).then(|| std::sync::Arc::new(conversation));
         self
     }
     /// Set the Deep burst quiet window (ms, clamped to

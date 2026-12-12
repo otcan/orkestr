@@ -346,6 +346,8 @@ Illustrative request:
 
 The source reference is resolved and checked against the authenticated intake record. It is not proof of identity by itself. A browser request uses the existing owner session and CSRF conventions. Connector and agent calls use the existing scoped capability model.
 
+The owner may use `request.link_task` to repair an unlinked, open request using the current request and destination task revisions, the exact action digest for an approval, and the verified original question for a request delivered in a reply. The command advances the request revision and leaves its identity, question, action and original source intact. The receipt returns the revised request. A later response must target that revision because it now continues the linked task. Linking alone records no answer and schedules no continuation.
+
 Illustrative committed receipt:
 
 ```json
@@ -697,6 +699,12 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Loops.** The chain counts the system continuations admitted in the conversation since the owner's last own input or accepted answer; follow-up turns never reset it, and waits count too. At the limit, and while the task has an open blocking direction request, the continuation is closed as replaced (a visible event) and the owner is asked by one `direction` request. That is the task's open one if it has one, else the conversation's open chain-limit request, else a new one. His answer continues the work only through his own input (M1); whatever he answers, and if he cancels the request, nothing replaced runs as a system turn. With a limit of 0 the conversation has no automatic continuations: `task.wait` is refused plainly, a satisfied dependency is only recorded, and a continuation scheduled before stays held until the owner turns them on again. One run causes at most three continuations. Task-outcome dependencies cannot form a cycle. A system turn never creates a recurring agent timer (like a timer turn).
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
+
+#### Goal completion pilot
+
+The pilot is off by default. After owner approval for one dedicated conversation, the release operator may set `goal_completion_pilot_conversation` to its canonical UUID in the private `ORKESTR_V2_TIMER_CONFIG` JSON. Core requires its normal native execution configuration, the authenticated durable timer supervisor, and the conversation's existing Tasks enrollment and Goals opt-in. An absent or invalid optional selector leaves the pilot off. Remove the field and restart through the normal release procedure to stop new scheduling and defer any unadmitted pilot continuation. Remove it before starting a server revision older than the pilot.
+
+The ordinary completion command and timer sweep share one continuation decision. The sweep examines up to eight missed completion receipts per timer pass, from the last 24 hours and from succeeded canonical Deep runs. The receipt must prove an exact committed task completion in that conversation under the original run. A unique active, owner-created successor with an unchanged owner goal link and recorded dependency is required. Core rechecks waits, approval blockers and the owner Stop boundary, and admits via the usual continuation and rate-limit gates. The pilot neither creates successor tasks nor infers completion from successful provider execution.
 
 ## 16. Task Center P0 read projection
 

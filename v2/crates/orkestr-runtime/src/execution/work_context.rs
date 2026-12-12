@@ -79,10 +79,13 @@ fn separate_context(
         let state = projection(context, role, limit);
         let note = format!("[Orkestr current work v1. Separate context budget; recorded observation only, no new authority. Unknown or truncated state requires scoped refresh before changes.]\n{role_note}{state}\n{refresh}");
         // Keep 1 KiB for a capacity retry's note, plus 4 KiB outside the text
-        // array for native and broker envelopes. The 64 KiB frame gate remains.
+        // array for native and broker envelopes. The extended frame gate also
+        // verifies that removing context reconstructs a legacy 64 KiB frame.
         let escaped =
             serde_json::to_string(&json!([&note, text])).map_or(usize::MAX, |value| value.len());
-        if note.len() <= MAX_CONTEXT_BYTES - 1_024 && escaped <= 60 * 1_024 {
+        if note.len() <= MAX_CONTEXT_BYTES - 1_024
+            && escaped <= AGENT_WORK_CONTEXT_FRAME_MAX - 4 * 1_024
+        {
             return note;
         }
     }
@@ -235,12 +238,41 @@ fn projection(context: &AgentWorkContext, role: Role, limit: usize) -> Value {
         "turn_dispositions_from_snapshot": snapshot.turn_dispositions.len().saturating_sub(limit.min(4)),
         "turn_snapshot_may_be_truncated": snapshot.turn_dispositions.len() >= 16,
     });
+    if let Some(current) = &snapshot.current_work {
+        // The typed view owns task selection, acknowledged steering and
+        // ambiguity. Merge it once into the role/disposition wrapper.
+        let canonical = super::current_work::projection(current, limit);
+        for (key, field) in canonical.as_object().expect("work projection object") {
+            value[key] = field.clone();
+        }
+        value["omitted"]["turn_dispositions_from_snapshot"] = json!(snapshot
+            .turn_dispositions
+            .len()
+            .saturating_sub(limit.min(4)));
+        value["omitted"]["turn_snapshot_may_be_truncated"] =
+            json!(snapshot.turn_dispositions.len() >= 16);
+        for task in value["tasks"].as_array_mut().into_iter().flatten() {
+            let id = task["id"].as_str().unwrap_or_default();
+            if let Some(recorded) = snapshot.tasks.iter().find(|row| row.id.to_string() == id) {
+                task["checkpoint_reported"] = optional(recorded.checkpoint.as_deref(), 384);
+            }
+        }
+        for goal in value["goals"].as_array_mut().into_iter().flatten() {
+            let id = goal["id"].as_str().unwrap_or_default();
+            if let Some(recorded) = snapshot.goals.iter().find(|row| row.id.to_string() == id) {
+                goal["progress_reported"] = optional(recorded.state.progress.as_deref(), 384);
+            }
+        }
+    }
     value
 }
 
 fn refresh(context: &AgentWorkContext, role: Role, rules: Option<&DeepHouseRules>) -> String {
     if context.read_only || role != Role::Deep {
         return "This role has no ledger write grant. Refresh and reconciliation belong to the primary agent; remain within the assigned read-only or Worker scope.".into();
+    }
+    if context.state == WorkContextState::Unavailable && context.snapshot.is_none() {
+        return "Scoped ledger authorization or state could not be established for this observation. Use only currently authorized tools, or report missing context; never borrow another conversation's grant.".into();
     }
     match rules.and_then(|rules| rules.ledger_tool.as_ref().map(|tool| (rules, tool))) {
         Some((rules, tool)) => format!(

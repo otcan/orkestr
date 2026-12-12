@@ -300,3 +300,66 @@ fn excerpts_are_utf8_safe_and_explicitly_truncated() {
     assert_eq!(value["truncated"], true);
     assert_eq!(optional(None, 4), Value::Null);
 }
+
+#[test]
+fn canonical_typed_work_uses_one_bounded_native_context_and_keeps_ambiguity() {
+    let mut context = context();
+    let task = LedgerTaskId(Uuid::from_u128(17));
+    let work: CurrentWork = serde_json::from_value(json!({
+        "version":1, "state":"available", "conversation_id":context.conversation_id,
+        "run_id":context.run_id, "input_message_id":context.input_message_id,
+        "observed_ms":123, "snapshot_sequence":42, "current_task_id":task,
+        "current_task_ambiguous":false, "selected_goal_id":null, "goals_enabled":true,
+        "tasks":[{"id":task, "ref":"T-17", "revision":4, "title":"Synthetic report",
+            "acceptance":"The synthetic report is reviewed", "lifecycle":"active", "control":"enabled",
+            "paused_until_ms":null, "next_step":"Review the report", "next_check_ms":null,
+            "goal_id":null, "work":WorkFields::default(),
+            "dependencies":{"waiting":[],"more":false}, "reconciliation":null, "verified_result":null}],
+        "goals":[], "requests":[], "unpublished_questions":[], "more_rows":false,
+    })).unwrap();
+    context.snapshot = Some(
+        serde_json::from_value(json!({
+            "conversation_id":context.conversation_id, "run_id":context.run_id,
+            "enrolled":true, "goals_enabled":true, "goals_total":0,
+            "tasks":[], "requests":[], "snapshot_sequence":42,
+            "current_work":work,
+        }))
+        .unwrap(),
+    );
+    for raw in [
+        "Review the original input".to_owned(),
+        "x".repeat(MAX_INPUT_BYTES),
+    ] {
+        let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
+        let blocks = input.codex();
+        let rendered = blocks[0]["text"].as_str().unwrap();
+        assert_eq!(rendered.matches("[Orkestr current work").count(), 1);
+        let state: Value = serde_json::from_str(rendered.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(state["current_task_id"], task.to_string());
+        assert_eq!(state["current_task_selection"], "canonical_links");
+        assert_eq!(
+            state["tasks"][0]["acceptance"],
+            "The synthetic report is reviewed"
+        );
+        assert!(state["tasks"][0]["verified_result"].is_null());
+        if raw.len() == MAX_INPUT_BYTES {
+            assert_eq!(blocks[1]["text"], raw);
+            assert_eq!(input.claude()[1]["text"], raw);
+        } else {
+            assert!(rendered.ends_with(&raw));
+        }
+    }
+    let work = context
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .current_work
+        .as_mut()
+        .unwrap();
+    work.current_task_id = None;
+    work.current_task_ambiguous = true;
+    let state = projection(&context, Role::Deep, 0);
+    assert_eq!(state["current_task_selection"], "ambiguous");
+    assert_eq!(state["current_task_ids"], json!([]));
+    assert_eq!(state["omitted"]["tasks_from_projection"], 1);
+}

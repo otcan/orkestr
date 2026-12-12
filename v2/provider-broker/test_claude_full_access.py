@@ -221,11 +221,11 @@ class FullAccessCodecTests(unittest.TestCase):
 class ProviderFrameBoundTests(unittest.TestCase):
     def test_only_provider_source_uses_larger_opt_in_bound(self):
         from transport import Pump
-        from protocol import MAX_FRAME
+        from protocol import MAX_CONTEXT_FRAME
         pump = Pump(SimpleNamespace(max_provider_frame=4 * 1024 * 1024), None,
                     incoming=100, outgoing=101)
         try:
-            self.assertEqual(pump.limit(100), MAX_FRAME)
+            self.assertEqual(pump.limit(100), MAX_CONTEXT_FRAME)
             self.assertEqual(pump.limit(7), 4 * 1024 * 1024)
         finally:
             pump.selector.close()

@@ -12,6 +12,7 @@ pub(super) fn SelectedConversation(
     execution: Signal<orkestr_v2_ui::execution::Execution>,
     drafts: Signal<BTreeMap<String, Draft>>,
     files_open: bool,
+    #[props(default)] question_anchor: Option<orkestr_v2_contracts::ledger::QuestionAnchor>,
     onfiles: EventHandler<bool>,
     onexpired: EventHandler<()>,
 ) -> Element {
@@ -19,7 +20,7 @@ pub(super) fn SelectedConversation(
     let mut retry = use_signal(|| 0_u64);
     rsx! {
         if ready() {
-            crate::views::Conversation { id, thread_name, csrf, session_scope, execution, drafts, files_open, onfiles, onexpired }
+            crate::views::Conversation { id, thread_name, csrf, session_scope, execution, drafts, files_open, question_anchor, onfiles, onexpired }
         } else {
             div { class: "conversation-loading",
                 crate::beta_discovery::BetaDiscoveryGate {

@@ -139,6 +139,7 @@ DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    crate::steering_rollback::downgrade_steering_context_limit(c).await;
     use sha2::{Digest, Sha384};
     let checksum: Vec<u8> =
         sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=125 AND success=1")

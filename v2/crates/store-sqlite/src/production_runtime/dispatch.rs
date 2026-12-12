@@ -224,6 +224,7 @@ impl Store {
         // task ledger tool. A failed lookup (for example a database from
         // before the ledger) counts as not enrolled.
         let ledger_enrolled = claim.provider.run.role == orkestr_v2_contracts::runtime::Role::Deep
+            && super::parallel_deep_turns::slot_of(&mut tx, &row).await? == 0
             && crate::ledger::enrolled(&mut tx, row.get("owner_id"), row.get("conversation_id"))
                 .await
                 .unwrap_or(false);
@@ -265,7 +266,10 @@ impl Store {
                 || row.try_get::<i64, _>("deep_slot").unwrap_or(1) > 0,
         )
         .await;
+        let source = Uuid::parse_str(&message_id).map_err(db)?;
+        let current_work = crate::ledger::orientation::current_work(&work_context);
         let mut capability = ConsumedProviderDispatch {
+            current_work,
             launch,
             work_deadline_ms,
             extension_ceiling_ms: None,
@@ -275,7 +279,7 @@ impl Store {
             work_context,
             parent_run,
             provider: claim.provider.clone(),
-            message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),
+            message_id: orkestr_v2_contracts::MessageId(source),
             source_event_id: orkestr_v2_contracts::EventId(
                 row.get::<String, _>("event_id").parse().map_err(db)?,
             ),

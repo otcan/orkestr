@@ -36,6 +36,35 @@ pub(super) async fn source(
     .transpose()
 }
 
+/// A canonical accepted-result source points to that exact transcript row,
+/// including when the request was adopted during a later run.
+pub(super) async fn question_anchor(
+    c: &mut Conn,
+    owner: &str,
+    conversation: Uuid,
+    source: &RequestSource,
+) -> Result<Option<QuestionAnchor>> {
+    if source.reference.kind != RequestSourceKind::Result {
+        return Ok(None);
+    }
+    let sequence: Option<i64> = sqlx::query_scalar(
+        "SELECT e.sequence FROM production_acceptances a JOIN events e
+         ON e.id=a.event_id AND e.owner_id=a.owner_id AND e.conversation_id=a.conversation_id
+         AND e.kind='execution_accepted' AND e.schema_version=9
+         WHERE a.owner_id=? AND a.conversation_id=? AND a.completion_event_id=?",
+    )
+    .bind(owner)
+    .bind(conversation.to_string())
+    .bind(source.reference.id.to_string())
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)?;
+    Ok(sequence.map(|acceptance_sequence| QuestionAnchor {
+        completion_event_id: orkestr_v2_contracts::EventId(source.reference.id),
+        acceptance_sequence,
+    }))
+}
+
 /// Same visibility checks as the transcript's quote lookup. A removed result
 /// or foreign-conversation reference is unavailable, never a text fallback.
 pub(super) async fn text(
@@ -97,7 +126,14 @@ pub(super) async fn attach(
         ))?;
     // Adoption links an actual asked question, not an arbitrary message chosen
     // by an agent. The complete original message remains in its source store.
-    if !text.contains(&request.question) {
+    if !text.contains(&request.question)
+        && !(command.source.kind == RequestSourceKind::Result
+            && super::staged_question::opening_question(
+                &text,
+                &request.short_ref,
+                &request.question,
+            ))
+    {
         return Err(ResourceError::Conflict("ledger_question_not_in_source"));
     }
     let wanted = RequestSource {
@@ -125,10 +161,11 @@ pub(super) async fn attach(
             return Err(ResourceError::Conflict("ledger_task_closed"));
         }
         if request.task_id.is_none() {
-            sqlx::query("UPDATE ledger_requests SET task_id=? WHERE id=? AND owner_id=? AND task_id IS NULL")
-                .bind(task_id.to_string()).bind(request.id.to_string()).bind(&ctx.owner)
-                .execute(&mut *c).await.map_err(unavailable)?;
-            changed = true;
+            // A task link changes where an answer continues. Source repair is
+            // deliberately not an alternative to the owner's link_task path.
+            return Err(ResourceError::Conflict(
+                "ledger_request_link_requires_owner",
+            ));
         }
     }
     if prior.is_none() {
@@ -224,16 +261,24 @@ impl Store {
             .bind(id.to_string()).bind(owner.to_string())
             .fetch_optional(&mut *tx).await.map_err(unavailable)?
             .as_ref().map(super::rows::response).transpose()?;
+        let mut item = NeedsYouRequest {
+            request,
+            task_title,
+            task_short_ref,
+            conversation_title: None,
+            goal_review,
+            source: source.clone(),
+            question_anchor: None,
+        };
+        super::query::attach_question_anchors(
+            &mut tx,
+            &owner.to_string(),
+            std::slice::from_mut(&mut item),
+        )
+        .await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(RequestThreadContext {
-            item: NeedsYouRequest {
-                request,
-                task_title,
-                task_short_ref,
-                conversation_title: None,
-                goal_review,
-                source: source.clone(),
-            },
+            item,
             source,
             source_text,
         })

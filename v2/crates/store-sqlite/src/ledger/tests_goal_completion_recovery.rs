@@ -7,6 +7,7 @@ async fn missed_completion_recovers_once_after_enrollment_and_restart() {
     lab.agent("complete-before-pilot", complete(source))
         .await
         .unwrap();
+    lab.case.finish_turn(&lab.c, "complete-before-pilot").await;
     assert!(lab.detail(target).await.system_continuations.is_empty());
     let pilot = lab
         .store()
@@ -57,11 +58,18 @@ async fn missed_completion_recovers_once_after_enrollment_and_restart() {
 
 #[tokio::test]
 async fn missed_completion_never_overrides_an_owner_stop() {
-    let lab = Lab::new().await;
+    let mut lab = Lab::new().await;
     let (_, source, target) = setup(&lab).await;
     lab.agent("complete-before-stop", complete(source))
         .await
         .unwrap();
+    lab.message(
+        "later-stop-input",
+        "Review another synthetic item",
+        Some(orkestr_v2_contracts::InputAuthor::Owner),
+    )
+    .await;
+    lab.next_turn("later-stop-turn").await;
     lab.case.owner_stop(&lab.c).await;
     // Simulate a wall-clock rollback after completion. Sequence, not time,
     // must keep this later Stop effective.
@@ -124,6 +132,9 @@ async fn recovery_failure_rolls_back_fact_cursor_and_schedule() {
     lab.agent("complete-before-failure", complete(source))
         .await
         .unwrap();
+    lab.case
+        .finish_turn(&lab.c, "complete-before-failure")
+        .await;
     sqlx::raw_sql("CREATE TRIGGER synthetic_recovery_failure BEFORE INSERT ON ledger_system_continuations BEGIN SELECT RAISE(ABORT,'synthetic recovery interruption'); END")
         .execute(&lab.store().pool).await.unwrap();
     let pilot = lab
@@ -134,7 +145,14 @@ async fn recovery_failure_rolls_back_fact_cursor_and_schedule() {
         .authorize_timer_supervisor(lab.case.token())
         .await
         .unwrap();
-    assert!(supervisor.advance_ledger_system(true, &[]).await.is_err());
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .skipped,
+        1
+    );
     let detail = lab.detail(target).await;
     assert_eq!(detail.dependencies[0].state, DependencyState::Waiting);
     assert!(detail.system_continuations.is_empty());
@@ -175,7 +193,7 @@ async fn ordinary_store_cannot_run_recovery_or_admission() {
 
 #[tokio::test]
 async fn historical_run_input_remains_stopped_without_a_completion_fence() {
-    let lab = Lab::new().await;
+    let mut lab = Lab::new().await;
     let (_, source, target) = setup(&lab).await;
     lab.agent("historical-complete", complete(source))
         .await
@@ -185,6 +203,13 @@ async fn historical_run_input_remains_stopped_without_a_completion_fence() {
         .execute(&lab.store().pool)
         .await
         .unwrap();
+    lab.message(
+        "later-stop-input",
+        "Review another synthetic item",
+        Some(orkestr_v2_contracts::InputAuthor::Owner),
+    )
+    .await;
+    lab.next_turn("later-stop-turn").await;
     lab.case.owner_stop(&lab.c).await;
     sqlx::query("UPDATE events SET occurred_at='2000-01-01T00:00:00.000Z' WHERE id IN (SELECT event_id FROM production_stop_boundaries)")
         .execute(&lab.store().pool).await.unwrap();

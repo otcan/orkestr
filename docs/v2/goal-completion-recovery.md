@@ -6,16 +6,14 @@ It does not invent a next task, change a goal, or grant permission for an action
 
 ## Production path
 
-The protected selected-service plan can select one reviewed conversation with
-`goal_completion_pilot: "<conversation UUID>"`. The packager validates a canonical,
-non-nil UUID, seals it into `service.json`, and the service passes only that value
-to the server as `ORKESTR_V2_GOAL_COMPLETION_PILOT`. Ambient environment variables
-cannot enable this setting in the managed service. Direct server startup accepts
-the same named environment variable. The value is absent by
-default. Invalid values stop startup; a nil UUID is refused. This selection does
-not enroll the conversation or enable Goals. Both existing opt-ins and the
-owner's continuation limits still apply. The selected setting is inherited by
-the authenticated timer supervisor.
+The trusted timer configuration can select one reviewed conversation with
+`goal_completion_pilot_conversation: "<conversation UUID>"`. The existing
+protected timer bootstrap reads this private configuration and accepts only a
+canonical, non-nil UUID. The optional selector defaults to off; an invalid
+selector keeps the pilot off while ordinary timers may continue. Ambient
+environment variables do not select a pilot. This selection does not enroll the
+conversation or enable Goals. Both opt-ins and the owner's continuation limits
+still apply. The authenticated timer supervisor inherits the selected scope.
 
 The normal completion command and recovery use the same successor predicate.
 The timer supervisor additionally reads a bounded page of canonical completion
@@ -27,6 +25,10 @@ Recovery records a system-authored dependency fact and uses the existing
 continuation scheduling helper. A stored source run is causal metadata, not a
 claim that an agent is currently running. A completed task must retain evidence;
 recovery never manufactures completion evidence from a successful provider run.
+An agent completion is eligible for catch-up only after its original primary
+Deep run has succeeded, and only while its authenticated source, task linkage,
+goal revision and pre-existing grant remain current. A failed sweep rolls back
+its transaction and leaves ordinary continuation admission available.
 The dependency update, continuation, evidence event and scan cursor commit in
 one transaction. A lost acknowledgement or restart cannot schedule another copy.
 
@@ -68,7 +70,7 @@ train; a feature branch or a configured test fixture is not deployment evidence.
 
 ## Acceptance
 
-Focused tests cover completion before enrollment, one recovered admission,
+Focused tests cover completion before pilot selection, one recovered admission,
 restart replay, owner Stop before enrollment, another unresolved wait, disabled
 Goals, refused unbound callers, and atomic rollback when scheduling fails.
 Additional fixtures cover clock rollback, historical run fences, owner completion,

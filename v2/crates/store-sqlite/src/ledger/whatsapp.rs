@@ -158,7 +158,7 @@ fn render(
     })
 }
 
-fn question_words(text: &str) -> String {
+pub(super) fn question_words(text: &str) -> String {
     let words = text
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())

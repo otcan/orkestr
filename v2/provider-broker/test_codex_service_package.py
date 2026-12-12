@@ -18,18 +18,6 @@ from codex_service_fixture import ServiceFixture, UID, GID
 
 
 class TrustedProxyEnvironmentTests(unittest.TestCase):
-    def test_goal_completion_pilot_ignores_ambient_environment(self):
-        stub = object.__new__(Package)
-        stub.provider_home, stub.data, stub.root = Path('/p'), Path('/d'), Path('/r')
-        stub.runtime = {'port': 19842, 'trusted_origin': 'https://example.invalid'}
-        stub.live_map = None
-        key = 'ORKESTR_V2_GOAL_COMPLETION_PILOT'
-        selected_id = '33333333-3333-4333-8333-333333333333'
-        with patch.dict(os.environ, {key: selected_id}):
-            self.assertNotIn(key, stub.environment())
-            stub.goal_completion_pilot = selected_id
-            self.assertEqual(stub.environment()[key], selected_id)
-
     def test_trust_is_forwarded_only_from_the_sealed_runtime_option(self):
         stub = object.__new__(Package)
         stub.provider_home, stub.data, stub.root = Path("/p"), Path("/d"), Path("/r")
@@ -129,16 +117,6 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(package.control.exists())
         self.assertFalse(package.endpoint.exists())
         self.assertEqual(list(self.fixture.account.iterdir()), [])
-
-    def test_goal_completion_pilot_requires_a_protected_canonical_uuid(self):
-        self.assertIsNone(Package(self.root).goal_completion_pilot)
-        selected_id = '33333333-3333-4333-8333-333333333333'
-        self.fixture.alter('service.json', lambda value: value.update(goal_completion_pilot=selected_id))
-        self.assertEqual(Package(self.root).environment()['ORKESTR_V2_GOAL_COMPLETION_PILOT'], selected_id)
-        for invalid in (None, True, '', 'not-a-uuid', '00000000-0000-0000-0000-000000000000'):
-            self.fixture.alter('service.json', lambda value: value.update(goal_completion_pilot=invalid))
-            with self.assertRaises(Refused):
-                Package(self.root)
 
     def test_legacy_companion_switch_is_explicit_boolean_and_not_implied_by_inventory(self):
         self.assertFalse(Package(self.root).beta.get("legacy_companions", False))

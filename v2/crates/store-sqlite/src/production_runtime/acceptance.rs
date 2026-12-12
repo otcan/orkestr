@@ -4,6 +4,7 @@ use orkestr_v2_contracts::{
     ConversationId, EventId, ExecutionAcceptanceOutcome, ExecutionAcceptanceReceipt,
     ExecutionAcceptanceRequest,
 };
+use sqlx::Acquire;
 
 /// Who decides. The owner through their own boundary (a browser credential,
 /// or trusted composition that already authenticated them), or the server's
@@ -139,15 +140,6 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
-        crate::ledger::disposition::finish(
-            &mut tx,
-            &owner.to_string(),
-            &input.run_id.to_string(),
-            "succeeded",
-            crate::conversation_resources::now_ms(),
-        )
-        .await
-        .map_err(|_| RuntimeStoreError::Unavailable)?;
         sqlx::query("UPDATE production_runs SET state='succeeded' WHERE id=? AND state='awaiting_acceptance'")
             .bind(input.run_id.to_string()).execute(&mut *tx).await.map_err(db)?;
         let sequence:i64=sqlx::query_scalar("UPDATE conversations SET sequence=sequence+1 WHERE id=? AND owner_id=? RETURNING sequence")
@@ -172,6 +164,26 @@ impl Store {
         if let Some(auto) = &auto {
             auto.record(&mut tx, &input.run_id).await?;
         }
+        // The reply and its outbox remain valid if an optional question
+        // cannot be published. The agent sees the unpublished stage.
+        let mut publication = tx.begin().await.map_err(db)?;
+        if crate::ledger::staged_question::publish(
+            &mut publication,
+            owner,
+            conversation,
+            input.run_id.0,
+        )
+        .await
+        .is_ok()
+        {
+            publication.commit().await.map_err(db)?;
+        } else {
+            publication.rollback().await.map_err(db)?;
+            eprintln!("staged question publication needs reconciliation");
+        }
+        crate::ledger::work_turn::record(&mut tx, &input.run_id.to_string(), false)
+            .await
+            .map_err(db)?;
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("acceptance-before-commit");
         #[cfg(feature = "fixture-test-controls")]

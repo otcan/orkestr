@@ -135,18 +135,27 @@ async fn request_source_repair_keeps_answer_revision_and_message_history() {
             kind: RequestSourceKind::Post,
             id: original.id,
         },
-        task_id: Some(task),
+        task_id: None,
     });
+    let mut link = match repair.clone() {
+        LedgerCommand::RequestAttachSource(command) => command,
+        _ => unreachable!(),
+    };
+    link.task_id = Some(task);
+    assert!(matches!(
+        lab.agent(
+            "task-link-must-be-explicit",
+            LedgerCommand::RequestAttachSource(link)
+        )
+        .await,
+        Err(ResourceError::Conflict(
+            "ledger_request_link_requires_owner"
+        ))
+    ));
     assert!(lab.agent("repair", repair.clone()).await.unwrap().applied);
     assert!(!lab.agent("repair-again", repair).await.unwrap().applied);
     let after = context(&lab, request.id).await.item.request;
-    assert_eq!(
-        after,
-        LedgerRequest {
-            task_id: Some(task),
-            ..before.clone()
-        }
-    );
+    assert_eq!(after, before);
     assert_eq!(after.state, RequestState::Satisfied);
     assert_eq!(after.answer, before.answer);
     assert_eq!(
@@ -157,7 +166,7 @@ async fn request_source_repair_keeps_answer_revision_and_message_history() {
         lab.count("SELECT count(*) FROM ledger_continuations").await,
         continuations_before
     );
-    let mut changed = ask("address", Some(task));
+    let mut changed = ask("address", None);
     changed.question = "Which replacement address?".into();
     assert!(matches!(
         lab.agent(
@@ -176,7 +185,7 @@ async fn request_source_repair_keeps_answer_revision_and_message_history() {
     assert_eq!(context(&lab, request.id).await.item.request, after);
     lab.agent("complete", complete(task)).await.unwrap();
     assert!(
-        !lab.agent("completed-task-retry", publish(ask("address", Some(task))))
+        !lab.agent("completed-task-retry", publish(ask("address", None)))
             .await
             .unwrap()
             .applied

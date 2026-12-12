@@ -276,7 +276,7 @@ def receipt_lines(receipt):
     blockers = receipt.get('remaining_blockers') or []
     replay = ['This is the earlier result of the same command; run snapshot for the current state.'] \
         if receipt.get('duplicate') else []
-    if note == 'unchanged' or validation == 'duplicate':
+    if note in ('unchanged', 'already_staged') or validation == 'duplicate':
         return ['Already recorded; nothing new was started.'], True
     if validation == 'conflict':
         return replay + ['This request was already answered differently; the answer is kept but not applied.'], False
@@ -452,7 +452,8 @@ def main(argv=None):
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
-        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS or getattr(args, 'register', False)
+        fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'
+        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if fresh_id
                                          else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)

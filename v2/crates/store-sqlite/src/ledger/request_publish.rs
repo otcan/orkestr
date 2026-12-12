@@ -14,7 +14,7 @@ pub(super) async fn publish(
         _ => return Err(ResourceError::Unauthorized),
     };
     ctx.enter(c, &conversation).await?;
-    let prior_id: Option<String> = sqlx::query_scalar(
+    let mut prior_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND request_key=?",
     )
     .bind(&ctx.owner)
@@ -23,6 +23,27 @@ pub(super) async fn publish(
     .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?;
+    let mut recovered = false;
+    if prior_id.is_none() {
+        if let Some(staged) = super::staged_question::reserved(
+            c,
+            &ctx.owner,
+            &conversation,
+            &command.request.request_key,
+        )
+        .await?
+        {
+            if staged.draft != command.request {
+                return Err(ResourceError::Conflict("ledger_adoption_changes_request"));
+            }
+            let source = command.source.as_ref().ok_or(ResourceError::Conflict(
+                "ledger_question_publication_pending",
+            ))?;
+            super::staged_question::recover(c, ctx, &conversation, &staged, source).await?;
+            prior_id = Some(staged.id.to_string());
+            recovered = true;
+        }
+    }
     let prior = match prior_id {
         Some(id) => {
             Some(load_request(c, &ctx.owner, Uuid::parse_str(&id).map_err(unavailable)?).await?)
@@ -127,7 +148,7 @@ pub(super) async fn publish(
     )
     .await?;
     receipt.kind = "request.publish".into();
-    receipt.applied |= linked.applied;
+    receipt.applied |= linked.applied || recovered;
     receipt.note = Some(if !receipt.applied {
         "unchanged".into()
     } else if command.source.is_some() {

@@ -20,7 +20,7 @@ fn text(value: &Value, codex: bool) -> Result<&str, Error> {
         .ok_or(Error::InvalidFrame)
 }
 
-fn pair(items: &[Value], codex: bool) -> Result<(), Error> {
+pub(in crate::containment) fn pair(items: &[Value], codex: bool) -> Result<(), Error> {
     if items.len() != 2 {
         return Err(Error::InvalidFrame);
     }
@@ -30,7 +30,10 @@ fn pair(items: &[Value], codex: bool) -> Result<(), Error> {
         || context.len() > 8_192
         || context.contains('\0')
         || input.is_empty()
-        || input.len() > 32_768
+        // Core already bounds owner input. The consumed body can also carry
+        // preexisting slot/history notes; its reconstructed legacy frame is
+        // separately limited to 64 KiB by input_budget.
+        || input.len() > 65_536
         || input.contains('\0')
     {
         return Err(Error::InvalidFrame);
@@ -77,7 +80,7 @@ mod tests {
             assert!(pair(blocks.as_array().unwrap(), codex).is_ok());
             for index in [0, 1] {
                 let mut bad = blocks.clone();
-                bad[index]["text"] = json!("x".repeat(if index == 0 { 8_193 } else { 32_769 }));
+                bad[index]["text"] = json!("x".repeat(if index == 0 { 8_193 } else { 65_537 }));
                 assert!(pair(bad.as_array().unwrap(), codex).is_err());
             }
             let mut bad = blocks.clone();

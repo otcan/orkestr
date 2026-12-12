@@ -189,6 +189,15 @@ pub struct NeedsYouRequest {
     pub goal_review: Option<GoalReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<RequestSource>,
+    /// Present only when the current request has a verified accepted question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_anchor: Option<QuestionAnchor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnchor {
+    pub completion_event_id: crate::EventId,
+    pub acceptance_sequence: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +279,8 @@ pub struct LedgerAgentSnapshot {
     /// Unresolved requests plus requests answered since they were last seen.
     pub requests: Vec<LedgerRequest>,
     pub snapshot_sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_work: Option<CurrentWork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_message_id: Option<uuid::Uuid>,
 }

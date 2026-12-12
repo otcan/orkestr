@@ -51,7 +51,8 @@ impl RequestPublish {
 }
 
 /// Repair an unlinked request without reopening it or repeating its question.
-/// A task may be filled in only when previously absent and in the same thread.
+/// An optional task may affirm the existing link. Task-link changes use the
+/// owner's revision-fenced `request.link_task` operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestAttachSource {

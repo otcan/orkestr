@@ -13,7 +13,10 @@ new mutation authority.
 
 Core records a pending disposition during the same transaction that consumes an
 eligible provider dispatch. Applied agent Ledger commands track their affected
-tasks. The tracker covers only actual mutations, not every task in the snapshot.
+tasks. At terminal observation, exact input, acknowledged steering and continuation
+links also retain work that was interrupted before a mutation. A verified
+read-only receipt is exempt from that association step. The tracker does not
+infer responsibility for every task in the snapshot.
 It also catches work that starts after enrollment changes during a running turn.
 Each snapshot and receipt exposes `affected_task_ids`, including Core follow-up
 mutations, so the agent can cover the exact tasks without guessing.
@@ -47,6 +50,11 @@ Every referenced wait must still exist. Expired requests do not qualify. An open
 question has the owner as responsible; a received answer has the agent or thread
 as responsible for validation.
 
+A waiting disposition may reference a question prepared by this exact run with
+current task and goal revisions. It stays pending until the accepted reply
+publishes that question. Final validation then requires the real live request;
+missing, stale or invalid publication leaves agent-owned reconciliation work.
+
 For a completed task, `goal_next` is one of:
 
 - `remaining_task`: current goal and successor task IDs and revisions. Both task
@@ -70,6 +78,11 @@ when its disposition is absent or stale, but the same transaction persists an
 `unreconciled` state owned by the thread's agent. Additional mutations after the
 record, concurrent task or goal changes, and owner pauses cannot be overwritten by
 an earlier record. Acceptance never marks a task complete.
+
+Existing `task.work_turn_*` events remain an audit and a compatibility fallback
+for historical runs without an obligation. For new runs, their display is
+projected from the canonical disposition and cannot infer a competing outcome
+from provider success or an older checkpoint.
 
 The existing periodic Ledger observer also runs a bounded reconciliation pass.
 It records failed, cancelled or blocked turns after interruption or restart. This pass

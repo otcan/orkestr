@@ -28,7 +28,7 @@ const PASS_LIMIT: i64 = 8;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LedgerSystemTick {
-    /// Missed canonical completions recovered into the existing scheduler.
+    /// Missed completion facts reconciled during this pass.
     pub recovered: u32,
     /// Inputs admitted (with their window intent when a dispatcher runs).
     pub admitted: u32,
@@ -70,18 +70,34 @@ impl Store {
         let context = self.context()?;
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
+        let mut tick = LedgerSystemTick::default();
+        if let Some(conversation) = self.goal_completion_pilot.as_deref() {
+            match self
+                .recover_ledger_goal_completion(&owner, conversation, release_cuts)
+                .await
+            {
+                Ok(recovered) => tick.recovered = recovered,
+                Err(error) => match error {
+                    RuntimeStoreError::Unauthorized
+                    | RuntimeStoreError::Fenced
+                    | RuntimeStoreError::Expired => return Err(error),
+                    _ => {
+                        tick.skipped += 1;
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"event":"ledger_goal_completion_sweep_failed","reason":format!("{error:?}")})
+                        );
+                    }
+                },
+            }
+        }
         let now = crate::conversation_resources::now_ms();
-        let recovered = self.recover_goal_completions(&owner, now).await?;
         let mut tx = self.pool.begin().await.map_err(db)?;
         context.validate(&mut tx).await?;
         let due = system_admit::due(&mut tx, &owner, now, PASS_LIMIT)
             .await
             .map_err(runtime)?;
         tx.commit().await.map_err(db)?;
-        let mut tick = LedgerSystemTick {
-            recovered,
-            ..Default::default()
-        };
         for id in due {
             match self
                 .admit_ledger_system(&owner, &id, queue_window, release_cuts, now)
@@ -116,22 +132,37 @@ impl Store {
         Ok(tick)
     }
 
-    async fn recover_goal_completions(&self, owner: &OwnerId, now: i64) -> Result<u32> {
-        let Some(conversation) = &self.goal_completion_pilot else {
-            return Ok(0);
-        };
+    async fn recover_ledger_goal_completion(
+        &self,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        release_cuts: &[String],
+    ) -> Result<u32> {
         let context = self.context()?;
         context.require_timer_supervisor()?;
         let mut tx = self.begin_writer().await?;
         context.validate(&mut tx).await?;
-        let recovered = crate::ledger::goal_recovery::recover(
+        let recovered = if !super::thread_asks::unavailable_conversation(
             &mut tx,
-            &owner.to_string(),
+            owner,
             &conversation.to_string(),
-            now,
         )
         .await
-        .map_err(runtime)?;
+        .map_err(runtime)?
+            && !held_by_cut(&mut tx, owner, conversation, release_cuts).await?
+        {
+            let now = crate::conversation_resources::now_ms();
+            crate::ledger::goal_recovery::recover(
+                &mut tx,
+                &owner.to_string(),
+                &conversation.to_string(),
+                now,
+            )
+            .await
+            .map_err(runtime)?
+        } else {
+            0
+        };
         tx.commit().await.map_err(db)?;
         Ok(recovered)
     }
@@ -180,7 +211,8 @@ impl Store {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
             held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
-            goal_completion_enabled: self.goal_completion_pilot.as_ref() == Some(&due.conversation),
+            goal_completion_enabled: self.goal_completion_pilot.as_deref()
+                == Some(&due.conversation),
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)

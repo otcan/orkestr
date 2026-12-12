@@ -51,6 +51,81 @@ async fn check(lab: &Lab, shown: bool) {
 }
 
 #[tokio::test]
+async fn needs_you_links_only_questions_proven_in_the_accepted_final() {
+    let lab = Lab::new().await;
+    let named = ask("sample-format", None);
+    let named_question = named.question.clone();
+    let named = lab.open("open-format", named).await;
+    let interim = ask("sample-title", None);
+    let interim_question = interim.question.clone();
+    let interim = lab.open("open-title", interim).await;
+    let owner = lab.case.owner();
+    let credential = lab.case.browser();
+    assert!(lab
+        .store()
+        .ledger_needs_you(credential, owner)
+        .await
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.question_anchor.is_none()));
+
+    lab.case
+        .finish_turn_with_parts(
+            &lab.c,
+            "publish-question",
+            &[
+                &format!("{} {interim_question}", interim.short_ref),
+                &format!(
+                    "{} is pending. **{}** {named_question}",
+                    interim.short_ref, named.short_ref
+                ),
+            ],
+        )
+        .await;
+    let replies = lab
+        .store()
+        .accepted_results_authenticated(credential, &lab.c, 0, 20)
+        .await
+        .unwrap()
+        .results;
+    let reply = replies.last().unwrap();
+    let snapshot = lab
+        .store()
+        .ledger_needs_you(credential, owner)
+        .await
+        .unwrap();
+    let question = snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == named.id)
+        .unwrap();
+    let anchor = question.question_anchor.as_ref().unwrap();
+    assert_eq!(anchor.completion_event_id, reply.completion_event_id);
+    assert_eq!(anchor.acceptance_sequence, reply.acceptance_sequence);
+    assert!(snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == interim.id)
+        .unwrap()
+        .question_anchor
+        .is_none());
+
+    lab.store()
+        .remove_provider_payload(owner, &lab.c, reply.payload_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert!(lab
+        .store()
+        .ledger_needs_you(credential, owner)
+        .await
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.question_anchor.is_none()));
+}
+
+#[tokio::test]
 async fn needs_you_visibility_tracks_hide_unhide_and_archive() {
     let lab = Lab::new().await;
     lab.open("open", ask("test-question", None)).await;

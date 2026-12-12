@@ -1,4 +1,15 @@
 use super::*;
+
+fn frame_limit(delivery: &ConsumedSteering) -> usize {
+    use orkestr_v2_contracts::ledger::{WorkContextState, AGENT_WORK_CONTEXT_FRAME_MAX};
+    if delivery.work_context.state == WorkContextState::NotEnrolled {
+        65_536
+    } else {
+        // Runtime validates the closed context pair and its legacy envelope
+        // before any suffix. Core retains its offset and exact-turn fence.
+        AGENT_WORK_CONTEXT_FRAME_MAX + 1 // actual FD write includes newline
+    }
+}
 async fn issued(
     store: &Store,
     conn: &mut SqliteConnection,
@@ -73,12 +84,14 @@ impl Store {
             false,
         )
         .await;
+        let current_work = crate::ledger::orientation::current_work(&work_context);
         let nonce = secret();
         sqlx::query("UPDATE production_steering SET state='delivery_unknown',grant_hash=NULL,delivery_hash=? WHERE id=? AND state='reserved'")
             .bind(hash("steering-delivery-v1",&[&nonce])).bind(reservation.id.to_string()).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(SteeringConsumption::Deliver(Box::new(ConsumedSteering {
             reservation,
+            current_work,
             nonce,
             offset: 0,
             poisoned: false,
@@ -98,7 +111,9 @@ impl Store {
             || offset != delivery.offset
             || offered == 0
             || offered > 16384
-            || offset.checked_add(offered).is_none_or(|n| n > 65536);
+            || offset
+                .checked_add(offered)
+                .is_none_or(|n| n > frame_limit(delivery));
         delivery.poisoned = true;
         if invalid {
             return Err(RuntimeStoreError::Fenced);
@@ -156,7 +171,10 @@ impl Store {
         frame_len: usize,
         accepted: bool,
     ) -> Result<()> {
-        if delivery.poisoned || frame_len == 0 || frame_len > 65536 || frame_len != delivery.offset
+        if delivery.poisoned
+            || frame_len == 0
+            || frame_len > frame_limit(&delivery)
+            || frame_len != delivery.offset
         {
             return Err(RuntimeStoreError::Fenced);
         }

@@ -34,8 +34,14 @@ pub(crate) async fn capture(
         context.state = WorkContextState::DelegatedScope;
         return context;
     }
-    let owner = owner.to_string();
-    match enrolled(c, &owner, &conversation.to_string()).await {
+    // Native orientation has the same scope as the upstream scoped read:
+    // primary Deep only, with an active conversation ledger grant. Read-only
+    // turns retain their role note without receiving the ledger's contents.
+    if role != Role::Deep || read_only {
+        return context;
+    }
+    let owner_key = owner.to_string();
+    match enrolled(c, &owner_key, &conversation.to_string()).await {
         Ok(false) => {
             context.state = WorkContextState::NotEnrolled;
             return context;
@@ -43,10 +49,16 @@ pub(crate) async fn capture(
         Err(_) => return context,
         Ok(true) => {}
     }
+    if !crate::production_runtime::agent_has_ledger_read(c, owner, conversation)
+        .await
+        .unwrap_or(false)
+    {
+        return context;
+    }
     // A failed optional context read does not fail or repeat the user input.
     // It is explicitly unavailable rather than an invented empty ledger.
     if let Ok((snapshot, current, work, dependencies)) =
-        read(c, &owner, conversation, run, input, context.sampled_ms).await
+        read(c, &owner_key, conversation, run, input, context.sampled_ms).await
     {
         context.state = WorkContextState::Available;
         context.task_work_truncated = snapshot.tasks.len() > work.len();
@@ -56,6 +68,18 @@ pub(crate) async fn capture(
         context.dependencies = Some(dependencies);
     }
     context
+}
+
+/// Compatibility view for callers of the upstream capability getter. Both
+/// views derive from the same captured typed facts; there is one native prompt.
+pub(crate) fn current_work(context: &AgentWorkContext) -> Option<serde_json::Value> {
+    let current = context.snapshot.as_ref()?.current_work.as_ref()?;
+    let mut data = serde_json::to_value(current).ok()?;
+    data["role"] = "deep".into();
+    data["scope"] = "current_conversation".into();
+    data["authority"] = "Requires the active scoped ledger grant".into();
+    data["refresh"] = "scoped task-ledger tool: snapshot --json".into();
+    Some(data)
 }
 
 async fn read(
@@ -73,30 +97,12 @@ async fn read(
 )> {
     let mut snapshot =
         super::agent_snapshot::read(c, owner, conversation, Some(run), Some(input), now).await?;
-    let selected: Vec<String> = sqlx::query_scalar(
-        "SELECT t.id FROM ledger_tasks t WHERE t.owner_id=?1 AND t.conversation_id=?2
-         AND t.lifecycle NOT IN ('completed','cancelled') AND (
-           EXISTS(SELECT 1 FROM ledger_task_message_links l
-             WHERE l.owner_id=t.owner_id AND l.task_id=t.id AND l.message_id=?3)
-           OR EXISTS(SELECT 1 FROM ledger_task_runs r
-             WHERE r.owner_id=t.owner_id AND r.task_id=t.id AND r.run_id=?4)
-           OR EXISTS(SELECT 1 FROM ledger_continuations k
-             WHERE k.owner_id=t.owner_id AND k.task_id=t.id
-               AND (k.message_id=?3 OR k.run_id=?4)))
-         ORDER BY t.priority DESC,t.number LIMIT ?5",
-    )
-    .bind(owner)
-    .bind(conversation.to_string())
-    .bind(input.to_string())
-    .bind(run.to_string())
-    .bind(i64::from(LEDGER_PAGE_MAX))
-    .fetch_all(&mut *c)
-    .await
-    .map_err(unavailable)?;
-    let selected = selected
-        .iter()
-        .map(|id| Uuid::parse_str(id).map(LedgerTaskId).map_err(unavailable))
-        .collect::<Result<Vec<_>>>()?;
+    let selected: Vec<LedgerTaskId> = snapshot
+        .current_work
+        .as_ref()
+        .and_then(|work| work.current_task_id)
+        .into_iter()
+        .collect();
     // The canonical first page can be full of unrelated higher-priority work.
     // Keep explicitly assigned work visible without widening the scope or page.
     for id in selected.iter().take(TASK_METADATA_LIMIT) {

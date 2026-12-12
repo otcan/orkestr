@@ -47,18 +47,21 @@ pub use disposition_rollback::*;
 mod continue_web;
 mod control;
 mod coordinator;
+pub(crate) mod current_work;
 pub(crate) mod cut_pass;
 pub mod enrollment;
 pub(crate) mod fence;
-mod goal_completion;
+pub(crate) mod goal_completion;
 mod goal_completion_fence;
 pub(crate) mod goal_recovery;
+mod goal_recovery_evidence;
 mod goals;
 mod observe;
 pub(crate) mod orientation;
 mod query;
 pub(crate) mod rebind;
 mod request;
+mod request_link;
 mod request_publish;
 mod request_source;
 mod request_source_rollback;
@@ -68,6 +71,7 @@ mod rollback;
 mod rows;
 mod satisfy;
 mod source;
+pub(crate) mod staged_question;
 pub(crate) mod system_admit;
 mod system_gate;
 mod system_inputs;
@@ -163,6 +167,7 @@ mod whatsapp;
 mod whatsapp_binding;
 pub(crate) mod whatsapp_turn;
 mod work;
+pub(crate) mod work_turn;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
@@ -298,18 +303,20 @@ pub(crate) async fn enrolled(c: &mut Conn, owner: &str, conversation: &str) -> R
 
 /// Next short-ref number of the owner (`T-n` for tasks, `R-n` for requests).
 async fn next_number(c: &mut Conn, requests: bool, owner: &str) -> Result<i64> {
-    let table = if requests {
-        "ledger_requests"
+    // Staged questions reserve the same owner-visible R-number space as open
+    // requests. Reservation is an immutable receipt, not a second request.
+    let sql = if requests {
+        "SELECT max(coalesce((SELECT max(number) FROM ledger_requests WHERE owner_id=?1),0),
+                coalesce((SELECT max(json_extract(receipt,'$.staged_question.number'))
+                          FROM ledger_command_receipts WHERE owner_id=?1 AND kind='request.stage'),0))+1"
     } else {
-        "ledger_tasks"
+        "SELECT coalesce(max(number),0)+1 FROM ledger_tasks WHERE owner_id=?1"
     };
-    sqlx::query_scalar(&format!(
-        "SELECT coalesce(max(number),0)+1 FROM {table} WHERE owner_id=?"
-    ))
-    .bind(owner)
-    .fetch_one(c)
-    .await
-    .map_err(unavailable)
+    sqlx::query_scalar(sql)
+        .bind(owner)
+        .fetch_one(c)
+        .await
+        .map_err(unavailable)
 }
 
 impl Store {
@@ -495,7 +502,7 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
-        if self.goal_completion_pilot.as_ref() == Some(conversation) {
+        if self.goal_completion_pilot.as_deref() == Some(conversation) {
             goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
         }
         tx.commit().await.map_err(unavailable)?;

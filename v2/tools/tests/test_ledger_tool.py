@@ -103,6 +103,24 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
 
+    def test_staged_question_reuses_explicit_transport_key_and_prints_exact_line(self):
+        FakeV2.answer = (201, receipt(kind='request.stage', applied=False, note='already_staged',
+                                      staged_question={'number': 4, 'draft': {'question': 'Which format?'}}))
+        args = ['request-open', '--in-thread', '--task', TASK, '--key', 'synthetic-format',
+                '--kind', 'information', '--question', 'Which format?', '--context', 'Either is valid',
+                '--after-answer', 'Continue the report']
+        code, _, err = self.run_cli(*args, '--command-id', 'stable-stage-transport')
+        self.assertEqual(code, 0)
+        self.assertIn('R-4 Which format?', err)
+        self.assertEqual(self.sent()['command_id'], 'stable-stage-transport')
+        self.assertEqual(self.sent()['command']['kind'], 'request.stage')
+        FakeV2.calls = []
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        first = self.sent()['command_id']
+        FakeV2.calls = []
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertNotEqual(first, self.sent()['command_id'])
+
     def test_goal_commands_forward_only_sparse_fields_and_reuse_explicit_ids(self):
         for argv, kind, expected in (
             (['goal-update', TASK, '--blockers', '[]', '--next-step', 'Verify the sample'],

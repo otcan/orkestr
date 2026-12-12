@@ -107,10 +107,10 @@ impl CodexPump {
             }
             let frame = frame(&delivery);
             let mut bytes = serde_json::to_vec(&frame).map_err(|_| Blocker::Protocol)?;
-            bytes.push(b'\n');
-            if bytes.len() > 65536 {
+            if !crate::containment::input_frame_fits(&bytes) {
                 return Err(Blocker::Protocol);
             }
+            bytes.push(b'\n');
             let (lineage, envelope) = channel.steering(
                 delivery.request_id().to_string(),
                 delivery.expected_turn_id(),

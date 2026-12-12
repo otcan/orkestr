@@ -95,6 +95,7 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
                 conversation_title: column(row, "conversation_title")?,
                 goal_review,
                 source: None,
+                question_anchor: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -102,6 +103,55 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
         item.source = super::request_source::source(c, &item.request, owner).await?;
     }
     Ok(items)
+}
+
+pub(super) async fn attach_question_anchors(
+    c: &mut Conn,
+    owner: &str,
+    items: &mut [NeedsYouRequest],
+) -> Result<()> {
+    let opening_runs: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            item.request.delivery == RequestDelivery::InReply && item.goal_review.is_none()
+        })
+        .filter_map(|item| item.request.opened_run_id)
+        .collect();
+    let sources = crate::production_runtime::accepted_question_sources(c, owner, &opening_runs)
+        .await
+        .map_err(unavailable)?;
+    for item in items {
+        if let Some(source) = &item.source {
+            item.question_anchor = super::request_source::question_anchor(
+                c,
+                owner,
+                item.request.conversation_id,
+                source,
+            )
+            .await?;
+            continue;
+        }
+        let request = &item.request;
+        if request.delivery != RequestDelivery::InReply || item.goal_review.is_some() {
+            continue;
+        }
+        let Some((conversation, anchor, text)) =
+            request.opened_run_id.and_then(|run| sources.get(&run))
+        else {
+            continue;
+        };
+        // A bare reference can be a status report. Only link the question
+        // actually asked by this request revision's accepted reply.
+        let question = super::whatsapp::question_words(&request.question);
+        if *conversation == request.conversation_id
+            && question != "  "
+            && super::bind::names_request(text, &request.short_ref)
+            && super::whatsapp::question_words(text).contains(&question)
+        {
+            item.question_anchor = Some(anchor.clone());
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -114,6 +164,7 @@ impl Store {
         let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
         let me = owner.to_string();
         let mut items = needs_you(&mut tx, &me, OLDEST_FIRST).await?;
+        attach_question_anchors(&mut tx, &me, &mut items).await?;
         fit_card_bytes(&mut items)?;
         let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
             "{UNLISTED_CONVERSATIONS}
@@ -344,7 +395,7 @@ impl Store {
         conversation: &ConversationId,
     ) -> Result<LedgerAgentSnapshot> {
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, false).await?;
-        let snapshot = super::agent_snapshot::read(
+        let mut snapshot = super::agent_snapshot::read(
             &mut tx,
             &caller.owner().to_string(),
             conversation,
@@ -356,6 +407,42 @@ impl Store {
             now_ms(),
         )
         .await?;
+        if let Caller::Agent { run_id, input, .. } = &caller {
+            if snapshot.enrolled {
+                let refreshed = async {
+                    let source = super::current_work::refresh_scope(
+                        &mut tx,
+                        &caller.owner().to_string(),
+                        &conversation.to_string(),
+                        *run_id,
+                        *input,
+                    )
+                    .await?;
+                    if source != *input {
+                        snapshot.current_work = Some(
+                            super::current_work::read(
+                                &mut tx,
+                                &caller.owner().to_string(),
+                                &conversation.to_string(),
+                                *run_id,
+                                source,
+                                now_ms(),
+                            )
+                            .await?,
+                        );
+                    }
+                    Ok::<_, ResourceError>(())
+                }
+                .await;
+                if refreshed.is_err() {
+                    snapshot.current_work = Some(super::current_work::unavailable_state(
+                        conversation.0,
+                        *run_id,
+                        *input,
+                    ));
+                }
+            }
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(snapshot)
     }

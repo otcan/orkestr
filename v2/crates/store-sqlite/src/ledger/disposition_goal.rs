@@ -7,6 +7,7 @@ pub(super) async fn validate(
     completed: LedgerTaskId,
     next: &GoalAfterTask,
     now: i64,
+    run: Uuid,
 ) -> Result<()> {
     let (goal_id, expected) = match next {
         GoalAfterTask::RemainingTask {
@@ -99,6 +100,7 @@ pub(super) async fn validate(
             *request_id,
             dependency_key.as_deref(),
             now,
+            Some(run),
         )
         .await?;
     }

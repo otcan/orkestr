@@ -34,15 +34,25 @@ async fn context_matches_canonical_snapshot_and_keeps_unverified_progress_report
     .await
     .unwrap();
     lab.open("question", ask("reviewer", Some(task))).await;
-    let snapshot = lab
+    let mut snapshot = lab
         .store()
         .ledger_agent_snapshot(&lab.grant, &lab.c)
         .await
         .unwrap();
     let context = observe(&lab, Role::Deep, false).await;
     assert_eq!(context.state, WorkContextState::Available);
+    // Both use the same canonical facts; independent observations have their
+    // own timestamps. A task touched by this run is not an implicit assignment.
+    snapshot.current_work.as_mut().unwrap().observed_ms = context
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .current_work
+        .as_ref()
+        .unwrap()
+        .observed_ms;
     assert_eq!(context.snapshot.as_ref().unwrap(), &snapshot);
-    assert!(context.current_task_ids.contains(&task));
+    assert!(context.current_task_ids.is_empty());
     assert!(context.task_work[0].last_verified_progress.is_none());
     assert_eq!(
         context.task_work[0].fields.responsible,
@@ -78,16 +88,39 @@ async fn other_conversations_are_not_loaded_and_workers_keep_only_their_assignme
         )
         .await
         .unwrap();
-    let context = observe(&lab, Role::Fast, true).await;
-    assert!(context.read_only);
+    let context = observe(&lab, Role::Deep, false).await;
     assert_eq!(context.snapshot.as_ref().unwrap().tasks[0].id, task);
     assert!(!serde_json::to_string(&context)
         .unwrap()
         .contains("foreign-private-text"));
+    for role in [Role::Fast, Role::Deep] {
+        let context = observe(&lab, role, true).await;
+        assert!(context.read_only);
+        assert!(context.snapshot.is_none());
+        assert!(current_work(&context).is_none());
+    }
     let worker = observe(&lab, Role::Worker, false).await;
     assert_eq!(worker.state, WorkContextState::DelegatedScope);
     assert!(worker.snapshot.is_none());
     assert!(worker.current_task_ids.is_empty());
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn revoked_grant_cannot_leak_facts_through_the_orientation_wrapper() {
+    let lab = Lab::new().await;
+    lab.task("synthetic-private-work").await;
+    lab.store()
+        .revoke_agent_timer_grant(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    let context = observe(&lab, Role::Deep, false).await;
+    assert_eq!(context.state, WorkContextState::Unavailable);
+    assert!(context.snapshot.is_none());
+    assert!(current_work(&context).is_none());
+    assert!(!serde_json::to_string(&context)
+        .unwrap()
+        .contains("synthetic-private-work"));
     lab.finish().await;
 }
 

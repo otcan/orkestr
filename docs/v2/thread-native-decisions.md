@@ -14,7 +14,14 @@ A question such as “Why?”, a request to edit a draft, “looks better” or 
 
 ## Canonical publication and source repair
 
-The agent tool exposes two source-aware commands:
+For blocking information or choice questions on a task linked to an active
+goal, `request-open --in-thread` prepares the question for the accepted final
+reply. The exact `R-n question` lines must form the first plain block, following
+any task registration line. Quoted text, code, and later pasted excerpts cannot
+publish a request. Acceptance records the canonical request and its accepted
+completion-event source together, without creating a conversation post.
+
+For other questions and source repair, the agent tool exposes:
 
 ```text
 request-publish --key sample-address --task TASK_ID --kind information \
@@ -23,7 +30,7 @@ request-publish --key sample-address --task TASK_ID --kind information \
   --after-answer 'Finish the report and verify its three sections.'
 
 request-attach-source REQUEST_ID --revision 1 --source-kind result \
-  --source-id COMPLETION_EVENT_ID --task TASK_ID
+  --source-id COMPLETION_EVENT_ID
 ```
 
 `request.publish` calls the existing canonical request implementation and
@@ -34,6 +41,12 @@ visible through the ordinary conversation-post API. It is not owner input and
 does not start a provider run. The existing post delivery journal handles
 WhatsApp delivery, deterministic export identity and acknowledgement retries.
 Agents must not repeat the published question in their final reply.
+Each question uses one publication path. A prepared key cannot also create an
+immediate post or another legacy request. If acceptance-side source publication
+fails, its accepted reply remains visible and the preparation stays in agent
+reconciliation. `request-publish` with that exact accepted source can recover
+the original prepared ID and number without repeating the question, subject to
+the original task, goal, expiry and plain-question checks.
 
 The request key remains stable. Replaying a lost command acknowledgement returns
 the stored receipt. Repeating unchanged content with a new command ID neither
@@ -58,13 +71,20 @@ actual source must contain the exact question. It records the source identity
 and text digest, not a copied replacement message. A foreign, removed, silent,
 missing or mismatched source is refused.
 
-Repair may add a missing task link to a task in the same conversation. It
-cannot replace an existing task link or current source, alter the question,
+Source repair cannot add or replace a task link or current source, alter the question,
 change its revision, erase its answer, reopen an answered request, or dispatch
 work. Adoption with changed existing request content is refused. Repeating an
 old unlinked request without a source is also refused, so a retry cannot resend
 an old question. Repair is explicit; there is no fuzzy historical matching or
 assumption that a prior conversation approved an action.
+An optional task argument can affirm an existing link only. Changing where a
+future answer continues uses the owner browser's `request.link_task` command,
+which requires the current request and task revisions and exact approval digest.
+It advances the request revision, preserves the canonical source and its digest
+for that revision, and records no answer or continuation. A canonical Result
+requires its exact accepted-message anchor; Post and Update sources are read
+and verified directly in the same conversation. Without a canonical source,
+legacy in-reply requests still require their original plain opening question.
 
 ## Reading old context
 
@@ -76,6 +96,8 @@ It does not load neighboring timeline messages. A missing or changed source
 is reported as unavailable. Known sources whose original text is unavailable
 do not expose confirmation controls. Legacy requests without a source still
 show their canonical details and can be repaired separately.
+Accepted-result sources also offer **View original message**, preserving the
+bounded historical transcript fetch and the old accepted-question permalink.
 
 Both request and conversation are scoped to the authenticated owner. The
 browser transport permits exactly this GET shape and refuses mutation methods

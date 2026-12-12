@@ -60,6 +60,11 @@ pub(super) async fn touch(
     if let Some(task) = &receipt.task {
         tasks.push(task.id);
     }
+    if let Some(stage) = &receipt.staged_question {
+        if let Some(task) = stage.draft.task_id {
+            tasks.push(task);
+        }
+    }
     if let Some(WorkRevision {
         subject: WorkSubject::Task { id },
         ..
@@ -303,7 +308,10 @@ impl Store {
             .map_err(unavailable)?;
         let mut changed = 0;
         for (owner, run, state) in rows {
-            changed += u32::from(finish(&mut tx, &owner, &run, &state, now_ms()).await?);
+            super::work_turn::record(&mut tx, &run, state != "succeeded").await?;
+            let observed: bool = sqlx::query_scalar("SELECT observed_run_state IS ? FROM ledger_turn_dispositions WHERE owner_id=? AND run_id=?")
+                .bind(&state).bind(&owner).bind(&run).fetch_one(&mut *tx).await.map_err(unavailable)?;
+            changed += u32::from(observed);
         }
         tx.commit().await.map_err(unavailable)?;
         Ok(changed)

@@ -1,0 +1,79 @@
+//! Reuse an authenticated completion only while its original scope is current.
+//! Runtime completion is a recovery eligibility check, never task evidence.
+use super::goal_completion::{ReadySuccessor, DEFERRED, RECONCILED};
+use super::*;
+
+pub(super) async fn current(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    source: LedgerTaskId,
+    sequence: i64,
+    candidate: &ReadySuccessor,
+    now: i64,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+          SELECT 1 FROM ledger_tasks t
+          JOIN ledger_events e ON e.owner_id=t.owner_id AND e.conversation_id=t.conversation_id
+            AND e.entity='task' AND e.entity_id=t.id AND e.event='task.completed'
+            AND e.entity_revision=t.revision
+          JOIN ledger_command_receipts r ON r.owner_id=e.owner_id AND r.command_id=e.command_id
+            AND r.kind='task.complete' AND r.created_ms=e.occurred_ms
+            AND json_extract(r.receipt,'$.applied')=1
+            AND json_extract(r.receipt,'$.event_sequence')=e.sequence
+            AND json_extract(r.receipt,'$.task.id')=t.id
+            AND json_extract(r.receipt,'$.task.revision')=t.revision
+          JOIN ledger_enrollments enrollment ON enrollment.owner_id=e.owner_id
+            AND enrollment.conversation_id=e.conversation_id AND enrollment.enrolled_ms<=e.occurred_ms
+          WHERE t.owner_id=?1 AND t.conversation_id=?2 AND t.id=?3 AND e.sequence=?4
+            AND t.lifecycle='completed'
+            AND json_extract(t.completion,'$.completed_ms')=e.occurred_ms
+            AND ((e.actor='owner' AND r.scope='owner') OR (
+              e.actor='agent' AND e.channel='agent' AND r.scope='agent:'||e.conversation_id
+              AND EXISTS(SELECT 1 FROM production_runs run
+                JOIN session_bindings binding ON binding.id=run.session_id
+                  AND binding.owner_id=run.owner_id AND binding.deep_slot=0
+                JOIN ledger_task_runs tr ON tr.task_id=t.id AND tr.owner_id=t.owner_id
+                  AND tr.run_id=run.id
+                WHERE run.id=json_extract(t.completion,'$.run_id')
+                  AND run.owner_id=e.owner_id AND run.conversation_id=e.conversation_id
+                  AND run.role='deep' AND run.state='succeeded')
+              AND EXISTS(SELECT 1 FROM agent_timer_grants witness
+                WHERE witness.owner_id=e.owner_id AND witness.conversation_id=e.conversation_id
+                  AND witness.grant_hash IS NOT NULL AND witness.issued_ms<=e.occurred_ms)))
+            AND NOT EXISTS(SELECT 1 FROM ledger_events changed
+              WHERE changed.owner_id=e.owner_id AND changed.conversation_id=e.conversation_id
+                AND changed.entity='task' AND changed.entity_id IN (?3,?5)
+                AND changed.sequence>e.sequence
+                AND NOT(changed.actor='system' AND changed.channel='system' AND (
+                  changed.event IN (?8,?9) OR (
+                    changed.event GLOB 'task.work_turn_*'
+                    AND coalesce(changed.command_id,'')='work-turn:'||json_extract(t.completion,'$.run_id')))))
+            AND NOT EXISTS(SELECT 1 FROM ledger_dependencies d
+              WHERE d.owner_id=e.owner_id AND d.conversation_id=e.conversation_id
+                AND d.upstream_task_id=t.id AND d.updated_ms>e.occurred_ms)
+            AND EXISTS(SELECT 1 FROM ledger_goal_events g
+              WHERE g.owner_id=e.owner_id AND g.conversation_id=e.conversation_id
+                AND g.goal_id=?6 AND g.goal_revision=?7 AND g.occurred_ms<=e.occurred_ms)
+            AND NOT EXISTS(SELECT 1 FROM ledger_events claim
+              WHERE claim.owner_id=e.owner_id AND claim.conversation_id=e.conversation_id
+                AND claim.entity='task' AND claim.entity_id=t.id
+                AND claim.actor='system' AND claim.channel='system'
+                AND claim.command_id='t32:'||e.sequence||':reconcile'
+                AND (claim.event=?8 OR (claim.event=?9 AND claim.occurred_ms>?10))))",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(source.to_string())
+    .bind(sequence)
+    .bind(candidate.target.to_string())
+    .bind(&candidate.goal)
+    .bind(candidate.goal_revision)
+    .bind(RECONCILED)
+    .bind(DEFERRED)
+    .bind(now - 300_000)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
+}

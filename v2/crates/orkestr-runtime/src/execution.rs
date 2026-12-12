@@ -5,6 +5,7 @@ mod capacity;
 mod claude_lifecycle;
 mod claude_pump;
 mod claude_session;
+mod current_work;
 mod desk_result;
 mod fence;
 pub mod house_rules;

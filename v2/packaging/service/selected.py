@@ -10,7 +10,6 @@ import re
 import shlex
 import shutil
 import sys
-import uuid
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from artifact_boundary import separate
@@ -91,7 +90,7 @@ def pair_bytes(plan):
 
 OPTIONAL = {'resource_namespace', 'agent_timer_grants', 'qualification_record', 'deploy_maintenance_marker', 'release_interruption_dir', 'native_attach_dir', 'managed_host', 'operator_recovery', 'desk_login', 'managed_operations', 'managed_limits', 'managed_workers', 'managed_worker_execution_budget_ms', 'attachment_export_dir', 'password_rotation_ready', 'authority_uid', 'authority_gid', 'executor_uid', 'executor_gid', 'provider_home', 'roles', 'preserve_state', 'workspace_exec', 'additional_workspace_exec', 'max_active_windows', 'host_full_access',
             'window_max_minutes', 'conversation_window_max_minutes', 'conversation_workspaces', 'provider_routing',
-            'codex_default_model', 'code_mode_host', 'code_mode_host_sha256', 'claude', 'claude_quota_projection', 'codex_quota_projection', 'live_map', 'desktop_broker', 'provider_quota', 'timer_config', 'goal_completion_pilot', 'whatsapp_chats', 'v1_chat_icons_dir', 'metrics_port', 'trusted_loopback_proxy'}
+            'codex_default_model', 'code_mode_host', 'code_mode_host_sha256', 'claude', 'claude_quota_projection', 'codex_quota_projection', 'live_map', 'desktop_broker', 'provider_quota', 'timer_config', 'whatsapp_chats', 'v1_chat_icons_dir', 'metrics_port', 'trusted_loopback_proxy'}
 CLAUDE_PATHS = ('executable', 'account', 'workspace', 'home', 'temporary')
 # Account selection stays with the Claude account reference, never the env.
 CLAUDE_FORBIDDEN_ENV = {'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN',
@@ -140,14 +139,6 @@ def optional(plan):
     timer_grants(plan)
     require(type(plan.get('trusted_loopback_proxy', False)) is bool,
             'loopback proxy trust must be boolean')
-    if 'goal_completion_pilot' in plan:
-        value = plan['goal_completion_pilot']
-        try:
-            parsed = uuid.UUID(value) if type(value) is str else None
-        except ValueError:
-            parsed = None
-        require(parsed is not None and parsed.int != 0 and str(parsed) == value,
-                'canonical goal completion pilot UUID required')
     if 'qualification_record' in plan:
         value = plan['qualification_record']
         require(type(value) is str and value.startswith('/') and value != '/'
@@ -225,6 +216,7 @@ def optional(plan):
     for key,label in (('claude_quota_projection','Claude'),('codex_quota_projection','Codex')):
         if key not in plan:
             continue
+        import uuid
         value=plan[key]
         require((key!='claude_quota_projection' or 'claude' in plan) and type(value) is dict
                 and set(value)=={'directory','account_ref'}
@@ -477,8 +469,6 @@ def prepare(plan):
             if 'managed_limits' in plan:
                 runtime['managed_limits']=plan['managed_limits']
             runtime.update(worker_runtime)
-            if 'goal_completion_pilot' in plan:
-                runtime['goal_completion_pilot']=plan['goal_completion_pilot']
             if 'timer_config' in plan:
                 runtime['timer_config']=plan['timer_config']
             if 'metrics_port' in plan:

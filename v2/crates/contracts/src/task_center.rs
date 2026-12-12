@@ -55,6 +55,41 @@ pub struct TaskGoalContext {
     pub objective: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkTurnRepairReason {
+    MissingDisposition,
+    InterruptedWithoutDisposition,
+}
+
+/// A terminal turn left the associated work for the thread agent to reconcile.
+/// This is separate from the observed provider-run state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTurnRepair {
+    pub reason: WorkTurnRepairReason,
+    pub run_id: uuid::Uuid,
+    pub event_sequence: i64,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRuntimeObservation {
+    Running,
+    Queued,
+    AwaitingAcceptance,
+    Idle,
+}
+
+/// A durable continuation owned by the thread agent. The checkpoint receipt
+/// records the reported work and exact next action, not external verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalTaskWork {
+    pub run_id: uuid::Uuid,
+    pub checkpoint_event_sequence: i64,
+    pub next_action: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRow {
     pub conversation: TaskCenterConversation,
@@ -99,6 +134,12 @@ pub struct TaskRow {
     pub work_fields: WorkFields,
     #[serde(default)]
     pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_turn_repair: Option<WorkTurnRepair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_work: Option<InternalTaskWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_runtime: Option<TaskRuntimeObservation>,
     #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
     pub signals: SignalPreview,
 }

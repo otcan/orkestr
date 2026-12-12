@@ -12,7 +12,7 @@ pub(super) struct PendingWrite {
 impl PendingWrite {
     pub(super) fn new(frame: &serde_json::Value) -> Result<Self, Blocker> {
         let mut bytes = serde_json::to_vec(frame).map_err(|_| Blocker::Protocol)?;
-        if bytes.len() > 65536 || bytes.contains(&b'\n') {
+        if !crate::containment::input_frame_fits(&bytes) || bytes.contains(&b'\n') {
             return Err(Blocker::Protocol);
         }
         bytes.push(b'\n');

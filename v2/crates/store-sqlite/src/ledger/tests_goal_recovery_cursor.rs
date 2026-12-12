@@ -61,6 +61,7 @@ async fn blocked_page_does_not_starve_later_work_and_wrap_survives_restart() {
             .await
             .unwrap();
     }
+    lab.case.finish_turn(&lab.c, "all-source-completions").await;
     let pilot = lab
         .store()
         .clone()
@@ -104,6 +105,11 @@ async fn blocked_page_does_not_starve_later_work_and_wrap_survives_restart() {
             .recovered,
         0
     );
+    // Finish the already scheduled same-goal work before another successor
+    // becomes eligible. The sweep never creates two concurrent goal follow-ups.
+    lab.owner("finish-scheduled-target", complete(pairs[8].1))
+        .await
+        .unwrap();
     lab.owner(
         "cancel-old-request",
         LedgerCommand::RequestCancel(RequestCancel {

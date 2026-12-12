@@ -1,7 +1,7 @@
 use super::*;
 use crate::production_runtime::tests::{claim, ready, setup, Case};
 use orkestr_v2_contracts::ExecutionControlRequest;
-async fn running() -> (Case, CodexSteeringAuthority) {
+pub(super) async fn running() -> (Case, CodexSteeringAuthority) {
     let (f, a, _) = running_with_renewal().await;
     (f, a)
 }
@@ -49,7 +49,11 @@ async fn running_with_renewal() -> (Case, CodexSteeringAuthority, RunRenewalAuth
         .unwrap();
     (f, a, renewal)
 }
-async fn request(f: &Case, a: &CodexSteeringAuthority, key: &str) -> ExecutionSteeringRequest {
+pub(super) async fn request(
+    f: &Case,
+    a: &CodexSteeringAuthority,
+    key: &str,
+) -> ExecutionSteeringRequest {
     let s = f
         .handle
         .execution_run_status(&f.token, &f.owner, &f.conversation, &a.provider.run.run_id)
@@ -69,6 +73,25 @@ async fn request(f: &Case, a: &CodexSteeringAuthority, key: &str) -> ExecutionSt
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_admission_consume_ack_and_original_replay_never_reissue_input() {
     let (f, a) = running().await;
+    let browser = format!("browser:{}", Uuid::new_v4().simple());
+    f.store.save_session(&browser, &f.owner).await.unwrap();
+    f.store
+        .ledger_enroll(&browser, &f.owner, &f.conversation, true)
+        .await
+        .unwrap();
+    let grant = f
+        .store
+        .issue_agent_timer_grant(&browser, &f.owner, &f.conversation)
+        .await
+        .unwrap()
+        .grant;
+    let original = f
+        .store
+        .ledger_agent_snapshot(&grant, &f.conversation)
+        .await
+        .unwrap()
+        .input_message_id
+        .unwrap();
     let req = request(&f, &a, "steer:1").await;
     let (receipt, res) = f
         .handle
@@ -97,6 +120,19 @@ async fn durable_admission_consume_ack_and_original_replay_never_reissue_input()
     else {
         panic!()
     };
+    assert_eq!(
+        delivery.current_work().unwrap()["input_message_id"],
+        receipt.message_id.to_string()
+    );
+    let awaiting_ack = f
+        .store
+        .ledger_agent_snapshot(&grant, &f.conversation)
+        .await
+        .unwrap();
+    assert_eq!(
+        awaiting_ack.current_work.unwrap().input_message_id,
+        original
+    );
     assert_eq!(delivery.text(), req.text);
     assert_eq!(delivery.expected_turn_id(), "native-turn:1");
     assert_eq!(
@@ -109,6 +145,16 @@ async fn durable_admission_consume_ack_and_original_replay_never_reissue_input()
         .acknowledge_codex_steering(*delivery, 8, true)
         .await
         .unwrap();
+    let refreshed = f
+        .store
+        .ledger_agent_snapshot(&grant, &f.conversation)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.input_message_id, Some(original));
+    assert_eq!(
+        refreshed.current_work.unwrap().input_message_id,
+        receipt.message_id.0
+    );
     let after = crate::production_runtime::tests::snapshot(&f.store).await;
     let second = Store::open(&f.root.join("core.sqlite3")).await.unwrap();
     let handle = f.handle.reattach_supervisor(&second).await.unwrap();

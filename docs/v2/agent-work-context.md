@@ -7,7 +7,8 @@ new state before its immutable delivery is issued; it does not reuse the initial
 turn's older observation.
 
 The authenticated agent snapshot endpoint and dispatch use the same canonical
-snapshot queries. Orientation adds existing work fields, verified progress and
+snapshot queries and typed CurrentWork facts. One native projection adds
+role boundaries, turn dispositions, existing work fields, verified progress and
 the Task Center dependency projection. It performs no task, goal, request or
 scheduling mutations and changes no grant.
 
@@ -27,7 +28,8 @@ are placed first, followed by the snapshot's existing priority order. At most
 eight tasks receive additional work metadata. Snapshot pages, metadata limits,
 text excerpts and omitted entries are disclosed.
 
-Fast and parallel Deep turns receive read-only context and no ledger mutation or
+Only a primary Deep turn with an active scoped ledger grant receives recorded
+ledger facts. Fast and parallel Deep turns receive no ledger facts, mutation or
 refresh command. Workers retain their verified delegated instructions and receive
 only a delegation-scope marker, not the parent's ledger. Unenrolled conversations
 remain unchanged. A failed read is unavailable, never an empty ledger.
@@ -48,11 +50,17 @@ grant or instruction to borrow one.
 At the exact 32 KiB input bound, orientation uses a separate native text block
 with its own 8 KiB ceiling. Codex receives two text inputs; Claude receives two
 text content blocks in the same user message. The original owner block stays
-byte-exact and retains the same consumed input identity. This is one inference,
+byte-exact and retains the same consumed input identity. Preexisting Core-added
+slot/history notes in the consumed body also remain intact. This is one inference,
 not an additional conversation or user turn. Both Rust and Python broker checks
-allow only that closed pair, with the original 32 KiB owner-text limit and the
-existing 64 KiB frame gate. A smaller observation or an explicit unavailable
-notice is selected when JSON escaping leaves less frame room. The note reserves
+allow only that closed pair. Core's original 32 KiB owner admission limit stays
+in place; downstream validation preserves the already-consumed body, including
+those trusted notes. Context-bearing frames have a 96 KiB ceiling only when
+removing the observation reconstructs a legacy envelope within 64 KiB. All
+other parent frames retain the 64 KiB limit. This prevents a formerly valid
+input near the frame boundary from failing merely because context was added,
+without admitting an oversized original input. A smaller observation or an
+explicit unavailable notice is selected when escaping leaves less room. The note reserves
 1 KiB for a capacity retry. A continuation after side effects replaces the
 entire input array and never carries the old owner block forward.
 
@@ -62,7 +70,9 @@ does not add a separate task-state MCP endpoint;
 `orkestr_capabilities` itself remains capability discovery, not a ledger read.
 
 State is current at dispatch or steering consumption, not continuously refreshed
-while the model thinks. Agents must read a new snapshot before acting on stale
+while the model thinks. A snapshot refresh follows the latest acknowledged steer
+for its work projection; the original run input still binds command authority.
+Agents must read a new snapshot before acting on stale
 state, and ledger writes retain their existing revision and authorization checks.
 
 ## Verification

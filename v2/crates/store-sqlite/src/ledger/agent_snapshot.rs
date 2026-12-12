@@ -27,7 +27,18 @@ pub(crate) async fn read(
     let requests = requests_with_answers(c, owner, &rows).await?;
     let goals = super::goals::list(c, owner, &here, now).await?;
     let turn_dispositions = super::disposition::snapshot(c, owner, &here).await?;
+    let current_work = match (run, input) {
+        (Some(run), Some(input)) if enrolled => Some(
+            super::current_work::read(c, owner, &here, run, input, now)
+                .await
+                .unwrap_or_else(|_| {
+                    super::current_work::unavailable_state(conversation.0, run, input)
+                }),
+        ),
+        _ => None,
+    };
     Ok(LedgerAgentSnapshot {
+        current_work,
         turn_dispositions,
         conversation_id: conversation.0,
         run_id: run,

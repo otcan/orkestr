@@ -1,6 +1,10 @@
 //! Dispatch-time work context is an observation, never an operation grant.
 use super::*;
 
+/// Bytes excluding the framing newline. Extra space is only for a bounded
+/// work observation whose context-stripped legacy frame still fits 64 KiB.
+pub const AGENT_WORK_CONTEXT_FRAME_MAX: usize = 96 * 1_024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkContextState {

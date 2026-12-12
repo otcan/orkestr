@@ -31,6 +31,10 @@ pub fn Workspace(
     let open_metrics = use_context::<crate::host_metrics_panel::OpenHostMetrics>().0;
     let mut seen_metrics = use_signal(|| *open_metrics.peek());
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
+    let question_focus = use_signal(|| match &initial {
+        Some(Route::ConversationQuestion { id, anchor }) => Some((id.clone(), anchor.clone())),
+        _ => None,
+    });
     let mut title = use_signal(|| "Assistant".to_string());
     let mut ledger_route = use_signal(|| {
         initial
@@ -161,6 +165,7 @@ pub fn Workspace(
             rows_seen,
             execution,
             reload,
+            question_focus,
         },
     );
     let mut link_notice = use_signal(String::new);
@@ -341,6 +346,7 @@ pub fn Workspace(
                     SelectedConversation {
                         key: "{current()}-{session_scope.read().generation()}-{reload}",
                         id: current(), thread_name: title(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
+                        question_anchor: question_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor)),
                         onfiles: move |open: bool| tab.set(if open { Tab::Files } else { Tab::Chat }),
                         onexpired
                     }

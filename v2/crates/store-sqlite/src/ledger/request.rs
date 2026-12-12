@@ -86,25 +86,30 @@ pub(super) async fn open_with_delivery(
     };
     let id = match existing {
         None => {
+            if super::staged_question::reserved(c, &ctx.owner, &conversation, &command.request_key)
+                .await?
+                .is_some()
+            {
+                return Err(ResourceError::Conflict(
+                    "ledger_question_publication_pending",
+                ));
+            }
             let id = Uuid::new_v4();
             let number = next_number(c, true, &ctx.owner).await?;
-            sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms,asked_by_coordinator) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)")
-                .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(command.task_id.map(|t| t.to_string()))
-                .bind(number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
-                .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
-                .bind(command.blocking).bind(action_digest).bind(action_summary).bind(delivery.as_str())
-                .bind(&run).bind(command.expires_ms).bind(ctx.now).bind(ctx.now).bind(coordinator.then_some(true))
-                .execute(&mut *c).await.map_err(unavailable)?;
-            ctx.log()
-                .append(
-                    c,
-                    &conversation,
-                    "request",
-                    &id.to_string(),
-                    1,
-                    "request.opened",
-                )
-                .await?;
+            insert_new(
+                c,
+                ctx,
+                command,
+                &NewRequest {
+                    id: LedgerRequestId(id),
+                    number,
+                    conversation: &conversation,
+                    run: run.as_deref(),
+                    coordinator,
+                    delivery,
+                },
+            )
+            .await?;
             receipt.applied = true;
             id
         }
@@ -150,6 +155,68 @@ pub(super) async fn open_with_delivery(
     let request = load_request(c, &ctx.owner, id).await?;
     receipt.request = Some(ref_of_request(&request));
     Ok(receipt)
+}
+
+struct NewRequest<'a> {
+    id: LedgerRequestId,
+    number: i64,
+    conversation: &'a str,
+    run: Option<&'a str>,
+    coordinator: bool,
+    delivery: RequestDelivery,
+}
+
+async fn insert_new(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &RequestOpen,
+    row: &NewRequest<'_>,
+) -> Result<()> {
+    let (action_digest, action_summary) = match &command.action {
+        Some(action) => (Some(&action.digest), Some(&action.summary)),
+        None => (None, None),
+    };
+    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms,asked_by_coordinator) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)")
+                .bind(row.id.to_string()).bind(&ctx.owner).bind(row.conversation).bind(command.task_id.map(|t| t.to_string()))
+                .bind(row.number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
+                .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
+                .bind(command.blocking).bind(action_digest).bind(action_summary).bind(row.delivery.as_str())
+                .bind(row.run).bind(command.expires_ms).bind(ctx.now).bind(ctx.now).bind(row.coordinator.then_some(true))
+                .execute(&mut *c).await.map_err(unavailable)?;
+    ctx.log()
+        .append(
+            c,
+            row.conversation,
+            "request",
+            &row.id.to_string(),
+            1,
+            "request.opened",
+        )
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn publish_staged(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    question: &StagedQuestion,
+) -> Result<()> {
+    let run = question.run_id.to_string();
+    insert_new(
+        c,
+        ctx,
+        &question.draft,
+        &NewRequest {
+            id: question.id,
+            number: question.number,
+            conversation,
+            run: Some(&run),
+            coordinator: false,
+            delivery: RequestDelivery::InReply,
+        },
+    )
+    .await
 }
 
 pub(super) async fn cancel(
