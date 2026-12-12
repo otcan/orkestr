@@ -213,16 +213,20 @@ pub(super) fn VerifiedEvidence(
     use orkestr_v2_ui::route::{InputBookmark, Route};
 
     let evidence = mark.evidence.evidence;
-    let message_href = (evidence.kind == WorkEvidenceKind::Message)
-        .then(|| {
-            let message = uuid::Uuid::parse_str(&evidence.source_id).ok()?;
-            let sequence = mark.message_sequence.filter(|sequence| *sequence > 0)?;
-            Some(Route::ConversationInput {
-                id: conversation,
-                anchor: InputBookmark { message, sequence },
-            }.hash())
-        })
-        .flatten();
+    let message_href = match (evidence.kind, mark.message_sequence) {
+        (WorkEvidenceKind::Message, Some(sequence)) if sequence > 0 => {
+            uuid::Uuid::parse_str(&evidence.source_id)
+                .ok()
+                .map(|message| {
+                    Route::ConversationInput {
+                        id: conversation,
+                        anchor: InputBookmark { message, sequence },
+                    }
+                    .hash()
+                })
+        }
+        _ => None,
+    };
     rsx! {
         div {
             dt { "Result evidence" }

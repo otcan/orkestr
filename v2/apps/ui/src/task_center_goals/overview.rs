@@ -63,12 +63,17 @@ pub(super) fn GoalItem(
         .as_ref()
         .map(|mark| format!("{} · {}", mark.summary, ledger::ago(now, mark.occurred_ms)));
     let next_step = match goal.recorded {
-        Some(recorded) => recorded.next_step.map(|step| ("Last recorded next step", step)),
+        Some(recorded) => recorded
+            .next_step
+            .map(|step| ("Last recorded next step", step)),
         None if has_decision => None,
-        None => state.next_recommendation.map(|step| ("Suggested next step", step)),
+        None => state
+            .next_recommendation
+            .map(|step| ("Suggested next step", step)),
     };
     let next_step = next_step.or_else(|| {
-        sole_task.and_then(|task| task.work.next_action.clone())
+        sole_task
+            .and_then(|task| task.work.next_action.clone())
             .map(|step| ("Linked task next step", step))
     });
     let needs_reconciliation = disposition == Some("Needs next-task reconciliation");
