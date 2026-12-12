@@ -34,7 +34,7 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, answer.request.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
-    if let Some(source) = answer.source {
+    if answer.source.is_some() || request.requires_historical_question_anchor() {
         if !matches!(
             ctx.caller,
             Caller::Owner {
@@ -45,6 +45,9 @@ pub(super) async fn respond(
         ) {
             return Err(ResourceError::Unauthorized);
         }
+        let source = answer.source.ok_or(ResourceError::Conflict(
+            "ledger_request_response_source_unverified",
+        ))?;
         if !super::request::source_matches(c, &ctx.owner, &request, source).await? {
             return Err(ResourceError::Conflict(
                 "ledger_request_response_source_unverified",

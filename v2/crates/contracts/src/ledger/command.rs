@@ -26,6 +26,9 @@ pub enum LedgerCommand {
     /// Agent-only information request, published with its accepted thread reply.
     #[serde(rename = "request.stage")]
     RequestStage(RequestOpen),
+    /// Agent-only recovery of a previously published information question.
+    #[serde(rename = "request.adopt_question")]
+    RequestAdoptQuestion(RequestAdoptQuestion),
     #[serde(rename = "request.cancel")]
     RequestCancel(RequestCancel),
     /// Owner browser only: link one unlinked request and advance its revision.
@@ -83,6 +86,7 @@ impl LedgerCommand {
             Self::TaskControl(_) => "task.control",
             Self::RequestOpen(_) => "request.open",
             Self::RequestStage(_) => "request.stage",
+            Self::RequestAdoptQuestion(_) => "request.adopt_question",
             Self::RequestCancel(_) => "request.cancel",
             Self::RequestLinkTask(_) => "request.link_task",
             Self::RequestRespond(_) => "request.respond",
@@ -124,6 +128,7 @@ impl LedgerCommand {
                     && c.context.is_some()
                     && !c.question.contains(['\r', '\n'])
             }
+            Self::RequestAdoptQuestion(c) => c.is_valid(),
             Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
             Self::RequestLinkTask(c) => c.is_valid(),
             Self::RequestRespond(c) => {
@@ -429,6 +434,32 @@ impl RequestLinkTask {
 
 fn valid_question_anchor(source: &QuestionAnchor) -> bool {
     !source.completion_event_id.0.is_nil() && source.acceptance_sequence > 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestAdoptQuestion {
+    pub source: QuestionAnchor,
+    pub task_id: LedgerTaskId,
+    pub expected_task_revision: i64,
+    pub goal_id: LedgerGoalId,
+    pub expected_goal_revision: i64,
+    pub question: String,
+    pub context: String,
+    pub after_answer: String,
+}
+
+impl RequestAdoptQuestion {
+    fn is_valid(&self) -> bool {
+        valid_question_anchor(&self.source)
+            && !self.task_id.0.is_nil()
+            && !self.goal_id.0.is_nil()
+            && self.expected_task_revision > 0
+            && self.expected_goal_revision > 0
+            && valid_ledger_text(&self.question, LEDGER_TEXT_MAX)
+            && valid_ledger_text(&self.context, LEDGER_TEXT_MAX)
+            && line(&self.after_answer)
+    }
 }
 
 /// The owner's answer to one revision of a request.

@@ -25,14 +25,14 @@ pub fn AnchoredRequestControls(
     let cards: Vec<_> = snapshot
         .as_ref()
         .into_iter()
-        .flat_map(|list| list.anchored_reviews(&conversation, &anchor, &source_text, now))
+        .flat_map(|list| list.anchored_requests(&conversation, &anchor, &source_text, now))
         .cloned()
         .collect();
     if cards.is_empty() {
         return rsx! {};
     }
     rsx! {
-        ul { class: "ledger-cards anchored-request-controls", "aria-label": "Decisions for this reply",
+        ul { class: "ledger-cards anchored-request-controls", "aria-label": "Requests for this reply",
             for item in cards {
                 NeedsYouCard { key: "{item.request.id}", item, at_source: true }
             }
@@ -44,6 +44,7 @@ pub fn AnchoredRequestControls(
 pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
+    let historical = request.requires_historical_question_anchor();
     let goal_proposal = item.goal_review.is_some();
     let now = (ledger.clock)();
     let expired = request.expires_ms.is_some_and(|expires| expires <= now);
@@ -70,7 +71,7 @@ pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) ->
         use_callback(move |response| {
             if busy
                 || incomplete
-                || (at_source && source.is_none())
+                || ((at_source || historical) && source.is_none())
                 || request.state != RequestState::Open
                 || request
                     .expires_ms
@@ -106,6 +107,7 @@ pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) ->
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
     let id = request.conversation_id.to_string();
+    let original_available = item.question_anchor.is_some();
     let thread = match item.question_anchor {
         Some(anchor) => Route::ConversationQuestion { id, anchor },
         None => Route::Conversation { id, tab: Tab::Chat },
@@ -174,6 +176,11 @@ pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) ->
                 p { class: "ledger-status", role: "status", "This request has expired." }
             } else if incomplete {
                 p { class: "ledger-error", role: "alert", "Decision details unavailable." }
+            } else if historical && !at_source {
+                p { class: "ledger-status",
+                    if original_available { "Answer at the original question in this thread." }
+                    else { "The original question is unavailable." }
+                }
             } else if request.kind == RequestKind::Choice {
                 div { class: "ledger-answer", role: "group", "aria-label": "Options for {request.short_ref}",
                     label { class: "ledger-label", "Note (optional)"

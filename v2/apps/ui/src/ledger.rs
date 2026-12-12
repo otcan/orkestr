@@ -75,7 +75,7 @@ impl NeedsYou {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
     }
 
-    pub fn anchored_reviews<'a>(
+    pub fn anchored_requests<'a>(
         &'a self,
         thread: &str,
         anchor: &'a QuestionAnchor,
@@ -86,10 +86,16 @@ impl NeedsYou {
             let request = &item.request;
             item.question_anchor.as_ref() == Some(anchor)
                 && request.state == RequestState::Open
-                && request.delivery == RequestDelivery::InReply
                 && request.expires_ms.is_none_or(|expires| expires > now)
-                && matches!(request.kind, RequestKind::Approval | RequestKind::Review)
-                && opening_question(source_text, &request.short_ref, &request.question)
+                && match (request.delivery, request.kind) {
+                    (RequestDelivery::InReply, RequestKind::Approval | RequestKind::Review) => {
+                        opening_question(source_text, &request.short_ref, &request.question)
+                    }
+                    (RequestDelivery::WebOnly, RequestKind::Information) => {
+                        anchor.matches_historical_request(request, source_text)
+                    }
+                    _ => false,
+                }
         })
     }
 
