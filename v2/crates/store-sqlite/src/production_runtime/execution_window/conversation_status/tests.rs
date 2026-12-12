@@ -298,6 +298,7 @@ async fn each_snapshot_reads_current_queue_without_reusing_a_previous_result() {
     let queue = last[0].queue.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(queue.queued_total, 0);
     assert!(queue.entries.is_empty());
+    assert!(last[0].execution.as_ref().unwrap().is_none());
     f.store.close().await;
     std::fs::remove_dir_all(f.root).unwrap();
 }
