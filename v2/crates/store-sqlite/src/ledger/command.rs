@@ -90,6 +90,15 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::RequestLinkTask(_),
+        ) => Ok(()),
+        (_, C::RequestLinkTask(_)) => Err(ResourceError::Unauthorized),
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _) | (Caller::Owner { .. }, C::RequestStage(_)) => {
@@ -228,11 +237,13 @@ pub(super) async fn apply_unstored(
         C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
         C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
+        C::RequestLinkTask(command) => super::request_link::link(c, &ctx, command).await,
         C::RequestRespond(command) => {
             let answer = super::respond::Answer {
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: command.source.as_ref(),
                 bound_message: None,
             };
             super::respond::respond(c, &ctx, answer).await
@@ -242,6 +253,7 @@ pub(super) async fn apply_unstored(
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: None,
                 bound_message: Some(command.source_message_id),
             };
             super::respond::respond(c, &ctx, answer).await

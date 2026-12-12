@@ -278,41 +278,7 @@ pub(crate) async fn publish(
 
 fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     let reference = request_ref(staged.number);
-    // Prepared questions go in the first contiguous plain block, immediately
-    // after any required task registration line. Earlier markup could turn
-    // an otherwise exact line into a code block or quoted excerpt.
-    let mut lines = text
-        .lines()
-        .skip_while(|line| line.trim().is_empty())
-        .peekable();
-    if lines.peek().is_some_and(|line| registration_line(line)) {
-        lines.next();
-    }
-    lines
-        .map_while(|line| {
-            let (label, question) = line.split_once(' ')?;
-            (parse_request_ref(label).is_some() && !contains_literal_line_break(question))
-                .then_some((label, question))
-        })
-        .any(|(label, question)| {
-            label == reference
-                && question
-                    .split_whitespace()
-                    .eq(staged.draft.question.split_whitespace())
-        })
-}
-
-fn registration_line(line: &str) -> bool {
-    line.strip_prefix("Task T-")
-        .and_then(|line| line.split_once(" registered: "))
-        .is_some_and(|(number, tail)| {
-            number.parse::<u64>().is_ok_and(|number| number > 0)
-                && !contains_literal_line_break(tail)
-        })
-}
-
-fn contains_literal_line_break(line: &str) -> bool {
-    line.contains("\\n") || line.contains("\\r")
+    opening_question(text, &reference, &staged.draft.question)
 }
 
 /// Agent-only readback. A failed stage is repair work, not an owner card.

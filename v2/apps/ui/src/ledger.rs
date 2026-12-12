@@ -3,10 +3,11 @@
 //! to `POST /api/v2/ledger/commands`. Receipts never say work "started" or
 //! "resumed": start is observed later, as a continuation in state `started`.
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, ContinuationHold, ContinuationState, DisplayState, LedgerCommand,
-    LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
-    NeedsYouSnapshot, RequestKind, RequestRespond, ResponseValidation, ResponseValue,
-    TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
+    opening_question, ApprovalDecision, ContinuationHold, ContinuationState, DisplayState,
+    LedgerCommand, LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem,
+    NeedsYouRequest, NeedsYouSnapshot, QuestionAnchor, RequestDelivery, RequestKind,
+    RequestRespond, RequestState, ResponseValidation, ResponseValue, TaskControlCommand,
+    TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -72,6 +73,24 @@ impl NeedsYou {
 
     pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn anchored_reviews<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+        source_text: &'a str,
+        now: i64,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            let request = &item.request;
+            item.question_anchor.as_ref() == Some(anchor)
+                && request.state == RequestState::Open
+                && request.delivery == RequestDelivery::InReply
+                && request.expires_ms.is_none_or(|expires| expires > now)
+                && matches!(request.kind, RequestKind::Approval | RequestKind::Review)
+                && opening_question(source_text, &request.short_ref, &request.question)
+        })
     }
 
     pub fn threads(&self) -> Vec<(&str, &[NeedsYouRequest])> {
@@ -387,11 +406,16 @@ pub fn approval_response(
 }
 
 /// `request.respond` against the revision the owner saw.
-pub fn respond_command(request: &LedgerRequest, response: ResponseValue) -> LedgerCommand {
+pub fn respond_command(
+    request: &LedgerRequest,
+    response: ResponseValue,
+    source: Option<QuestionAnchor>,
+) -> LedgerCommand {
     LedgerCommand::RequestRespond(RequestRespond {
         request_id: request.id,
         expected_request_revision: request.revision,
         response,
+        source,
     })
 }
 

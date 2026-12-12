@@ -337,6 +337,7 @@ async fn apply(
             request_id: LedgerRequestId(named.request),
             expected_request_revision: named.revision,
             response: value,
+            source: None,
         }),
     };
     let mut savepoint = Connection::begin(&mut **tx).await.map_err(unavailable)?;
