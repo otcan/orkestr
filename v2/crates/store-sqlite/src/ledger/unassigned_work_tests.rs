@@ -78,7 +78,7 @@ async fn explicit_unassigned_replays_and_requires_the_exact_link_to_clear() {
         conflict,
         Err(ResourceError::Conflict("ledger_command_conflict"))
     );
-    assert_eq!(visible(&lab).await, [saved.clone()]);
+    assert_eq!(visible(&lab).await.as_slice(), std::slice::from_ref(&saved));
     assert_eq!(owner_view(&lab).await.unassigned_work.as_ref(), Some(saved));
     assert_eq!(lab.count("SELECT count(*) FROM ledger_tasks").await, 1);
     assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
@@ -94,7 +94,7 @@ async fn explicit_unassigned_replays_and_requires_the_exact_link_to_clear() {
     )
     .await;
     lab.next_turn("second-turn").await;
-    assert_eq!(visible(&lab).await, [saved.clone()]);
+    assert_eq!(visible(&lab).await.as_slice(), std::slice::from_ref(&saved));
     lab.owner(
         "unrelated-current-task",
         LedgerCommand::TaskLinkMessage(TaskMessageLink {
@@ -105,7 +105,7 @@ async fn explicit_unassigned_replays_and_requires_the_exact_link_to_clear() {
     )
     .await
     .unwrap();
-    assert_eq!(visible(&lab).await, [saved.clone()]);
+    assert_eq!(visible(&lab).await.as_slice(), std::slice::from_ref(&saved));
     assert_eq!(
         declare(&lab, input.clone()).await,
         Err(ResourceError::Conflict("ledger_unassigned_source_mismatch"))
