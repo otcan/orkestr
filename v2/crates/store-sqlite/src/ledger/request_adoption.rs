@@ -10,6 +10,58 @@ pub(super) fn reserved_key(key: &str) -> bool {
     key.starts_with(HISTORICAL_QUESTION_KEY_PREFIX)
 }
 
+/// An answer satisfies the information request alone. The task or its goal
+/// can still have an independent continuation condition.
+pub(super) async fn continuation_wait(
+    c: &mut Conn,
+    owner: &str,
+    task: &LedgerTask,
+) -> Result<Option<&'static str>> {
+    let task_id = task.id.to_string();
+    let dependency: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_dependencies
+         WHERE owner_id=? AND conversation_id=? AND task_id=?
+           AND state='waiting' AND kind<>'scheduled_time')",
+    )
+    .bind(owner)
+    .bind(task.conversation_id.to_string())
+    .bind(&task_id)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if dependency {
+        return Ok(Some("waiting_on_dependency"));
+    }
+    if task.next_check_ms.is_some() {
+        return Ok(Some("waiting_for_scheduled_check"));
+    }
+    let fields = work::load_fields(c, owner, WorkSubject::Task { id: task.id }).await?;
+    if let Some(wait) = fields_wait(&fields) {
+        return Ok(Some(wait));
+    }
+    let Some(goal) = task_links::goal_for_task(c, owner, &task_id).await? else {
+        return Ok(Some("waiting_for_active_goal"));
+    };
+    if staged_question::active_goal_revision(c, owner, &task.conversation_id.to_string(), goal)
+        .await?
+        .is_none()
+    {
+        return Ok(Some("waiting_for_active_goal"));
+    }
+    let fields = work::load_fields(c, owner, WorkSubject::Goal { id: goal }).await?;
+    Ok(fields_wait(&fields))
+}
+
+fn fields_wait(fields: &WorkFields) -> Option<&'static str> {
+    if matches!(fields.wait, RecordedWait::Conditions { .. }) {
+        return Some("waiting_on_recorded_condition");
+    }
+    if matches!(fields.next_check, AdvisoryCheck::Date { .. }) {
+        return Some("waiting_for_advisory_check");
+    }
+    None
+}
+
 pub(super) async fn adopt(
     c: &mut Conn,
     ctx: &Ctx<'_>,

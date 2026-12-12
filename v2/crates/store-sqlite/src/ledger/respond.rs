@@ -196,6 +196,7 @@ pub(super) async fn respond(
                     task.as_ref(),
                     response_id,
                     recorder.source_message,
+                    &mut receipt.note,
                 )
                 .await?
             };
@@ -313,6 +314,7 @@ async fn continue_after(
     task: Option<&LedgerTask>,
     response: Uuid,
     carrier: Option<Uuid>,
+    note: &mut Option<String>,
 ) -> Result<(Option<ContinuationRef>, Vec<String>)> {
     if request.asked_by_coordinator {
         // The owner message remains an ordinary input. Web card answers
@@ -332,6 +334,14 @@ async fn continue_after(
             let remaining = blockers(c, log.owner, task.id, Some(request.id)).await?;
             if !remaining.is_empty() {
                 return Ok((None, remaining));
+            }
+            if request.requires_historical_question_anchor() {
+                if let Some(wait) =
+                    super::request_adoption::continuation_wait(c, log.owner, task).await?
+                {
+                    *note = Some(wait.into());
+                    return Ok((None, Vec::new()));
+                }
             }
             // Reuse only a continuation nothing has taken over yet (pending
             // or held). The owner's own message takes a pending one over:

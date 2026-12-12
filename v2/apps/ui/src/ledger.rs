@@ -333,6 +333,20 @@ fn accepted_text(receipt: &LedgerReceipt) -> String {
             receipt.remaining_blockers.join(", ")
         );
     }
+    let independent_wait = match receipt.note.as_deref() {
+        Some("waiting_on_dependency") => Some("an independent dependency"),
+        Some("waiting_for_scheduled_check") => Some("a scheduled check"),
+        Some("waiting_for_advisory_check") => Some("its recorded review date"),
+        Some("waiting_on_recorded_condition") => Some("a recorded condition"),
+        Some("waiting_for_active_goal") => {
+            return "The answer is saved. The task needs an active goal before work can continue."
+                .into()
+        }
+        _ => None,
+    };
+    if let Some(wait) = independent_wait {
+        return format!("The answer is saved. The task is still waiting for {wait}.");
+    }
     match &receipt.continuation {
         Some(c) => match (c.state, c.hold) {
             (ContinuationState::Held, Some(ContinuationHold::Paused)) => {

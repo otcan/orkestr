@@ -2,6 +2,9 @@ use super::*;
 use crate::ledger::tests_fixture::*;
 use orkestr_v2_contracts::InputAuthor;
 
+#[path = "request_adoption_wait_tests.rs"]
+mod waits;
+
 const QUESTION: &str = "Which format should the synthetic report use?";
 
 async fn historical_question(lab: &Lab, text: &str) -> RequestAdoptQuestion {

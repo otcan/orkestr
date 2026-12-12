@@ -571,8 +571,8 @@ pub struct LedgerReceipt {
     /// Short refs (`R-n`) of open blocking requests still gating the task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining_blockers: Vec<String>,
-    /// Stable machine code explaining a non-applied outcome, e.g.
-    /// `request_already_answered`, `request_revised`, `task_cancelled`.
+    /// Stable machine code explaining the outcome, e.g.
+    /// `request_revised`, `task_cancelled`, `waiting_on_dependency`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Server-rendered confirmation for an automatic registration.
