@@ -73,6 +73,8 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   assert.equal(await page.$(`${byThread} sample`), null, 'HTML-looking titles render as text');
 
   await page.click(tab('goals'));
+  await page.waitForSelector('.task-center-goal-filters button:first-child', { visible: true });
+  await page.click('.task-center-goal-filters button:first-child');
   const empty = `[data-thread="${B}"]`;
   await text(empty, 'Research notes');
   await click(empty, 'Set goal');
@@ -81,6 +83,7 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   await text(empty, '1 goal');
   const row = `.task-center-row[data-goal="${b.goals[0].id}"]`;
   await text(`${row} [data-state=owner-set]`, 'Owner-set');
+  await page.click(`${row} > details > summary`);
   await click(row, 'Edit goal');
   const dialog = `${row} dialog[open]`;
   await page.waitForSelector(`${dialog}[aria-modal=true]`);
@@ -136,6 +139,9 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   assert.deepEqual(await page.$$eval(`${empty} .task-center-row h4`, rows => rows.map(row => row.textContent)),
     ['Publish independent test cases', 'Publish the verified independent catalog']);
 
+  if (!await page.$eval(`${row} > details`, details => details.open)) {
+    await page.click(`${row} > details > summary`);
+  }
   await click(row, 'Edit goal');
   await page.waitForSelector(dialog, { visible: true });
   await page.select(`${dialog} select`, 'done');

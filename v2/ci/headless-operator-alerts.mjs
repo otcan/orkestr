@@ -41,6 +41,7 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.waitForSelector('.chat-needs-you');
     const priorChatCounts = await chatCounts();
     await page.click('.global-needs-you');
+    await page.waitForFunction(() => location.hash === '#ledger/goals');
     await page.click('.task-center-views a[href="#ledger"]');
     await page.waitForSelector('.ledger-thread .ledger-card');
     await counter(2);
