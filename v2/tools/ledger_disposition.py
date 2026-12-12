@@ -20,7 +20,11 @@ Work turn disposition
   agent owns the next action; it does not claim a provider process is running.
 - Waiting names an existing open blocking request_id or waiting dependency_key;
   use the existing request rather than asking it again. next_action says what
-  event/check resumes the work. An exact request.stage ID for this turn can be
+  event/check resumes the work. A structured work-fields condition or advisory
+  review date on the exact current task revision can also support waiting
+  without either reference. A review date does not schedule an automatic check.
+  Record turn-disposition explicitly; work-fields does not settle the turn.
+  An exact request.stage ID for this turn can be
   recorded as waiting, but the disposition remains pending until the accepted
   question is published. A failed publication leaves reconciliation for the agent.
   Complete only via task-complete with evidence,
@@ -45,7 +49,7 @@ HINTS = {
     'ledger_turn_internal_owner_required': 'Internal work needs the responsible agent or thread.',
     'ledger_turn_internal_blocked': 'The task has a recorded blocker. Use waiting, resolve it, or split independently runnable work into its own authorized task.',
     'ledger_turn_successor_blocked': 'The next task has a blocker. Record its precise wait instead of a runnable next task.',
-    'ledger_turn_wait_unrecorded': 'Name an existing open task request or waiting dependency.',
+    'ledger_turn_wait_unrecorded': 'Use a live task request, waiting dependency, or recorded structured condition/review date on the current task revision.',
     'ledger_turn_wait_owner_mismatch': 'An unanswered request needs the owner; a received answer needs the agent to validate it.',
     'ledger_turn_continuation_missing': 'The named continuation is not currently recorded for this task.',
     'ledger_turn_not_unreconciled': 'The earlier turn is not awaiting reconciliation.',

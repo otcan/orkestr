@@ -63,6 +63,9 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                 h4 { class: "ledger-question", "{request.question}" }
             }
             p { class: "ledger-meta", "{step}" }
+            if request.requires_historical_question_anchor() {
+                p { class: "ledger-meta", "From an earlier message in this thread." }
+            }
             if checking {
                 p { class: "ledger-status", "Your answer is recorded and is being checked." }
             } else if request.blocking {
@@ -83,10 +86,12 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
 pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
+    let historical = request.requires_historical_question_anchor();
     let goal_proposal = item.goal_review.is_some();
     let now = (ledger.clock)();
     let expired = request.expires_ms.is_some_and(|expires| expires <= now);
     let incomplete = source_unavailable
+        || (historical && item.question_anchor.is_none())
         || request.question.trim().is_empty()
         || (request.kind == RequestKind::Approval
             && request
@@ -207,6 +212,9 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
             if let Some(thread) = thread {
                 a { class: "request-source-link", href: thread.hash(), "View original message" }
             }
+            if historical {
+                p { class: "ledger-meta", "Your answer is recorded against this original question." }
+            }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
             } else if !request.state.is_unresolved() {
@@ -214,7 +222,10 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
             } else if expired {
                 p { class: "ledger-status", role: "status", "This request has expired." }
             } else if incomplete {
-                p { class: "ledger-error", role: "alert", "Decision details unavailable." }
+                p { class: "ledger-error", role: "alert",
+                    if historical { "The original question is unavailable." }
+                    else { "Decision details unavailable." }
+                }
             } else if request.kind == RequestKind::Choice {
                 div { class: "ledger-answer", role: "group", "aria-label": "Options for {request.short_ref}",
                     label { class: "ledger-label", "Note (optional)"

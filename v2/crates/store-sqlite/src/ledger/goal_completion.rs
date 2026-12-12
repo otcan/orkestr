@@ -3,6 +3,10 @@
 //! command receipts and the timer supervisor remains the only launcher.
 use super::*;
 
+#[cfg(test)]
+mod deferral_tests;
+pub(crate) mod disposition;
+
 pub(super) const MARKER: &str = "continuation.goal_completion_scheduled";
 pub(super) const RECONCILED: &str = "task.goal_completion_reconciled";
 pub(super) const DEFERRED: &str = "task.goal_completion_deferred";
@@ -15,15 +19,58 @@ pub(super) struct ReadySuccessor {
     pub target_revision: i64,
 }
 
+pub(super) enum SuccessorSelection {
+    Ready(ReadySuccessor),
+    Deferred,
+    NoSelection(GoalCompletionFinding),
+}
+
+impl SuccessorSelection {
+    pub(super) fn candidate(&self) -> Option<&ReadySuccessor> {
+        match self {
+            Self::Ready(candidate) => Some(candidate),
+            Self::Deferred | Self::NoSelection(_) => None,
+        }
+    }
+}
+
+enum Decision {
+    Reconciled,
+    Deferred,
+    NoSelection(GoalCompletionFinding),
+}
+
 /// The same eligibility rule is used for live completion and recovery.
 pub(super) async fn ready_successor(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
     source: LedgerTaskId,
-) -> Result<Option<ReadySuccessor>> {
+) -> Result<SuccessorSelection> {
     if !super::goals::enabled(c, owner, conversation).await? {
-        return Ok(None);
+        return Ok(SuccessorSelection::Deferred);
+    }
+    let goal_available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
+         JOIN ledger_tasks source ON source.id=l.task_id AND source.owner_id=l.owner_id
+         JOIN ledger_goals g ON g.id=l.goal_id AND g.owner_id=l.owner_id
+           AND g.conversation_id=source.conversation_id
+         WHERE l.owner_id=?1 AND source.conversation_id=?2 AND l.task_id=?3
+           AND l.set_by='owner' AND source.control='enabled'
+           AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
+           AND json_array_length(g.state,'$.blockers')=0
+           AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=g.owner_id
+             AND w.goal_id=g.id AND (json_extract(w.fields,'$.wait.kind')='conditions'
+               OR json_extract(w.fields,'$.next_check.kind')='date')))",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(source.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if !goal_available {
+        return Ok(SuccessorSelection::Deferred);
     }
     let candidates: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
         "SELECT t.id,d.dependency_key,g.id,g.revision,t.revision
@@ -56,10 +103,43 @@ pub(super) async fn ready_successor(
     .fetch_all(&mut *c)
     .await
     .map_err(unavailable)?;
-    let [(target, dependency, goal, goal_revision, target_revision)] = candidates.as_slice() else {
-        return Ok(None);
+    let (target, dependency, goal, goal_revision, target_revision) = match candidates.as_slice() {
+        [candidate] => candidate,
+        [] => {
+            // A structural successor can be paused, planned or waiting on
+            // another condition. Those are deferrals, not missing work.
+            let deferred: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_dependencies d
+                 JOIN ledger_tasks t ON t.id=d.task_id AND t.owner_id=d.owner_id
+                   AND t.conversation_id=d.conversation_id
+                 JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id
+                   AND a.owner_id=d.owner_id AND a.set_by='owner'
+                 JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
+                   AND b.goal_id=a.goal_id AND b.set_by='owner'
+                 WHERE d.owner_id=?1 AND d.conversation_id=?2 AND d.upstream_task_id=?3
+                   AND d.kind='task_outcome' AND d.state='waiting'
+                   AND t.created_by='owner' AND t.lifecycle IN ('planned','active'))",
+            )
+            .bind(owner)
+            .bind(conversation)
+            .bind(source.to_string())
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+            if deferred {
+                return Ok(SuccessorSelection::Deferred);
+            }
+            return Ok(SuccessorSelection::NoSelection(
+                GoalCompletionFinding::NoMatchingSuccessor,
+            ));
+        }
+        _ => {
+            return Ok(SuccessorSelection::NoSelection(
+                GoalCompletionFinding::MultipleMatchingSuccessors,
+            ))
+        }
     };
-    Ok(Some(ReadySuccessor {
+    Ok(SuccessorSelection::Ready(ReadySuccessor {
         target: LedgerTaskId(Uuid::parse_str(target).map_err(unavailable)?),
         dependency: dependency.clone(),
         goal: goal.clone(),
@@ -113,22 +193,41 @@ async fn reconcile(
     // Both paths run in a writer transaction. A temporary blocker keeps the
     // completion eligible for the timer's bounded retry instead of consuming it.
     let decision = schedule_successor(c, caller, &conversation, completed, source).await?;
-    Log {
+    let log = Log {
         owner: &owner,
         actor: LedgerActor::System,
         channel: LedgerChannel::System,
         command_id: &claim,
         now: now_ms(),
-    }
-    .append(
+    };
+    log.append(
         c,
         &conversation,
         "task",
         &source_id,
         source.revision,
-        decision,
+        match decision {
+            Decision::Deferred => DEFERRED,
+            _ => RECONCILED,
+        },
     )
     .await?;
+    if let Decision::NoSelection(finding) = decision {
+        // Supplemental readback cannot undo an authenticated completion.
+        if let Err(error) = disposition::record(
+            c,
+            &log,
+            &conversation,
+            completed.event_sequence,
+            source,
+            finding,
+            None,
+        )
+        .await
+        {
+            eprintln!("goal completion check evidence unavailable: {error:?}");
+        }
+    }
     Ok(())
 }
 
@@ -138,24 +237,26 @@ async fn schedule_successor(
     conversation: &str,
     completed: &LedgerReceipt,
     source: &TaskRef,
-) -> Result<&'static str> {
+) -> Result<Decision> {
     let owner = caller.owner().to_string();
-    let Some(ReadySuccessor {
+    let candidate = match ready_successor(c, &owner, conversation, source.id).await? {
+        SuccessorSelection::Ready(candidate) => candidate,
+        SuccessorSelection::Deferred => return Ok(Decision::Deferred),
+        SuccessorSelection::NoSelection(finding) => return Ok(Decision::NoSelection(finding)),
+    };
+    let ReadySuccessor {
         target,
         dependency,
         goal,
         goal_revision,
         target_revision,
-    }) = ready_successor(c, &owner, conversation, source.id).await?
-    else {
-        return Ok(RECONCILED);
-    };
+    } = candidate;
     let Some(run) = caller.run() else {
-        return Ok(RECONCILED);
+        return Ok(Decision::Reconciled);
     };
     let goal_has_pending_follow_up = pending_follow_up(c, &owner, &goal).await?;
     if goal_has_pending_follow_up {
-        return Ok(DEFERRED);
+        return Ok(Decision::Deferred);
     }
     let already_caused: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ledger_system_continuations
@@ -172,13 +273,13 @@ async fn schedule_successor(
             .0
             .disabled()
     {
-        return Ok(RECONCILED);
+        return Ok(Decision::Reconciled);
     }
     if !super::command::blockers(c, &owner, target, None)
         .await?
         .is_empty()
     {
-        return Ok(DEFERRED);
+        return Ok(Decision::Deferred);
     }
     let command_id = format!("t32:{}:{goal}:{target_revision}", completed.event_sequence);
     let envelope = LedgerCommandEnvelope {
@@ -214,7 +315,7 @@ async fn schedule_successor(
         )
         .await?;
     }
-    Ok(RECONCILED)
+    Ok(Decision::Reconciled)
 }
 
 /// A goal advances one already scheduled follow-up at a time.

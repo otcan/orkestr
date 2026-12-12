@@ -147,6 +147,7 @@ impl Store {
             now_ms(),
             query,
             &signals::cut_json(cuts)?,
+            self.goal_completion_pilot.as_deref(),
         )
         .await?;
         tx.commit().await.map_err(unavailable)?;

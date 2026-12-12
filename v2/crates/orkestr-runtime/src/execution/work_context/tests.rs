@@ -153,6 +153,14 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
         latest_decision: None,
         work_fields: WorkFields::default(),
         last_verified_progress: None,
+        completion_check: Some(GoalCompletionCheck {
+            finding: GoalCompletionFinding::NoMatchingSuccessor,
+            task_id: LedgerTaskId(Uuid::from_u128(500)),
+            task_short_ref: "T-20".into(),
+            task_revision: 2,
+            completion_event_sequence: 37,
+            checked_ms: 120,
+        }),
         recorded: None,
     });
     context.current_task_ids = vec![task_id];
@@ -180,6 +188,14 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
         Value::Null
     );
     assert_eq!(state["goals"][0]["accepted_done_condition"], Value::Null);
+    assert_eq!(
+        state["goals"][0]["completion_check"]["finding"],
+        "no_matching_successor"
+    );
+    assert_eq!(
+        state["goals"][0]["completion_check"]["completion_event_sequence"],
+        37
+    );
     assert_eq!(state["omitted"]["tasks_from_snapshot"], 10);
     assert_eq!(state["omitted"]["task_metadata"], true);
 }

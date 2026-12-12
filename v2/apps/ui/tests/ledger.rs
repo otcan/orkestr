@@ -100,6 +100,13 @@ fn receipts_use_the_contract_wording() {
         receipt_text(&with_response("accepted", blockers)),
         "Recorded. This still waits for R-8, R-9."
     );
+    assert_eq!(
+        receipt_text(&with_response(
+            "accepted",
+            json!({"note": "waiting_for_advisory_check"})
+        )),
+        "The answer is saved. The task is still waiting for its recorded review date."
+    );
     let paused = json!({"continuation": {"id": R1, "state": "held", "hold": "paused"}});
     assert_eq!(
         receipt_text(&with_response("accepted", paused)),

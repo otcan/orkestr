@@ -17,8 +17,10 @@ scheduling mutations and changes no grant.
 The bounded context contains conversation, run and input identities, sample time,
 snapshot sequence, role, goals with their recorded success condition, open tasks
 with acceptance/checkpoints/next steps, unresolved and recent requests, task and
-goal revisions, structured responsibility and waits, and verified progress when
-it exists. Reported checkpoint text stays labelled reported. Missing evidence or
+goal revisions, structured responsibility and waits, verified progress and the
+recorded completion check explaining when no single successor was selected.
+These observations appear only when available from the canonical snapshot.
+Reported checkpoint text stays labelled reported. Missing evidence or
 success conditions remain unknown.
 
 Only canonical message, run and continuation links select the current tasks.

@@ -137,6 +137,13 @@ pub(super) async fn attach(
         request_revision: request.revision,
         text_sha256: crate::digest(&text),
     };
+    if request.requires_historical_question_anchor()
+        && !question_anchor(c, &ctx.owner, request.conversation_id, &wanted)
+            .await?
+            .is_some_and(|anchor| anchor.matches_historical_request(&request, &text))
+    {
+        return Err(ResourceError::Conflict("ledger_question_source_conflict"));
+    }
     let prior = source(c, &request, &ctx.owner).await?;
     if prior.as_ref().is_some_and(|prior| prior != &wanted) {
         return Err(ResourceError::Conflict("ledger_question_source_changed"));

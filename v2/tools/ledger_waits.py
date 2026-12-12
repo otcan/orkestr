@@ -55,6 +55,11 @@ Rules
   REQUEST_ID --revision REV --source-kind KIND --source-id ID [--task ID].
   Use the exact original question and a verified source from this thread.
   Adoption changes neither the original message nor an existing decision.
+- For an older standalone information question without a ledger reference,
+  request-adopt-question can reconcile this task's own retained accepted reply
+  using its exact event and acceptance sequence plus current task/goal revisions.
+  No later message may already answer it. Do not repeat the question. If Core
+  cannot verify that history, continue the discussion in the original thread.
 - Thread-native questions keep discussion separate from explicit answers.
   The owner can ask for context in the normal conversation and answer using
   its contextual controls. A clarification is never an answer or approval.
@@ -109,6 +114,10 @@ HINTS = {
                                            'do not publish a second question or post.',
     'ledger_question_publication_unverified': 'The accepted question is obsolete or cannot be published. '
                                               'Reconcile its task and goal without asking it again.',
+    'ledger_question_source_unverified': 'The exact accepted question and its original task could not be verified.',
+    'ledger_question_source_superseded': 'Later input or a later reply may already settle the question. Reconcile it in the thread.',
+    'ledger_question_source_conflict': 'The question source already has a ledger request. Reuse its current state.',
+    'ledger_question_task_or_goal_changed': 'Check the current task and goal before reconciling. One of them changed.',
     'ledger_wait_out_of_range': 'The wait must be in the future and at most 90 days ahead.',
     'ledger_dependency_key_conflict': 'That dependency key is already used for a different condition.',
     'ledger_dependency_cycle': 'That dependency would let tasks keep unblocking each other; it was refused.',
@@ -149,6 +158,37 @@ def registration(args, uuid_arg, error):
     if args.goal_id:
         values['goal_id'] = uuid_arg(args.goal_id, 'invalid_goal_id')
     return {'registration': values}
+
+
+def add_adoption_parser(mutation):
+    p = mutation('request-adopt-question', 'Record an existing standalone information question using '
+                 'its exact retained accepted reply. Does not publish or repeat the question.')
+    p.add_argument('task_id')
+    p.add_argument('--task-revision', required=True, type=int)
+    p.add_argument('--goal', required=True)
+    p.add_argument('--goal-revision', required=True, type=int)
+    p.add_argument('--source-event', required=True, help='completion event ID of the accepted reply')
+    p.add_argument('--source-sequence', required=True, type=int, help='acceptance sequence of the reply')
+    p.add_argument('--question', required=True)
+    p.add_argument('--context', required=True)
+    p.add_argument('--after-answer', required=True)
+
+
+def adoption_command(args, uuid_arg):
+    return {
+        'kind': 'request.adopt_question',
+        'source': {
+            'completion_event_id': uuid_arg(args.source_event, 'invalid_source_event_id'),
+            'acceptance_sequence': args.source_sequence,
+        },
+        'task_id': uuid_arg(args.task_id, 'invalid_task_id'),
+        'expected_task_revision': args.task_revision,
+        'goal_id': uuid_arg(args.goal, 'invalid_goal_id'),
+        'expected_goal_revision': args.goal_revision,
+        'question': args.question,
+        'context': args.context,
+        'after_answer': args.after_answer,
+    }
 
 
 def add_parsers(mutation):
@@ -268,6 +308,7 @@ REQUEST_ACTIONS = ('request-open', 'request-publish', 'request-attach-source')
 
 
 def add_request_parsers(mutation, kinds):
+    add_adoption_parser(mutation)
     for action in ('request-open', 'request-publish'):
         p = mutation(action)
         p.add_argument('--key', required=True, help='stable request key')

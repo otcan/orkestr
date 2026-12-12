@@ -12,6 +12,9 @@ use orkestr_v2_contracts::ledger::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod accepted_response;
+use accepted_response::accepted_text;
+
 /// One snapshot for the global badge, chat badges and both request lists.
 #[derive(Default)]
 pub struct NeedsYou {
@@ -76,7 +79,7 @@ impl NeedsYou {
     }
 
     /// Accepted-reply review projection retained for existing consumers.
-    pub fn anchored_reviews<'a>(
+    pub fn anchored_requests<'a>(
         &'a self,
         thread: &str,
         anchor: &'a QuestionAnchor,
@@ -87,10 +90,16 @@ impl NeedsYou {
             let request = &item.request;
             item.question_anchor.as_ref() == Some(anchor)
                 && request.state == RequestState::Open
-                && request.delivery == RequestDelivery::InReply
                 && request.expires_ms.is_none_or(|expires| expires > now)
-                && matches!(request.kind, RequestKind::Approval | RequestKind::Review)
-                && opening_question(source_text, &request.short_ref, &request.question)
+                && match (request.delivery, request.kind) {
+                    (RequestDelivery::InReply, RequestKind::Approval | RequestKind::Review) => {
+                        opening_question(source_text, &request.short_ref, &request.question)
+                    }
+                    (RequestDelivery::WebOnly, RequestKind::Information) => {
+                        anchor.matches_historical_request(request, source_text)
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -338,35 +347,6 @@ fn stale_text(note: Option<&str>) -> String {
         ""
     };
     format!("{why} Your answer is kept but not applied.{tail}")
-}
-
-fn accepted_text(receipt: &LedgerReceipt) -> String {
-    if !receipt.remaining_blockers.is_empty() {
-        return format!(
-            "Recorded. This still waits for {}.",
-            receipt.remaining_blockers.join(", ")
-        );
-    }
-    match &receipt.continuation {
-        Some(c) => match (c.state, c.hold) {
-            (ContinuationState::Held, Some(ContinuationHold::Paused)) => {
-                "The answer is saved. The task is paused.".into()
-            }
-            (ContinuationState::Held, Some(hold)) => format!(
-                "The answer is saved. Execution is waiting for {}.",
-                hold_label(hold)
-            ),
-            (ContinuationState::Held, None) => {
-                "The answer is saved. Execution is waiting for a hold to clear.".into()
-            }
-            (ContinuationState::Carried, _) => "Recorded with your message.".into(),
-            (ContinuationState::Pending | ContinuationState::Queued, _) => {
-                "Recorded. The next step is queued.".into()
-            }
-            _ => "Recorded.".into(),
-        },
-        None => "Recorded.".into(),
-    }
 }
 
 fn other_text(receipt: &LedgerReceipt) -> String {

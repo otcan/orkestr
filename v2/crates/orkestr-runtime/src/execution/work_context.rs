@@ -177,6 +177,7 @@ fn projection(context: &AgentWorkContext, role: Role, limit: usize) -> Value {
             "recorded": goal.recorded,
             "progress_reported": optional(goal.state.progress.as_deref(), 384),
             "last_verified_progress": goal.last_verified_progress,
+            "completion_check": goal.completion_check,
             "next_step": optional(goal.state.next_recommendation.as_deref(), 384),
             "linked_task_ids": goal.state.linked_task_ids,
             "work_fields": goal.work_fields,

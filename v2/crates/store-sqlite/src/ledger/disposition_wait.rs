@@ -9,12 +9,16 @@ pub(super) async fn blocked(
     sqlx::query_scalar("SELECT
         EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=?1 AND task_id=?2 AND blocking=1 AND state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?3))
         OR EXISTS(SELECT 1 FROM ledger_dependencies WHERE owner_id=?1 AND task_id=?2 AND state='waiting')
-        OR EXISTS(SELECT 1 FROM ledger_work_fields WHERE owner_id=?1 AND task_id=?2 AND json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)")
+        OR EXISTS(SELECT 1 FROM ledger_work_fields WHERE owner_id=?1 AND task_id=?2
+          AND ((json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
+            OR json_extract(fields,'$.next_check.kind')='date'))")
         .bind(owner).bind(task.to_string()).bind(now).fetch_one(c).await.map_err(unavailable)
 }
 
 /// Every supplied reference must still be a live blocker. A valid dependency
-/// cannot conceal an expired request, nor can a response still need the owner.
+/// or structured wait cannot conceal an expired request. Without references,
+/// the current revision must contain a structured condition or review date.
+/// A review date is advisory; it neither schedules a timer nor resumes work.
 pub(super) async fn validate(
     c: &mut Conn,
     owner: &str,
@@ -25,7 +29,14 @@ pub(super) async fn validate(
     run: Option<Uuid>,
 ) -> Result<Option<String>> {
     if request.is_none() && dependency.is_none() {
-        return Err(ResourceError::Conflict("ledger_turn_wait_unrecorded"));
+        let recorded: bool = sqlx::query_scalar("SELECT EXISTS(
+          SELECT 1 FROM ledger_work_fields WHERE owner_id=?1 AND task_id=?2
+            AND ((json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
+              OR json_extract(fields,'$.next_check.kind')='date'))")
+            .bind(owner).bind(task.to_string()).fetch_one(&mut *c).await.map_err(unavailable)?;
+        if !recorded {
+            return Err(ResourceError::Conflict("ledger_turn_wait_unrecorded"));
+        }
     }
     let request_state = if let Some(id) = request {
         let state: Option<String> = sqlx::query_scalar("SELECT state FROM ledger_requests WHERE owner_id=? AND task_id=? AND id=? AND blocking=1 AND state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?)")

@@ -89,9 +89,29 @@ pub struct LedgerGoal {
     pub work_fields: WorkFields,
     #[serde(default)]
     pub last_verified_progress: Option<ProgressMark>,
+    /// What Core found when it checked the latest recorded completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_check: Option<GoalCompletionCheck>,
     /// Original fields when the read model overlays a proposal or task pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<GoalRecordedFields>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalCompletionFinding {
+    NoMatchingSuccessor,
+    MultipleMatchingSuccessors,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalCompletionCheck {
+    pub finding: GoalCompletionFinding,
+    pub task_id: LedgerTaskId,
+    pub task_short_ref: String,
+    pub task_revision: i64,
+    pub completion_event_sequence: i64,
+    pub checked_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

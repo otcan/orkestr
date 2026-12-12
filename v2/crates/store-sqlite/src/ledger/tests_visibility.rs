@@ -59,6 +59,14 @@ async fn needs_you_links_only_questions_proven_in_the_accepted_final() {
     let interim = ask("sample-title", None);
     let interim_question = interim.question.clone();
     let interim = lab.open("open-title", interim).await;
+    let sent = ask("sample-order", None);
+    let sent_question = sent.question.clone();
+    let sent = lab.open("open-order", sent).await;
+    sqlx::query("UPDATE ledger_requests SET delivery='sent' WHERE id=?")
+        .bind(sent.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
     let owner = lab.case.owner();
     let credential = lab.case.browser();
     assert!(lab
@@ -77,8 +85,8 @@ async fn needs_you_links_only_questions_proven_in_the_accepted_final() {
             &[
                 &format!("{} {interim_question}", interim.short_ref),
                 &format!(
-                    "{} is pending. **{}** {named_question}",
-                    interim.short_ref, named.short_ref
+                    "{} is pending. **{}** {named_question}\n{} {sent_question}",
+                    interim.short_ref, named.short_ref, sent.short_ref
                 ),
             ],
         )
@@ -107,6 +115,13 @@ async fn needs_you_links_only_questions_proven_in_the_accepted_final() {
         .items
         .iter()
         .find(|item| item.request.id == interim.id)
+        .unwrap()
+        .question_anchor
+        .is_none());
+    assert!(snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == sent.id)
         .unwrap()
         .question_anchor
         .is_none());

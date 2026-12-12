@@ -121,6 +121,25 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual(self.run_cli(*args)[0], 0)
         self.assertNotEqual(first, self.sent()['command_id'])
 
+    def test_historical_adoption_submits_provenance_without_delivery_prompt(self):
+        FakeV2.answer = (201, receipt(kind='request.adopt_question', request=REQ_REF))
+        code, _, err = self.run_cli(
+            'request-adopt-question', TASK, '--goal', REQUEST, '--goal-revision', '2',
+            '--task-revision', '3', '--source-event', MESSAGE, '--source-sequence', '7',
+            '--question', 'Which format?', '--context', 'The report needs a format',
+            '--after-answer', 'Render the report', '--command-id', 'stable-adoption')
+        self.assertEqual(code, 0)
+        self.assertIn('Do not repeat it.', err)
+        self.assertNotIn('Include R-4', err)
+        sent = self.sent()
+        self.assertEqual(sent['command_id'], 'stable-adoption')
+        self.assertEqual(sent['command'], {
+            'kind': 'request.adopt_question', 'task_id': TASK, 'goal_id': REQUEST,
+            'expected_task_revision': 3, 'expected_goal_revision': 2,
+            'source': {'completion_event_id': MESSAGE, 'acceptance_sequence': 7},
+            'question': 'Which format?', 'context': 'The report needs a format',
+            'after_answer': 'Render the report'})
+
     def test_goal_commands_forward_only_sparse_fields_and_reuse_explicit_ids(self):
         for argv, kind, expected in (
             (['goal-update', TASK, '--blockers', '[]', '--next-step', 'Verify the sample'],

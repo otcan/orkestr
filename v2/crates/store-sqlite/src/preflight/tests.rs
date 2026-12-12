@@ -259,7 +259,12 @@ async fn current_only_open_never_initializes_and_preserves_current_schema() {
             .unwrap();
     let before_owner = store.credentials("synthetic-owner").await.unwrap();
     store.close().await;
-    let current = Store::open_current(&dir.db()).await.unwrap();
+    // Retain this fixture's first diagnostic even when another parallel test
+    // has recently emitted the same error class. Snapshot work inherits scope.
+    let current = crate::store_diagnostics::Operation::PreflightCurrentOpen
+        .scope(Store::open_current(&dir.db()))
+        .await
+        .unwrap();
     assert_eq!(
         current.credentials("synthetic-owner").await.unwrap(),
         before_owner

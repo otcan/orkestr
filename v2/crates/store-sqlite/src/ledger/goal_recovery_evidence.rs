@@ -10,7 +10,7 @@ pub(super) async fn current(
     conversation: &str,
     source: LedgerTaskId,
     sequence: i64,
-    candidate: &ReadySuccessor,
+    candidate: Option<&ReadySuccessor>,
     now: i64,
 ) -> Result<bool> {
     sqlx::query_scalar(
@@ -80,9 +80,9 @@ pub(super) async fn current(
             AND NOT EXISTS(SELECT 1 FROM ledger_dependencies d
               WHERE d.owner_id=e.owner_id AND d.conversation_id=e.conversation_id
                 AND d.upstream_task_id=t.id AND d.updated_ms>e.occurred_ms)
-            AND EXISTS(SELECT 1 FROM ledger_goal_events g
+            AND (?6 IS NULL OR EXISTS(SELECT 1 FROM ledger_goal_events g
               WHERE g.owner_id=e.owner_id AND g.conversation_id=e.conversation_id
-                AND g.goal_id=?6 AND g.goal_revision=?7 AND g.occurred_ms<=e.occurred_ms)
+                AND g.goal_id=?6 AND g.goal_revision=?7 AND g.occurred_ms<=e.occurred_ms))
             AND NOT EXISTS(SELECT 1 FROM ledger_events claim
               WHERE claim.owner_id=e.owner_id AND claim.conversation_id=e.conversation_id
                 AND claim.entity='task' AND claim.entity_id=t.id
@@ -94,9 +94,11 @@ pub(super) async fn current(
     .bind(conversation)
     .bind(source.to_string())
     .bind(sequence)
-    .bind(candidate.target.to_string())
-    .bind(&candidate.goal)
-    .bind(candidate.goal_revision)
+    .bind(candidate.map_or(source, |value| value.target).to_string())
+    // No candidate permits only source-authenticated readback. The caller
+    // cannot schedule from it, and disposition::record rechecks the goal.
+    .bind(candidate.map(|value| value.goal.as_str()))
+    .bind(candidate.map(|value| value.goal_revision))
     .bind(RECONCILED)
     .bind(DEFERRED)
     .bind(now - 300_000)

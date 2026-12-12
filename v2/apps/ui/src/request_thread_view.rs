@@ -81,7 +81,10 @@ fn RequestContext(conversation: String, request: String) -> Element {
         if ready && !*focused.peek() {
             focused.set(true);
             let target = serde_json::json!(&focus);
-            let _ = document::eval(&format!("requestAnimationFrame(()=>{{const el=document.getElementById({target});el?.focus({{preventScroll:true}});el?.scrollIntoView({{block:'start'}});}});return null;"));
+            let source = include_str!("request_context_focus.mjs").replace("export ", "");
+            let _ = document::eval(&format!(
+                "{source}\nfocusRequestContext({target});return null;"
+            ));
         }
     });
     rsx! {

@@ -3,6 +3,9 @@ use orkestr_v2_contracts::task_center::{
     TaskCenterState, TaskListQuery, TaskRow, TaskRuntimeObservation, WorkTurnRepairReason,
 };
 
+#[path = "work_turn_wait_tests.rs"]
+mod waits;
+
 async fn owner_task(lab: &Lab, key: &str, source: Vec<Uuid>) -> LedgerTaskId {
     lab.owner(
         key,
@@ -60,7 +63,7 @@ fn checkpoint(task_id: LedgerTaskId, revision: i64, next_step: Option<&str>) -> 
     })
 }
 
-/// Historical turns predate the new obligation table. These three tests retain
+/// Historical turns predate the new obligation table. These tests retain
 /// upstream's exact checkpoint-receipt compatibility contract. No terminal or
 /// disposition events may be discarded to construct the historical fixture.
 async fn historical_turn(lab: &Lab) {

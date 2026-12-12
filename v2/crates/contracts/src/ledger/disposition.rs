@@ -66,7 +66,8 @@ impl GoalAfterTask {
                     && *expected_goal_revision > 0
                     && !task_id.0.is_nil()
                     && *expected_task_revision > 0
-                    && (request_id.is_some() || dependency_key.is_some())
+                    // Without a request/dependency, Core verifies a structured
+                    // wait or review date on this exact task revision.
                     && request_id.is_none_or(|id| !id.0.is_nil())
                     && dependency_key.as_deref().is_none_or(valid_ledger_key)
             }

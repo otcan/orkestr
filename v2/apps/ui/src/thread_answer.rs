@@ -9,6 +9,11 @@ use orkestr_v2_contracts::ledger::{
 /// Canonical posts and updates have their own retained text; only accepted
 /// result sources (or legacy in-reply requests) need an acceptance anchor.
 pub fn source_available(value: &RequestThreadContext) -> bool {
+    if value.item.request.requires_historical_question_anchor()
+        && value.item.question_anchor.is_none()
+    {
+        return false;
+    }
     match value.source.as_ref() {
         Some(source) => {
             source.request_revision == value.item.request.revision
@@ -73,7 +78,9 @@ impl ThreadAnswer {
     }
 
     pub fn blocked(&self, now: i64) -> Option<&'static str> {
-        if !self.source_available {
+        if !self.source_available
+            || (self.request.requires_historical_question_anchor() && self.source.is_none())
+        {
             Some("The request context is unavailable. Reopen it before sending an answer.")
         } else if self.request.revision != self.seen_revision {
             Some("This request changed. Read the updated question and confirm it above. Your draft is kept.")

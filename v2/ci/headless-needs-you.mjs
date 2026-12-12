@@ -186,6 +186,9 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.equal(await page.$('#needs-you-here [data-request="R-4"]'), null, 'the exact request keeps the duplicate strip collapsed');
   assert.equal(await page.$('.anchored-request-controls'), null, 'the accepted source adds navigation, not a second decision form');
   await page.type('#composer', 'Why is that the limit?');
+  assert.equal(await page.$eval('#composer', node => node.value), 'Why is that the limit?',
+    'delayed request-context focus must preserve the whole clarification draft');
+  assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
   assert.equal(state.ledgerPosts.length, 2, 'typing clarification makes no approval command');
   const messagePath = `${origin}/api/v2/conversations/${C}/messages`;
   const admitted = page.waitForResponse(response => response.url() === messagePath && response.request().method() === 'POST');

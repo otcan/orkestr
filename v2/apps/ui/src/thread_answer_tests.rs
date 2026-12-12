@@ -117,6 +117,29 @@ fn canonical_posts_and_updates_need_retained_text_but_no_result_anchor() {
 }
 
 #[test]
+fn a_retained_information_question_requires_its_exact_anchor_in_answer_mode() {
+    let anchor = QuestionAnchor {
+        completion_event_id: orkestr_v2_contracts::EventId(
+            "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        ),
+        acceptance_sequence: 27,
+    };
+    let mut request = request();
+    request.request_key = anchor.historical_request_key();
+    let answer = ThreadAnswer::new(request.clone(), 1, None);
+    assert!(answer.blocked(10).unwrap().contains("unavailable"));
+    let mut context: RequestThreadContext = serde_json::from_value(serde_json::json!({
+        "item": {"request": request}, "source": null, "source_text": null,
+    }))
+    .unwrap();
+    assert!(!source_available(&context));
+    context.item.question_anchor = Some(anchor.clone());
+    assert!(source_available(&context));
+    let answer = ThreadAnswer::new(context.item.request, 1, Some(anchor));
+    assert_eq!(answer.blocked(10), None);
+}
+
+#[test]
 fn text_mode_cannot_approve_choose_answer_closed_or_unavailable_requests() {
     let mut answer = ThreadAnswer::new(request(), 1, None);
     for kind in [RequestKind::Approval, RequestKind::Choice] {

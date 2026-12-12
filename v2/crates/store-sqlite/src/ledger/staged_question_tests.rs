@@ -3,6 +3,10 @@ use crate::ledger::tests_fixture::*;
 use orkestr_v2_contracts::InputAuthor;
 
 async fn task_with_goal(lab: &Lab) -> LedgerTaskId {
+    lab.store()
+        .set_task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c, true)
+        .await
+        .unwrap();
     let task = lab.task("linked-draft").await;
     let goal = LedgerGoalId(Uuid::new_v4());
     let state = GoalState {

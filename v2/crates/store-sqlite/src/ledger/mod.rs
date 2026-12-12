@@ -61,6 +61,7 @@ pub(crate) mod orientation;
 mod query;
 pub(crate) mod rebind;
 mod request;
+mod request_adoption;
 mod request_link;
 mod request_publish;
 mod request_source;

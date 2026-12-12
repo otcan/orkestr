@@ -200,6 +200,42 @@ pub struct QuestionAnchor {
     pub acceptance_sequence: i64,
 }
 
+pub const HISTORICAL_QUESTION_KEY_PREFIX: &str = "historical-question:";
+
+impl LedgerRequest {
+    pub fn requires_historical_question_anchor(&self) -> bool {
+        self.delivery == RequestDelivery::WebOnly
+            && self.kind == RequestKind::Information
+            && self.request_key.starts_with(HISTORICAL_QUESTION_KEY_PREFIX)
+    }
+}
+
+impl QuestionAnchor {
+    pub fn historical_request_key(&self) -> String {
+        format!(
+            "{HISTORICAL_QUESTION_KEY_PREFIX}{}",
+            self.completion_event_id
+        )
+    }
+
+    /// Proof for the narrowly scoped adoption of a whole historical reply.
+    pub fn matches_historical_request(&self, request: &LedgerRequest, text: &str) -> bool {
+        request.requires_historical_question_anchor()
+            && request.request_key == self.historical_request_key()
+            && is_exact_historical_question(text, &request.question)
+    }
+}
+
+pub fn is_exact_historical_question(text: &str, question: &str) -> bool {
+    // Historical replies have no R-number. A quote, excerpt or Markdown
+    // block cannot establish that the reply asked this question.
+    text.trim_end_matches(['\r', '\n']) == question
+        && question == question.trim()
+        && question.starts_with(char::is_alphanumeric)
+        && question.ends_with('?')
+        && !question.contains(['\n', '\r', '\\', '`', '<', '>'])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalReview {
     pub goal_id: LedgerGoalId,

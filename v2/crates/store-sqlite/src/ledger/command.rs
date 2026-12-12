@@ -103,7 +103,8 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
         (_, C::RequestLinkTask(_)) => Err(ResourceError::Unauthorized),
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
-        (Caller::Coordinator { .. }, _) | (Caller::Owner { .. }, C::RequestStage(_)) => {
+        (Caller::Coordinator { .. }, _)
+        | (Caller::Owner { .. }, C::RequestStage(_) | C::RequestAdoptQuestion(_)) => {
             Err(ResourceError::Unauthorized)
         }
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
@@ -242,6 +243,7 @@ pub(super) async fn apply_unstored(
         C::RequestPublish(command) => super::request_publish::publish(c, &ctx, command).await,
         C::RequestAttachSource(command) => super::request_source::attach(c, &ctx, command).await,
         C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
+        C::RequestAdoptQuestion(command) => super::request_adoption::adopt(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
         C::RequestLinkTask(command) => super::request_link::link(c, &ctx, command).await,
         C::RequestRespond(command) => {

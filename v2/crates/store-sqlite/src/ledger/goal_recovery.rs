@@ -2,7 +2,7 @@
 //! authenticated timer supervisor calls this module, for its configured pilot.
 //! It records a system fact and uses the existing scheduling/admission path;
 //! it never fabricates an owner message, a running agent, or a new task.
-use super::goal_completion::{ready_successor, ReadySuccessor, MARKER};
+use super::goal_completion::{ready_successor, ReadySuccessor, SuccessorSelection, MARKER};
 use super::*;
 
 const PAGE: i64 = 8;
@@ -63,35 +63,23 @@ async fn recover_one(
     source_event: i64,
     now: i64,
 ) -> Result<bool> {
-    let Some(candidate) = ready_successor(c, owner, conversation, source).await? else {
+    let selection = ready_successor(c, owner, conversation, source).await?;
+    if matches!(selection, SuccessorSelection::Deferred) {
         return Ok(false);
-    };
+    }
     if !super::goal_recovery_evidence::current(
         c,
         owner,
         conversation,
         source,
         source_event,
-        &candidate,
+        selection.candidate(),
         now,
     )
     .await?
     {
         return Ok(false);
     }
-    let ReadySuccessor {
-        target,
-        dependency,
-        goal,
-        goal_revision,
-        target_revision,
-    } = candidate;
-    if !command::blockers(c, owner, target, None).await?.is_empty()
-        || super::goal_completion::pending_follow_up(c, owner, &goal).await?
-    {
-        return Ok(false);
-    }
-    let task = rows::load_task(c, owner, target.0).await?;
     let source_task = rows::load_task(c, owner, source.0).await?;
     let Some(completion) = source_task.completion.as_ref() else {
         return Ok(false);
@@ -133,6 +121,57 @@ async fn recover_one(
         .await?;
         return Ok(false);
     }
+    let candidate = match selection {
+        SuccessorSelection::Ready(candidate) => candidate,
+        SuccessorSelection::Deferred => return Ok(false),
+        SuccessorSelection::NoSelection(finding) => {
+            let log = Log {
+                owner,
+                actor: LedgerActor::System,
+                channel: LedgerChannel::System,
+                command_id: &format!("t32:{source_event}:reconcile"),
+                now,
+            };
+            log.append(
+                c,
+                conversation,
+                "task",
+                &source.to_string(),
+                source_task.revision,
+                super::goal_completion::RECONCILED,
+            )
+            .await?;
+            // Readback reuses the authenticated completion and durable Stop
+            // fence above. It cannot grant work or undo the recorded claim.
+            if let Err(error) = super::goal_completion::disposition::record(
+                c,
+                &log,
+                conversation,
+                source_event,
+                &rows::ref_of_task(&source_task),
+                finding,
+                Some(completion.completed_ms),
+            )
+            .await
+            {
+                eprintln!("goal completion check evidence unavailable: {error:?}");
+            }
+            return Ok(false);
+        }
+    };
+    let ReadySuccessor {
+        target,
+        dependency,
+        goal,
+        goal_revision,
+        target_revision,
+    } = candidate;
+    if !command::blockers(c, owner, target, None).await?.is_empty()
+        || super::goal_completion::pending_follow_up(c, owner, &goal).await?
+    {
+        return Ok(false);
+    }
+    let task = rows::load_task(c, owner, target.0).await?;
     let carried: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_continuations WHERE owner_id=?1 AND task_id=?2 AND state IN ('pending','queued','carried','started'))
          OR EXISTS(SELECT 1 FROM ledger_system_continuations WHERE owner_id=?1 AND task_id=?2 AND state='scheduled')",
