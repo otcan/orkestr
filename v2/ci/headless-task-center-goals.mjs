@@ -269,6 +269,7 @@ export async function jobsDecisionCards({ page, state, origin }) {
   state.taskCenter = { rows: [], threads: [thread(A, 'Jobs', [
     goal(4120, { title, status: 'active', pending_decision: review.request,
       progress: 'Inbox checked. No new sends. Listing B has a conversation-only DPIA question.',
+      blockers: ['Verify the original listing and recruiter before drafting.'],
       next_recommendation: 'Review Listing A and verify the other opportunities.',
       recorded: { status: 'active', next_step: 'Continue weekday inbox triage and source checks.' },
       work_fields: {
@@ -304,6 +305,10 @@ export async function jobsDecisionCards({ page, state, origin }) {
     await text(`${card} dl`, 'Scheduled review');
     await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
     await text(`${card} details`, 'Listing B');
+    await text(`${card} details dl`, 'Notes from the thread');
+    await text(`${card} details dl`, 'Verify the original listing and recruiter before drafting.');
+    assert.equal(await page.$eval(`${card} > dl`, node => node.textContent.includes('Verify the original listing')), false);
+    assert.equal(await page.$$eval('[aria-label="Owner decisions"] [data-request]', cards => cards.length), 1);
     assert.equal(await page.$eval(`${card} details`, details => details.open), false);
     assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
     await page.click(`${card} > details > summary`);

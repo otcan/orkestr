@@ -68,7 +68,7 @@ pub(super) fn GoalPanel(
                     }
                     if !state.blockers.is_empty() {
                         div {
-                            dt { "Blockers" }
+                            dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.into_iter().enumerate() {
                                     li { key: "{index}", "{blocker}" }

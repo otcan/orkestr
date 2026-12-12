@@ -141,7 +141,7 @@ pub(super) fn GoalItem(
                     }
                     if !state.blockers.is_empty() {
                         div {
-                            dt { "Blockers" }
+                            dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.iter().enumerate() {
                                     li { key: "{index}", "{blocker}" }
