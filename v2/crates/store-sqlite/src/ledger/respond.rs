@@ -18,6 +18,7 @@ pub(super) struct Answer<'a> {
     pub request: LedgerRequestId,
     pub expected_revision: i64,
     pub value: &'a ResponseValue,
+    pub source: Option<&'a QuestionAnchor>,
     /// `request.bind_message`: the owner's message the agent binds.
     pub bound_message: Option<Uuid>,
 }
@@ -33,6 +34,23 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, answer.request.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
+    if let Some(source) = answer.source {
+        if !matches!(
+            ctx.caller,
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            }
+        ) {
+            return Err(ResourceError::Unauthorized);
+        }
+        if !super::request::source_matches(c, &ctx.owner, &request, source).await? {
+            return Err(ResourceError::Conflict(
+                "ledger_request_response_source_unverified",
+            ));
+        }
+    }
     let goal_decision = super::goals::verify_answer_route(c, ctx, &request).await?;
     let (kind, recorder) = match (ctx.caller, answer.bound_message) {
         (

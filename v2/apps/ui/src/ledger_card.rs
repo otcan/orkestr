@@ -62,9 +62,15 @@ pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) ->
     let changed = request.revision != seen();
     let submit = {
         let request = request.clone();
+        let source = if at_source {
+            item.question_anchor.clone()
+        } else {
+            None
+        };
         use_callback(move |response| {
             if busy
                 || incomplete
+                || (at_source && source.is_none())
                 || request.state != RequestState::Open
                 || request
                     .expires_ms
@@ -73,7 +79,7 @@ pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) ->
             {
                 return;
             }
-            let command = ledger::respond_command(&request, response);
+            let command = ledger::respond_command(&request, response, source.clone());
             ledger.send.call((
                 Some(request.conversation_id.to_string()),
                 (request.id.to_string(), request.short_ref.clone(), command),

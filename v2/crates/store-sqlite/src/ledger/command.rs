@@ -243,6 +243,7 @@ pub(super) async fn apply_unstored(
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: command.source.as_ref(),
                 bound_message: None,
             };
             super::respond::respond(c, &ctx, answer).await
@@ -252,6 +253,7 @@ pub(super) async fn apply_unstored(
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: None,
                 bound_message: Some(command.source_message_id),
             };
             super::respond::respond(c, &ctx, answer).await

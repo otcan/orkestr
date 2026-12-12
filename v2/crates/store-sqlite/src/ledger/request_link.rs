@@ -44,7 +44,11 @@ pub(super) async fn link(
     if request.task_id.is_some_and(|linked| linked != task.id) {
         return Err(ResourceError::Conflict("ledger_request_task_changed"));
     }
-    if !source_matches(c, &ctx.owner, &request, command.source.as_ref()).await? {
+    let source_matches = match &command.source {
+        Some(source) => super::request::source_matches(c, &ctx.owner, &request, source).await?,
+        None => request.delivery == RequestDelivery::WebOnly,
+    };
+    if !source_matches {
         return Err(ResourceError::Conflict(
             "ledger_request_link_source_unverified",
         ));
@@ -87,30 +91,4 @@ pub(super) async fn link(
     receipt.request = Some(ref_of_request(&request));
     receipt.applied = true;
     Ok(receipt)
-}
-
-async fn source_matches(
-    c: &mut Conn,
-    owner: &str,
-    request: &LedgerRequest,
-    expected: Option<&QuestionAnchor>,
-) -> Result<bool> {
-    if request.delivery == RequestDelivery::WebOnly {
-        return Ok(expected.is_none());
-    }
-    let (RequestDelivery::InReply, Some(run), Some(expected)) =
-        (request.delivery, request.opened_run_id, expected)
-    else {
-        return Ok(false);
-    };
-    let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
-        .await
-        .map_err(unavailable)?;
-    Ok(sources
-        .get(&run)
-        .is_some_and(|(conversation, anchor, text)| {
-            *conversation == request.conversation_id
-                && anchor == expected
-                && opening_question(text, &request.short_ref, &request.question)
-        }))
 }

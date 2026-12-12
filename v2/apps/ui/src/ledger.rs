@@ -406,11 +406,16 @@ pub fn approval_response(
 }
 
 /// `request.respond` against the revision the owner saw.
-pub fn respond_command(request: &LedgerRequest, response: ResponseValue) -> LedgerCommand {
+pub fn respond_command(
+    request: &LedgerRequest,
+    response: ResponseValue,
+    source: Option<QuestionAnchor>,
+) -> LedgerCommand {
     LedgerCommand::RequestRespond(RequestRespond {
         request_id: request.id,
         expected_request_revision: request.revision,
         response,
+        source,
     })
 }
 

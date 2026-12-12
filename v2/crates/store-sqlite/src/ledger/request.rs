@@ -211,6 +211,28 @@ pub(super) async fn publish_staged(
     .await
 }
 
+/// Verify the current request's accepted, still-retained opening question.
+pub(super) async fn source_matches(
+    c: &mut Conn,
+    owner: &str,
+    request: &LedgerRequest,
+    expected: &QuestionAnchor,
+) -> Result<bool> {
+    let (RequestDelivery::InReply, Some(run)) = (request.delivery, request.opened_run_id) else {
+        return Ok(false);
+    };
+    let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
+        .await
+        .map_err(unavailable)?;
+    Ok(sources
+        .get(&run)
+        .is_some_and(|(conversation, anchor, text)| {
+            *conversation == request.conversation_id
+                && anchor == expected
+                && opening_question(text, &request.short_ref, &request.question)
+        }))
+}
+
 pub(super) async fn cancel(
     c: &mut Conn,
     ctx: &Ctx<'_>,

@@ -184,6 +184,7 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.deepEqual(state.ledgerPosts.at(-1).command, {
     kind: 'request.respond', request_id: requestId(4), expected_request_revision: 2,
     response: { kind: 'approval', decision: 'approve', action_digest: revisedDigest },
+    source: question.question_anchor,
   });
   assert.equal(state.ledgerPosts.length, 3, 'one explicit control sends one decision');
   assert.equal(state.intakePosts.length, intakeBefore + 1, 'the decision uses the existing ledger form');
