@@ -131,8 +131,9 @@ export async function goalAuthoring({ page, state, origin, phone }) {
   await click(form('Add goal'), 'Save goal');
   await text(empty, '2 goals');
   const main = `${empty} .task-center-row:first-child`;
-  await text(main, 'Publish independent test cases');
-  assert.equal(await page.$eval(`${main} [data-priority]`, el => el.textContent), '1');
+  await text(`${main} h4`, 'Publish independent test cases');
+  assert.deepEqual(await page.$$eval(`${empty} .task-center-row h4`, rows => rows.map(row => row.textContent)),
+    ['Publish independent test cases', 'Publish the verified independent catalog']);
 
   await click(row, 'Edit goal');
   await page.waitForSelector(dialog, { visible: true });

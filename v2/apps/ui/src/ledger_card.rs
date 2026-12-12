@@ -2,14 +2,26 @@
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestKind, RequestState,
+    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestDelivery, RequestKind, RequestState,
 };
-use orkestr_v2_ui::ledger;
+use orkestr_v2_ui::{
+    ledger,
+    route::{Route, Tab},
+};
 
 #[component]
 pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
+    let goal_proposal = item.goal_review.is_some();
+    let now = (ledger.clock)();
+    let expired = request.expires_ms.is_some_and(|expires| expires <= now);
+    let incomplete = request.question.trim().is_empty()
+        || (request.kind == RequestKind::Approval
+            && request
+                .action
+                .as_ref()
+                .is_none_or(|action| action.summary.trim().is_empty()));
     let busy = ledger.busy.read().contains(&request.id.to_string());
     let mut text = use_signal(String::new);
     let mut note = use_signal(String::new);
@@ -20,7 +32,14 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let submit = {
         let request = request.clone();
         use_callback(move |response| {
-            if busy || request.revision != *seen.peek() {
+            if busy
+                || incomplete
+                || request.state != RequestState::Open
+                || request
+                    .expires_ms
+                    .is_some_and(|expires| expires <= (ledger.clock)())
+                || request.revision != *seen.peek()
+            {
                 return;
             }
             let command = ledger::respond_command(&request, response);
@@ -34,10 +53,19 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
         (Some(r), Some(t)) => format!("{r} {t}"),
         (None, Some(t)) => t.clone(),
         (Some(r), None) => r.clone(),
-        (None, None) => "Thread request".to_owned(),
+        (None, None) => item
+            .conversation_title
+            .clone()
+            .unwrap_or_else(|| "Thread request".into()),
     };
-    let kind = ledger::kind_label(request.kind);
-    let age = ledger::ago((ledger.clock)(), request.created_ms);
+    let kind = if goal_proposal && !request.blocking {
+        "Optional goal change"
+    } else if goal_proposal {
+        "Goal change"
+    } else {
+        ledger::kind_label(request.kind)
+    };
+    let age = ledger::ago(now, request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
     let request_for_approval = request.clone();
@@ -54,24 +82,59 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                 span { class: "ledger-kind", "{kind}" }
                 span { class: "ledger-meta", "{request.short_ref}" }
             }
-            h4 { class: "ledger-question", "{request.question}" }
-            p { class: "ledger-meta",
-                if request.asked_by_coordinator { "Asked by coordinator · " }
-                "{heading} · {age}"
+            if !request.question.trim().is_empty() {
+                h4 { class: "ledger-question", "{request.question}" }
+            }
+            if let Some(review) = item.goal_review.as_ref() {
+                p { class: "ledger-meta",
+                    if !request.blocking { "Work can continue. " }
+                    if request.delivery == RequestDelivery::WebOnly { "Answer in the web app." }
+                }
+                p { class: "ledger-context",
+                    strong { "Current objective " }
+                    {review.current_objective.as_deref().unwrap_or("No accepted objective yet")}
+                }
+            } else {
+                p { class: "ledger-meta",
+                    if request.asked_by_coordinator { "Asked by coordinator · " }
+                    "{heading} · {age}"
+                }
+            }
+            if let Some(action) = action.as_ref() {
+                p { class: "ledger-action", strong { "Action " } "{action.summary}" }
+            }
+            if let Some(expires) = request.expires_ms.filter(|_| !expired) {
+                p { class: "ledger-meta",
+                    "Respond by {orkestr_v2_ui::host_metrics::clock(expires, 0, true)} UTC"
+                }
             }
             if let Some(task) = checkpoint_task {
                 ReviewCheckpoint { key: "{task}", task }
             } else if let Some(context) = request.context.as_deref() {
-                p { class: "ledger-context", "{context}" }
+                p { class: "ledger-context",
+                    if goal_proposal { strong { "Proposed outcome" } " " }
+                    "{context}"
+                }
             }
             if let Some(recommended) = request.recommended.as_deref() {
-                p { class: "ledger-recommended", strong { "Recommended: " } "{recommended}" }
+                p { class: "ledger-recommended",
+                    strong { if goal_proposal { "Proposed next step " } else { "Recommended: " } }
+                    "{recommended}"
+                }
             }
             if !request.asked_by_coordinator {
                 p { class: "ledger-after", "After your answer: {request.after_answer}" }
             }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
+            } else if expired {
+                p { class: "ledger-status", role: "status", "This request has expired." }
+            } else if incomplete {
+                p { class: "ledger-error", role: "alert", "Decision details unavailable." }
+                a {
+                    href: Route::Conversation { id: request.conversation_id.to_string(), tab: Tab::Chat }.hash(),
+                    "Open thread"
+                }
             } else if request.kind == RequestKind::Choice {
                 div { class: "ledger-answer", role: "group", "aria-label": "Options for {request.short_ref}",
                     label { class: "ledger-label", "Note (optional)"
@@ -84,18 +147,19 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
                                     let key = option.key.clone();
                                     move |_| submit.call(ledger::choice_response(&key, &note.peek()))
                                 },
-                                "{option.label}"
+                                if goal_proposal && option.key == "approve" {
+                                    "Approve goal change"
+                                } else if goal_proposal && option.key == "decline" {
+                                    "Keep current goal"
+                                } else {
+                                    "{option.label}"
+                                }
                             }
                         }
                     }
                 }
             } else if request.kind == RequestKind::Approval {
                 div { class: "ledger-answer", role: "group", "aria-label": "Approval for {request.short_ref}",
-                    if let Some(action) = action.as_ref() {
-                        p { class: "ledger-action", strong { "Action: " } "{action.summary}" }
-                    } else {
-                        p { class: "ledger-status", "This approval has no action to show, so it cannot be answered here." }
-                    }
                     label { class: "ledger-label", "Note (optional)"
                         input { r#type: "text", value: "{note}", maxlength: "120", oninput: move |e| note.set(e.value()) }
                     }

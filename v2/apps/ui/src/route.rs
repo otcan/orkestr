@@ -120,7 +120,7 @@ impl Tab {
             Tab::Credentials => "Credentials",
             Tab::Sites => "Sites",
             Tab::Apps => "Apps",
-            Tab::Ledger => "Needs you",
+            Tab::Ledger => "Task Center",
         }
     }
     pub fn slug(self) -> &'static str {

@@ -3,12 +3,13 @@ use crate::{
     ledger_detail::TaskDetail,
     task_center_client::{self, BrowserTaskCenter},
     task_center_controller::{use_pages, TaskCenterAccess},
+    task_center_goals::check_label,
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
-    ledger::{LedgerTaskDetail, NeedsYouRequest},
+    ledger::{LedgerTaskDetail, NeedsYouRequest, RecordedWait, ResponsibleParty},
     task_center::{TaskCenterConversation, TaskRow},
-    SidebarEntry,
+    ConversationId, SidebarEntry,
 };
 use orkestr_v2_ui::{
     ledger,
@@ -180,6 +181,7 @@ fn TaskItem(row: TaskRow) -> Element {
                         task_title: row.current_task.clone(),
                         task_short_ref: Some(short_ref.clone()),
                         conversation_title: row.conversation.title.clone(),
+                        goal_review: None,
                     });
                 }
             }
@@ -220,8 +222,30 @@ fn TaskItem(row: TaskRow) -> Element {
             }
         }
     });
+    let verified_progress = row.last_verified_progress.as_ref().map(|mark| {
+        let age = ledger::ago((ledger.clock)(), mark.occurred_ms);
+        format!("{} · {age}", mark.summary)
+    });
+    let status_reason = row
+        .status
+        .filter(|reason| row.waiting_for.as_ref() != Some(reason));
+    let goal_title = match (row.goal_id, row.goal_context.as_ref()) {
+        (Some(_), Some(goal)) => goal.title.clone(),
+        (Some(id), None) => format!("Linked goal {id}"),
+        (None, _) => "No linked goal".into(),
+    };
+    let goal_objective = row.goal_context.and_then(|goal| goal.objective);
+    let responsible = row
+        .responsible
+        .or_else(|| responsible_label(&row.work_fields.responsible, Some(&row.conversation)));
+    let next_check = row
+        .next_check_ms
+        .map(|ms| format!("{} UTC", orkestr_v2_ui::host_metrics::clock(ms, 0, true)))
+        .or_else(|| check_label(row.work_fields.next_check));
+    let has_conditions = matches!(&row.work_fields.wait, RecordedWait::Conditions { .. });
     rsx! {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
+            "data-goal": row.goal_id.map(|id| id.to_string()),
             div { class: "task-center-row-heading",
                 h4 { class: if row.current_task.is_none() { "task-center-unknown" },
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
@@ -235,10 +259,37 @@ fn TaskItem(row: TaskRow) -> Element {
                 "{conversation_title(&row.conversation)}"
             }
             dl { class: "task-center-fields",
-                Field { label: "Waiting for", value: row.waiting_for }
-                Field { label: "Responsible", value: row.responsible }
+                Field { label: "Goal", value: Some(goal_title) }
+                if goal_objective.is_some() {
+                    Field { label: "Goal outcome", value: goal_objective }
+                }
+                if status_reason.is_some() {
+                    Field { label: "Status detail", value: status_reason }
+                }
+                if row.waiting_for.is_some() || !has_conditions {
+                    Field { label: "Waiting for", value: row.waiting_for }
+                }
+                Field { label: "Responsible", value: responsible }
                 Field { label: "Next action", value: row.next_action }
-                Field { label: "Last activity", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
+                if next_check.is_some() {
+                    Field { label: "Next check", value: next_check }
+                }
+                RecordedConditions { wait: row.work_fields.wait, conversation: row.conversation.clone() }
+                if verified_progress.is_some() {
+                    Field { label: "Last verified progress", value: verified_progress }
+                } else {
+                    Field { label: "Last recorded activity", value: row.last_progress_ms.map(|ms| ledger::ago((ledger.clock)(), ms)) }
+                }
+            }
+            if let Some(evidence) = row.evidence.as_ref().filter(|items| !items.is_empty()) {
+                details { class: "task-center-row-evidence",
+                    summary { "Evidence ({evidence.len()})" }
+                    ul { class: "ledger-list",
+                        for (index, item) in evidence.iter().enumerate() {
+                            li { key: "{index}", "{item.reference} · {item.validation}" }
+                        }
+                    }
+                }
             }
             if !cards.is_empty() {
                 ul { class: "ledger-cards",
@@ -265,6 +316,54 @@ fn TaskItem(row: TaskRow) -> Element {
                     p { class: "ledger-status", role: "status", "Loading task details…" }
                 }
             }
+        }
+    }
+}
+
+pub(super) fn responsible_label(
+    actor: &ResponsibleParty,
+    current: Option<&TaskCenterConversation>,
+) -> Option<String> {
+    let thread = |id: &ConversationId| {
+        current
+            .filter(|thread| &thread.id == id)
+            .and_then(|thread| thread.title.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    match actor {
+        ResponsibleParty::Unknown => None,
+        ResponsibleParty::Owner => Some("Owner".into()),
+        ResponsibleParty::Agent { conversation_id } => {
+            Some(format!("Agent in {}", thread(conversation_id)))
+        }
+        ResponsibleParty::Thread { conversation_id } => {
+            Some(format!("Thread {}", thread(conversation_id)))
+        }
+        ResponsibleParty::External { label } => Some(label.clone()),
+    }
+}
+
+#[component]
+pub(super) fn RecordedConditions(
+    wait: RecordedWait,
+    conversation: TaskCenterConversation,
+) -> Element {
+    let RecordedWait::Conditions { conditions } = wait else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            dt { "Resume when" }
+            dd { ul {
+                for (index, condition) in conditions.iter().enumerate() {
+                    li { key: "{index}",
+                        "{condition.condition} · {condition.reason}"
+                        if let Some(actor) = responsible_label(&condition.actor, Some(&conversation)) {
+                            " · {actor}"
+                        }
+                    }
+                }
+            } }
         }
     }
 }

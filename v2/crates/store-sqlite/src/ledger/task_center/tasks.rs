@@ -308,6 +308,7 @@ async fn project(
             completion_criteria: Some(details.acceptance),
             t_ref: task_ref(task.number),
             goal_id: links.goal_id,
+            goal_context: links.goal_context,
             linked_message_ids: links.message_ids,
             linked_messages_truncated: links.truncated,
             owner_status: owner_status(&task.facts, status),

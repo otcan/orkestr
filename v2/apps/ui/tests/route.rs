@@ -302,7 +302,7 @@ fn apps_are_a_global_page_reached_from_the_header() {
 
 #[test]
 fn the_ledger_is_a_global_page_reached_from_the_header() {
-    // ORK-889: "Needs you" at `#ledger`, never inside a conversation's scope.
+    // Task Center keeps the owner-wide `#ledger` route.
     assert_eq!(Route::parse("#ledger"), Some(Route::Ledger));
     assert_eq!(Route::Ledger.hash(), "#ledger");
     assert_eq!(Route::parse("#ledger/alerts"), Some(Route::LedgerAlerts));
@@ -310,9 +310,9 @@ fn the_ledger_is_a_global_page_reached_from_the_header() {
     assert!(Route::LedgerAlerts.is_task_center());
     assert!(Tab::GLOBAL.contains(&Tab::Ledger));
     assert!(Tab::Ledger.is_global() && !Tab::Ledger.in_more());
-    assert_eq!(Tab::Ledger.label(), "Needs you");
+    assert_eq!(Tab::Ledger.label(), "Task Center");
     assert_eq!(Tab::Ledger.slug(), "ledger");
-    assert_eq!(Tab::from_label("Needs you"), Some(Tab::Ledger));
+    assert_eq!(Tab::from_label("Task Center"), Some(Tab::Ledger));
     for hash in [
         format!("#conversation/{ID}/ledger"),
         format!("#conversation/{ID}/ledger/alerts"),
