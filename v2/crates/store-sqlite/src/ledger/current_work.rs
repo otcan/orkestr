@@ -1,6 +1,5 @@
 //! Compact, conversation-scoped work facts for dispatch and agent refresh.
 use super::*;
-use serde_json::json;
 
 const CONTEXT_ROWS: i64 = 3;
 
@@ -11,7 +10,8 @@ pub(crate) async fn read(
     run: Uuid,
     input: Uuid,
     observed_ms: i64,
-) -> Result<serde_json::Value> {
+) -> Result<CurrentWork> {
+    let conversation_id = conversation.parse().map_err(unavailable)?;
     let source = input.to_string();
     let linked: Vec<String> = sqlx::query_scalar(
         "SELECT t.id FROM ledger_tasks t
@@ -83,14 +83,23 @@ pub(crate) async fn read(
         let dependencies = open_dependencies(c, owner, task.id).await?;
         let repair = work_turn::repair(c, owner, &task.id.to_string(), observed_ms).await?;
         let goal_id = task_links::goal_for_task(c, owner, &task.id.to_string()).await?;
-        tasks.push(json!({
-            "goal_id": goal_id, "dependencies": dependencies, "reconciliation": repair,
-            "id": task.id, "ref": task.short_ref, "revision": task.revision,
-            "title": compact(&task.title, 140), "acceptance": compact(&task.acceptance, 240),
-            "lifecycle": task.lifecycle, "control": task.control, "paused_until_ms": task.paused_until_ms,
-            "next_step": bounded(task.next_step.as_deref(), 200), "next_check_ms": task.next_check_ms,
-            "work": work_json(fields), "verified_result": progress_json(progress),
-        }));
+        tasks.push(CurrentWorkTask {
+            id: task.id,
+            short_ref: task.short_ref,
+            revision: task.revision,
+            title: compact(&task.title, 140),
+            acceptance: compact(&task.acceptance, 240),
+            lifecycle: task.lifecycle,
+            control: task.control,
+            paused_until_ms: task.paused_until_ms,
+            next_step: bounded(task.next_step.as_deref(), 200),
+            next_check_ms: task.next_check_ms,
+            goal_id,
+            dependencies,
+            reconciliation: repair,
+            work: fields,
+            verified_result: progress_view(progress.as_ref()),
+        });
     }
     let goals = goals::list(c, owner, conversation, observed_ms).await?;
     let selected = match current {
@@ -108,12 +117,16 @@ pub(crate) async fn read(
                 Some(recorded) => recorded.next_step.as_deref(),
                 None => goal.state.next_recommendation.as_deref(),
             };
-            json!({
-                "id": goal.id, "title": compact(&goal.state.title, 140), "revision": goal.revision,
-                "status": goal.state.status, "done_when": bounded(goal.state.objective.as_deref(), 240),
-                "next_step": bounded(next_step, 200), "work": work_json(goal.work_fields.clone()),
-                "verified_result": progress_json(goal.last_verified_progress.clone()),
-            })
+            CurrentWorkGoal {
+                id: goal.id,
+                title: compact(&goal.state.title, 140),
+                revision: goal.revision,
+                status: goal.state.status,
+                done_when: bounded(goal.state.objective.as_deref(), 240),
+                next_step: bounded(next_step, 200),
+                work: goal.work_fields.clone(),
+                verified_result: progress_view(goal.last_verified_progress.as_ref()),
+            }
         })
         .collect();
     let request_rows = sqlx::query(
@@ -132,32 +145,46 @@ pub(crate) async fn read(
     let mut requests = Vec::new();
     for row in request_rows.iter().take(CONTEXT_ROWS as usize) {
         let request = rows::request(row)?;
-        requests.push(json!({
-            "id": request.id, "ref": request.short_ref, "task_id": request.task_id,
-            "blocking": request.blocking, "state": request.state, "kind": request.kind,
-            "revision": request.revision, "question": compact(&request.question, 240),
-            "after_answer": compact(&request.after_answer, 160),
-        }));
+        requests.push(CurrentWorkRequest {
+            id: request.id,
+            short_ref: request.short_ref,
+            task_id: request.task_id,
+            blocking: request.blocking,
+            state: request.state,
+            kind: request.kind,
+            revision: request.revision,
+            question: compact(&request.question, 240),
+            after_answer: compact(&request.after_answer, 160),
+        });
     }
-    Ok(json!({
-        "version": 1, "state": "available", "scope": "current_conversation",
-        "conversation_id": conversation, "run_id": run, "input_message_id": input,
-        "role": "deep", "authority": "existing scoped task-ledger grant required", "observed_ms": observed_ms, "snapshot_sequence": event_sequence(c, owner).await?,
-        "current_task_id": current, "current_task_ambiguous": linked.len() > 1,
-        "selected_goal_id": selected, "goals_enabled": goals.goals_enabled,
-        "tasks": tasks, "goals": goal_summaries, "requests": requests,
-        "unpublished_questions": staged_question::awaiting_publication(c, owner, conversation).await?,
-        "more_rows": task_rows.len() > CONTEXT_ROWS as usize
-            || goals.total > CONTEXT_ROWS as u64 || request_rows.len() > CONTEXT_ROWS as usize,
-        "refresh": "scoped task-ledger tool: snapshot --json",
-    }))
+    Ok(CurrentWork {
+        state: CurrentWorkState::Available,
+        observed_ms: Some(observed_ms),
+        snapshot_sequence: Some(event_sequence(c, owner).await?),
+        current_task_id: current
+            .map(|id| id.parse().map(LedgerTaskId))
+            .transpose()
+            .map_err(unavailable)?,
+        current_task_ambiguous: linked.len() > 1,
+        selected_goal_id: selected,
+        goals_enabled: goals.goals_enabled,
+        tasks,
+        goals: goal_summaries,
+        requests,
+        unpublished_questions: staged_question::awaiting_publication(c, owner, conversation)
+            .await?,
+        more_rows: task_rows.len() > CONTEXT_ROWS as usize
+            || goals.total > CONTEXT_ROWS as u64
+            || request_rows.len() > CONTEXT_ROWS as usize,
+        ..unavailable_state(conversation_id, run, input)
+    })
 }
 
 async fn open_dependencies(
     c: &mut Conn,
     owner: &str,
     task: LedgerTaskId,
-) -> Result<serde_json::Value> {
+) -> Result<CurrentWorkDependencies> {
     let rows = sqlx::query(
         "SELECT * FROM ledger_dependencies
          WHERE owner_id=? AND task_id=? AND state='waiting'
@@ -174,41 +201,28 @@ async fn open_dependencies(
         .take(CONTEXT_ROWS as usize)
         .map(|row| {
             let item = rows::dependency(row)?;
-            Ok(json!({
-                "kind": item.kind, "condition": compact(&item.description, 160),
-                "until_ms": item.until_ms, "upstream_task_id": item.upstream_task_id,
-            }))
+            Ok(CurrentWorkDependency {
+                kind: item.kind,
+                condition: compact(&item.description, 160),
+                until_ms: item.until_ms,
+                upstream_task_id: item.upstream_task_id,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({"waiting": waits, "more": rows.len() > CONTEXT_ROWS as usize}))
+    Ok(CurrentWorkDependencies {
+        waiting: waits,
+        more: rows.len() > CONTEXT_ROWS as usize,
+    })
 }
 
-fn work_json(fields: WorkFields) -> serde_json::Value {
-    // IDs and times remain exact; free text in these fields is optional detail.
-    let mut value = serde_json::to_value(fields).expect("work fields are serializable");
-    shorten(&mut value);
-    value
-}
-
-fn shorten(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(shorten),
-        serde_json::Value::Array(items) => items.iter_mut().for_each(shorten),
-        serde_json::Value::String(text) => *text = compact(text, 200),
-        _ => {}
-    }
-}
-
-fn progress_json(progress: Option<ProgressMark>) -> serde_json::Value {
-    progress.map_or(serde_json::Value::Null, |mark| {
-        json!({
-            "summary": compact(&mark.summary, 240),
-            "occurred_ms": mark.occurred_ms,
-            "evidence_id": mark.evidence.id,
-            "progress_kind": mark.progress_kind,
-            "evidence_kind": mark.evidence.evidence.kind,
-            "evidence_source": mark.evidence.evidence.source_id,
-        })
+fn progress_view(progress: Option<&ProgressMark>) -> Option<CurrentWorkProgress> {
+    progress.map(|mark| CurrentWorkProgress {
+        summary: compact(&mark.summary, 240),
+        occurred_ms: mark.occurred_ms,
+        evidence_id: mark.evidence.id,
+        progress_kind: mark.progress_kind,
+        evidence_kind: mark.evidence.evidence.kind,
+        evidence_source: mark.evidence.evidence.source_id.clone(),
     })
 }
 
@@ -226,12 +240,25 @@ fn compact(value: &str, limit: usize) -> String {
     )
 }
 
-pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> serde_json::Value {
-    json!({
-        "version": 1, "state": "unavailable", "role": "deep",
-        "conversation_id": conversation, "run_id": run, "input_message_id": input,
-        "refresh": "scoped task-ledger tool: snapshot --json",
-    })
+pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> CurrentWork {
+    CurrentWork {
+        version: 1,
+        state: CurrentWorkState::Unavailable,
+        conversation_id: conversation,
+        run_id: run,
+        input_message_id: input,
+        observed_ms: None,
+        snapshot_sequence: None,
+        current_task_id: None,
+        current_task_ambiguous: false,
+        selected_goal_id: None,
+        goals_enabled: false,
+        tasks: vec![],
+        goals: vec![],
+        requests: vec![],
+        unpublished_questions: vec![],
+        more_rows: false,
+    }
 }
 
 pub(crate) async fn for_provider(
@@ -240,7 +267,7 @@ pub(crate) async fn for_provider(
     input: Uuid,
 ) -> serde_json::Value {
     let run = &provider.run;
-    read(
+    let context = read(
         c,
         &run.owner_id.to_string(),
         &run.conversation_id.to_string(),
@@ -249,5 +276,11 @@ pub(crate) async fn for_provider(
         now_ms(),
     )
     .await
-    .unwrap_or_else(|_| unavailable_state(run.conversation_id.0, run.run_id.0, input))
+    .unwrap_or_else(|_| unavailable_state(run.conversation_id.0, run.run_id.0, input));
+    let mut data = serde_json::to_value(context).expect("current work facts are serializable");
+    data["role"] = "deep".into();
+    data["scope"] = "current_conversation".into();
+    data["authority"] = "Requires the active scoped ledger grant".into();
+    data["refresh"] = "scoped task-ledger tool: snapshot --json".into();
+    data
 }

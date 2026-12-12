@@ -16,6 +16,7 @@ mod task_owner;
 pub use task_owner::*;
 mod command;
 mod coordinator;
+mod current_work;
 mod goal;
 #[macro_use]
 mod state;
@@ -26,6 +27,7 @@ mod work_dependencies;
 mod work_evidence;
 pub use command::*;
 pub use coordinator::*;
+pub use current_work::*;
 pub use goal::*;
 pub use state::*;
 pub use view::*;

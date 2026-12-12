@@ -45,6 +45,40 @@ async fn task_with_goal(lab: &Lab) -> LedgerTaskId {
     task
 }
 
+#[test]
+fn question_lines_inside_markdown_and_transcript_fences_do_not_publish() {
+    let draft = StagedQuestion {
+        id: LedgerRequestId(Uuid::new_v4()),
+        number: 2,
+        run_id: Uuid::new_v4(),
+        goal_id: LedgerGoalId(Uuid::new_v4()),
+        goal_revision: 1,
+        task_revision: 1,
+        draft: ask("fence-test", None),
+    };
+    let question = format!("R-2 {}", draft.draft.question);
+    assert!(!matches_question(
+        &format!("````text\n```\n{question}\n````"),
+        &draft
+    ));
+    assert!(!matches_question(
+        &format!("```text\n````\n{question}\n```"),
+        &draft
+    ));
+    assert!(!matches_question(
+        &format!("  ```text\n```example\n{question}\n```"),
+        &draft
+    ));
+    assert!(matches_question(
+        &format!("```sample```\n{question}"),
+        &draft
+    ));
+    assert!(matches_question(
+        &format!("```text\nsample\n```\n{question}"),
+        &draft
+    ));
+}
+
 #[tokio::test]
 async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publication() {
     let lab = Lab::new().await;
@@ -76,7 +110,7 @@ async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publicat
             &lab.c,
             "turn-1",
             &[&format!(
-                "```text\n{} {}\n```",
+                "```text\n```nested\n{} {}\n```",
                 request_ref(stage.number),
                 ask.question,
             )],
@@ -91,8 +125,8 @@ async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publicat
         .await
         .unwrap();
     assert_eq!(
-        snap.current_work.unwrap()["unpublished_questions"][0]["state"],
-        "publication_unverified"
+        snap.current_work.unwrap().unpublished_questions[0].state,
+        QuestionPublicationState::PublicationUnverified
     );
     let retry = lab
         .agent("stage-retry", command)
@@ -211,8 +245,8 @@ async fn staged_question_failure_does_not_roll_back_the_accepted_reply() {
         .await
         .unwrap();
     assert_eq!(
-        snap.current_work.unwrap()["unpublished_questions"][0]["state"],
-        "publication_unverified"
+        snap.current_work.unwrap().unpublished_questions[0].state,
+        QuestionPublicationState::PublicationUnverified
     );
     lab.finish().await;
 }

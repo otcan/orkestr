@@ -1,7 +1,6 @@
 //! An unpublished information question is a scoped command receipt. It is
 //! never an answerable request until the exact reply and outbox commit.
 use super::{command::Ctx, rows::load_task, *};
-use serde_json::{json, Value};
 
 const CAP: i64 = 3;
 
@@ -280,20 +279,28 @@ pub(crate) async fn publish(
 fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     let reference = request_ref(staged.number);
     let mut fence = None;
+    let mut web_fence = None;
     for line in text.lines() {
-        let marker = line.trim_start();
-        if let Some(token) = ["```", "~~~"]
-            .into_iter()
-            .find(|token| marker.starts_with(token))
-        {
-            if fence == Some(token) {
+        let marker = fence_marker(line);
+        // The web transcript also recognizes WhatsApp-style code fences
+        // with inline code on the opening line and a bare triple to close.
+        let trimmed = line.trim();
+        let in_web_code = update_web_fence(&mut web_fence, trimmed);
+        if let Some((opening, minimum_width)) = fence {
+            if marker.is_some_and(|(mark, width, suffix)| {
+                mark == opening && width >= minimum_width && suffix.trim().is_empty()
+            }) {
                 fence = None;
-            } else if fence.is_none() {
-                fence = Some(token);
             }
             continue;
         }
-        if fence.is_none()
+        if let Some((mark, width, suffix)) = marker {
+            if mark == b'~' || !suffix.contains('`') {
+                fence = Some((mark, width));
+            }
+            continue;
+        }
+        if !in_web_code
             && line
                 .strip_prefix(&reference)
                 .and_then(|line| line.strip_prefix(' '))
@@ -308,12 +315,44 @@ fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     false
 }
 
+fn update_web_fence(open: &mut Option<&'static str>, line: &str) -> bool {
+    if let Some(token) = *open {
+        if line == token {
+            *open = None;
+        }
+        return true;
+    }
+    for token in ["```", "~~~"] {
+        if line
+            .strip_prefix(token)
+            .is_some_and(|rest| !rest.contains(token))
+        {
+            *open = Some(token);
+            return true;
+        }
+    }
+    false
+}
+
+fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
+    let content = line.trim_start_matches(' ');
+    if line.len() - content.len() > 3 {
+        return None;
+    }
+    let mark = *content.as_bytes().first()?;
+    if !matches!(mark, b'`' | b'~') {
+        return None;
+    }
+    let width = content.bytes().take_while(|byte| *byte == mark).count();
+    (width >= 3).then(|| (mark, width, &content[width..]))
+}
+
 /// Agent-only readback. A failed stage is repair work, not an owner card.
 pub(super) async fn awaiting_publication(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<UnpublishedQuestion>> {
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "WITH stages AS (
            SELECT command_id,json_extract(receipt,'$.staged_question') AS stage,
@@ -346,15 +385,22 @@ pub(super) async fn awaiting_publication(
     rows.iter()
         .map(|(value, state, event)| {
             let staged: StagedQuestion = serde_json::from_str(value).map_err(unavailable)?;
-            Ok(json!({
-                "ref": request_ref(staged.number), "task_id": staged.draft.task_id,
-                "request_key": staged.draft.request_key, "run_id": staged.run_id, "receipt_event": event,
-                "state": match state.as_str() {
-                    "starting" | "running" | "awaiting_acceptance" => "pending_source",
-                    "succeeded" | "failed" | "blocked" | "cancelled" => "publication_unverified",
-                    _ => "unknown",
+            Ok(UnpublishedQuestion {
+                short_ref: request_ref(staged.number),
+                task_id: staged.draft.task_id,
+                request_key: staged.draft.request_key,
+                run_id: staged.run_id,
+                receipt_event: event.clone(),
+                state: match state.as_str() {
+                    "starting" | "running" | "awaiting_acceptance" => {
+                        QuestionPublicationState::PendingSource
+                    }
+                    "succeeded" | "failed" | "blocked" | "cancelled" => {
+                        QuestionPublicationState::PublicationUnverified
+                    }
+                    _ => QuestionPublicationState::Unknown,
                 },
-            }))
+            })
         })
         .collect()
 }

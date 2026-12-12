@@ -41,7 +41,7 @@ async fn current_work_uses_an_exact_message_link_and_stays_in_its_conversation()
         .await
         .unwrap();
     let before = before.current_work.unwrap();
-    assert!(before["current_task_id"].is_null());
+    assert!(before.current_task_id.is_none());
     let other = lab.case.conversation("Other-scope").await;
     let other_grant = lab.case.grant(&other).await;
     assert!(lab
@@ -90,10 +90,10 @@ async fn current_work_uses_an_exact_message_link_and_stays_in_its_conversation()
         .await
         .unwrap();
     let after = after.current_work.unwrap();
-    assert_eq!(after["current_task_id"], from_dispatch["current_task_id"]);
+    assert_eq!(after.current_task_id, Some(task));
     assert_eq!(
-        after["snapshot_sequence"],
-        from_dispatch["snapshot_sequence"]
+        after.snapshot_sequence,
+        from_dispatch["snapshot_sequence"].as_i64()
     );
     lab.finish().await;
 }

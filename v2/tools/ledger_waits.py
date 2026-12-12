@@ -232,7 +232,9 @@ def receipt_lines(receipt):
                      f'id {scheduled["id"]}). It runs as a system turn unless the task is paused, cancelled or '
                      'stopped by the owner, or the chain needs the owner\'s direction first.')
     stage = receipt.get('staged_question')
-    if stage:
+    if stage and receipt.get('duplicate'):
+        lines.append('Existing preparation receipt. Check the current run in snapshot before using it.')
+    elif stage:
         lines.append('Prepared question. To publish it, put this exact line in your final reply:')
         lines.append(f'R-{stage["number"]} {stage["draft"]["question"]}')
     note = receipt.get('note')
@@ -246,7 +248,9 @@ def input_lines(snapshot):
     message = snapshot.get('input_message_id')
     lines = [f'Current input message: {message}'] if message else []
     work = snapshot.get('current_work') or {}
-    if work.get('current_task_ambiguous'):
+    if work.get('state') == 'unavailable':
+        lines.append('Current work context is unavailable.')
+    elif work.get('current_task_ambiguous'):
         lines.append('Current input links to multiple tasks. Resolve the scope before changing one.')
     elif work:
         lines.append(f'Current task: {work.get("current_task_id") or "unassigned"}  '

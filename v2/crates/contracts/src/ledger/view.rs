@@ -274,7 +274,7 @@ pub struct LedgerAgentSnapshot {
     pub requests: Vec<LedgerRequest>,
     pub snapshot_sequence: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_work: Option<serde_json::Value>,
+    pub current_work: Option<CurrentWork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_message_id: Option<uuid::Uuid>,
 }
