@@ -37,7 +37,7 @@ export async function uiBuildNotice({ page, proxy, loaded, next }) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
   await page.click('.global-needs-you');
-  await page.waitForSelector('[aria-label="Task Center totals"]', { visible: true });
+  await page.waitForSelector('[aria-label="Owner decisions"]', { visible: true });
   await page.waitForSelector(`${notice} [role="status"]`, { visible: true });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await page.click('.back-to-chat');

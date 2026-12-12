@@ -47,6 +47,8 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.deepEqual(await chatBadges(), { Assistant: 2, 'Research notes': 1 });
 
   await page.click('.global-needs-you');
+  await page.waitForFunction(() => location.hash === '#ledger/goals');
+  await page.click('.task-center-views a[href="#ledger"]');
   await page.waitForSelector('.ledger-thread .ledger-card');
   await page.waitForFunction(() => location.hash === '#ledger' &&
     document.querySelector('.global-needs-you')?.getAttribute('aria-current') === 'page');
@@ -270,6 +272,7 @@ export async function needsYouTablet({ page, state, origin }) {
   assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
 
   await page.click('.global-needs-you');
+  await page.click('.task-center-views a[href="#ledger"]');
   await page.waitForSelector('.ledger-page .ledger-omitted');
   assert.deepEqual(await page.$$eval('.ledger-thread h3', nodes => nodes.map(n => n.textContent)), ['Assistant · 3 open']);
   assert.equal(await page.$eval('.ledger-page .ledger-omitted', n => n.textContent), '2 more not shown');

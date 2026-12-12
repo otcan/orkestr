@@ -9,7 +9,7 @@ use crate::{
     task_center_threads::ByThread,
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::{task_center::TaskCenterState, SidebarEntry};
+use orkestr_v2_contracts::{ledger::RequestState, task_center::TaskCenterState, SidebarEntry};
 use orkestr_v2_ui::{
     ledger,
     route::{Route, Tab},
@@ -30,10 +30,12 @@ pub fn Ledger(
     let totals = use_task_center();
     rsx! {
         section { class: "ledger-page task-center", "aria-label": "Task Center",
-            CountersBar { route: route.clone(), totals }
+            if route != Route::LedgerGoals {
+                CountersBar { route: route.clone(), totals }
+            }
             nav { class: "task-center-views", "aria-label": "Task Center views",
-                a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
                 a { href: Route::LedgerGoals.hash(), "aria-current": if route == Route::LedgerGoals { "page" }, "Goals" }
+                a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
                 a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
                 a { href: Route::LedgerThreads.hash(), "aria-current": if route == Route::LedgerThreads { "page" }, "By thread" }
                 a { href: Route::LedgerAll(TaskFilters::default()).hash(),
@@ -48,13 +50,62 @@ pub fn Ledger(
                 Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
                 Route::LedgerThreads => rsx! { ByThread {} },
                 Route::LedgerAlerts => rsx! { Alerts { now_ms: (ledger.clock)() } },
-                Route::LedgerGoals => rsx! { AllGoals {} },
+                Route::LedgerGoals => rsx! {
+                    GoalDecisionQueue {}
+                    AllGoals {}
+                },
                 Route::LedgerCoverage => rsx! {
                     crate::enrollment_view::Coverage {
                         key: "coverage-{session_scope.read().generation()}", csrf, session_scope, onexpired,
                     }
                 },
                 _ => rsx! { NeedsYou {} },
+            }
+        }
+    }
+}
+
+#[component]
+fn GoalDecisionQueue() -> Element {
+    let ledger = use_context::<LedgerState>();
+    let requests = ledger.requests;
+    let snapshot = requests.snapshot.read();
+    let now = (ledger.clock)();
+    let decisions: Vec<_> = snapshot
+        .as_ref()
+        .into_iter()
+        .flat_map(ledger::NeedsYou::threads)
+        .flat_map(|(_, items)| items)
+        .filter(|item| {
+            item.request.blocking
+                && item.request.state == RequestState::Open
+                && item.request.expires_ms.is_none_or(|expires| expires > now)
+        })
+        .take(3)
+        .collect();
+    rsx! {
+        section { class: "ledger-section task-center-owner-decisions", "aria-label": "Owner decisions",
+            div { class: "task-center-row-heading",
+                h3 { "Needs you" }
+                a { href: Route::Ledger.hash(), "All requests" }
+            }
+            if !requests.read_error.read().is_empty() {
+                p { class: "ledger-status", "Current decisions are unavailable." }
+            } else if let Some(list) = snapshot.as_ref() {
+                if decisions.is_empty() {
+                    p { class: "ledger-status",
+                        if list.omitted() > 0 { "No pending decisions in this preview." }
+                        else { "No blocking decisions." }
+                    }
+                } else {
+                    ul { class: "ledger-cards",
+                        for item in decisions {
+                            NeedsYouCard { key: "{item.request.id}", item: item.clone() }
+                        }
+                    }
+                }
+            } else {
+                p { class: "ledger-status", "Loading decisions…" }
             }
         }
     }

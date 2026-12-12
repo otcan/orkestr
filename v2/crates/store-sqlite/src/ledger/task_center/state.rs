@@ -17,7 +17,7 @@ pub(super) struct TaskFacts {
     pub review_with_result: bool,
     pub review_without_result: bool,
     pub validating_answer: bool,
-    pub running: bool,
+    pub active_run_id: Option<String>,
     pub queued: bool,
     pub latest_run: Option<String>,
     pub hold: Option<String>,
@@ -86,7 +86,7 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
     }
 
     let hold = facts.hold.as_deref();
-    if !facts.running && !facts.queued {
+    if facts.active_run_id.is_none() && !facts.queued {
         if matches!(hold, Some("source_superseded" | "no_source_run")) {
             return (Stalled, Some("Continuation needs recovery"));
         }
@@ -105,7 +105,7 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
             return (Stalled, Some("Latest linked run failed or was blocked"));
         }
     }
-    if facts.running {
+    if facts.active_run_id.is_some() {
         (Working, Some("Linked run is starting or running"))
     } else if facts.queued {
         (Waiting, Some("Continuation queued"))
@@ -166,7 +166,7 @@ mod tests {
             validating_answer: true,
             hold: Some("source_superseded".into()),
             latest_run: Some("failed".into()),
-            running: true,
+            active_run_id: Some("latest-run".into()),
             queued: true,
             system_deferral: Some("timers_paused".into()),
             dependency: true,
@@ -192,7 +192,7 @@ mod tests {
             Working,
             "a concurrent live run supersedes old recovery evidence"
         );
-        facts.running = false;
+        facts.active_run_id = None;
         assert_eq!(
             state(&facts),
             Waiting,

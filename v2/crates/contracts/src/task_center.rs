@@ -105,6 +105,9 @@ pub struct TaskRow {
     /// Observed execution of the latest linked run, separate from responsibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_state: Option<String>,
+    /// Currently starting or running execution explicitly linked to this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_run_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_disposition: Option<TaskDispositionView>,
     pub waiting_for: Option<String>,

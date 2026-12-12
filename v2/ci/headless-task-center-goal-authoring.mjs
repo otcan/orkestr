@@ -34,6 +34,7 @@ export async function goalEditorOpens({ page, state, origin }) {
   await page.goto(`${origin}/#ledger/goals`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector(tab('goals'), { visible: true });
+  await page.click('.task-center-goal-filters button:first-child');
   await button(page, `[data-thread="${A}"]`, 'Set goal');
   const dialog = 'dialog[open][aria-modal="true"][aria-label="Set goal"]';
   await page.waitForSelector(`${dialog} form[aria-label="Set goal"]`, { visible: true });

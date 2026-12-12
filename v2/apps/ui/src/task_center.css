@@ -171,6 +171,15 @@
     border-radius: var(--radius-sm);
 }
 .task-center-goal-thread h3 { margin: 0; }
+.task-center-goal-overview > details > summary {
+    cursor: pointer;
+    min-height: 44px;
+    align-content: center;
+}
+.task-center-goal-overview details > summary:focus-visible { outline: 2px solid var(--accent); }
+.task-center-owner-decisions .ledger-cards { margin-block: .35rem; }
+.owner-task-work:empty { display: none; }
+.owner-task-work { margin: .25rem .4rem .55rem; }
 .task-center-goal-search { min-height: 44px; width: min(100%, 22rem); }
 .task-center-goal-filters { display: flex; flex-wrap: wrap; gap: .35rem; margin-block: .65rem; }
 .task-center-goal-filters [aria-pressed=true],

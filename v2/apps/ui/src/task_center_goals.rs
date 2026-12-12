@@ -9,7 +9,7 @@ use crate::{
     },
     task_controller::{use_thread_tasks, Dialog, ThreadTaskState},
     task_dialogs::TaskDialogs,
-    task_panel::{GoalOpenTasks, TaskReadError},
+    task_panel::{task_check, GoalOpenTasks, TaskReadError, TaskRows},
     transport,
 };
 use dioxus::prelude::*;
@@ -26,12 +26,14 @@ use orkestr_v2_contracts::{
 };
 use orkestr_v2_ui::ledger;
 
+mod overview;
 mod panel;
+use overview::GoalItem;
 use panel::GoalPanel;
 
 #[component]
 pub fn AllGoals() -> Element {
-    let mut filter = use_signal(GoalThreadFilter::default);
+    let mut filter = use_signal(|| GoalThreadFilter::WithGoals);
     let mut search = use_signal(String::new);
     let mut debounced = use_signal(String::new);
     let mut search_change = use_signal(|| 0u64);
@@ -203,124 +205,18 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
 }
 
 #[component]
-fn GoalItem(
-    goal: LedgerGoal,
-    total: usize,
-    enrolled: bool,
-    conversation: TaskCenterConversation,
-    tasks: ThreadTaskState,
-) -> Element {
-    let access = use_context::<TaskCenterAccess>();
-    let snapshot = tasks.snapshot.read();
-    let task_read_failed = tasks.read_error.read().is_some();
-    let goal_tasks = snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.for_goal(&goal.id.to_string()));
-    let no_open_tasks =
-        goal_tasks.is_some_and(|tasks| tasks.iter().all(|task| !task.status.is_open()));
-    let has_decision = goal.pending_decision.as_ref().is_some_and(|request| {
-        matches!(
-            request.state,
-            RequestState::Open | RequestState::ResponseReceived
-        )
-    });
-    let disposition = if task_read_failed {
-        Some("Linked work unknown")
-    } else if no_open_tasks {
-        no_open_work(&goal)
-    } else {
-        None
-    };
-    let mut dialog = tasks.dialog;
-    let now = (access.ledger.clock)();
-    let author = change_label(&goal, now);
-    let completion = goal
-        .completion_check
-        .as_ref()
-        .map(|check| completion_label(check, now));
-    let editor = enrolled.then(|| goal.clone());
-    let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation));
-    let next_check = check_label(goal.work_fields.next_check);
-    let state = goal.state;
-    let verified = goal
-        .last_verified_progress
-        .map(|mark| format!("{} · {}", mark.summary, ledger::ago(now, mark.occurred_ms)));
-    let next_step = match goal.recorded {
-        Some(recorded) => recorded.next_step,
-        None if has_decision => None,
-        None => state.next_recommendation,
-    };
-    let has_details = (!has_decision && state.objective.is_some())
-        || verified.is_some()
-        || next_step.is_some()
-        || disposition.is_some()
-        || completion.is_some()
-        || responsible.is_some()
-        || next_check.is_some()
-        || !state.blockers.is_empty()
-        || matches!(&goal.work_fields.wait, RecordedWait::Conditions { .. });
+pub(super) fn VerifiedEvidence(mark: orkestr_v2_contracts::ledger::ProgressMark) -> Element {
+    let evidence = mark.evidence.evidence;
     rsx! {
-        li { class: "task-center-row", "data-goal": "{goal.id}",
-            div { class: "task-center-row-heading",
-                h4 { "{state.title}" }
-                GoalChips { status: state.status, owner_authored: state.owner_authored }
-            }
-            if let Some(request) = goal.pending_decision.filter(|_| has_decision) {
-                GoalDecisionCard { key: "{request.id}", request, inline: true,
-                    review: GoalReview { goal_id: goal.id, current_objective: state.objective.clone() } }
-            }
-            if has_details {
-                dl { class: "task-center-fields",
-                    if !has_decision && state.objective.is_some() {
-                        Field { label: "Current outcome", value: state.objective }
-                    }
-                    if verified.is_some() {
-                        Field { label: "Verified progress", value: verified }
-                    }
-                    if next_step.is_some() {
-                        Field { label: "Next step", value: next_step }
-                    }
-                    if let Some(disposition) = disposition {
-                        Field { label: "Disposition", value: Some(disposition.into()) }
-                    }
-                    if completion.is_some() {
-                        Field { label: "Last completion check", value: completion }
-                    }
-                    if responsible.is_some() {
-                        Field { label: "Responsible", value: responsible }
-                    }
-                    if next_check.is_some() {
-                        Field { label: "Next check", value: next_check }
-                    }
-                    RecordedConditions { wait: goal.work_fields.wait, conversation: conversation.clone() }
-                    if !state.blockers.is_empty() {
-                        div {
-                            dt { "Blockers" }
-                            dd { ul {
-                                for (index, blocker) in state.blockers.iter().enumerate() {
-                                    li { key: "{index}", "{blocker}" }
-                                }
-                            } }
-                        }
-                    }
-                }
-            }
-            details { class: "task-center-row-evidence",
-                summary { "Goal details" }
-                if let Some(progress) = state.progress {
-                    p { strong { "Reported progress " } "{progress}" }
-                }
-                small { class: "ledger-meta", "{author}" }
-            }
-            div { class: "task-center-row-heading",
-                if let Some(goal) = editor {
-                    GoalEditor { conversation: conversation.id, goal, total }
-                }
-            }
-            div { "data-task-slot": "goal-open-tasks",
-                if let Some(goal_tasks) = goal_tasks.filter(|_| !task_read_failed) {
-                    GoalOpenTasks { tasks: goal_tasks.to_vec(),
-                        onopen: move |task| dialog.set(Some(Dialog::for_task(&task))) }
+        div {
+            dt { "Result evidence" }
+            dd {
+                if evidence.kind == orkestr_v2_contracts::ledger::WorkEvidenceKind::PullRequest
+                    && evidence.source_id.starts_with("https://")
+                {
+                    a { href: "{evidence.source_id}", target: "_blank", rel: "noopener noreferrer", "Open pull request" }
+                } else {
+                    "{evidence.source_id}"
                 }
             }
         }

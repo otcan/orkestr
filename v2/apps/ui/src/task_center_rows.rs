@@ -324,6 +324,9 @@ fn TaskItem(row: TaskRow) -> Element {
                     Field { label: "Status detail", value: status_reason }
                 }
                 Field { label: "Latest linked run", value: row.runtime_state }
+                if let Some(run) = row.active_run_id {
+                    Field { label: "Active run receipt", value: Some(run.to_string()) }
+                }
                 if turn_repair.is_some() {
                     Field { label: "Thread agent needs to reconcile", value: turn_repair }
                 }
