@@ -41,6 +41,14 @@ already carrying the target is left alone. Per-run and conversation limits
 remain in effect. Admission rechecks revisions, goal settings, pauses, waits,
 grants, drain state, capacity and the owner's Stop boundary.
 
+When otherwise current completion evidence has no single successor, the same
+selection records an explanation for goal cards, thread details and native work
+context. Temporarily disabled, paused, blocked or planned work is deferred instead
+of being recorded as missing work. Deferral does not consume the completion and
+the bounded recovery pass can reconsider it after the condition changes. These
+explanations grant no scheduling authority; only a ready, authorized existing
+successor can enter the continuation path.
+
 A recorded end-of-turn disposition does not invalidate its own completion.
 Recovery recognizes its audit event only through an applied, recorded
 `turn.disposition` receipt for the same successful run and original input, with

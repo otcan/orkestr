@@ -37,7 +37,7 @@ A task disposition names its exact current revision and one of these states:
 | State | Required canonical support |
 | --- | --- |
 | `working_internally` | An existing open task and recorded checkpoint, concrete next action, responsible agent or thread, and no active recorded blocker |
-| `waiting` | An existing blocking task request or waiting dependency, responsible party and continuation condition |
+| `waiting` | An existing blocking request, waiting dependency, or recorded structured condition or review date at the current task revision, with responsible party and continuation condition |
 | `completed` | An already completed task with evidence, plus a structured next goal disposition |
 | `paused` | The task is actually paused |
 | `cancelled` | The task is actually cancelled |
@@ -50,6 +50,13 @@ Every referenced wait must still exist. Expired requests do not qualify. An open
 question has the owner as responsible; a received answer has the agent or thread
 as responsible for validation.
 
+A waiting disposition can omit request and dependency references when the current
+task revision already has a nonempty structured condition or a recorded review
+date. Every supplied reference is still checked: valid structured metadata cannot
+hide an expired request or missing dependency. A review date is advisory. It does
+not create a timer, admit a turn or settle the disposition automatically. These
+recorded waits also prevent a contradictory `working_internally` disposition.
+
 A waiting disposition may reference a question prepared by this exact run with
 current task and goal revisions. It stays pending until the accepted reply
 publishes that question. Final validation then requires the real live request;
@@ -61,8 +68,9 @@ For a completed task, `goal_next` is one of:
   links must be canonical, in the same conversation and goal. The successor must
   still be open, enabled and without a recorded blocker. A blocked successor
   requires `waiting` or an explicit unreconciled reason.
-- `waiting`: the same references and an actual blocking request or waiting
-  dependency of the successor.
+- `waiting`: the same goal and successor task references, plus an actual blocking
+  request, waiting dependency, or recorded structured condition or review date of
+  the successor at its current revision.
 - `completed`: the current canonical goal is done and has a nonempty accepted
   objective and evidence.
 - `unreconciled`: the next goal disposition cannot yet be established, with a

@@ -289,6 +289,9 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
                         seen.set(request.revision);
                         if let Some(mode) = answer_mode.write().as_mut().filter(|mode| mode.request.id == request.id) {
                             mode.seen_revision = request.revision;
+                            // Continue the existing draft only after the owner
+                            // explicitly acknowledges this request revision.
+                            let _ = document::eval("document.getElementById('composer')?.focus();return null;");
                         }
                     }, "I have read the changed request" }
                 }

@@ -218,18 +218,25 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text(card, 'Review the synthetic result?');
   await text('.composer-answer-mode', 'Answering R-11');
   await page.focus('#composer');
+  assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
   review.request.revision = 2;
   review.request.question = 'Review the revised synthetic result?';
   assert.ok(pushChanged(state, WATCH) > 0);
   await text(card, 'This request changed');
   await text('.composer-answer-mode', 'This request changed');
   assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
-  assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
+  const focusAfterRefresh = await page.$eval('#composer', node => ({
+    retained: document.activeElement === node,
+    target: document.activeElement?.id || document.activeElement?.tagName,
+  }));
+  assert.equal(focusAfterRefresh.retained, true,
+    `passive request refresh must preserve composer focus; active: ${focusAfterRefresh.target}`);
   assert.equal(await page.$eval('.message-composer [type=submit]', node => node.disabled), true);
   await answerLayout(page);
   await visibleClick(page, `${card} .ledger-error button`);
   await page.waitForFunction(target => !document.querySelector(target), {}, `${card} .ledger-error button`);
   assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  await page.waitForFunction(() => document.activeElement === document.getElementById('composer'));
   assert.equal(state.ledgerPosts.length, postsBeforeMode, 'reading a new revision never sends an answer');
   await page.waitForSelector('.message-composer [type=submit]:not(:disabled)');
   await visibleClick(page, '.message-composer [type=submit]');

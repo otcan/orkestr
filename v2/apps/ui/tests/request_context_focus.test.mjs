@@ -40,3 +40,19 @@ test('navigation away before the scheduled frame performs no focus or scroll', (
   frames.shift()();
   assert.deepEqual(calls, []);
 });
+
+test('opening the request strip retains nearest scrolling', () => {
+  const {env, calls, frames} = fixture();
+  focusRequestContext('needs-you-here', env, 'nearest');
+  frames.shift()();
+  assert.deepEqual(calls, [['focus', {preventScroll: true}], ['scroll', {block: 'nearest'}]]);
+});
+
+test('returning to the composer supersedes an already scheduled strip jump', () => {
+  const {env, calls, frames} = fixture();
+  env.document.activeElement = {matches: () => false, closest: () => null};
+  focusRequestContext('needs-you-here', env, 'nearest');
+  env.document.activeElement = {matches: selector => selector.includes('textarea')};
+  frames.shift()();
+  assert.deepEqual(calls, [], 'a pending header jump must not steal a resumed draft');
+});

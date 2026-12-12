@@ -126,9 +126,12 @@ pub fn NeedsYouStrip(
         );
         hide.set(Hide::Visible);
         Hide::Visible.persist(&show_key);
-        let _ = document::eval(
-            "requestAnimationFrame(() => { const strip = document.getElementById('needs-you-here'); strip?.scrollIntoView({block: 'nearest'}); strip?.focus({preventScroll: true}); }); return null;",
-        );
+        // The owner can return to the composer before the opening frame runs.
+        // A pending strip jump must not override that newer focus choice.
+        let source = include_str!("request_context_focus.mjs").replace("export ", "");
+        let _ = document::eval(&format!(
+            "{source}\nfocusRequestContext('needs-you-here',globalThis,'nearest');return null;"
+        ));
     });
 
     let snapshot = ledger.requests.snapshot.read();
