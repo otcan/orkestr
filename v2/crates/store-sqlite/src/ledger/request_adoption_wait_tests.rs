@@ -11,6 +11,9 @@ async fn historical_answer_leaves_an_independent_task_or_goal_wait_in_control() 
         ("goal-review", "waiting_for_advisory_check"),
         ("goal-pause", "waiting_for_active_goal"),
         ("goal-opt-out", "waiting_for_active_goal"),
+        ("goal-blocker", "waiting_on_goal_blocker"),
+        ("goal-failure", "waiting_for_goal_recovery"),
+        ("task-center-opt-out", "waiting_for_task_ledger_enrollment"),
     ] {
         let lab = Lab::new().await;
         let command = historical_question(&lab, QUESTION).await;
@@ -97,22 +100,58 @@ async fn record_wait(lab: &Lab, source: &RequestAdoptQuestion, condition: &str) 
         }))
         .unwrap(),
         "goal-pause" => {
-            let pause = LedgerCommand::GoalSet(GoalSet {
-                target: GoalSetTarget::Edit {
-                    goal_id: source.goal_id,
-                    expected_revision: source.expected_goal_revision,
-                },
-                fields: GoalFields {
-                    title: "Verify synthetic report".into(),
-                    objective: "Verify two synthetic samples.".into(),
-                    status: GoalStatus::Paused,
-                    progress: None,
-                    next_step: None,
-                },
-                position: None,
-                tell_thread: false,
-            });
-            assert!(lab.owner("pause-goal", pause).await.unwrap().applied);
+            assert!(
+                lab.owner("pause-goal", set_goal_status(source, GoalStatus::Paused))
+                    .await
+                    .unwrap()
+                    .applied
+            );
+            return 0;
+        }
+        "goal-blocker" => serde_json::from_value(json!({
+            "kind": "goal.update",
+            "goal_id": source.goal_id,
+            "blockers": ["The second synthetic sample has not arrived."]
+        }))
+        .unwrap(),
+        "goal-failure" => {
+            assert!(
+                lab.owner(
+                    "keep-goal-active",
+                    set_goal_status(source, GoalStatus::Active)
+                )
+                .await
+                .unwrap()
+                .applied
+            );
+            let (run_id, _) = lab.case.running_run(&lab.c).await;
+            LedgerCommand::GoalEvent(GoalEvent {
+                goal_id: source.goal_id,
+                event_kind: GoalEventKind::Failed,
+                run_id,
+                tool_ref: Some("synthetic:sample-verification".into()),
+                reason_code: "sample_unavailable".into(),
+            })
+        }
+        "task-center-opt-out" => {
+            let policy = lab
+                .store()
+                .update_task_center_enrollment_policy(
+                    lab.case.browser(),
+                    lab.case.owner(),
+                    &orkestr_v2_contracts::task_center::EnrollmentPolicyUpdate {
+                        conversation: lab.c.clone(),
+                        enrolled: Some(false),
+                        footer_mode: None,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(policy.opted_out);
+            assert_eq!(
+                lab.count("SELECT count(*) FROM ledger_goal_settings").await,
+                1
+            );
             return 0;
         }
         "goal-opt-out" => {
@@ -132,4 +171,22 @@ async fn record_wait(lab: &Lab, source: &RequestAdoptQuestion, condition: &str) 
             .applied
     );
     i64::from(condition == "scheduled")
+}
+
+fn set_goal_status(source: &RequestAdoptQuestion, status: GoalStatus) -> LedgerCommand {
+    LedgerCommand::GoalSet(GoalSet {
+        target: GoalSetTarget::Edit {
+            goal_id: source.goal_id,
+            expected_revision: source.expected_goal_revision,
+        },
+        fields: GoalFields {
+            title: "Verify synthetic report".into(),
+            objective: "Verify two synthetic samples.".into(),
+            status,
+            progress: None,
+            next_step: None,
+        },
+        position: None,
+        tell_thread: false,
+    })
 }

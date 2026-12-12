@@ -338,6 +338,11 @@ fn accepted_text(receipt: &LedgerReceipt) -> String {
         Some("waiting_for_scheduled_check") => Some("a scheduled check"),
         Some("waiting_for_advisory_check") => Some("its recorded review date"),
         Some("waiting_on_recorded_condition") => Some("a recorded condition"),
+        Some("waiting_on_goal_blocker") => Some("its goal's recorded blocker to be resolved"),
+        Some("waiting_for_goal_recovery") => Some("its goal's recorded failure to be addressed"),
+        Some("waiting_for_task_ledger_enrollment") => {
+            return "The answer is saved. Task Ledger participation is off for this thread.".into()
+        }
         Some("waiting_for_active_goal") => {
             return "The answer is saved. The task needs an active goal before work can continue."
                 .into()

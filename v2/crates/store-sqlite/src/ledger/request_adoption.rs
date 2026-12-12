@@ -18,13 +18,17 @@ pub(super) async fn continuation_wait(
     task: &LedgerTask,
 ) -> Result<Option<&'static str>> {
     let task_id = task.id.to_string();
+    let conversation = task.conversation_id.to_string();
+    if !enrolled(c, owner, &conversation).await? {
+        return Ok(Some("waiting_for_task_ledger_enrollment"));
+    }
     let dependency: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_dependencies
          WHERE owner_id=? AND conversation_id=? AND task_id=?
            AND state='waiting' AND kind<>'scheduled_time')",
     )
     .bind(owner)
-    .bind(task.conversation_id.to_string())
+    .bind(&conversation)
     .bind(&task_id)
     .fetch_one(&mut *c)
     .await
@@ -42,11 +46,28 @@ pub(super) async fn continuation_wait(
     let Some(goal) = task_links::goal_for_task(c, owner, &task_id).await? else {
         return Ok(Some("waiting_for_active_goal"));
     };
-    if staged_question::active_goal_revision(c, owner, &task.conversation_id.to_string(), goal)
+    if staged_question::active_goal_revision(c, owner, &conversation, goal)
         .await?
         .is_none()
     {
         return Ok(Some("waiting_for_active_goal"));
+    }
+    let (source_failure, blocked): (bool, bool) = sqlx::query_as(
+        "SELECT source_failure IS NOT NULL,
+                coalesce(json_array_length(state,'$.blockers'),0)>0
+         FROM ledger_goals WHERE owner_id=? AND conversation_id=? AND id=?",
+    )
+    .bind(owner)
+    .bind(&conversation)
+    .bind(goal.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if source_failure {
+        return Ok(Some("waiting_for_goal_recovery"));
+    }
+    if blocked {
+        return Ok(Some("waiting_on_goal_blocker"));
     }
     let fields = work::load_fields(c, owner, WorkSubject::Goal { id: goal }).await?;
     Ok(fields_wait(&fields))
