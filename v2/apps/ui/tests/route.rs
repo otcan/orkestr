@@ -227,9 +227,8 @@ fn the_reload_pointer_accepts_every_conversation_destination() {
     // a tab missing from its pattern would fall back to Chat (ORK-786).
     let pattern = include_str!("../src/selected_conversation.mjs")
         .lines()
-        .next()
-        .expect("pattern line")
-        .to_owned();
+        .find(|line| line.starts_with("const pattern ="))
+        .expect("reload pattern declaration");
     // Conversation destinations, plus old `#conversation/<id>/virtual-desks` links.
     for tab in Tab::ALL
         .into_iter()
