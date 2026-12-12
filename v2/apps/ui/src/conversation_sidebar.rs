@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 use orkestr_v2_contracts::{SidebarEntry, SidebarPage, SidebarSource, SidebarV1Status};
 use orkestr_v2_ui::{
     conversation_directory::{ConversationSummary, Creation},
+    route::Tab,
     session_scope::SessionScope,
     sidebar,
 };
@@ -29,6 +30,74 @@ const POLL_MS: u32 = 4000;
 const SIDEBAR: &str = "/api/v2/sidebar?include_hidden=true";
 const SIDEBAR_WITH_GOALS: &str = "/api/v2/sidebar?include_hidden=true&include_goals=true";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SidebarSelection {
+    pub key: String,
+    pub preserve_unread: bool,
+}
+
+impl SidebarSelection {
+    pub(crate) fn for_view(
+        conversation: &str,
+        linked: Option<&SidebarEntry>,
+        tab: Tab,
+        bookmarked_conversation: Option<&str>,
+    ) -> Self {
+        Self {
+            key: linked.map_or_else(|| format!("v2:{conversation}"), |entry| entry.key.clone()),
+            preserve_unread: linked.is_none()
+                && tab == Tab::History
+                && bookmarked_conversation == Some(conversation),
+        }
+    }
+
+    fn read_mark<'a>(&self, entries: &'a [SidebarEntry]) -> Option<&'a SidebarEntry> {
+        if self.preserve_unread {
+            return None;
+        }
+        entries.iter().find(|entry| entry.key == self.key)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unassigned_input_bookmark_preserves_unread_on_the_selected_row() {
+    let entry = SidebarEntry {
+        key: "v2:synthetic-thread".into(),
+        source: SidebarSource::V2,
+        name: "Synthetic thread".into(),
+        conversation_id: None,
+        v1_thread_id: None,
+        parent_key: None,
+        last_activity_ms: None,
+        preview: None,
+        unread: 3,
+        activity: Default::default(),
+        read_only: false,
+        coordinator: false,
+        read_marker: 42,
+        whatsapp: None,
+        hidden: false,
+    };
+    let rows = [entry];
+    let bookmark = SidebarSelection::for_view(
+        "synthetic-thread",
+        None,
+        Tab::History,
+        Some("synthetic-thread"),
+    );
+    assert_eq!(bookmark.key, rows[0].key);
+    assert!(bookmark.read_mark(&rows).is_none());
+    for (tab, source) in [
+        (Tab::Chat, Some("synthetic-thread")),
+        (Tab::History, None),
+        (Tab::History, Some("different-thread")),
+    ] {
+        let ordinary = SidebarSelection::for_view("synthetic-thread", None, tab, source);
+        assert_eq!(ordinary.read_mark(&rows).unwrap().read_marker, 42);
+    }
+}
+
 async fn read_sidebar() -> (Result<SidebarPage, crate::transport::Failure>, &'static str) {
     let enriched = crate::transport::request("GET", SIDEBAR_WITH_GOALS, Value::Null, "", "").await;
     match &enriched {
@@ -46,8 +115,8 @@ async fn read_sidebar() -> (Result<SidebarPage, crate::transport::Failure>, &'st
 /// activity first, sub-chats grouped under their parent. Selecting a row is
 /// navigation only; it never admits work.
 #[component]
-pub fn ConversationSidebar(
-    selected: String,
+pub(crate) fn ConversationSidebar(
+    selection: Memo<SidebarSelection>,
     /// An owner-wide view is open: no row is shown as the current page.
     #[props(default)]
     global_view: bool,
@@ -109,14 +178,17 @@ pub fn ConversationSidebar(
             let _ = channel.send(json!({"refresh":true}));
         }
     });
-    // Props do not re-run hooks: follow the selection and refresh at once.
-    let mut current_key = use_signal(|| selected.clone());
-    use_effect(use_reactive((&selected,), move |(selected,)| {
-        if *current_key.peek() != selected {
-            current_key.set(selected);
+    // Follow live selection and read policy together. The poll examines the
+    // current pair again after every awaited read, before sending a mark.
+    let active = selection();
+    let mut previous = use_signal(|| active.clone());
+    use_effect(move || {
+        let current = selection();
+        if *previous.peek() != current {
+            previous.set(current);
             tick += 1;
         }
-    }));
+    });
     let csrf_for_marks = csrf.clone();
     // Completion-paced polling: reactive resources restart when tick changes,
     // discarding reads slower than POLL_MS and leaving their JS fetch alive.
@@ -151,10 +223,9 @@ pub fn ConversationSidebar(
                             skew.set(browser as i64 - value.observed_at_ms);
                         }
                         onloaded.call(value.entries.clone());
-                        let mark = value
-                            .entries
-                            .iter()
-                            .find(|e| e.key == *current_key.peek())
+                        let mark = selection
+                            .read()
+                            .read_mark(&value.entries)
                             .map(|e| (e.key.clone(), e.read_marker, e.unread));
                         page.set(Some(value));
                         notice.set(String::new());
@@ -209,6 +280,7 @@ pub fn ConversationSidebar(
     });
     let query = filter().trim().to_lowercase();
     let hidden_count = page.read().as_ref().map_or(0, |p| p.hidden_count);
+    let selected = active.key;
     let visible: Vec<sidebar::Row> = page
         .read()
         .as_ref()
@@ -323,6 +395,7 @@ pub fn ConversationSidebar(
             for row in visible {
                 SidebarRow {
                     key:"{row.entry.key}", row: row.clone(), now, selected: row.entry.key == selected && !global_view,
+                    preserve_unread: active.preserve_unread,
                     goal: show_goals().unwrap_or(false).then(|| row.entry.conversation_id.as_ref()
                         .and_then(|id| previews.read().get(&id.to_string()).cloned())).flatten(),
 
@@ -352,6 +425,7 @@ fn SidebarRow(
     row: sidebar::Row,
     now: i64,
     selected: bool,
+    preserve_unread: bool,
     status: Option<orkestr_v2_ui::conversation_status::RowStatus>,
     goal: Option<orkestr_v2_contracts::SidebarGoalPreview>,
     ontoggle: EventHandler<String>,
@@ -361,7 +435,7 @@ fn SidebarRow(
     let time = sidebar::relative_time(now, row.group_activity_ms);
     let work = sidebar::work_state(&row, status.as_ref());
     let channel = sidebar::channel(&entry);
-    let unread = sidebar::unread_label(if selected {
+    let unread = sidebar::unread_label(if selected && !preserve_unread {
         row.hidden_unread
     } else {
         entry.unread + row.hidden_unread

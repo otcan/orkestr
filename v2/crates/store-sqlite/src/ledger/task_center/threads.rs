@@ -188,6 +188,12 @@ async fn project(
             dependencies: Default::default(),
             last_verified_progress: None,
             next_check: Default::default(),
+            unassigned_work: row
+                .unassigned_work
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(unavailable)?,
             signals: Default::default(),
         },
         objective: None,

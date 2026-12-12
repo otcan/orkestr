@@ -18,6 +18,8 @@ pub struct CurrentWork {
     pub goals: Vec<CurrentWorkGoal>,
     pub requests: Vec<CurrentWorkRequest>,
     pub unpublished_questions: Vec<UnpublishedQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unassigned_work: Vec<UnassignedWork>,
     pub more_rows: bool,
 }
 
@@ -26,6 +28,17 @@ pub struct CurrentWork {
 pub enum CurrentWorkState {
     Available,
     Unavailable,
+}
+
+/// Agent-reported scope reconciliation anchored to an authenticated primary
+/// run and its original owner input. It is not a task, approval or run request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnassignedWork {
+    pub run_id: uuid::Uuid,
+    pub source_message_id: uuid::Uuid,
+    pub source_sequence: i64,
+    pub declared_ms: i64,
+    pub next_action: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

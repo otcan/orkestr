@@ -1,6 +1,57 @@
 use crate::transport;
 use dioxus::prelude::*;
-use orkestr_v2_ui::{session_scope::SessionScope, Projection};
+use orkestr_v2_ui::{route::InputBookmark, session_scope::SessionScope, Projection};
+
+fn bookmark_matches(anchor: InputBookmark, message: &orkestr_v2_contracts::Message) -> bool {
+    message.message_id.0 == anchor.message
+        && message.sequence == anchor.sequence
+        && message.actor_kind == "owner"
+        && message.revisions.as_ref().is_none_or(|state| {
+            !state.part_revised && state.latest.is_none() && state.notice_for.is_none()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orkestr_v2_contracts::{
+        Message, MessageId, MessageRevisionKind, MessageRevisionState, MessageRevisionSummary,
+    };
+
+    #[test]
+    fn unassigned_source_bookmark_rejects_replaced_or_unrelated_history() {
+        let id = uuid::Uuid::new_v4();
+        let source = InputBookmark {
+            message: id,
+            sequence: 10,
+        };
+        let mut message: Message = serde_json::from_value(serde_json::json!({
+            "message_id": id, "sequence": 10, "actor_kind": "owner", "text": "Synthetic source",
+        }))
+        .unwrap();
+        message.revisions = Some(MessageRevisionState {
+            can_revise: true,
+            part_revised: false,
+            latest: None,
+            notice_for: None,
+        });
+        assert!(bookmark_matches(source, &message));
+        message.message_id = MessageId(uuid::Uuid::new_v4());
+        assert!(!bookmark_matches(source, &message));
+        message.message_id.0 = id;
+        message.revisions.as_mut().unwrap().part_revised = true;
+        assert!(!bookmark_matches(source, &message));
+        message.revisions.as_mut().unwrap().part_revised = false;
+        message.revisions.as_mut().unwrap().latest = Some(MessageRevisionSummary {
+            revision: 1,
+            kind: MessageRevisionKind::Edit,
+            text: Some("Changed sample".into()),
+            source: Default::default(),
+            revised_at_ms: 100,
+        });
+        assert!(!bookmark_matches(source, &message));
+    }
+}
 
 /// A separate page projection: live stream updates never replace the page being read.
 #[component]
@@ -9,9 +60,10 @@ pub fn History(
     csrf: String,
     session_scope: Signal<SessionScope>,
     onexpired: EventHandler<()>,
+    #[props(default)] anchor: Option<InputBookmark>,
 ) -> Element {
     let generation = session_scope.read().generation();
-    let mut after = use_signal(|| 0_i64);
+    let mut after = use_signal(|| anchor.map_or(0, |source| source.sequence - 1));
     let mut next = use_signal(|| None::<i64>);
     let mut page = use_signal(Projection::default);
     let mut status = use_signal(String::new);
@@ -35,6 +87,17 @@ pub fn History(
             }
             match result {
                 Ok(snapshot) => {
+                    if anchor.is_some_and(|source| {
+                        cursor == source.sequence - 1
+                            && !snapshot
+                                .messages
+                                .iter()
+                                .any(|message| bookmark_matches(source, message))
+                    }) {
+                        status.set("The original owner input is unavailable.".into());
+                        busy.set(false);
+                        return;
+                    }
                     let continuation = snapshot.next_cursor;
                     let mut projection = Projection::default();
                     match projection.page(snapshot) {
@@ -70,7 +133,14 @@ pub fn History(
             p { role: "status", "{status}" }
             ol { class: "messages", "aria-live": "off",
                 for message in page.read().messages.values() {
-                    li { key: "{message.message_id}", strong { "{message.actor_kind}" } p { "{message.text}" } }
+                    li { key: "{message.message_id}",
+                        if anchor.is_some_and(|source| bookmark_matches(source, message)) {
+                            strong { "Original owner input" }
+                        } else {
+                            strong { "{message.actor_kind}" }
+                        }
+                        p { "{message.text}" }
+                    }
                 }
             }
             crate::accepted_results_view::AcceptedReplies { id: id.clone(), session_scope, onexpired }

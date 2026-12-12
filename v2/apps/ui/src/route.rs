@@ -3,6 +3,7 @@
 //!
 //! - `#conversation/<id>` (chat) or `#conversation/<id>/<tab>`
 //! - `#conversation/<id>?question=<event>&at=<sequence>` (accepted question)
+//! - `#conversation/<id>/history?input=<message>&at=<sequence>` (owner input)
 //! - `#v1/<thread>`: a linked V1 chat
 //! - `#host` (overview) and `#host/details?range=15m|1h|24h|7d`
 //! - `/virtual-desks`: owner-wide desks (old `#conversation/<id>/virtual-desks`
@@ -176,6 +177,10 @@ pub enum Route {
         id: String,
         anchor: QuestionAnchor,
     },
+    ConversationInput {
+        id: String,
+        anchor: InputBookmark,
+    },
     V1Thread {
         thread: String,
     },
@@ -183,6 +188,43 @@ pub enum Route {
         charts: bool,
         range: HostMetricsRange,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputBookmark {
+    pub message: uuid::Uuid,
+    pub sequence: i64,
+}
+
+fn input_bookmark(query: &str) -> Option<InputBookmark> {
+    let (id, raw_sequence) = query.strip_prefix("input=")?.split_once("&at=")?;
+    let sequence: i64 = raw_sequence.parse().ok()?;
+    if sequence <= 0 || raw_sequence != sequence.to_string() {
+        return None;
+    }
+    Some(InputBookmark {
+        message: uuid(id)?.parse().ok()?,
+        sequence,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn unassigned_input_bookmark_round_trips_only_exact_history_pointers() {
+    let conversation = "10000000-0000-4000-8000-000000000001";
+    let input = "10000000-0000-4000-8000-000000000002";
+    let original = format!("#conversation/{conversation}/history?input={input}&at=15");
+    let Some(route @ Route::ConversationInput { .. }) = Route::parse(&original) else {
+        panic!("missing source route");
+    };
+    assert_eq!(route.hash(), original);
+    for query in [
+        format!("input={input}&at=0"),
+        format!("input={input}&at=01"),
+        format!("input={input}&at=15&extra=1"),
+    ] {
+        assert!(Route::parse(&format!("#conversation/{conversation}/history?{query}")).is_none());
+    }
 }
 
 fn uuid(value: &str) -> Option<String> {
@@ -249,6 +291,12 @@ impl Route {
                 uuid(id)?;
                 Some(Route::VirtualDesks)
             }
+            ["conversation", id, "history"] if !query.is_empty() => {
+                Some(Route::ConversationInput {
+                    id: uuid(id)?,
+                    anchor: input_bookmark(query)?,
+                })
+            }
             ["virtual-desks"] | ["", "virtual-desks"] | ["", "virtual-desks", ""] => {
                 Some(Route::VirtualDesks)
             }
@@ -311,6 +359,10 @@ impl Route {
             Route::ConversationQuestion { id, anchor } => format!(
                 "#conversation/{id}?question={}&at={}",
                 anchor.completion_event_id, anchor.acceptance_sequence
+            ),
+            Route::ConversationInput { id, anchor } => format!(
+                "#conversation/{id}/history?input={}&at={}",
+                anchor.message, anchor.sequence
             ),
             Route::V1Thread { thread } => format!("#v1/{thread}"),
             Route::Host { charts: false, .. } => "#host".into(),

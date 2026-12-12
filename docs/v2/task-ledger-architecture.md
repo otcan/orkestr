@@ -465,6 +465,8 @@ At the start of a run, the agent receives a compact snapshot of its tasks, appli
 
 The runtime checks whether that disposition is present. If an agent exits without one, surface reconciliation needed; do not fabricate completion. Older agents can use a compatibility extraction step, but inferred states are marked unverified until the owning agent or a trusted validator reconciles them.
 
+Ordinary chat and provider outcomes carry no trusted classification of mutation intent. A primary agent can explicitly declare unresolved task association with `work.unassigned` for its original verified owner input. Core binds one immutable command receipt to that input and the authenticated run. The scoped current-work snapshot shows unresolved declarations. The owner's Task Center By thread card shows the latest declaration, its reconciliation action and a bookmark to the original input in the thread's History tab. An exact task association, verified owner undo or source revision removes the declaration from current readback. The receipt is informational and confers no execution authority.
+
 Agents can supply information and evidence for another task within existing permissions. They cannot convert their own messages into Can's approval. Preserve owner, group participant, connected assistant, worker and automation identities through every relay.
 
 Current cross-thread asks already have grants, request correlation, audit, cycle controls and one-hop constraints. They also require a running Deep turn serving verified owner-authored input [S7], [S8]. The first release should link to those existing asks without weakening that rule.

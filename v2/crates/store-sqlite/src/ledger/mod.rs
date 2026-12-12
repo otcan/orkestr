@@ -139,6 +139,7 @@ mod tests_wait;
 mod tests_whatsapp;
 #[cfg(test)]
 mod tests_work;
+mod unassigned_work;
 mod wait;
 mod whatsapp;
 mod whatsapp_binding;
