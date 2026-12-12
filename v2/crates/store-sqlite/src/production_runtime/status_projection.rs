@@ -15,13 +15,14 @@ const QUEUED_INPUT: &str = "SELECT CAST((julianday(e.occurred_at)-2440587.5)*864
         NOT EXISTS(SELECT 1 FROM execution_window_queue q
           WHERE q.event_id=i.event_id AND q.state='withdrawn')
         AND (
-          NOT EXISTS(SELECT 1 FROM execution_window_open_failure_inputs f WHERE f.event_id=i.event_id)
-          AND NOT EXISTS(SELECT 1 FROM execution_window_released_inputs f WHERE f.event_id=i.event_id)
+          (NOT EXISTS(SELECT 1 FROM execution_window_open_failure_inputs f WHERE f.event_id=i.event_id)
+           AND NOT EXISTS(SELECT 1 FROM execution_window_released_inputs f WHERE f.event_id=i.event_id))
           OR EXISTS(SELECT 1 FROM execution_window_queue q
             WHERE q.event_id=i.event_id AND q.state='queued')
-          OR EXISTS(SELECT 1 FROM execution_windows w
+          OR EXISTS(SELECT 1 FROM execution_windows w INDEXED BY execution_window_unresolved
             WHERE w.owner_id=e.owner_id AND w.conversation_id=i.conversation_id
-                AND w.input_event_id=i.event_id AND w.state IN ('opening','active','retiring'))
+                AND w.input_event_id=i.event_id AND w.state<>'closed'
+                AND w.state IN ('opening','active','retiring'))
         )
       ))
     ORDER BY i.sequence LIMIT 1";
@@ -285,6 +286,7 @@ mod tests {
         use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
         let searches = [
             &["reasoning_inbox_active_sequence (conversation_id=?)"][..],
+            &["execution_window_unresolved (owner_id=? AND conversation_id=?)"][..],
             HOLD_LOOKUPS,
         ]
         .concat();
