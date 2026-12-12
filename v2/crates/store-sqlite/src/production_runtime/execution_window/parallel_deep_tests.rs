@@ -913,6 +913,10 @@ async fn a_slot_turn_is_noted_read_only_with_a_digest_and_a_deep_model() {
         .ledger_enroll(&w.browser_credential, &w.f.owner, &w.f.conversation, true)
         .await
         .unwrap();
+    w.f.store
+        .issue_agent_timer_grant(&w.browser_credential, &w.f.owner, &w.f.conversation)
+        .await
+        .unwrap();
     let writing = writer(&w, "note-writer").await;
     // The writer's own first turn is unchanged by the switch.
     assert!(!writing.text().contains("Parallel"));

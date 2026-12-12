@@ -97,3 +97,23 @@ async fn current_work_uses_an_exact_message_link_and_stays_in_its_conversation()
     );
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn enrolled_dispatch_with_a_revoked_grant_projects_no_ledger_facts() {
+    let lab = Lab::new().await;
+    lab.case.finish_turn(&lab.c, "turn-1").await;
+    lab.store()
+        .revoke_agent_timer_grant(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    lab.message("after-revocation", "Next input", Some(InputAuthor::Owner))
+        .await;
+    let dispatch = lab.case.dispatch_next(&lab.c, "turn-2").await;
+    assert!(dispatch.current_work().is_none());
+    assert!(lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .is_err());
+    lab.finish().await;
+}

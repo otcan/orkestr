@@ -238,7 +238,7 @@ impl Store {
             .unwrap_or(false);
         let source = Uuid::parse_str(&message_id).map_err(db)?;
         let current_work = if ledger_enrolled {
-            Some(crate::ledger::current_work::for_provider(&mut tx, &claim.provider, source).await)
+            crate::ledger::current_work::for_provider(&mut tx, &claim.provider, source).await
         } else {
             None
         };

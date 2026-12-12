@@ -63,20 +63,9 @@ impl Store {
             return Err(RuntimeStoreError::Fenced);
         }
         let provider = &reservation.authority.provider;
-        let run = &provider.run;
-        let current_work = if crate::ledger::enrolled(
-            &mut tx,
-            &run.owner_id.to_string(),
-            &run.conversation_id.to_string(),
-        )
-        .await
-        .unwrap_or(false)
-        {
-            let input = row.get::<String, _>("message_id").parse().map_err(db)?;
-            Some(crate::ledger::current_work::for_provider(&mut tx, provider, input).await)
-        } else {
-            None
-        };
+        let input = row.get::<String, _>("message_id").parse().map_err(db)?;
+        let current_work =
+            crate::ledger::current_work::for_provider(&mut tx, provider, input).await;
         let nonce = secret();
         sqlx::query("UPDATE production_steering SET state='delivery_unknown',grant_hash=NULL,delivery_hash=? WHERE id=? AND state='reserved'")
             .bind(hash("steering-delivery-v1",&[&nonce])).bind(reservation.id.to_string()).execute(&mut *tx).await.map_err(db)?;

@@ -395,13 +395,17 @@ impl Store {
         let goals = super::goals::list(c, &me, &here, now_ms()).await?;
         let snapshot_sequence = event_sequence(c, &me).await?;
         let current_work = match &caller {
-            Caller::Agent { run_id, input, .. } if enrolled => Some(
-                super::current_work::read(c, &me, &here, *run_id, *input, now_ms())
-                    .await
-                    .unwrap_or_else(|_| {
-                        super::current_work::unavailable_state(conversation.0, *run_id, *input)
-                    }),
-            ),
+            Caller::Agent { run_id, input, .. } if enrolled => {
+                let refresh = async {
+                    let source =
+                        super::current_work::refresh_scope(c, &me, &here, *run_id, *input).await?;
+                    super::current_work::read(c, &me, &here, *run_id, source, now_ms()).await
+                }
+                .await;
+                Some(refresh.unwrap_or_else(|_| {
+                    super::current_work::unavailable_state(conversation.0, *run_id, *input)
+                }))
+            }
             _ => None,
         };
         tx.commit().await.map_err(unavailable)?;

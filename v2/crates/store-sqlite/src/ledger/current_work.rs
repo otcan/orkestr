@@ -265,8 +265,14 @@ pub(crate) async fn for_provider(
     c: &mut Conn,
     provider: &orkestr_v2_application::runtime::ProviderAdmission,
     input: Uuid,
-) -> serde_json::Value {
+) -> Option<serde_json::Value> {
     let run = &provider.run;
+    if !crate::production_runtime::agent_has_ledger_read(c, &run.owner_id, &run.conversation_id)
+        .await
+        .unwrap_or(false)
+    {
+        return None;
+    }
     let context = read(
         c,
         &run.owner_id.to_string(),
@@ -282,5 +288,33 @@ pub(crate) async fn for_provider(
     data["scope"] = "current_conversation".into();
     data["authority"] = "Requires the active scoped ledger grant".into();
     data["refresh"] = "scoped task-ledger tool: snapshot --json".into();
-    data
+    Some(data)
+}
+
+/// The provider must have acknowledged the steer before a refresh follows
+/// it. This is projection context only; the original run input still binds
+/// authenticated ledger commands and replies.
+pub(super) async fn refresh_scope(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    run: Uuid,
+    original: Uuid,
+) -> Result<Uuid> {
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT message_id FROM production_steering
+         WHERE owner_id=? AND conversation_id=? AND run_id=? AND state='acknowledged'
+         ORDER BY scope_sequence DESC LIMIT 1",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(run.to_string())
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)?;
+    source
+        .map(|source| source.parse())
+        .transpose()
+        .map_err(unavailable)
+        .map(|latest| latest.unwrap_or(original))
 }

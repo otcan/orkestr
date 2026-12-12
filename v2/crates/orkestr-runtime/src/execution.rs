@@ -123,15 +123,18 @@ pub(crate) fn turn_text(
 /// inside a window its work deadline as the last line (ORK-860).
 pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> String {
     let binding = &capability.provider().binding;
-    let text = turn_text(
-        binding.role,
-        &binding.conversation_id.to_string(),
-        capability.text(),
-        capability.ledger_enrolled(),
-        capability.goals_enabled(),
-        capability.goal_notice(),
-    );
-    let text = match (binding.role, capability.work_deadline_ms()) {
+    let conversation = binding.conversation_id.to_string();
+    let with_rules = |input: &str| {
+        turn_text(
+            binding.role,
+            &conversation,
+            input,
+            capability.ledger_enrolled(),
+            capability.goals_enabled(),
+            capability.goal_notice(),
+        )
+    };
+    let with_deadline = |text| match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
             window_deadline::with_line(
                 text,
@@ -145,7 +148,29 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         }
         _ => text,
     };
-    with_current_work(&text, capability.current_work())
+    let original = capability.text();
+    let text = with_deadline(with_rules(original));
+    let Some(work) = capability.current_work() else {
+        return text;
+    };
+    let limit = house_rules::PROVIDER_INPUT_MAX - window_deadline::RETRY_RESERVE;
+    if let Some(projected) = current_work::fit_current_work(&text, work, limit) {
+        return projected;
+    }
+    // Reserve room for a refresh marker before adding optional annotations.
+    // The existing provider and retry bounds still apply to the accepted input.
+    let marked = format!("{}{original}", current_work::OMITTED_NOTICE);
+    if current_work::fits(&marked, limit) {
+        let marked = with_deadline(marked);
+        let ruled = with_rules(&marked);
+        return if current_work::fits(&ruled, limit) {
+            ruled
+        } else {
+            marked
+        };
+    }
+    eprintln!("provider input exhausted the budget for a current-work context marker");
+    text
 }
 
 fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {

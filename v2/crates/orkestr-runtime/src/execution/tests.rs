@@ -412,4 +412,12 @@ fn current_work_budget_preserves_input_and_exact_links() {
     assert!(rendered.contains("current work omitted"));
     assert!(rendered.ends_with(&input));
     assert!(rendered.len() <= house_rules::PROVIDER_INPUT_MAX);
+
+    let heavily_escaped = "\"".repeat(25_000);
+    assert!(current_work::fit_current_work(
+        &heavily_escaped,
+        &large,
+        house_rules::PROVIDER_INPUT_MAX
+    )
+    .is_none());
 }

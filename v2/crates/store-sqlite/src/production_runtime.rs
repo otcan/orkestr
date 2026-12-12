@@ -152,7 +152,7 @@ mod worker_tasks;
 pub use worker::*;
 pub use worker_tasks::WorkerTaskClaim;
 mod agent_timers;
-pub(crate) use agent_timers::agent_grant_turn;
+pub(crate) use agent_timers::{agent_grant_turn, agent_has_ledger_read};
 #[cfg(test)]
 pub(crate) mod ledger_fixture;
 mod ledger_system;
