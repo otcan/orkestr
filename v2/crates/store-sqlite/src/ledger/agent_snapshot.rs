@@ -1,0 +1,41 @@
+//! One canonical read for the scoped snapshot endpoint and turn orientation.
+//! The caller establishes the conversation scope before entering this helper.
+use super::rows::{requests_with_answers, task, TASK_SELECT};
+use super::*;
+
+const REQUEST_WINDOW_MS: i64 = 86_400_000;
+
+pub(crate) async fn read(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &ConversationId,
+    run: Option<Uuid>,
+    input: Option<Uuid>,
+    now: i64,
+) -> Result<LedgerAgentSnapshot> {
+    let here = conversation.to_string();
+    let enrolled = enrolled(c, owner, &here).await?;
+    let rows = sqlx::query(&format!("{TASK_SELECT} WHERE t.owner_id=? AND t.conversation_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.priority DESC, t.number LIMIT ?"))
+        .bind(owner).bind(&here).bind(i64::from(LEDGER_PAGE_MAX))
+        .fetch_all(&mut *c).await.map_err(unavailable)?;
+    let tasks = rows.iter().map(task).collect::<Result<Vec<_>>>()?;
+    // Identical ordering to the agent API: unresolved requests precede the
+    // recently resolved ones. Reading is never a request acknowledgement.
+    let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY state IN ('open','response_received') DESC, number DESC LIMIT ?")
+        .bind(owner).bind(&here).bind(now - REQUEST_WINDOW_MS)
+        .bind(i64::from(LEDGER_PAGE_MAX)).fetch_all(&mut *c).await.map_err(unavailable)?;
+    let requests = requests_with_answers(c, owner, &rows).await?;
+    let goals = super::goals::list(c, owner, &here, now).await?;
+    Ok(LedgerAgentSnapshot {
+        conversation_id: conversation.0,
+        run_id: run,
+        enrolled,
+        goals_enabled: goals.goals_enabled,
+        goals: goals.goals,
+        goals_total: goals.total,
+        input_message_id: input,
+        tasks,
+        requests,
+        snapshot_sequence: event_sequence(c, owner).await?,
+    })
+}

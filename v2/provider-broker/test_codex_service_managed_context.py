@@ -80,6 +80,8 @@ class ContextTests(unittest.TestCase):
         self.assertIn('primary agent', text)
         self.assertIn('Workers within their delegated scope', text)
         self.assertIn('after resuming a session', text)
+        self.assertIn('Missing inline current-work context means unavailable', text)
+        self.assertIn('orkestr_capabilities itself does not read the task ledger', text)
         rules['rules'].clear()
         self.assertTrue(managed_context.instructions()['rules'])
 

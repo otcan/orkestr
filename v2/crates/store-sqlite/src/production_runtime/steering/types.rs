@@ -24,6 +24,7 @@ pub struct ConsumedSteering {
     pub(super) nonce: String,
     pub(super) offset: usize,
     pub(super) poisoned: bool,
+    pub(super) work_context: orkestr_v2_contracts::ledger::AgentWorkContext,
 }
 pub enum SteeringConsumption {
     Deliver(Box<ConsumedSteering>),
@@ -51,6 +52,9 @@ impl ConsumedSteering {
     }
     pub fn written_bytes(&self) -> usize {
         self.offset
+    }
+    pub fn work_context(&self) -> &orkestr_v2_contracts::ledger::AgentWorkContext {
+        &self.work_context
     }
 }
 fn disposition(s: &str) -> Result<SteeringDisposition> {

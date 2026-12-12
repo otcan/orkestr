@@ -21,7 +21,6 @@ const GOAL_REVIEW_JOIN: &str = "LEFT JOIN ledger_goal_proposals gplan ON gplan.r
 // Leave space for the count summary within the live channel's 4 MiB read budget.
 const NEEDS_YOU_CARD_BYTES: usize = 3 * 1024 * 1024;
 
-const AGENT_REQUEST_WINDOW_MS: i64 = 86_400_000;
 /// Active tasks the overview derives display counts for (most recently
 /// updated first); counts beyond it are left out, never guessed.
 const OVERVIEW_ACTIVE_MAX: i64 = 5_000;
@@ -337,37 +336,19 @@ impl Store {
         conversation: &ConversationId,
     ) -> Result<LedgerAgentSnapshot> {
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, false).await?;
-        let c: &mut Conn = &mut tx;
-        let me = caller.owner().to_string();
-        let here = conversation.to_string();
-        let enrolled = enrolled(c, &me, &here).await?;
-        let rows = sqlx::query(&format!("{TASK_SELECT} WHERE t.owner_id=? AND t.conversation_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.priority DESC, t.number LIMIT ?"))
-            .bind(&me).bind(&here).bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c).await.map_err(unavailable)?;
-        let tasks = tasks_of(&rows)?;
-        // Unresolved first, newest first, so a page cut drops only the
-        // oldest already-resolved ones.
-        let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY state IN ('open','response_received') DESC, number DESC LIMIT ?")
-            .bind(&me).bind(&here).bind(now_ms() - AGENT_REQUEST_WINDOW_MS).bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c).await.map_err(unavailable)?;
-        let requests = requests_with_answers(c, &me, &rows).await?;
-        let goals = super::goals::list(c, &me, &here, now_ms()).await?;
-        let snapshot_sequence = event_sequence(c, &me).await?;
-        tx.commit().await.map_err(unavailable)?;
-        Ok(LedgerAgentSnapshot {
-            conversation_id: conversation.0,
-            run_id: caller.run(),
-            enrolled,
-            goals_enabled: goals.goals_enabled,
-            goals: goals.goals,
-            goals_total: goals.total,
-            input_message_id: match &caller {
+        let snapshot = super::agent_snapshot::read(
+            &mut tx,
+            &caller.owner().to_string(),
+            conversation,
+            caller.run(),
+            match &caller {
                 Caller::Agent { input, .. } => Some(*input),
                 _ => None,
             },
-            tasks,
-            requests,
-            snapshot_sequence,
-        })
+            now_ms(),
+        )
+        .await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(snapshot)
     }
 }

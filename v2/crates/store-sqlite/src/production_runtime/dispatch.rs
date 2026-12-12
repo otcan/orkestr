@@ -235,6 +235,17 @@ impl Store {
             )
             .await
             .unwrap_or(false);
+        let work_context = crate::ledger::orientation::capture(
+            &mut tx,
+            &context.owner,
+            &claim.provider.run.conversation_id,
+            claim.provider.run.run_id.0,
+            Uuid::parse_str(&message_id).map_err(db)?,
+            claim.provider.run.role,
+            claim.provider.run.role == Role::Fast
+                || row.try_get::<i64, _>("deep_slot").unwrap_or(1) > 0,
+        )
+        .await;
         let mut capability = ConsumedProviderDispatch {
             launch,
             work_deadline_ms,
@@ -242,6 +253,7 @@ impl Store {
             ledger_enrolled,
             goals_enabled,
             goal_notice: false,
+            work_context,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),

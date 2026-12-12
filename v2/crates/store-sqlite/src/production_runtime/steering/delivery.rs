@@ -62,6 +62,17 @@ impl Store {
         {
             return Err(RuntimeStoreError::Fenced);
         }
+        let run = &reservation.authority.provider.run;
+        let work_context = crate::ledger::orientation::capture(
+            &mut tx,
+            &run.owner_id,
+            &run.conversation_id,
+            run.run_id.0,
+            Uuid::parse_str(row.get("message_id")).map_err(db)?,
+            run.role,
+            false,
+        )
+        .await;
         let nonce = secret();
         sqlx::query("UPDATE production_steering SET state='delivery_unknown',grant_hash=NULL,delivery_hash=? WHERE id=? AND state='reserved'")
             .bind(hash("steering-delivery-v1",&[&nonce])).bind(reservation.id.to_string()).execute(&mut *tx).await.map_err(db)?;
@@ -71,6 +82,7 @@ impl Store {
             nonce,
             offset: 0,
             poisoned: false,
+            work_context,
         })))
     }
     /// Bounded actual provider-FD write only; no framing queue or ACK wait.

@@ -19,6 +19,7 @@ mod reuse;
 mod session;
 mod steering;
 mod window_deadline;
+mod work_context;
 mod workspace_pump;
 mod workspace_result;
 pub use claude_pump::{ClaudePump, StoppingClaude};
@@ -128,6 +129,13 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         capability.ledger_enrolled(),
         capability.goals_enabled(),
         capability.goal_notice(),
+    );
+    let (text, _) = work_context::with_text(
+        capability.work_context(),
+        binding.role,
+        capability.text(),
+        text,
+        house_rules::configured(),
     );
     match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {

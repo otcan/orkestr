@@ -470,3 +470,4 @@ async fn explicit_native_rejection_is_not_completion_and_never_a_new_turn() {
 }
 
 mod refresh_tests;
+mod work_context_tests;

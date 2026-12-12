@@ -217,6 +217,7 @@ pub(super) fn subject_column(subject: WorkSubject) -> &'static str {
 pub(super) use reads::evidence_page;
 
 pub(super) use dependencies::hash_ask_receipts;
+pub(super) use dependencies::thread as thread_dependencies;
 pub(super) use thread::summary as thread_summary;
 
 impl Store {
