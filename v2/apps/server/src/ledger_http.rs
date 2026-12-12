@@ -9,7 +9,7 @@
 //! - `GET /api/v2/ledger/tasks/{id}`: one task with requests, responses,
 //!   continuations, runs and recent events.
 //! - `GET /api/v2/ledger/events?after=&limit=`: events after a sequence.
-//! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`,
+//! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`, `request.link_task`,
 //!   `task.control`, `task.complete`, and `goal.set` (browser session only).
 //!   201 with the receipt, 200 for a replay.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/enrollment`: pilot enrollment.

@@ -278,6 +278,10 @@ pub(crate) async fn publish(
 
 fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
     let reference = request_ref(staged.number);
+    opening_question(text, &reference, &staged.draft.question)
+}
+
+pub(super) fn opening_question(text: &str, reference: &str, question: &str) -> bool {
     // Prepared questions go in the first contiguous plain block, immediately
     // after any required task registration line. Earlier markup could turn
     // an otherwise exact line into a code block or quoted excerpt.
@@ -294,11 +298,8 @@ fn matches_question(text: &str, staged: &StagedQuestion) -> bool {
             (parse_request_ref(label).is_some() && !contains_literal_line_break(question))
                 .then_some((label, question))
         })
-        .any(|(label, question)| {
-            label == reference
-                && question
-                    .split_whitespace()
-                    .eq(staged.draft.question.split_whitespace())
+        .any(|(label, line)| {
+            label == reference && line.split_whitespace().eq(question.split_whitespace())
         })
 }
 
