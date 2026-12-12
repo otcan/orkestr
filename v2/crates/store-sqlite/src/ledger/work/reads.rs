@@ -6,11 +6,12 @@ pub(in crate::ledger) async fn load_fields(
     owner: &str,
     subject: WorkSubject,
 ) -> Result<WorkFields> {
-    stored_fields(c, owner, subject)
+    let fields = stored_fields(c, owner, subject)
         .await?
         .map(|fields| serde_json::from_str(&fields).map_err(unavailable))
         .transpose()
-        .map(Option::unwrap_or_default)
+        .map(Option::unwrap_or_default)?;
+    with_task_goal(c, owner, subject, fields).await
 }
 
 // List summaries can still describe canonical task state when optional
@@ -20,10 +21,25 @@ pub(in crate::ledger) async fn summary_fields(
     owner: &str,
     subject: WorkSubject,
 ) -> Result<WorkFields> {
-    Ok(stored_fields(c, owner, subject)
+    let fields = stored_fields(c, owner, subject)
         .await?
         .and_then(|fields| serde_json::from_str(&fields).ok())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    with_task_goal(c, owner, subject, fields).await
+}
+
+async fn with_task_goal(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+    mut fields: WorkFields,
+) -> Result<WorkFields> {
+    if let WorkSubject::Task { id } = subject {
+        fields.goal = task_links::goal_for_task(c, owner, &id.to_string())
+            .await?
+            .map_or(GoalLink::Unknown, |goal_id| GoalLink::Linked { goal_id });
+    }
+    Ok(fields)
 }
 
 async fn stored_fields(c: &mut Conn, owner: &str, subject: WorkSubject) -> Result<Option<String>> {

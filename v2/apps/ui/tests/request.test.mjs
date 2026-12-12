@@ -445,6 +445,7 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
     const id = '00000000-0000-4000-8000-000000000001';
     for (const [method, path] of [
         ['GET', '/api/v2/ledger'], ['GET', '/api/v2/ledger/needs-you'],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/${id}`],
         ['GET', '/api/v2/operator-alerts'],
         ['GET', '/api/v2/ledger/tasks'],
         ['GET', '/api/v2/ledger/tasks?closed=false'],
@@ -479,6 +480,9 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
     }
     for (const [method, path] of [
         ['POST', '/api/v2/ledger'], ['POST', '/api/v2/ledger/needs-you'],
+        ['POST', `/api/v2/conversations/${id}/ledger/requests/${id}`],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/${id}?answer=yes`],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/../${id}`],
         ['POST', '/api/v2/operator-alerts'], ['GET', '/api/v2/operator-alerts?owner=synthetic'],
         ['PUT', '/api/v2/ledger/commands'],
         ['GET', '/api/v2/ledger/commands'],

@@ -18,6 +18,9 @@ const STRUCTURED_WAIT: &str = "EXISTS(
         OR json_extract(w.fields,'$.next_check.kind')='date')
 )";
 
+#[path = "work_turn_disposition.rs"]
+mod canonical;
+
 /// Mark a newly written, changed checkpoint with a next action and the exact
 /// authenticated run. The ordinary checkpoint event remains the command's
 /// receipt and continues to own the activity timestamp.
@@ -53,6 +56,11 @@ pub(crate) async fn record(c: &mut Conn, run: &str, interrupted: bool) -> Result
     // pre-ledger schemas. Normal stores complete the migrations before serving.
     #[cfg(test)]
     if !schema_present(c).await? {
+        return Ok(());
+    }
+    // New obligations have one authority. The historical event-only path below
+    // applies only to turns that predate a canonical disposition obligation.
+    if canonical::record(c, run).await? {
         return Ok(());
     }
     let event_key = format!("{PREFIX}{run}");
@@ -171,6 +179,9 @@ pub(super) async fn repair(
     task: &str,
     now: i64,
 ) -> Result<Option<WorkTurnRepair>> {
+    if let Some(value) = canonical::card(c, owner, task, now).await? {
+        return Ok(value.repair);
+    }
     match outcome(c, owner, task, now).await? {
         Some(row) => row.repair(),
         None => Ok(None),
@@ -184,6 +195,9 @@ pub(super) struct CardWork {
 }
 
 pub(super) async fn card(c: &mut Conn, owner: &str, task: &str, now: i64) -> Result<CardWork> {
+    if let Some(value) = canonical::card(c, owner, task, now).await? {
+        return Ok(value);
+    }
     let Some(row) = outcome(c, owner, task, now).await? else {
         return Ok(CardWork::default());
     };

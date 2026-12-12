@@ -85,6 +85,22 @@ class PostTests(Base):
         self.assertNotIn("model", reply)
         self.assertEqual(user["text"], "Ops alert")
 
+    def test_task_question_keeps_agent_provenance_and_replays_once(self):
+        question = post(text="R-1: Which sample address?", provider=None, model=None,
+                        author="agent", label="Task question", request_key="ledger-question:sample:1")
+        self.peer.posts = [question]
+        self.worker.run_once(_Stop())
+        user, reply = self.ledger.messages()
+        self.assertEqual(user["postAuthor"], "agent")
+        self.assertEqual(user["text"], "Task question")
+        self.assertEqual(reply["text"], question["text"])
+        self.assertNotIn("provider", reply)
+        self.assertNotIn("model", reply)
+        first = self.ledger.messages()
+        self.worker.run_once(_Stop())
+        self.assertEqual(self.ledger.messages(), first)
+        self.assertIsNone(self.ledger.next_input())
+
     def test_post_waits_for_nothing_behind_a_running_input(self):
         self.ledger.enqueue({"publicThreadId": "v1-thread", "publicMessageId": "wa-1", "chatId": "chat@g.us",
                              "accountId": "account", "text": "long task"})

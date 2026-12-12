@@ -50,6 +50,101 @@ async fn owner_watch(lab: &Lab) -> TaskCenterSnapshot {
 }
 
 #[tokio::test]
+async fn unassigned_work_requires_the_canonical_agent_owned_turn_disposition() {
+    let lab = Lab::new().await;
+    let declared = declare(&lab, declaration(&lab)).await.unwrap();
+    let unassigned = declared.unassigned_work.unwrap();
+    let snapshot = lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .unwrap();
+    let pending = snapshot
+        .turn_dispositions
+        .iter()
+        .find(|turn| turn.run_id == lab.run)
+        .unwrap();
+    assert_eq!(pending.status, "pending");
+    assert!(pending.affected_task_ids.is_empty());
+    let no_change = TurnDispositionRecord {
+        run_id: lab.run,
+        input_message_id: lab.input,
+        expected_revision: pending.revision,
+        summary: "Synthetic work still needs its task association".into(),
+        no_change: true,
+        unreconciled_reason: None,
+        tasks: vec![],
+        reconciles: vec![],
+    };
+    assert_eq!(
+        lab.agent(
+            "unassigned-no-change",
+            LedgerCommand::TurnDisposition(no_change.clone())
+        )
+        .await,
+        Err(ResourceError::Conflict("ledger_turn_changed"))
+    );
+
+    let reason = "Determine the task association for the original synthetic owner input";
+    let receipt = lab
+        .agent(
+            "unassigned-turn-disposition",
+            LedgerCommand::TurnDisposition(TurnDispositionRecord {
+                no_change: false,
+                unreconciled_reason: Some(reason.into()),
+                ..no_change
+            }),
+        )
+        .await
+        .unwrap();
+    let recorded = receipt.turn_disposition.unwrap();
+    assert_eq!(recorded.status, "unreconciled");
+    assert_eq!(recorded.reason.as_deref(), Some(reason));
+    assert_eq!(recorded.input_message_id, lab.input);
+    assert!(recorded.affected_task_ids.is_empty());
+    assert_eq!(
+        recorded.repair_owner,
+        ResponsibleParty::Agent {
+            conversation_id: lab.c.clone()
+        }
+    );
+
+    // Provider success preserves the original unresolved work and its one
+    // canonical turn record. It neither creates a task nor settles the work.
+    lab.case.finish_turn(&lab.c, "unassigned-reply").await;
+    let ended = {
+        let mut tx = lab.store().pool.begin().await.unwrap();
+        let turn = disposition::load(&mut tx, &lab.case.owner().to_string(), &lab.run.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        turn
+    };
+    assert_eq!(ended.status, "unreconciled");
+    assert_eq!(ended.reason.as_deref(), Some(reason));
+    assert_eq!(ended.observed_run_state.as_deref(), Some("succeeded"));
+    assert_eq!(ended.input_message_id, lab.input);
+    assert_eq!(ended.repair_owner, recorded.repair_owner);
+    assert!(ended.affected_task_ids.is_empty());
+    assert_eq!(owner_view(&lab).await.unassigned_work, Some(unassigned));
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_turn_dispositions")
+            .await,
+        1
+    );
+    for table in [
+        "ledger_tasks",
+        "ledger_requests",
+        "ledger_continuations",
+        "ledger_system_continuations",
+    ] {
+        assert_eq!(lab.count(&format!("SELECT count(*) FROM {table}")).await, 0);
+    }
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn explicit_unassigned_replays_and_requires_the_exact_link_to_clear() {
     let mut lab = Lab::new().await;
     assert!(visible(&lab).await.is_empty());

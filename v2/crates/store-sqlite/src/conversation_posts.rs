@@ -72,8 +72,9 @@ pub fn normalized(request: &ConversationPostRequest) -> Result<ConversationPostR
         .label
         .clone()
         .unwrap_or_else(|| request.author.default_label().to_owned());
-    let valid = (!request.include_needs_you_footer
-        || request.author == ConversationPostAuthor::Coordinator)
+    let valid = request.author != ConversationPostAuthor::Agent
+        && (!request.include_needs_you_footer
+            || request.author == ConversationPostAuthor::Coordinator)
         && valid_post_key(&request.request_key)
         && valid_post_label(&label)
         && valid_post_text(&request.text)

@@ -59,7 +59,7 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   assert.equal(await page.$(`${panel(4001)} .ledger-card`), null);
   await open(4003);
   await open(4004);
-  await content(`${panel(4003)} .ledger-card`, 'Review two sample reports');
+  await content(`${panel(4003)} .ledger-card`, approve.request.question);
   await content(`${panel(4003)} .task-center-fields .task-center-unknown`, 'unknown');
   await content(`${panel(4004)} summary [data-state=paused]`, 'Paused');
   assert.ok(await page.evaluate(() => {
@@ -68,11 +68,19 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   }), 'expanded goal details fit the viewport');
 
   const choose = async (n, item, option) => {
-    const buttons = `${panel(n)} .ledger-actions button`;
+    if (!await page.$eval(panel(n), node => node.open)) await open(n);
+    assert.equal(await page.$(`${panel(n)} .ledger-actions`), null);
+    await page.click(`${panel(n)} .ledger-open-request`);
+    const buttons = '.request-thread-context .ledger-actions button';
     const which = option === 'approve' ? 0 : 1;
     await page.waitForSelector(buttons, { visible: true });
+    await content('.request-thread-context', item.request.context);
     const target = (await page.$$(buttons))[which];
     await target.click();
+    await page.waitForSelector('.request-thread-context .ledger-status');
+    await page.goto(`${origin}/#ledger/threads`, {waitUntil:'domcontentloaded'});
+    await content('[aria-label="By thread"]', '3 threads');
+    await open(n);
     await page.waitForSelector(`${panel(n)} .ledger-card`, { hidden: true });
     assert.equal(state.ledgerPosts.at(-1).command.kind, 'request.respond');
     assert.equal(state.ledgerPosts.at(-1).command.request_id, item.request.id);
@@ -158,11 +166,8 @@ export async function allGoals({ page, state, origin, phone }) {
   await ordered([4101, 4102, 4103, 4104, 4105, 4106, 4107]);
   await expectText('.global-needs-you .ledger-count', '2');
   await expectText(`${row(4103)} [data-request="R-23"]`, approve.request.question);
-  await expectText(`${row(4103)} [data-request="R-23"]`, 'Optional goal change');
-  await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed outcome Check the sample reports');
-  await expectText(`${row(4103)} [data-request="R-23"]`, 'Proposed next step Compare the synthetic evidence.');
-  await expectText(`${row(4103)} [data-request="R-23"]`, 'Approval records this objective in the ledger.');
-  await expectText(`${row(4107)} [data-request="R-24"]`, 'Switch to an unverified sample');
+  await expectText(`${row(4103)} [data-request="R-23"]`, 'Optional goal review');
+  await expectText(`${row(4107)} [data-request="R-24"]`, decline.request.question);
   assert.equal(await page.$$eval(`${list} [data-state=needs_you]`, nodes => nodes.length), 2);
   assert.equal(await page.$eval(`[data-thread="${A}"] header a`, a => a.hash), `#conversation/${A}`);
   await expectText(`[data-thread="${A}"] header a`, 'Assistant');
@@ -179,17 +184,23 @@ export async function allGoals({ page, state, origin, phone }) {
   }), 'goal rows and decision cards fit the viewport');
 
   const choose = async (n, item, option) => {
-    const buttons = `${row(n)} .ledger-actions button`;
+    assert.equal(await page.$(`${row(n)} .ledger-actions`), null);
+    await page.click(`${row(n)} .ledger-open-request`);
+    const buttons = '.request-thread-context .ledger-actions button';
     await page.waitForSelector(buttons, { visible: true });
+    await expectText('.request-thread-context', `Proposed outcome ${item.request.context}`);
+    await expectText('.request-thread-context', `Proposed next step ${item.request.recommended}`);
     const position = option === 'approve' ? 1 : 2;
     await expectText(`${buttons}:nth-child(${position})`, option === 'approve' ? 'Approve goal change' : 'Keep current goal');
     await page.click(`${buttons}:nth-child(${position})`);
-    await page.waitForSelector(`${row(n)} [data-state=needs_you]`, { hidden: true });
+    await page.waitForSelector('.request-thread-context .ledger-status');
     const { command } = state.ledgerPosts.at(-1);
     assert.equal(command.kind, 'request.respond');
     assert.equal(command.request_id, item.request.id);
     assert.equal(command.expected_request_revision, item.request.revision);
     assert.deepEqual(command.response, { kind: 'choice', option });
+    await page.goto(`${origin}/#ledger/goals`, {waitUntil:'domcontentloaded'});
+    await expectText(list, '3 threads');
   };
   await choose(4103, approve, 'approve');
   await filterCounts(3, 2, 1, 1);
@@ -262,7 +273,7 @@ export async function jobsDecisionCards({ page, state, origin }) {
   await text('[aria-label="Actions and questions"] h3', 'Actions and questions · 1');
   await text('[aria-label="Optional goal reviews"] h3', 'Optional goal reviews · 1');
   await text('[aria-label="Actions and questions"] [data-request="R-18"]', approval.request.question);
-  await text('[aria-label="Actions and questions"] [data-request="R-18"]', approval.request.action.summary);
+  assert.equal(await page.$('[aria-label="Actions and questions"] .ledger-actions'), null);
   await text('[aria-label="Optional goal reviews"] [data-request="R-10"]', review.request.question);
   assert.equal(await page.$$eval('[aria-label="Open requests"] [data-request]', cards => cards.length), 2);
 
@@ -273,13 +284,18 @@ export async function jobsDecisionCards({ page, state, origin }) {
   try {
     await page.click('.task-center-views a[href="#ledger/goals"]');
     const card = `.task-center-row[data-goal="${id(4120)}"]`;
-    await text(`${card} [data-request="R-10"]`, 'No accepted objective yet');
-    await text(`${card} [data-request="R-10"]`, 'Work can continue. Answer in the web app.');
+    await text(`${card} [data-request="R-10"]`, 'Work can continue.');
     await text(`${card} dl`, 'Scheduled review');
     await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
     await text(`${card} details`, 'Listing B');
     assert.equal(await page.$eval(`${card} details`, details => details.open), false);
     assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
+    await page.click(`${card} [data-request="R-10"] .ledger-open-request`);
+    await text('.request-thread-context', 'No accepted objective yet');
+    await text('.request-thread-context', 'Work can continue. Answer in the web app.');
+    await page.goto(`${origin}/#conversation/${A}/request/${approval.request.id}`, {waitUntil:'domcontentloaded'});
+    await text('.request-thread-context', approval.request.action.summary);
+    assert.equal(await page.$$eval('#composer', nodes => nodes.length), 1);
   } finally {
     state.ownerTasks = previousOwnerTasks;
   }

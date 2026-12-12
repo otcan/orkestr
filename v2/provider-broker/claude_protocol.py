@@ -2,7 +2,7 @@
 import json
 import secrets
 import uuid
-from protocol import PROTOCOL, Refused, clip_with_note, exact, identifier, require
+from protocol import PROTOCOL, Refused, clip_with_note, context_and_input, exact, identifier, require
 from claude_telemetry import PROGRESS_LIMIT, progress_notice, validate_telemetry
 from claude_quota import project
 from claude_control import ClaudeControl, canonical, text_blocks
@@ -169,8 +169,11 @@ class ClaudeChannel:
                 and frame["parent_tool_use_id"] is None)
         exact(frame["message"], ("role", "content"))
         content = frame["message"]["content"]
-        require(frame["message"]["role"] == "user" and isinstance(content, str)
-                and 0 < len(content.encode()) <= 32768)
+        require(frame["message"]["role"] == "user")
+        if isinstance(content, str):
+            require(0 < len(content.encode()) <= 32768)
+        else:
+            context_and_input(content, codex=False)
         self.input_uuid = input_uuid
         self.messages.add(message)
         self.active, self.terminal = outer, False

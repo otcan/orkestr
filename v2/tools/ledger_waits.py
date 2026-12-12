@@ -45,22 +45,36 @@ Rules
   the question: state the exact missing thing, why, and what you do after the
   answer. Choices need 2-8 --option KEY=LABEL; an approval needs
   --action-digest and --action-summary.
-- If a question already exists in this thread, never ask it again to register it. The bounded
-  request-adopt-question command can reconcile a standalone information
-  question from this task's own retained accepted reply when exact source
-  metadata is available and no later message could already answer it.
-  If Core cannot verify that history, handle the answer in this thread.
-- request-open prints a reference such as R-4. Your reply is the ONLY delivery
-  to WhatsApp: include that reference and the question in your reply text.
 - For a new blocking information or choice question on a task linked to an
   active goal, use request-open --in-thread with the task, exact question,
-  context and after-answer. Place the exact R-n lines together at the start of the final reply.
-  The request is visible when Core accepts that reply. The snapshot shows
-  unpublished questions for you to reconcile. Check it before retrying.
+  context and after-answer. Place the exact R-n lines together in the first
+  plain block of the final reply, after any task registration line. The card
+  appears only when Core accepts that reply. Check unpublished questions in
+  snapshot before retrying. Do not also use request-publish for that key.
+- For other new questions, use request-publish: Core records the question in
+  this conversation and its delivery journal in the same transaction. Include
+  a task link and useful context. Do not repeat it in your final reply.
+- For a question already asked in this chat, never ask it again. Adopt the
+  existing question with request-publish --source-kind result|update|post
+  --source-id ID, or repair an existing request with request-attach-source
+  REQUEST_ID --revision REV --source-kind KIND --source-id ID [--task ID].
+  Use the exact original question and a verified source from this thread.
+  Adoption changes neither the original message nor an existing decision.
+- For an older standalone information question without a ledger reference,
+  request-adopt-question can reconcile this task's own retained accepted reply
+  using its exact event and acceptance sequence plus current task/goal revisions.
+  No later message may already answer it. Do not repeat the question. If Core
+  cannot verify that history, continue the discussion in the original thread.
+- Thread-native questions keep discussion separate from explicit answers.
+  The owner can ask for context in the normal conversation and answer using
+  its contextual controls. A clarification is never an answer or approval.
+- Legacy request-open only registers a request. If that path is required,
+  your reply is its ONLY delivery: include its reference (such as R-4) and question.
+  Choose one publication path for each question.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
   in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
   never bind one. The ledger records numbered replies to a Needs you footer
-  automatically. For other forms, use `bind` only for the owner's own
+  automatically. For legacy unlinked requests only, use `bind` for the owner's own
   message you are serving in this turn, when it clearly answers the
   request. It must name the R-n unless it is the only open request. The
   server records the owner's words. For a choice request add --choice KEY.
@@ -89,7 +103,7 @@ Waits, dependencies and automatic continuations
   message: it answers no request, approves nothing and relays no owner
   instruction. Sends or outreach to third parties, money, production
   changes, credentials and deletions still need an owner approval request
-  for the exact action (request-open --kind approval with its action
+  for the exact action (request-publish --kind approval with its action
   digest), then the owner's answer.
 - Automatic continuations without the owner stop after 3 in a row (the
   owner's own setting may differ); the owner is then asked for direction. If a check finds nothing new, record a later wait or
@@ -101,6 +115,10 @@ ACTIONS = ('wait', 'dependency-record', 'dependency-satisfy', *TASK_ACTIONS)
 DEPENDENCY_KINDS = ('task_outcome', 'fact')
 
 HINTS = {
+    'ledger_question_publication_pending': 'This key is prepared for an accepted reply. Check snapshot; '
+                                           'do not publish a second question or post.',
+    'ledger_question_publication_unverified': 'The accepted question is obsolete or cannot be published. '
+                                              'Reconcile its task and goal without asking it again.',
     'ledger_question_source_unverified': 'The exact accepted question and its original task could not be verified.',
     'ledger_question_source_superseded': 'Later input or a later reply may already settle the question. Reconcile it in the thread.',
     'ledger_question_source_conflict': 'The question source already has a ledger request. Reuse its current state.',
@@ -147,22 +165,7 @@ def registration(args, uuid_arg, error):
     return {'registration': values}
 
 
-def add_request_parser(mutation, kinds):
-    p = mutation('request-open')
-    p.add_argument('--key', required=True, help='stable request key; reusing it revises the same request')
-    p.add_argument('--task', metavar='TASK_ID')
-    p.add_argument('--kind', required=True, choices=kinds)
-    p.add_argument('--question', required=True)
-    p.add_argument('--context')
-    p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL', help='choice options (2-8)')
-    p.add_argument('--recommended')
-    p.add_argument('--after-answer', required=True, help='what you will do after the answer')
-    p.add_argument('--non-blocking', action='store_true')
-    p.add_argument('--in-thread', action='store_true',
-                   help='publish an initial linked information or choice question with its accepted reply')
-    p.add_argument('--action-digest', help='sha256 of the exact action (approval only)')
-    p.add_argument('--action-summary')
-    p.add_argument('--expires', help='ISO 8601 with an offset')
+def add_adoption_parser(mutation):
     p = mutation('request-adopt-question', 'Record an existing standalone information question using '
                  'its exact retained accepted reply. Does not publish or repeat the question.')
     p.add_argument('task_id')
@@ -308,3 +311,69 @@ def task_lines(task):
     if not until:
         return []
     return [f'    waits until: {utc(until)} ({task.get("next_check_timezone") or "UTC"})']
+
+
+REQUEST_ACTIONS = ('request-open', 'request-publish', 'request-attach-source')
+
+
+def add_request_parsers(mutation, kinds):
+    add_adoption_parser(mutation)
+    for action in ('request-open', 'request-publish'):
+        p = mutation(action)
+        p.add_argument('--key', required=True, help='stable request key')
+        p.add_argument('--task', metavar='TASK_ID')
+        p.add_argument('--kind', required=True, choices=kinds)
+        p.add_argument('--question', required=True)
+        p.add_argument('--context')
+        p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL')
+        p.add_argument('--recommended')
+        p.add_argument('--after-answer', required=True)
+        p.add_argument('--non-blocking', action='store_true')
+        p.add_argument('--action-digest')
+        p.add_argument('--action-summary')
+        p.add_argument('--expires')
+        if action == 'request-open':
+            p.add_argument('--in-thread', action='store_true',
+                           help='publish a linked information or choice question with its accepted reply')
+        if action == 'request-publish':
+            p.add_argument('--source-kind', choices=('post', 'result', 'update'))
+            p.add_argument('--source-id')
+    p = mutation('request-attach-source', 'Link the existing question without sending it again.')
+    p.add_argument('request_id')
+    p.add_argument('--revision', type=int, required=True)
+    p.add_argument('--source-kind', choices=('post', 'result', 'update'), required=True)
+    p.add_argument('--source-id', required=True)
+    p.add_argument('--task')
+
+
+def request_command(args, uuid_arg, instant_ms, parse_option, is_digest, error):
+    if args.action == 'request-attach-source':
+        return {'kind': 'request.attach_source', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
+                'expected_request_revision': args.revision,
+                'source': {'kind': args.source_kind, 'id': uuid_arg(args.source_id, 'invalid_message_id')},
+                **({'task_id': uuid_arg(args.task, 'invalid_task_id')} if args.task else {})}
+    body = {'request_key': args.key, 'request_kind': args.kind, 'question': args.question,
+            'after_answer': args.after_answer}
+    if args.task:
+        body['task_id'] = uuid_arg(args.task, 'invalid_task_id')
+    for field in ('context', 'recommended'):
+        if getattr(args, field) is not None:
+            body[field] = getattr(args, field)
+    if args.option:
+        body['options'] = [parse_option(spec) for spec in args.option]
+    if args.non_blocking:
+        body['blocking'] = False
+    if (args.action_digest is None) != (args.action_summary is None):
+        raise error(0, 'action_needs_digest_and_summary')
+    if args.action_digest is not None:
+        if not is_digest(args.action_digest):
+            raise error(0, 'invalid_digest')
+        body['action'] = {'digest': args.action_digest, 'summary': args.action_summary}
+    if args.expires is not None:
+        body['expires_ms'] = instant_ms(args.expires)
+    if args.action == 'request-open':
+        return {'kind': 'request.stage' if args.in_thread else 'request.open', **body}
+    if (args.source_kind is None) != (args.source_id is None):
+        raise error(0, 'question_source_needs_kind_and_id')
+    source = {'kind': args.source_kind, 'id': uuid_arg(args.source_id, 'invalid_message_id')} if args.source_id else None
+    return {'kind': 'request.publish', 'request': body, **({'source': source} if source else {})}

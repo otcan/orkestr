@@ -268,36 +268,6 @@ pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> C
     }
 }
 
-pub(crate) async fn for_provider(
-    c: &mut Conn,
-    provider: &orkestr_v2_application::runtime::ProviderAdmission,
-    input: Uuid,
-) -> Option<serde_json::Value> {
-    let run = &provider.run;
-    if !crate::production_runtime::agent_has_ledger_read(c, &run.owner_id, &run.conversation_id)
-        .await
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let context = read(
-        c,
-        &run.owner_id.to_string(),
-        &run.conversation_id.to_string(),
-        run.run_id.0,
-        input,
-        now_ms(),
-    )
-    .await
-    .unwrap_or_else(|_| unavailable_state(run.conversation_id.0, run.run_id.0, input));
-    let mut data = serde_json::to_value(context).expect("current work facts are serializable");
-    data["role"] = "deep".into();
-    data["scope"] = "current_conversation".into();
-    data["authority"] = "Requires the active scoped ledger grant".into();
-    data["refresh"] = "scoped task-ledger tool: snapshot --json".into();
-    Some(data)
-}
-
 /// The provider must have acknowledged the steer before a refresh follows
 /// it. This is projection context only; the original run input still binds
 /// authenticated ledger commands and replies.

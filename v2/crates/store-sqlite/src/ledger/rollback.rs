@@ -129,3 +129,37 @@ pub(crate) async fn downgrade_task_center_fields(tx: &mut super::Conn) {
     );
     sqlx::raw_sql(ROLLBACK_0120_DDL).execute(tx).await.unwrap();
 }
+
+/// Run this guard with the inverse in one BEGIN IMMEDIATE transaction.
+/// Preserve used cursors and completion fences until explicitly reconciled.
+pub const ROLLBACK_0125_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_goal_recovery_cursors)+(SELECT count(*) FROM ledger_goal_completion_fences)";
+pub const ROLLBACK_0125_DDL: &str = "DROP TABLE ledger_goal_recovery_cursors;
+DROP TABLE ledger_goal_completion_fences;
+DELETE FROM _sqlx_migrations WHERE version=125;";
+
+#[cfg(test)]
+pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    crate::steering_rollback::downgrade_steering_context_limit(c).await;
+    use sha2::{Digest, Sha384};
+    let checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=125 AND success=1")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+    assert_eq!(
+        checksum,
+        Sha384::digest(include_bytes!(
+            "../../migrations/0125_goal_completion_recovery.sql"
+        ))
+        .to_vec()
+    );
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0125_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must preserve recovery cursors and Stop fences"
+    );
+    sqlx::raw_sql(ROLLBACK_0125_DDL).execute(c).await.unwrap();
+}

@@ -21,7 +21,7 @@ export const remoteTimerParentSource = "orkestr-v2-timer";
 export const remoteTimerParentEvent = "whatsapp_remote_timer_parent_materialized";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxTimerTextLength = 500;
-const postAuthors = new Set(["coordinator", "operator", "assistant_question"]);
+const postAuthors = new Set(["coordinator", "operator", "assistant_question", "agent"]);
 
 function clean(value) {
   return typeof value === "string" ? value.trim() : "";

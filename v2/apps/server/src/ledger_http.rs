@@ -44,6 +44,8 @@ use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 mod coordinator;
 #[path = "operator_alerts_http.rs"]
 mod operator_alerts;
+#[path = "ledger_request_http.rs"]
+mod request_context;
 #[path = "ledger_task_http.rs"]
 mod task_registration;
 
@@ -80,6 +82,7 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .merge(coordinator::router())
         .merge(task_registration::router())
+        .merge(request_context::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }

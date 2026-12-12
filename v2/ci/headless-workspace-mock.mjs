@@ -96,6 +96,18 @@ async function api(state, req, res, url) {
   }
   if (await ownerTasksApi(state, req, res, url, json, body)) return;
   if (await taskCenterApi(state, req, res, url, json, body)) return;
+  const requestContext = /^\/api\/v2\/conversations\/([^/]+)\/ledger\/requests\/([^/]+)$/.exec(path);
+  if (requestContext && req.method === 'GET') {
+    const item = state.ledgerItems.find(item => item.request.id === requestContext[2])
+      ?? state.ledgerHistory?.[requestContext[2]];
+    if (!item || item.request.conversation_id !== requestContext[1]) return missing(res);
+    const currentGoal = state.taskCenter?.threads?.flatMap(thread => thread.goals ?? [])
+      .find(goal => goal.pending_decision?.id === item.request.id);
+    const goal_review = item.goal_review ?? (currentGoal ? {goal_id: currentGoal.id, current_objective: currentGoal.objective} : null);
+    const source = item.source ?? null;
+    const source_text = source ? [item.request.question, item.request.context, item.request.action?.summary].filter(Boolean).join('\n\n') : null;
+    return json(res, 200, {item: {...item, goal_review}, source, source_text});
+  }
   if (path === '/api/v2/ledger/needs-you' && req.method === 'GET') {
     if (state.ledgerOffline) return json(res, 503, { message: 'Synthetic ledger outage' });
     res.setHeader('etag', snapshotTag(state, path));
@@ -126,6 +138,11 @@ async function api(state, req, res, url) {
       return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: false, duplicate: false,
         event_sequence: 1, response: { id: uuid(802), validation } });
     }
+    const answered = state.ledgerItems.find(item => item.request.id === sent.command.request_id);
+    if (answered) (state.ledgerHistory ??= {})[answered.request.id] = {...answered,
+      request: {...answered.request, state: sent.command.response?.decision === 'decline' ? 'declined' : 'satisfied',
+        answer: {id: uuid(801), request_id: answered.request.id, request_revision: sent.command.expected_request_revision,
+          actor: 'owner', channel: 'web', value: sent.command.response, validation: 'accepted', created_ms: Date.now()}}};
     state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== sent.command.request_id);
     return json(res, 201, { command_id: sent.command_id, kind: 'request.respond', applied: true, duplicate: false,
       event_sequence: 1, response: { id: uuid(801), validation: 'accepted' }, continuation: state.taskCenterContinuation });

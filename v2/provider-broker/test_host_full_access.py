@@ -122,7 +122,7 @@ class HostFullAccessTests(unittest.TestCase):
     def test_host_natives_accept_large_command_output_items(self):
         import types
         from codex_service.profile import HOST_PROVIDER_FRAME
-        from protocol import MAX_FRAME
+        from protocol import MAX_FRAME, MAX_CONTEXT_FRAME
         from transport import Pump
         channel = setup(True)
         start(channel, "danger-full-access")
@@ -133,7 +133,7 @@ class HostFullAccessTests(unittest.TestCase):
         self.assertGreater(len(raw), MAX_FRAME)
         host = Pump(types.SimpleNamespace(max_provider_frame=HOST_PROVIDER_FRAME), channel, incoming=10**6, outgoing=10**6 + 1)
         self.assertEqual(host.limit(0), HOST_PROVIDER_FRAME)
-        self.assertEqual(host.limit(10**6), MAX_FRAME)  # parent input keeps the bound
+        self.assertEqual(host.limit(10**6), MAX_CONTEXT_FRAME)  # decode_parent retains the legacy gate
         host.line(0, raw)  # parsed and dropped: tool items are never forwarded
         self.assertEqual(len(host.queues[10**6 + 1]), 0)
         default = Pump(types.SimpleNamespace(), channel, incoming=10**6, outgoing=10**6 + 1)

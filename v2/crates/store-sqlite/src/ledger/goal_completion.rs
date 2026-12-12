@@ -3,13 +3,36 @@
 //! command receipts and the timer supervisor remains the only launcher.
 use super::*;
 
+#[cfg(test)]
+mod deferral_tests;
 pub(crate) mod disposition;
-mod recovery;
-pub(crate) use recovery::recover;
 
-const MARKER: &str = "continuation.goal_completion_scheduled";
-const RECONCILED: &str = "task.goal_completion_reconciled";
-const DEFERRED: &str = "task.goal_completion_deferred";
+pub(super) const MARKER: &str = "continuation.goal_completion_scheduled";
+pub(super) const RECONCILED: &str = "task.goal_completion_reconciled";
+pub(super) const DEFERRED: &str = "task.goal_completion_deferred";
+
+pub(super) struct ReadySuccessor {
+    pub target: LedgerTaskId,
+    pub dependency: String,
+    pub goal: String,
+    pub goal_revision: i64,
+    pub target_revision: i64,
+}
+
+pub(super) enum SuccessorSelection {
+    Ready(ReadySuccessor),
+    Deferred,
+    NoSelection(GoalCompletionFinding),
+}
+
+impl SuccessorSelection {
+    pub(super) fn candidate(&self) -> Option<&ReadySuccessor> {
+        match self {
+            Self::Ready(candidate) => Some(candidate),
+            Self::Deferred | Self::NoSelection(_) => None,
+        }
+    }
+}
 
 enum Decision {
     Reconciled,
@@ -17,13 +40,112 @@ enum Decision {
     NoSelection(GoalCompletionFinding),
 }
 
-#[derive(sqlx::FromRow)]
-struct Candidate {
-    target: String,
-    dependency: String,
-    goal: String,
-    goal_revision: i64,
-    target_revision: i64,
+/// The same eligibility rule is used for live completion and recovery.
+pub(super) async fn ready_successor(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    source: LedgerTaskId,
+) -> Result<SuccessorSelection> {
+    if !super::goals::enabled(c, owner, conversation).await? {
+        return Ok(SuccessorSelection::Deferred);
+    }
+    let goal_available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
+         JOIN ledger_tasks source ON source.id=l.task_id AND source.owner_id=l.owner_id
+         JOIN ledger_goals g ON g.id=l.goal_id AND g.owner_id=l.owner_id
+           AND g.conversation_id=source.conversation_id
+         WHERE l.owner_id=?1 AND source.conversation_id=?2 AND l.task_id=?3
+           AND l.set_by='owner' AND source.control='enabled'
+           AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
+           AND json_array_length(g.state,'$.blockers')=0
+           AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=g.owner_id
+             AND w.goal_id=g.id AND (json_extract(w.fields,'$.wait.kind')='conditions'
+               OR json_extract(w.fields,'$.next_check.kind')='date')))",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(source.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if !goal_available {
+        return Ok(SuccessorSelection::Deferred);
+    }
+    let candidates: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT t.id,d.dependency_key,g.id,g.revision,t.revision
+         FROM ledger_dependencies d
+         JOIN ledger_tasks t ON t.id=d.task_id AND t.owner_id=d.owner_id
+           AND t.conversation_id=d.conversation_id
+         JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id AND a.owner_id=d.owner_id
+           AND a.set_by='owner'
+         JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
+           AND b.goal_id=a.goal_id AND b.set_by='owner'
+         JOIN ledger_goals g ON g.id=b.goal_id AND g.owner_id=b.owner_id
+           AND g.conversation_id=t.conversation_id
+         WHERE d.owner_id=?1 AND d.conversation_id=?2 AND d.upstream_task_id=?3
+           AND d.kind='task_outcome' AND d.state='waiting'
+           AND t.created_by='owner' AND t.lifecycle='active' AND t.control='enabled'
+           AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
+           AND json_array_length(g.state,'$.blockers')=0
+           AND NOT EXISTS(SELECT 1 FROM ledger_dependencies other
+             WHERE other.owner_id=d.owner_id AND other.task_id=t.id
+               AND other.state='waiting' AND other.id<>d.id)
+           AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id
+             AND w.conversation_id=d.conversation_id AND (w.task_id=t.id OR w.goal_id=g.id)
+             AND (json_extract(w.fields,'$.wait.kind')='conditions'
+               OR json_extract(w.fields,'$.next_check.kind')='date'))
+         ORDER BY t.id,d.id LIMIT 2",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(source.to_string())
+    .fetch_all(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let (target, dependency, goal, goal_revision, target_revision) = match candidates.as_slice() {
+        [candidate] => candidate,
+        [] => {
+            // A structural successor can be paused, planned or waiting on
+            // another condition. Those are deferrals, not missing work.
+            let deferred: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_dependencies d
+                 JOIN ledger_tasks t ON t.id=d.task_id AND t.owner_id=d.owner_id
+                   AND t.conversation_id=d.conversation_id
+                 JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id
+                   AND a.owner_id=d.owner_id AND a.set_by='owner'
+                 JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
+                   AND b.goal_id=a.goal_id AND b.set_by='owner'
+                 WHERE d.owner_id=?1 AND d.conversation_id=?2 AND d.upstream_task_id=?3
+                   AND d.kind='task_outcome' AND d.state='waiting'
+                   AND t.created_by='owner' AND t.lifecycle IN ('planned','active'))",
+            )
+            .bind(owner)
+            .bind(conversation)
+            .bind(source.to_string())
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
+            if deferred {
+                return Ok(SuccessorSelection::Deferred);
+            }
+            return Ok(SuccessorSelection::NoSelection(
+                GoalCompletionFinding::NoMatchingSuccessor,
+            ));
+        }
+        _ => {
+            return Ok(SuccessorSelection::NoSelection(
+                GoalCompletionFinding::MultipleMatchingSuccessors,
+            ))
+        }
+    };
+    Ok(SuccessorSelection::Ready(ReadySuccessor {
+        target: LedgerTaskId(Uuid::parse_str(target).map_err(unavailable)?),
+        dependency: dependency.clone(),
+        goal: goal.clone(),
+        goal_revision: *goal_revision,
+        target_revision: *target_revision,
+    }))
 }
 
 pub(super) async fn follow_up(
@@ -38,7 +160,7 @@ pub(super) async fn follow_up(
     let Some(source) = &completed.task else {
         return Ok(());
     };
-    reconcile(c, caller, conversation, completed, source, None).await
+    reconcile(c, caller, conversation, completed, source).await
 }
 
 async fn reconcile(
@@ -47,7 +169,6 @@ async fn reconcile(
     conversation: &ConversationId,
     completed: &LedgerReceipt,
     source: &TaskRef,
-    recovery: Option<&recovery::Source>,
 ) -> Result<()> {
     let owner = caller.owner().to_string();
     let conversation = conversation.to_string();
@@ -71,8 +192,7 @@ async fn reconcile(
     }
     // Both paths run in a writer transaction. A temporary blocker keeps the
     // completion eligible for the timer's bounded retry instead of consuming it.
-    let decision =
-        schedule_successor(c, caller, &conversation, completed, source, recovery).await?;
+    let decision = schedule_successor(c, caller, &conversation, completed, source).await?;
     let log = Log {
         owner: &owner,
         actor: LedgerActor::System,
@@ -93,8 +213,7 @@ async fn reconcile(
     )
     .await?;
     if let Decision::NoSelection(finding) = decision {
-        // This readback is supplemental to the already recorded decision.
-        // Its failure must not make an authenticated completion retry.
+        // Supplemental readback cannot undo an authenticated completion.
         if let Err(error) = disposition::record(
             c,
             &log,
@@ -102,7 +221,7 @@ async fn reconcile(
             completed.event_sequence,
             source,
             finding,
-            recovery.map(recovery::Source::occurred_ms),
+            None,
         )
         .await
         {
@@ -118,96 +237,24 @@ async fn schedule_successor(
     conversation: &str,
     completed: &LedgerReceipt,
     source: &TaskRef,
-    recovery: Option<&recovery::Source>,
 ) -> Result<Decision> {
     let owner = caller.owner().to_string();
-    let candidates: Vec<Candidate> = sqlx::query_as(
-        "SELECT t.id AS target,d.dependency_key AS dependency,g.id AS goal,
-                g.revision AS goal_revision,t.revision AS target_revision
-         FROM ledger_dependencies d
-         JOIN ledger_tasks t ON t.id=d.task_id AND t.owner_id=d.owner_id
-           AND t.conversation_id=d.conversation_id
-         JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id AND a.owner_id=d.owner_id
-           AND a.set_by='owner'
-         JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
-           AND b.goal_id=a.goal_id AND b.set_by='owner'
-         JOIN ledger_goals g ON g.id=b.goal_id AND g.owner_id=b.owner_id
-           AND g.conversation_id=t.conversation_id
-         JOIN ledger_goal_settings settings ON settings.owner_id=g.owner_id
-           AND settings.conversation_id=g.conversation_id
-         WHERE d.owner_id=?1 AND d.conversation_id=?2 AND d.upstream_task_id=?3
-           AND d.kind='task_outcome' AND d.state='waiting'
-           AND t.created_by='owner' AND t.lifecycle='active' AND t.control='enabled'
-           AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
-           AND json_array_length(g.state,'$.blockers')=0
-           AND NOT EXISTS(SELECT 1 FROM ledger_dependencies other
-             WHERE other.owner_id=d.owner_id AND other.task_id=t.id
-               AND other.state='waiting' AND other.id<>d.id)
-           AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id
-             AND w.conversation_id=d.conversation_id AND (w.task_id=t.id OR w.goal_id=g.id)
-             AND (json_extract(w.fields,'$.wait.kind')='conditions'
-               OR json_extract(w.fields,'$.next_check.kind')='date'))
-         ORDER BY t.id,d.id LIMIT 2",
-    )
-    .bind(&owner)
-    .bind(conversation)
-    .bind(source.id.to_string())
-    .fetch_all(&mut **c)
-    .await
-    .map_err(unavailable)?;
-    // Matching successors still need the exact blocker checks below.
-    // Do not pick among several based on the order of the query.
-    let candidate = match candidates.as_slice() {
-        [candidate] => candidate,
-        [] => {
-            return Ok(Decision::NoSelection(
-                GoalCompletionFinding::NoMatchingSuccessor,
-            ))
-        }
-        _ => {
-            return Ok(Decision::NoSelection(
-                GoalCompletionFinding::MultipleMatchingSuccessors,
-            ))
-        }
+    let candidate = match ready_successor(c, &owner, conversation, source.id).await? {
+        SuccessorSelection::Ready(candidate) => candidate,
+        SuccessorSelection::Deferred => return Ok(Decision::Deferred),
+        SuccessorSelection::NoSelection(finding) => return Ok(Decision::NoSelection(finding)),
     };
-    if let Some(recovery) = recovery {
-        if !recovery
-            .still_authorized(c, &owner, conversation, source, candidate)
-            .await?
-        {
-            return Ok(Decision::Reconciled);
-        }
-    }
-    let Candidate {
+    let ReadySuccessor {
         target,
         dependency,
         goal,
         goal_revision,
         target_revision,
     } = candidate;
-    let target = LedgerTaskId(Uuid::parse_str(target).map_err(unavailable)?);
     let Some(run) = caller.run() else {
         return Ok(Decision::Reconciled);
     };
-    let goal_has_pending_follow_up: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
-         JOIN ledger_tasks work ON work.owner_id=l.owner_id AND work.id=l.task_id
-           AND work.lifecycle IN ('planned','active')
-         JOIN ledger_system_continuations s ON s.owner_id=l.owner_id AND s.task_id=l.task_id
-         JOIN ledger_events e ON e.owner_id=s.owner_id AND e.conversation_id=s.conversation_id
-           AND e.entity='continuation' AND e.entity_id=s.id AND e.event=?3
-         LEFT JOIN ledger_continuations k ON k.owner_id=s.owner_id AND k.id=s.id
-         LEFT JOIN production_runs r ON r.owner_id=k.owner_id AND r.id=k.run_id
-         WHERE l.owner_id=?1 AND l.goal_id=?2 AND (
-           s.state='scheduled' OR (s.state='admitted' AND (
-             k.state IN ('pending','queued') OR r.state IN ('starting','running','awaiting_acceptance')))))",
-    )
-    .bind(&owner)
-    .bind(goal)
-    .bind(MARKER)
-    .fetch_one(&mut **c)
-    .await
-    .map_err(unavailable)?;
+    let goal_has_pending_follow_up = pending_follow_up(c, &owner, &goal).await?;
     if goal_has_pending_follow_up {
         return Ok(Decision::Deferred);
     }
@@ -263,12 +310,35 @@ async fn schedule_successor(
             conversation,
             "continuation",
             &continuation.id.to_string(),
-            *goal_revision,
+            goal_revision,
             MARKER,
         )
         .await?;
     }
     Ok(Decision::Reconciled)
+}
+
+/// A goal advances one already scheduled follow-up at a time.
+pub(super) async fn pending_follow_up(c: &mut Conn, owner: &str, goal: &str) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
+         JOIN ledger_tasks work ON work.owner_id=l.owner_id AND work.id=l.task_id
+           AND work.lifecycle IN ('planned','active')
+         JOIN ledger_system_continuations s ON s.owner_id=l.owner_id AND s.task_id=l.task_id
+         JOIN ledger_events e ON e.owner_id=s.owner_id AND e.conversation_id=s.conversation_id
+           AND e.entity='continuation' AND e.entity_id=s.id AND e.event=?3
+         LEFT JOIN ledger_continuations k ON k.owner_id=s.owner_id AND k.id=s.id
+         LEFT JOIN production_runs r ON r.owner_id=k.owner_id AND r.id=k.run_id
+         WHERE l.owner_id=?1 AND l.goal_id=?2 AND (
+           s.state='scheduled' OR (s.state='admitted' AND (
+             k.state IN ('pending','queued') OR r.state IN ('starting','running','awaiting_acceptance')))))",
+    )
+    .bind(owner)
+    .bind(goal)
+    .bind(MARKER)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 pub(super) enum Admission {
@@ -299,7 +369,7 @@ pub(super) async fn admission(
     let Some((key, goal_revision)) = marker else {
         return Ok(Admission::Ordinary);
     };
-    if !enabled {
+    if !enabled || !super::goals::enabled(c, owner, &due.conversation.to_string()).await? {
         return Ok(Admission::Disabled);
     }
     let keys: Vec<&str> = key.split(':').collect();
@@ -315,13 +385,15 @@ pub(super) async fn admission(
          JOIN ledger_task_goal_links b ON b.task_id=t.id AND b.owner_id=t.owner_id
            AND b.set_by='owner'
          JOIN ledger_task_goal_links a ON a.task_id=d.upstream_task_id AND a.owner_id=d.owner_id
-           AND a.goal_id=b.goal_id AND a.set_by='owner'
+           AND a.set_by='owner'
+           AND a.goal_id=b.goal_id
          JOIN ledger_goals g ON g.id=b.goal_id AND g.owner_id=b.owner_id
            AND g.conversation_id=t.conversation_id
-         JOIN ledger_goal_settings settings ON settings.owner_id=g.owner_id
-           AND settings.conversation_id=g.conversation_id
          JOIN ledger_events e ON e.owner_id=d.owner_id AND e.conversation_id=d.conversation_id
            AND e.entity='task' AND e.entity_id=d.upstream_task_id AND e.event='task.completed'
+         JOIN ledger_tasks upstream ON upstream.id=d.upstream_task_id AND upstream.owner_id=d.owner_id
+           AND upstream.conversation_id=d.conversation_id AND upstream.lifecycle='completed'
+           AND upstream.revision=e.entity_revision AND upstream.completion IS NOT NULL
          WHERE d.owner_id=?1 AND d.id=?2 AND d.state='satisfied' AND e.sequence=?3
            AND e.entity_revision=d.satisfied_version AND g.id=?4 AND g.revision=?5
            AND t.revision=?6 AND g.source_failure IS NULL
@@ -331,7 +403,7 @@ pub(super) async fn admission(
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id
                AND w.conversation_id=d.conversation_id AND (w.task_id=t.id OR w.goal_id=g.id)
                AND (json_extract(w.fields,'$.wait.kind')='conditions'
-                 OR json_extract(w.fields,'$.next_check.kind')='date')))",
+               OR json_extract(w.fields,'$.next_check.kind')='date')))",
     )
     .bind(owner)
     .bind(&due.dependency)

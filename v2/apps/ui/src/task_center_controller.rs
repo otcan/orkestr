@@ -113,7 +113,10 @@ pub fn use_task_center() -> TaskCenterTotals {
             }
             match result {
                 Ok(value) => {
-                    let updated = snapshot.peek().as_ref().is_some_and(|previous| {
+                    // Task pages load independently and may predate even the
+                    // first counters response. Invalidate them on that first
+                    // successful observation as well as later revision changes.
+                    let updated = snapshot.peek().as_ref().is_none_or(|previous| {
                         previous.snapshot_revision != value.snapshot_revision
                     });
                     let recovered = error.peek().is_some();

@@ -175,6 +175,22 @@ pub(super) async fn adopt(
         return Err(ResourceError::Conflict("ledger_question_source_superseded"));
     }
     let id = request::insert_adopted(c, ctx, &draft, &here, &run).await?;
+    // Historical reconciliation uses the same revision-scoped source as new
+    // questions. No transcript message or second question store is created.
+    request_source::attach(
+        c,
+        ctx,
+        &RequestAttachSource {
+            request_id: id,
+            expected_request_revision: 1,
+            source: RequestSourceRef {
+                kind: RequestSourceKind::Result,
+                id: command.source.completion_event_id.0,
+            },
+            task_id: None,
+        },
+    )
+    .await?;
     ctx.link(c, command.task_id).await?;
     receipt.applied = true;
     receipt.request = Some(rows::ref_of_request(

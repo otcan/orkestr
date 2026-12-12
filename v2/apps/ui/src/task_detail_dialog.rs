@@ -9,6 +9,8 @@ use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{valid_ledger_text, LEDGER_TEXT_MAX, LEDGER_TITLE_MAX};
 #[path = "task_edit_batch.rs"]
 mod batch;
+#[path = "task_disposition_view.rs"]
+mod disposition;
 #[path = "task_edit_draft.rs"]
 mod draft;
 use self::{batch::SaveBatch, draft::Draft};
@@ -35,7 +37,12 @@ pub fn EditTaskDialog(
         state.messages,
     );
     let read_meta = use_signal(|| true);
-    let meta = use_task_meta(task.task_id, task.revision, read_meta);
+    let meta = use_task_meta(
+        task.task_id,
+        task.revision,
+        read_meta,
+        (state.reads_completed)(),
+    );
     let mut baseline = use_signal(|| task.clone());
     let mut draft = use_signal(|| Draft::from_task(&task));
     let mut busy = use_signal(|| false);
@@ -177,6 +184,10 @@ pub fn EditTaskDialog(
     let meta = meta.read();
     let plan = meta.as_ref().and_then(|meta| meta.agent_plan.clone());
     let created_ms = meta.as_ref().map(|meta| meta.created_ms());
+    let dispositions = meta
+        .as_ref()
+        .map(|meta| meta.turn_dispositions().to_vec())
+        .unwrap_or_default();
     rsx! {
         TaskDialogFrame { title: format!("{} · {thread_name}", task.t_ref), busy: busy(),
             if let Some(at) = created_ms {
@@ -198,6 +209,9 @@ pub fn EditTaskDialog(
                     label { class: "owner-task-field", "Done when"
                         textarea { maxlength: LEDGER_TEXT_MAX as i64, value: "{current.done_when}", oninput: move |event| draft.write().done_when = event.value() }
                     }
+                }
+                disposition::WorkDisposition {
+                    turns: dispositions, task_id, task_revision: baseline().revision
                 }
                 section { "aria-label": "Agent plan",
                     h3 { "Agent plan" }

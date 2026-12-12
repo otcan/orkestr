@@ -11,6 +11,8 @@ use orkestr_v2_contracts::{
 use serde_json::json;
 use uuid::Uuid;
 
+#[path = "tests_links.rs"]
+mod links;
 #[path = "tests_perf.rs"]
 mod perf;
 #[path = "tests_review.rs"]

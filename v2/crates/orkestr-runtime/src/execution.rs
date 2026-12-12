@@ -9,7 +9,6 @@ mod current_work;
 mod desk_result;
 mod fence;
 pub mod house_rules;
-use current_work::with_current_work;
 mod lease_refresh;
 mod model_evidence;
 mod offline_pump;
@@ -21,6 +20,7 @@ mod reuse;
 mod session;
 mod steering;
 mod window_deadline;
+mod work_context;
 mod workspace_pump;
 mod workspace_result;
 pub use claude_pump::{ClaudePump, StoppingClaude};
@@ -121,23 +121,27 @@ pub(crate) fn turn_text(
 
 /// The provider input of a consumed dispatch: `turn_text`, and for a Deep turn
 /// inside a window its work deadline as the last line (ORK-860).
-pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> String {
+fn dispatch_turn_input(capability: &ConsumedProviderDispatch) -> work_context::ProviderInput {
     let binding = &capability.provider().binding;
-    let conversation = binding.conversation_id.to_string();
-    let with_rules = |input: &str| {
-        turn_text(
-            binding.role,
-            &conversation,
-            input,
-            capability.ledger_enrolled(),
-            capability.goals_enabled(),
-            capability.goal_notice(),
-        )
-    };
-    let with_deadline = |text| match (binding.role, capability.work_deadline_ms()) {
+    let text = turn_text(
+        binding.role,
+        &binding.conversation_id.to_string(),
+        capability.text(),
+        capability.ledger_enrolled(),
+        capability.goals_enabled(),
+        capability.goal_notice(),
+    );
+    let mut input = work_context::render(
+        capability.work_context(),
+        binding.role,
+        capability.text(),
+        text,
+        house_rules::configured(),
+    );
+    input.text = match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
             window_deadline::with_line(
-                text,
+                input.text,
                 window_deadline::Deadline {
                     current_ms: deadline,
                     ceiling_ms: capability.extension_ceiling_ms(),
@@ -146,40 +150,18 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
                 house_rules::PROVIDER_INPUT_MAX,
             )
         }
-        _ => text,
+        _ => input.text,
     };
-    let original = capability.text();
-    let text = with_deadline(with_rules(original));
-    let Some(work) = capability.current_work() else {
-        return text;
-    };
-    let limit = house_rules::PROVIDER_INPUT_MAX - window_deadline::RETRY_RESERVE;
-    if let Some(projected) = current_work::fit_current_work(&text, work, limit) {
-        return projected;
-    }
-    // Reserve room for a refresh marker before adding optional annotations.
-    // The existing provider and retry bounds still apply to the accepted input.
-    let marked = format!("{}{original}", current_work::OMITTED_NOTICE);
-    if current_work::fits(&marked, limit) {
-        let marked = with_deadline(marked);
-        let ruled = with_rules(&marked);
-        return if current_work::fits(&ruled, limit) {
-            ruled
-        } else {
-            marked
-        };
-    }
-    eprintln!("provider input exhausted the budget for a current-work context marker");
-    text
+    input
 }
 
 fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
     let provider = capability.provider();
-    let text = dispatch_turn_text(capability);
+    let input = dispatch_turn_input(capability);
     let mut frame = json!({"id":request_id,"method":"turn/start","params":{
         "threadId":provider.binding.native_session_id,
         "clientUserMessageId":capability.message_id().to_string(),
-        "input":[{"type":"text","text":text,"text_elements":[]}]}});
+        "input":input.codex()}});
     // Owner conversation settings (V1 `turnStartParams`): per-turn overrides,
     // so a change applies from the next turn and never to a running one.
     if let Some((model, effort)) = capability.launch().and_then(|l| l.codex_overrides()) {

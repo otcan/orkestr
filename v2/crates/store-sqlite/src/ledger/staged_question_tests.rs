@@ -104,6 +104,27 @@ async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publicat
     assert!(replay.duplicate);
     assert_eq!(stage, replay.staged_question.unwrap());
     assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
+    for (id, command) in [
+        (
+            "no-second-post",
+            LedgerCommand::RequestPublish(RequestPublish {
+                request: ask.clone(),
+                source: None,
+            }),
+        ),
+        ("no-second-request", LedgerCommand::RequestOpen(ask.clone())),
+    ] {
+        assert!(matches!(
+            lab.agent(id, command).await,
+            Err(ResourceError::Conflict(
+                "ledger_question_publication_pending"
+            ))
+        ));
+    }
+    assert_eq!(
+        lab.count("SELECT count(*) FROM conversation_posts").await,
+        0
+    );
     let reserved = lab
         .open(
             "independent",
@@ -143,7 +164,11 @@ async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publicat
     assert_eq!(retry.id, stage.id);
     assert_eq!(retry.number, stage.number);
     assert_ne!(retry.run_id, stage.run_id);
-    let answer = format!("{} {}", request_ref(retry.number), ask.question);
+    let answer = format!(
+        "{} {}",
+        request_ref(retry.number),
+        ask.question.replace(' ', "  ")
+    );
     lab.case
         .finish_turn_with_parts(&lab.c, "turn-2", &[&answer])
         .await;
@@ -162,6 +187,33 @@ async fn staged_question_has_no_card_before_acceptance_and_recovers_one_publicat
     assert_eq!(published.request.opened_run_id, Some(retry.run_id));
     assert_eq!(published.request.revision, 1);
     assert!(published.question_anchor.is_some());
+    let source = published.source.as_ref().unwrap();
+    assert_eq!(source.reference.kind, RequestSourceKind::Result);
+    assert_eq!(
+        source.reference.id,
+        published
+            .question_anchor
+            .as_ref()
+            .unwrap()
+            .completion_event_id
+            .0
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_request_sources")
+            .await,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM conversation_posts").await,
+        0
+    );
+    let context = lab
+        .store()
+        .ledger_request_context(lab.case.browser(), lab.case.owner(), &lab.c, stage.id)
+        .await
+        .unwrap();
+    assert_eq!(context.source_text.as_deref(), Some(answer.as_str()));
+    assert_eq!(context.item.question_anchor, published.question_anchor);
     lab.finish().await;
 }
 
@@ -222,7 +274,7 @@ async fn staged_question_failure_does_not_roll_back_the_accepted_reply() {
         .staged_question
         .unwrap();
     sqlx::query(
-        "CREATE TRIGGER synthetic_unavailable_request BEFORE INSERT ON ledger_requests
+        "CREATE TRIGGER synthetic_unavailable_request BEFORE INSERT ON ledger_request_sources
                  BEGIN SELECT RAISE(ABORT,'synthetic publication error'); END",
     )
     .execute(&lab.store().pool)
@@ -233,6 +285,11 @@ async fn staged_question_failure_does_not_roll_back_the_accepted_reply() {
         .finish_turn_with_parts(&lab.c, "turn-1", &[&answer])
         .await;
     assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_request_sources")
+            .await,
+        0
+    );
     assert_eq!(
         lab.count("SELECT count(*) FROM production_acceptances")
             .await,
@@ -254,7 +311,139 @@ async fn staged_question_failure_does_not_roll_back_the_accepted_reply() {
         snap.current_work.unwrap().unpublished_questions[0].state,
         QuestionPublicationState::PublicationUnverified
     );
+    // The accepted question already exists. Recover its prepared identity
+    // directly, without posting another question or allocating a new number.
+    sqlx::query("DROP TRIGGER synthetic_unavailable_request")
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let source_id: String =
+        sqlx::query_scalar("SELECT completion_event_id FROM production_acceptances WHERE run_id=?")
+            .bind(stage.run_id.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    let command = LedgerCommand::RequestPublish(RequestPublish {
+        request: ask,
+        source: Some(RequestSourceRef {
+            kind: RequestSourceKind::Result,
+            id: source_id.parse().unwrap(),
+        }),
+    });
+    let repaired = lab
+        .agent("repair-accepted-question", command.clone())
+        .await
+        .unwrap();
+    assert_eq!(repaired.request.unwrap().id, stage.id);
+    assert!(repaired.applied);
+    assert!(
+        lab.agent("repair-accepted-question", command.clone())
+            .await
+            .unwrap()
+            .duplicate
+    );
+    assert!(
+        !lab.agent("repair-accepted-question-again", command)
+            .await
+            .unwrap()
+            .applied
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_request_sources")
+            .await,
+        1
+    );
+    assert_eq!(
+        lab.count("SELECT count(*) FROM conversation_posts").await,
+        0
+    );
     lab.finish().await;
+}
+
+#[tokio::test]
+async fn staged_wait_remains_pending_until_its_original_question_is_published() {
+    for visible in [true, false] {
+        let lab = Lab::new().await;
+        let task = task_with_goal(&lab).await;
+        let draft = RequestOpen {
+            context: Some("The synthetic report needs the selected format.".into()),
+            ..ask("staged-wait", Some(task))
+        };
+        let stage = lab
+            .agent("stage-wait", LedgerCommand::RequestStage(draft.clone()))
+            .await
+            .unwrap()
+            .staged_question
+            .unwrap();
+        let expected_revision: i64 = sqlx::query_scalar(
+            "SELECT revision FROM ledger_turn_dispositions WHERE owner_id=? AND run_id=?",
+        )
+        .bind(lab.case.owner().to_string())
+        .bind(lab.run.to_string())
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+        let receipt = lab
+            .agent(
+                "record-staged-wait",
+                LedgerCommand::TurnDisposition(TurnDispositionRecord {
+                    run_id: lab.run,
+                    input_message_id: lab.input,
+                    expected_revision,
+                    summary: "Prepared the exact missing format question.".into(),
+                    no_change: false,
+                    unreconciled_reason: None,
+                    tasks: vec![TaskTurnDisposition {
+                        task_id: task,
+                        expected_revision: stage.task_revision,
+                        state: TaskWorkState::Waiting,
+                        summary: "The report format needs the owner's choice.".into(),
+                        next_action: Some("Use the confirmed format to finish the report.".into()),
+                        responsible: ResponsibleParty::Owner,
+                        request_id: Some(stage.id),
+                        dependency_key: None,
+                        continuation_id: None,
+                        goal_next: None,
+                    }],
+                    reconciles: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.turn_disposition.unwrap().status, "pending");
+        assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
+        let question = format!("{} {}", request_ref(stage.number), draft.question);
+        let reply = if visible {
+            question
+        } else {
+            format!("Quoted context:\n{question}")
+        };
+        lab.case
+            .finish_turn_with_parts(&lab.c, "staged-wait", &[&reply])
+            .await;
+        let turn = lab
+            .detail(task)
+            .await
+            .turn_dispositions
+            .into_iter()
+            .find(|turn| turn.run_id == lab.run)
+            .unwrap();
+        assert_eq!(
+            turn.status,
+            if visible { "recorded" } else { "unreconciled" }
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_request_sources")
+                .await,
+            i64::from(visible)
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM conversation_posts").await,
+            0
+        );
+        lab.finish().await;
+    }
 }
 
 #[tokio::test]

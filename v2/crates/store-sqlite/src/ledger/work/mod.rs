@@ -163,6 +163,20 @@ pub(super) async fn update_fields(
     if fields == old {
         return Ok(receipt(ctx, KIND, subject, target.revision, None, false));
     }
+    // Explicit membership changes use the same authority as task.set_goal.
+    // The existing work revision check applies to this task; advance once
+    // below so one metadata command cannot consume two task revisions.
+    if command.goal.is_some() && fields.goal != old.goal {
+        let WorkSubject::Task { id } = subject else {
+            return Err(ResourceError::Invalid);
+        };
+        let task = rows::load_task(c, &ctx.owner, id.0).await?;
+        let goal = match fields.goal {
+            GoalLink::Unknown => None,
+            GoalLink::Linked { goal_id } => Some(goal_id),
+        };
+        task_links::assign_goal(c, ctx, &task, goal).await?;
+    }
     if let WorkSubject::Task { id } = subject {
         let changed_wait =
             fields.wait != old.wait && matches!(&fields.wait, RecordedWait::Conditions { .. });
@@ -226,6 +240,7 @@ pub(super) fn subject_column(subject: WorkSubject) -> &'static str {
 pub(super) use reads::evidence_page;
 
 pub(super) use dependencies::hash_ask_receipts;
+pub(super) use dependencies::thread as thread_dependencies;
 pub(super) use thread::summary as thread_summary;
 
 impl Store {

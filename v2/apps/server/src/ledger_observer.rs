@@ -65,6 +65,11 @@ pub fn start_waking(
                     }
                 }
             }
+            // Work-accountability recovery is independent of continuation admission.
+            // A missing disposition is visible, but never launches a repair loop.
+            if let Err(error) = store.ledger_reconcile_turns(BATCH).await {
+                eprintln!("orkestr-v2-server ledger_disposition pass_failed error={error:?}");
+            }
             let released = match &cut_releases {
                 Some(cuts) => cuts.pass(&store, now_ms()).await,
                 None => 0,
