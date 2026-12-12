@@ -4,9 +4,9 @@
   "files": {
     "claude_server.py": "e66ed5ce8f13d9b4e589783c2bc3144973c6c2c8db634a8bb3a7d63130cf37f0",
     "claude_connector.py": "3bee3e79ac58d30b980c54ce3ee584f3a76a84f35ab1a5941f69677cf81392cc",
-    "claude_protocol.py": "c0a70d946523692028b2a1a63b4bec8a0b7a82daee24543b0a877c79bc9c6b8f",
-    "protocol.py": "254a56ac7367c476a21990b7552320c43cf29cc401a057102b9148368991efb5",
-    "transport.py": "dd6fad5ae56c07b8c8d1d679adb44a515b029fed09f6432de9647106e119e7fa",
+    "claude_protocol.py": "d6f835c19f23979bf02ce781ba222a53824dadbe2e1b5f3d0852ad43478798c4",
+    "protocol.py": "269235b4d25fbb878787bc76d2168d042400bfe7fd483c40bad2c2d09020dcfc",
+    "transport.py": "b03928815ad11059046c8e9d676c1a0970658ab8450e238db6a12a1d0767fd6f",
     "claude_resume.py": "ecc014ec6578791adc2086b3d83dc161c61fbdffa043c957b0cc919c9a2d2850",
     "claude_bootstrap.py": "5fda8c272078640696b7ec2069829454f348fc13db586b7ca6916d75df236244",
     "reaping.py": "4632be4e94cef92a0b8a2970bad0a55a1925d07d7926eb05a6af32ef512954d7",

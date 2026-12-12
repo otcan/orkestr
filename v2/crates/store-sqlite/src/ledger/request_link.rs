@@ -6,6 +6,9 @@ use super::{
 };
 
 #[cfg(test)]
+#[path = "request_link_source_tests.rs"]
+mod source_tests;
+#[cfg(test)]
 #[path = "request_link_tests.rs"]
 mod tests;
 
@@ -44,11 +47,8 @@ pub(super) async fn link(
     if request.task_id.is_some_and(|linked| linked != task.id) {
         return Err(ResourceError::Conflict("ledger_request_task_changed"));
     }
-    let source_matches = match &command.source {
-        Some(source) => super::request::source_matches(c, &ctx.owner, &request, source).await?,
-        None => request.delivery == RequestDelivery::WebOnly,
-    };
-    if !source_matches {
+    let source = super::request_source::source(c, &request, &ctx.owner).await?;
+    if !super::request::source_matches(c, &ctx.owner, &request, command.source.as_ref()).await? {
         return Err(ResourceError::Conflict(
             "ledger_request_link_source_unverified",
         ));
@@ -78,6 +78,15 @@ pub(super) async fn link(
     .await
     .map_err(unavailable)?
     .ok_or(ResourceError::Conflict("ledger_request_task_changed"))?;
+    if let Some(source) = source {
+        // Linking changes continuation scope, not the asked question. Carry
+        // its verified immutable source into the new explicit-answer revision.
+        sqlx::query("INSERT INTO ledger_request_sources(request_id,owner_id,conversation_id,request_revision,source_kind,source_id,text_sha256,created_ms) VALUES(?,?,?,?,?,?,?,?)")
+            .bind(request.id.to_string()).bind(&ctx.owner).bind(&conversation)
+            .bind(request.revision).bind(source.reference.kind.as_str())
+            .bind(source.reference.id.to_string()).bind(source.text_sha256).bind(ctx.now)
+            .execute(&mut *c).await.map_err(unavailable)?;
+    }
     ctx.log()
         .append(
             c,

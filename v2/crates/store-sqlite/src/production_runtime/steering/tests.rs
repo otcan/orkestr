@@ -1,7 +1,7 @@
 use super::*;
 use crate::production_runtime::tests::{claim, ready, setup, Case};
 use orkestr_v2_contracts::ExecutionControlRequest;
-async fn running() -> (Case, CodexSteeringAuthority) {
+pub(super) async fn running() -> (Case, CodexSteeringAuthority) {
     let (f, a, _) = running_with_renewal().await;
     (f, a)
 }
@@ -49,7 +49,11 @@ async fn running_with_renewal() -> (Case, CodexSteeringAuthority, RunRenewalAuth
         .unwrap();
     (f, a, renewal)
 }
-async fn request(f: &Case, a: &CodexSteeringAuthority, key: &str) -> ExecutionSteeringRequest {
+pub(super) async fn request(
+    f: &Case,
+    a: &CodexSteeringAuthority,
+    key: &str,
+) -> ExecutionSteeringRequest {
     let s = f
         .handle
         .execution_run_status(&f.token, &f.owner, &f.conversation, &a.provider.run.run_id)
@@ -512,3 +516,4 @@ async fn explicit_native_rejection_is_not_completion_and_never_a_new_turn() {
 }
 
 mod refresh_tests;
+mod work_context_tests;

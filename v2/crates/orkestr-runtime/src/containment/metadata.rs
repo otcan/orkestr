@@ -496,7 +496,7 @@ impl ReadyMetadataChild {
             if scope != expected {
                 return Err(Error::WrongScope);
             }
-            if frame.len() > self.child.process.max_frame {
+            if !super::input_frame_fits_with_limit(&frame, self.child.process.max_frame) {
                 return Err(Error::FrameTooLarge);
             }
             let canonical =

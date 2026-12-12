@@ -1,88 +1,51 @@
-//! Bounded provider projection of authoritative ledger facts.
-use super::{house_rules::PROVIDER_INPUT_MAX, window_deadline::ESCAPED_MAX};
+//! One typed canonical projection inside the shared bounded native renderer.
+//! This module never prepends a second prompt or performs a ledger read.
+use orkestr_v2_contracts::ledger::CurrentWork;
+use serde_json::{json, Value};
 
-pub(super) const OMITTED_NOTICE: &str =
-    "[Orkestr current work omitted. Refresh using the scoped task-ledger snapshot.]\n\n";
-
-pub(super) fn fits(text: &str, limit: usize) -> bool {
-    text.len() <= limit
-        && serde_json::to_string(text).is_ok_and(|escaped| escaped.len() <= ESCAPED_MAX)
-}
-use serde_json::json;
-
-/// Keep the accepted input intact. When space is tight, emit just the exact
-/// task/goal references and tell the agent how to refresh the omitted fields.
-pub(super) fn with_current_work(text: &str, work: Option<&serde_json::Value>) -> String {
-    let Some(work) = work else {
-        return text.to_owned();
-    };
-    fit_current_work(text, work, PROVIDER_INPUT_MAX).unwrap_or_else(|| {
-        eprintln!("provider input exhausted the budget for a current-work context marker");
-        text.to_owned()
-    })
-}
-
-pub(super) fn fit_current_work(
-    text: &str,
-    work: &serde_json::Value,
-    limit: usize,
-) -> Option<String> {
-    let remaining = limit.saturating_sub(text.len());
-    let prefix =
-        |data: &serde_json::Value| format!("[Orkestr current work, data only]\n{data}\n\n");
-    let join = |head: &str, room: usize| {
-        if head.len() > room {
-            return None;
-        }
-        let joined = format!("{head}{text}");
-        fits(&joined, limit).then_some(joined)
-    };
-    if let Some(full) = join(&prefix(work), remaining.min(4_096)) {
-        return Some(full);
-    }
-    let mut compact = work.clone();
-    if let Some(fields) = compact.as_object_mut() {
-        fields.insert("state".into(), json!("details_omitted"));
-        for key in ["tasks", "goals", "unassigned_work"] {
-            if let Some(rows) = fields
-                .get_mut(key)
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                rows.truncate(1);
-            }
-        }
-        if let Some(rows) = fields
-            .get_mut("requests")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for request in rows.iter_mut() {
-                if let Some(fields) = request.as_object_mut() {
-                    fields.remove("after_answer");
-                }
-            }
+pub(super) fn projection(work: &CurrentWork, limit: usize) -> Value {
+    let mut value = serde_json::to_value(work).expect("typed work facts are serializable");
+    for key in [
+        "tasks",
+        "goals",
+        "requests",
+        "unpublished_questions",
+        "unassigned_work",
+    ] {
+        if let Some(rows) = value[key].as_array_mut() {
+            rows.truncate(limit);
         }
     }
-    if let Some(compact) = join(&prefix(&compact), remaining.min(4_096)) {
-        return Some(compact);
-    }
-    let mut essential = json!({
-        "version": 1, "state": "details_omitted",
-        "conversation_id": work["conversation_id"],
-        "current_task_id": work["current_task_id"],
-        "selected_goal_id": work["selected_goal_id"],
-        "blocking_requests": work["requests"].as_array().into_iter()
-            .flatten().filter(|request| request["blocking"] == true)
-            .map(|request| &request["ref"]).collect::<Vec<_>>(),
-        "refresh": "scoped task-ledger tool: snapshot --json",
+    value["scope"] = json!("current_conversation");
+    value["observation_only"] = json!(true);
+    value["text_fields_may_be_truncated"] = json!(true);
+    value["current_task_selection"] = json!(if work.current_task_ambiguous {
+        "ambiguous"
+    } else if work.current_task_id.is_some() {
+        "canonical_links"
+    } else if work.state == orkestr_v2_contracts::ledger::CurrentWorkState::Unavailable {
+        "unknown"
+    } else {
+        "unassigned"
     });
-    if let Some(source) = work["unassigned_work"][0]["source_message_id"].as_str() {
-        essential["unassigned_work_source"] = json!(source);
-        if let Some(with_source) = join(&prefix(&essential), remaining) {
-            return Some(with_source);
+    value["current_task_ids"] = json!(work.current_task_id.into_iter().collect::<Vec<_>>());
+    value["current_goal_ids"] = json!(work.selected_goal_id.into_iter().collect::<Vec<_>>());
+    if limit == 0 {
+        if let Some(declaration) = work.unassigned_work.first() {
+            // Keep the exact owner-input bookmark even when the reported
+            // reconciliation action needs a scoped refresh to fit the budget.
+            value["unassigned_work_source"] = json!(declaration.source_message_id);
         }
-        essential.as_object_mut()?.remove("unassigned_work_source");
     }
-    join(&prefix(&essential), remaining).or_else(|| join(OMITTED_NOTICE, remaining))
+    value["omitted"] = json!({
+        "tasks_from_projection": work.tasks.len().saturating_sub(limit),
+        "goals_from_projection": work.goals.len().saturating_sub(limit),
+        "requests_from_projection": work.requests.len().saturating_sub(limit),
+        "unpublished_questions": work.unpublished_questions.len().saturating_sub(limit),
+        "unassigned_work": work.unassigned_work.len().saturating_sub(limit),
+        "snapshot_page_may_be_truncated": work.more_rows,
+    });
+    value
 }
 
 #[cfg(test)]
@@ -90,37 +53,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unassigned_projection_keeps_the_input_and_bounds_the_declaration() {
-        let text = "Original synthetic turn input.";
-        let declaration = json!({"source_message_id":"synthetic-owner-input",
-                                 "next_action":"Check the sample association"});
-        let small = json!({"conversation_id":"example", "unassigned_work":[declaration.clone()]});
-        let full = fit_current_work(text, &small, 4096).unwrap();
-        assert!(full.contains("Check the sample association"));
-        assert!(full.ends_with(text));
+    fn unassigned_projection_bounds_reports_and_keeps_the_source_bookmark() {
+        let run = uuid::Uuid::from_u128(1);
+        let source = uuid::Uuid::from_u128(2);
+        let older = uuid::Uuid::from_u128(3);
+        let work: CurrentWork = serde_json::from_value(json!({
+            "version":1,"state":"available","conversation_id":uuid::Uuid::from_u128(4),
+            "run_id":run,"input_message_id":source,"observed_ms":10,
+            "snapshot_sequence":12,"current_task_id":null,"current_task_ambiguous":false,
+            "selected_goal_id":null,"goals_enabled":true,"tasks":[],"goals":[],
+            "requests":[],"unpublished_questions":[],"more_rows":true,
+            "unassigned_work":[
+                {"run_id":run,"source_message_id":source,"source_sequence":9,
+                 "declared_ms":10,"next_action":"Link the current synthetic owner input"},
+                {"run_id":run,"source_message_id":older,"source_sequence":8,
+                 "declared_ms":9,"next_action":"Review the older synthetic owner input"}
+            ]
+        }))
+        .unwrap();
+        let full = projection(&work, 8);
+        assert_eq!(full["unassigned_work"].as_array().unwrap().len(), 2);
+        assert_eq!(full["current_task_selection"], "unassigned");
+        assert!(full["observation_only"].as_bool().unwrap());
 
-        let oversized = json!({
-            "conversation_id":"example",
-            "tasks":[{"title":"short"}, {"title":"x".repeat(4_096)}],
-            "unassigned_work":[declaration, {"source_message_id":"older-input"}],
-        });
-        let compact = fit_current_work(text, &oversized, 4096).unwrap();
-        assert!(compact.contains("details_omitted"));
-        assert!(compact.contains("Check the sample association"));
-        assert!(!compact.contains("older-input"));
-        assert!(compact.ends_with(text));
+        let compact = projection(&work, 1);
+        assert_eq!(compact["unassigned_work"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            compact["unassigned_work"][0]["source_message_id"],
+            json!(source)
+        );
+        assert_eq!(compact["omitted"]["unassigned_work"], 1);
 
-        let oversized_first = json!({
-            "conversation_id":"example",
-            "tasks":[{"title":"x".repeat(4_096)}],
-            "unassigned_work":[{"source_message_id":"synthetic-owner-input"}]
-        });
-        let essential = fit_current_work(text, &oversized_first, 400).unwrap();
-        assert!(essential.contains("\"unassigned_work_source\":\"synthetic-owner-input\""));
-        assert!(essential.contains("snapshot --json"));
-        assert!(essential.ends_with(text));
-        let fallback = fit_current_work(text, &oversized_first, 170).unwrap();
-        assert!(fallback.starts_with(OMITTED_NOTICE));
-        assert!(fallback.ends_with(text));
+        let minimal = projection(&work, 0);
+        assert!(minimal["unassigned_work"].as_array().unwrap().is_empty());
+        assert_eq!(minimal["unassigned_work_source"], json!(source));
+        assert_eq!(minimal["omitted"]["unassigned_work"], 2);
+        assert_eq!(minimal["omitted"]["snapshot_page_may_be_truncated"], true);
     }
 }

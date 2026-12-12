@@ -76,7 +76,7 @@ DIGEST_POLL_S = 30
 # Conversation posts are interactive (a coordinator or an operator alert).
 POST_POLL_S = 5
 POST_PAGE = 20
-POST_AUTHORS = ("coordinator", "operator")
+POST_AUTHORS = ("coordinator", "operator", "agent")
 # Owner messages typed in the web UI or posted through the owner messages API
 # (snapshot `origin: "web"` / `"api"`) are mirrored to the group and their
 # accepted Deep answer follows. Interactive, so looked for every 3 s.

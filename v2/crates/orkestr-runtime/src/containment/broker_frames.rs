@@ -4,6 +4,7 @@ use super::Error;
 mod claude;
 pub(super) mod desk;
 pub(super) mod offline;
+pub(super) mod work_context;
 pub(super) mod workspace;
 use serde_json::Value;
 use std::path::Path;
@@ -154,21 +155,7 @@ fn committed_inner(value: &Value) -> Result<(), Error> {
         .get("input")
         .and_then(Value::as_array)
         .ok_or(Error::InvalidFrame)?;
-    if input.len() != 1 {
-        return Err(Error::InvalidFrame);
-    }
-    let item = input[0].as_object().ok_or(Error::InvalidFrame)?;
-    if item.len() != 3
-        || item.get("type").and_then(Value::as_str) != Some("text")
-        || !item.get("text").is_some_and(Value::is_string)
-        || item
-            .get("text_elements")
-            .and_then(Value::as_array)
-            .is_none_or(|items| !items.is_empty())
-    {
-        return Err(Error::InvalidFrame);
-    }
-    Ok(())
+    work_context::codex_input(input)
 }
 
 pub(super) fn turn(

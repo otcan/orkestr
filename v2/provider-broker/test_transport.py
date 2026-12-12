@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from protocol import Channel, Refused
+from protocol import Channel, Failure, MAX_CONTEXT_FRAME, Refused
 from transport import MAX_PENDING, Pump
 
 
@@ -33,14 +33,19 @@ class TransportTests(unittest.TestCase):
                 self.pump.write(101)  # fatal to run/main; no recovery or reissue
 
     def test_unbounded_partial_input_and_truncated_eof_refused(self):
-        with patch("transport.os.read", return_value=b"x" * 65536):
+        # A partial parent frame is classified only once complete; the closed
+        # context-pair envelope reserves its bounded extension while buffering.
+        with patch("transport.os.read", return_value=b"x" * MAX_CONTEXT_FRAME):
             self.pump.read(100)
         with patch("transport.os.read", return_value=b"x"):
-            with self.assertRaises(Refused):
+            with self.assertRaises(Refused) as overflow:
                 self.pump.read(100)
+        self.assertEqual(overflow.exception.failure, Failure.FRAME_BOUND)
+        self.pump.buffers[100] = b"x"
         with patch("transport.os.read", return_value=b""):
-            with self.assertRaises(Refused):
+            with self.assertRaises(Refused) as truncated:
                 self.pump.read(100)
+        self.assertEqual(truncated.exception.failure, Failure.FRAME_TRUNCATED)
 
     def test_arbitrary_command_cannot_launch_provider(self):
         with self.assertRaises(Refused):

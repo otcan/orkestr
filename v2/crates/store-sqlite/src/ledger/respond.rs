@@ -34,25 +34,34 @@ pub(super) async fn respond(
     let request = load_request(c, &ctx.owner, answer.request.0).await?;
     let conversation = request.conversation_id.to_string();
     ctx.enter(c, &conversation).await?;
-    if answer.source.is_some() || request.requires_historical_question_anchor() {
-        if !matches!(
-            ctx.caller,
-            Caller::Owner {
-                channel: LedgerChannel::Web,
-                source_message: None,
-                ..
-            }
-        ) {
-            return Err(ResourceError::Unauthorized);
+    let browser_answer = matches!(
+        ctx.caller,
+        Caller::Owner {
+            channel: LedgerChannel::Web,
+            source_message: None,
+            ..
         }
-        let source = answer.source.ok_or(ResourceError::Conflict(
+    );
+    if (answer.source.is_some() || request.requires_historical_question_anchor()) && !browser_answer
+    {
+        return Err(ResourceError::Unauthorized);
+    }
+    let canonical = if browser_answer {
+        super::request_source::source(c, &request, &ctx.owner).await?
+    } else {
+        None
+    };
+    let source_required = answer.source.is_some()
+        || request.requires_historical_question_anchor()
+        || canonical
+            .as_ref()
+            .is_some_and(|source| source.reference.kind != RequestSourceKind::Result);
+    if source_required
+        && !super::request::source_matches(c, &ctx.owner, &request, answer.source).await?
+    {
+        return Err(ResourceError::Conflict(
             "ledger_request_response_source_unverified",
-        ))?;
-        if !super::request::source_matches(c, &ctx.owner, &request, source).await? {
-            return Err(ResourceError::Conflict(
-                "ledger_request_response_source_unverified",
-            ));
-        }
+        ));
     }
     let goal_decision = super::goals::verify_answer_route(c, ctx, &request).await?;
     let (kind, recorder) = match (ctx.caller, answer.bound_message) {

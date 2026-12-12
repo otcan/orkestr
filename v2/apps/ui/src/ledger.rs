@@ -6,11 +6,14 @@ use orkestr_v2_contracts::ledger::{
     opening_question, ApprovalDecision, ContinuationHold, ContinuationState, DisplayState,
     LedgerCommand, LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem,
     NeedsYouRequest, NeedsYouSnapshot, QuestionAnchor, RequestDelivery, RequestKind,
-    RequestRespond, RequestState, ResponseValidation, ResponseValue, TaskControlCommand,
-    TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
+    RequestRespond, RequestSourceKind, RequestState, ResponseValidation, ResponseValue,
+    TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+mod accepted_response;
+use accepted_response::accepted_text;
 
 /// One snapshot for the global badge, chat badges and both request lists.
 #[derive(Default)]
@@ -75,6 +78,7 @@ impl NeedsYou {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
     }
 
+    /// Accepted-reply review projection retained for existing consumers.
     pub fn anchored_requests<'a>(
         &'a self,
         thread: &str,
@@ -96,6 +100,23 @@ impl NeedsYou {
                     }
                     _ => false,
                 }
+        })
+    }
+
+    /// Read-only pointers back to canonical request context, never answers.
+    /// A source repair can refer to an older result than the opening run.
+    pub fn requests_at_source<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            item.question_anchor.as_ref() == Some(anchor)
+                && item.source.as_ref().is_none_or(|source| {
+                    source.request_revision == item.request.revision
+                        && source.reference.kind == RequestSourceKind::Result
+                        && source.reference.id == anchor.completion_event_id.0
+                })
         })
     }
 
@@ -224,6 +245,8 @@ pub fn failure_text(label: &str, status: u16, message: &str) -> String {
         format!(
             "{label}: {message} It may or may not have been recorded. Sending exactly the same answer again is safe: it is recorded once. A different answer is a new submission."
         )
+    } else if status == 409 && message.contains("ledger_request_response_source_unverified") {
+        format!("{label}: The original question changed or is unavailable. No answer was recorded. Review the refreshed request context; your draft is kept.")
     } else if status == 409 {
         format!("{label}: {message} The page shows the current state.")
     } else {
@@ -324,54 +347,6 @@ fn stale_text(note: Option<&str>) -> String {
         ""
     };
     format!("{why} Your answer is kept but not applied.{tail}")
-}
-
-fn accepted_text(receipt: &LedgerReceipt) -> String {
-    if !receipt.remaining_blockers.is_empty() {
-        return format!(
-            "Recorded. This still waits for {}.",
-            receipt.remaining_blockers.join(", ")
-        );
-    }
-    let independent_wait = match receipt.note.as_deref() {
-        Some("waiting_on_dependency") => Some("an independent dependency"),
-        Some("waiting_for_scheduled_check") => Some("a scheduled check"),
-        Some("waiting_for_advisory_check") => Some("its recorded review date"),
-        Some("waiting_on_recorded_condition") => Some("a recorded condition"),
-        Some("waiting_on_goal_blocker") => Some("its goal's recorded blocker to be resolved"),
-        Some("waiting_for_goal_recovery") => Some("its goal's recorded failure to be addressed"),
-        Some("waiting_for_task_ledger_enrollment") => {
-            return "The answer is saved. Task Ledger participation is off for this thread.".into()
-        }
-        Some("waiting_for_active_goal") => {
-            return "The answer is saved. The task needs an active goal before work can continue."
-                .into()
-        }
-        _ => None,
-    };
-    if let Some(wait) = independent_wait {
-        return format!("The answer is saved. The task is still waiting for {wait}.");
-    }
-    match &receipt.continuation {
-        Some(c) => match (c.state, c.hold) {
-            (ContinuationState::Held, Some(ContinuationHold::Paused)) => {
-                "The answer is saved. The task is paused.".into()
-            }
-            (ContinuationState::Held, Some(hold)) => format!(
-                "The answer is saved. Execution is waiting for {}.",
-                hold_label(hold)
-            ),
-            (ContinuationState::Held, None) => {
-                "The answer is saved. Execution is waiting for a hold to clear.".into()
-            }
-            (ContinuationState::Carried, _) => "Recorded with your message.".into(),
-            (ContinuationState::Pending | ContinuationState::Queued, _) => {
-                "Recorded. The next step is queued.".into()
-            }
-            _ => "Recorded.".into(),
-        },
-        None => "Recorded.".into(),
-    }
 }
 
 fn other_text(receipt: &LedgerReceipt) -> String {

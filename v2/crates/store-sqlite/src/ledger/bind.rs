@@ -32,6 +32,11 @@ pub(super) async fn bind_checks(
     }
     let conversation = request.conversation_id.to_string();
     let found = relayed_message(c, ctx.caller, &conversation, message).await?;
+    if found.channel == LedgerChannel::Web {
+        return Err(ResourceError::Conflict(
+            "ledger_web_reply_uses_owner_binding",
+        ));
+    }
     let before_enrollment: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_enrollment_policy p JOIN messages m
          ON m.owner_id=p.owner_id AND m.conversation_id=p.conversation_id
@@ -75,6 +80,14 @@ pub(super) async fn bind_checks(
         }
     }
     let unsupported = ResourceError::Conflict("ledger_binding_unsupported");
+    if super::request_source::source(c, request, &ctx.owner)
+        .await?
+        .is_some()
+    {
+        return Err(ResourceError::Conflict(
+            "ledger_thread_answer_uses_owner_binding",
+        ));
+    }
     let recorded = match (request.kind, value) {
         (RequestKind::Choice, ResponseValue::Choice { option, .. }) => {
             let chosen = request

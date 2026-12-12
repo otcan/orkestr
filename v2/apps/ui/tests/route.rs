@@ -1,11 +1,18 @@
 use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
-use orkestr_v2_ui::route::{Route, Tab};
+use orkestr_v2_ui::route::{InputBookmark, Route, Tab};
 
 const ID: &str = "969f5efc-a8f6-4112-a84c-6224d4c38174";
 
 #[test]
 fn every_view_round_trips_through_its_fragment() {
     let routes = [
+        Route::ConversationInput {
+            id: ID.into(),
+            anchor: InputBookmark {
+                message: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                sequence: 57,
+            },
+        },
         Route::ConversationQuestion {
             id: ID.into(),
             anchor: QuestionAnchor {
@@ -30,6 +37,10 @@ fn every_view_round_trips_through_its_fragment() {
         Route::Conversation {
             id: ID.into(),
             tab: Tab::Files,
+        },
+        Route::ConversationRequest {
+            id: ID.into(),
+            request: "00000000-0000-4000-8000-000000000001".into(),
         },
         Route::VirtualDesks,
         Route::OrkestrSettings,
@@ -90,6 +101,37 @@ fn every_view_round_trips_through_its_fragment() {
 }
 
 #[test]
+fn input_bookmark_identity_includes_its_exact_sequence() {
+    let message = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let first = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 57,
+        },
+    };
+    let changed = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 58,
+        },
+    };
+    assert_ne!(first.hash(), changed.hash());
+    for query in [
+        format!("input={message}"),
+        "input=00000000-0000-0000-0000-000000000000&at=57".to_owned(),
+        format!("input={message}&at=9223372036854775808"),
+        format!("input={message}&at=57&approve=true"),
+    ] {
+        assert_eq!(
+            Route::parse(&format!("#conversation/{ID}/history?{query}")),
+            None
+        );
+    }
+}
+
+#[test]
 fn malformed_question_anchor_opens_only_the_conversation() {
     let expected = Route::Conversation {
         id: ID.into(),
@@ -118,6 +160,11 @@ fn unknown_or_hostile_fragments_are_ignored() {
         &format!("#conversation/{ID}/host"),
         &format!("#conversation/{ID}/orkestr-settings"),
         &format!("#conversation/{ID}/nope"),
+        &format!("#conversation/{ID}/request/00000000-0000-0000-0000-000000000000"),
+        &format!("#conversation/{ID}/request/not-a-uuid"),
+        &format!("#conversation/{ID}/request/{ID}?"),
+        &format!("#conversation/{ID}/request/{ID}?approve=true"),
+        &format!("#conversation/{ID}/request/{ID}?answer=yes"),
         "#settings/other",
         "/settings",
         "#v1/../x",
@@ -229,15 +276,23 @@ fn the_reload_pointer_accepts_every_conversation_destination() {
         .lines()
         .find(|line| line.starts_with("const pattern ="))
         .expect("reload pattern declaration");
+    // The tab alternative can be followed by another route alternative, so
+    // read its own group instead of assuming it closes the outer pattern.
+    let tabs: Vec<_> = pattern
+        .split("/(?:")
+        .nth(1)
+        .and_then(|tabs| tabs.split_once(')'))
+        .expect("conversation tab alternative")
+        .0
+        .split('|')
+        .collect();
     // Conversation destinations, plus old `#conversation/<id>/virtual-desks` links.
     for tab in Tab::ALL
         .into_iter()
         .filter(|t| !t.is_global() || *t == Tab::VirtualDesks)
     {
         assert!(
-            pattern.contains(&format!("|{}|", tab.slug()))
-                || pattern.contains(&format!("(?:{}|", tab.slug()))
-                || pattern.contains(&format!("|{}))", tab.slug())),
+            tabs.contains(&tab.slug()),
             "{} missing from the reload pattern",
             tab.slug()
         );

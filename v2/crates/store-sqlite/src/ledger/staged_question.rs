@@ -146,6 +146,78 @@ async fn request_exists(c: &mut Conn, owner: &str, conversation: &str, key: &str
     .map_err(unavailable)
 }
 
+/// A prepared key keeps its identity until publication or explicit repair.
+/// Immediate publication must not allocate a second request or post for it.
+pub(super) async fn reserved(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    key: &str,
+) -> Result<Option<StagedQuestion>> {
+    let value: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(receipt,'$.staged_question') FROM ledger_command_receipts
+         WHERE owner_id=? AND scope=? AND kind='request.stage'
+         AND json_extract(receipt,'$.applied')=1
+         AND json_extract(receipt,'$.staged_question.draft.request_key')=?
+         ORDER BY created_ms DESC,rowid DESC LIMIT 1",
+    )
+    .bind(owner)
+    .bind(format!("agent:{conversation}"))
+    .bind(key)
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)?;
+    value
+        .map(|value| serde_json::from_str(&value).map_err(unavailable))
+        .transpose()
+}
+
+/// Reconcile a failed acceptance-side publication using its accepted source.
+/// This preserves the staged ID and number and never sends the question again.
+pub(super) async fn recover(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    staged: &StagedQuestion,
+    source: &RequestSourceRef,
+) -> Result<()> {
+    let sources =
+        crate::production_runtime::accepted_question_sources(c, &ctx.owner, &[staged.run_id])
+            .await
+            .map_err(unavailable)?;
+    let here: Uuid = conversation.parse().map_err(unavailable)?;
+    if source.kind != RequestSourceKind::Result
+        || !sources
+            .get(&staged.run_id)
+            .is_some_and(|(own, anchor, text)| {
+                *own == here
+                    && anchor.completion_event_id.0 == source.id
+                    && matches_question(text, staged)
+            })
+    {
+        return Err(ResourceError::Conflict(
+            "ledger_question_source_unavailable",
+        ));
+    }
+    publish(
+        c,
+        &OwnerId(ctx.owner.parse().map_err(unavailable)?),
+        &ConversationId(here),
+        staged.run_id,
+    )
+    .await?;
+    let found: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND id=?)",
+    ).bind(&ctx.owner).bind(conversation).bind(staged.id.to_string())
+        .fetch_one(c).await.map_err(unavailable)?;
+    if !found {
+        return Err(ResourceError::Conflict(
+            "ledger_question_publication_unverified",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn active_goal_revision(
     c: &mut Conn,
     owner: &str,
@@ -261,6 +333,21 @@ pub(crate) async fn publish(
                 now,
             };
             request::publish_staged(c, &ctx, &here, &question).await?;
+            let (_, anchor, _) = sources.get(&run).ok_or(ResourceError::Unavailable)?;
+            super::request_source::attach(
+                c,
+                &ctx,
+                &RequestAttachSource {
+                    request_id: question.id,
+                    expected_request_revision: 1,
+                    source: RequestSourceRef {
+                        kind: RequestSourceKind::Result,
+                        id: anchor.completion_event_id.0,
+                    },
+                    task_id: None,
+                },
+            )
+            .await?;
         }
         Log {
             owner: &me,

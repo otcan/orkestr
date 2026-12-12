@@ -173,6 +173,10 @@ pub enum Route {
         id: String,
         tab: Tab,
     },
+    ConversationRequest {
+        id: String,
+        request: String,
+    },
     ConversationQuestion {
         id: String,
         anchor: QuestionAnchor,
@@ -280,6 +284,12 @@ impl Route {
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
+            ["conversation", id, "request", request] if path == rest => {
+                Some(Route::ConversationRequest {
+                    id: uuid(id)?,
+                    request: uuid(request)?,
+                })
+            }
             ["conversation", id] => {
                 let id = uuid(id)?;
                 Some(match question_anchor(query) {
@@ -356,6 +366,9 @@ impl Route {
             Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
+            Route::ConversationRequest { id, request } => {
+                format!("#conversation/{id}/request/{request}")
+            }
             Route::ConversationQuestion { id, anchor } => format!(
                 "#conversation/{id}?question={}&at={}",
                 anchor.completion_event_id, anchor.acceptance_sequence

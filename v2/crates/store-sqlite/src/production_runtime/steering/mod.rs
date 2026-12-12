@@ -11,6 +11,8 @@ mod refresh;
 mod types;
 pub use types::*;
 #[cfg(test)]
+mod context_tests;
+#[cfg(test)]
 mod tests;
 
 async fn browser(conn: &mut SqliteConnection, credential: &str, owner: &OwnerId) -> Result<()> {

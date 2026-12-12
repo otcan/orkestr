@@ -64,13 +64,11 @@ pub(super) async fn for_subject(c: &mut Conn, owner: &str, subject: WorkSubject)
 }
 
 const GOAL_TASKS: &str = "
- SELECT t.id FROM ledger_work_fields f
- JOIN ledger_tasks t ON t.id=f.task_id AND t.owner_id=f.owner_id
- WHERE f.owner_id=?1 AND f.linked_goal_id=?2
- UNION
- SELECT t.id FROM ledger_goals g JOIN json_each(g.state,'$.linked_task_ids') j
- JOIN ledger_tasks t ON t.id=j.value AND t.owner_id=g.owner_id AND t.conversation_id=g.conversation_id
- WHERE g.owner_id=?1 AND g.id=?2 ORDER BY 1";
+ SELECT t.id FROM ledger_task_goal_links l
+ JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
+ JOIN ledger_goals g ON g.id=l.goal_id AND g.owner_id=l.owner_id
+   AND g.conversation_id=t.conversation_id
+ WHERE l.owner_id=?1 AND l.goal_id=?2 ORDER BY 1";
 
 /// At most GRAPH_LIMIT squared distinct (root, node) pairs. UNION collapses
 /// repeated paths and visits through cycles. Only waiting M2 edges recurse.

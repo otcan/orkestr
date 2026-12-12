@@ -8,7 +8,7 @@ import array
 import socket
 import selectors
 import subprocess
-from protocol import MAX_FRAME, Failure, Refused, decode, encode, require
+from protocol import MAX_FRAME, MAX_CONTEXT_FRAME, Failure, Refused, decode, decode_parent, encode, require
 
 MAX_PENDING = 8
 
@@ -114,13 +114,14 @@ class Pump:
         self.failure_fallback = None
         self.stderr_capture = stderr_capture
         self.last_provider_frame_bytes = 0
-        # Only the provider source may opt into a larger bound; parent input
-        # and every broker output keep MAX_FRAME.
+        # Provider source bounds are independent. Parent buffering reserves
+        # room for managed context; decode_parent keeps all other inputs at
+        # MAX_FRAME and reconstructs the legacy input before granting space.
         self.provider_limit = getattr(config, "max_provider_frame", MAX_FRAME)
         require(type(self.provider_limit) is int and MAX_FRAME <= self.provider_limit <= 16 * 1024 * 1024)
 
     def limit(self, fd):
-        return MAX_FRAME if fd == self.incoming else self.provider_limit
+        return MAX_CONTEXT_FRAME if fd == self.incoming else self.provider_limit
 
     def queue(self, fd, value):
         queue = self.queues[fd]
@@ -177,7 +178,7 @@ class Pump:
         if fd != self.incoming:
             self.last_provider_frame_bytes = len(raw)
         try:
-            value = decode(raw, self.limit(fd))
+            value = decode_parent(raw) if fd == self.incoming else decode(raw, self.limit(fd))
         except Refused as error:
             if self.diagnostics and fd == self.incoming:
                 error.failure = Failure.PARENT_INPUT

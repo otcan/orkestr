@@ -358,7 +358,7 @@ async fn task_center_review_expiry_and_runtime_changes_share_a_snapshot() {
     lab.case.finish_turn(&lab.c, "projection-runtime").await;
     let finished = summary().await.unwrap();
     assert_eq!(
-        (finished.counters.completed, finished.counters.unknown),
+        (finished.counters.completed, finished.counters.stalled),
         (0, 1)
     );
     assert_ne!(working.snapshot_revision, finished.snapshot_revision);

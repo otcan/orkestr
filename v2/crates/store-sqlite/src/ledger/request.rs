@@ -91,6 +91,14 @@ pub(super) async fn open_with_delivery(
     };
     let id = match existing {
         None => {
+            if super::staged_question::reserved(c, &ctx.owner, &conversation, &command.request_key)
+                .await?
+                .is_some()
+            {
+                return Err(ResourceError::Conflict(
+                    "ledger_question_publication_pending",
+                ));
+            }
             let id = Uuid::new_v4();
             let number = next_number(c, true, &ctx.owner).await?;
             insert_new(
@@ -242,19 +250,62 @@ pub(super) async fn insert_adopted(
     Ok(id)
 }
 
-/// Verify the current request's accepted, still-retained opening question.
+/// Verify the immutable source for this revision, with legacy reply fallback.
 pub(super) async fn source_matches(
     c: &mut Conn,
     owner: &str,
     request: &LedgerRequest,
-    expected: &QuestionAnchor,
+    expected: Option<&QuestionAnchor>,
 ) -> Result<bool> {
+    let source = super::request_source::source(c, request, owner).await?;
+    if let Some(source) = source.as_ref() {
+        // A later adoption can point to an older run. The canonical source,
+        // owner/conversation scope and current revision are authoritative.
+        let Some(text) = super::request_source::text(
+            c,
+            owner,
+            &request.conversation_id.to_string(),
+            &source.reference,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        if crate::digest(&text) != source.text_sha256
+            || !(text.contains(&request.question)
+                || opening_question(&text, &request.short_ref, &request.question))
+        {
+            return Ok(false);
+        }
+        return match source.reference.kind {
+            RequestSourceKind::Result => {
+                let anchor = super::request_source::question_anchor(
+                    c,
+                    owner,
+                    request.conversation_id,
+                    source,
+                )
+                .await?;
+                Ok(expected.is_some()
+                    && anchor.as_ref() == expected
+                    && (!request.requires_historical_question_anchor()
+                        || anchor.as_ref().is_some_and(|anchor| {
+                            anchor.matches_historical_request(request, &text)
+                        })))
+            }
+            RequestSourceKind::Post | RequestSourceKind::Update => {
+                Ok(!request.requires_historical_question_anchor() && expected.is_none())
+            }
+        };
+    }
     if request.delivery == RequestDelivery::WebOnly
         && !request.requires_historical_question_anchor()
     {
-        return Ok(false);
+        return Ok(expected.is_none());
     }
-    let Some(run) = request.opened_run_id else {
+    let (RequestDelivery::InReply | RequestDelivery::WebOnly, Some(run), Some(expected)) =
+        (request.delivery, request.opened_run_id, expected)
+    else {
         return Ok(false);
     };
     let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])

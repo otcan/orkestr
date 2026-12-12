@@ -220,6 +220,18 @@ async fn one_exact_historical_question_is_adopted_without_a_send_or_new_approval
     assert!(card.request.action.is_none());
     assert_eq!(card.request.opened_run_id, Some(lab.run));
     assert_eq!(card.question_anchor, Some(command.source.clone()));
+    let source = card.source.as_ref().unwrap();
+    assert_eq!(source.reference.kind, RequestSourceKind::Result);
+    assert_eq!(source.reference.id, command.source.completion_event_id.0);
+    assert_eq!(source.request_revision, adopted.revision);
+    assert_eq!(source.text_sha256, crate::digest(QUESTION));
+    let context = lab
+        .store()
+        .ledger_request_context(lab.case.browser(), lab.case.owner(), &lab.c, adopted.id)
+        .await
+        .unwrap();
+    assert_eq!(context.source, card.source);
+    assert_eq!(context.source_text.as_deref(), Some(QUESTION));
     assert_eq!(card.request.delivery, RequestDelivery::WebOnly);
     assert!(!whatsapp::answerable(&card.request));
     let replacement = ask(&card.request.request_key, Some(command.task_id));

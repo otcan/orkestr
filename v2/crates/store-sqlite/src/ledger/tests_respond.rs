@@ -2,6 +2,9 @@
 //! approval digests, several blockers, and agent-bound owner messages.
 use super::tests_fixture::*;
 use super::*;
+
+#[path = "tests_respond_sources.rs"]
+mod sources;
 use orkestr_v2_contracts::InputAuthor;
 
 fn approve(digest: char, decision: ApprovalDecision) -> ResponseValue {

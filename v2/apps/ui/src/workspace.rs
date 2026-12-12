@@ -371,7 +371,10 @@ pub fn Workspace(
                         } else if tab() == Tab::History {
                             {
                                 let anchor = input_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor));
-                                let key = format!("{}:{}", current(), anchor.map(|anchor| anchor.message).unwrap_or_default());
+                                let key = anchor.map_or_else(
+                                    || Route::Conversation { id: current(), tab: Tab::History }.hash(),
+                                    |anchor| Route::ConversationInput { id: current(), anchor }.hash(),
+                                );
                                 rsx! { crate::history::History { key: "{key}", id: current(), csrf, session_scope, onexpired, anchor } }
                             }
                         } else if tab() == Tab::Projects {

@@ -7,6 +7,10 @@ mod claude_cancellation;
 mod desk_result;
 mod environment;
 mod framing;
+mod input_budget;
+pub(crate) use input_budget::{
+    frame_fits as input_frame_fits, frame_fits_with_limit as input_frame_fits_with_limit,
+};
 mod lease_refresh;
 mod managed_launch;
 mod memory;

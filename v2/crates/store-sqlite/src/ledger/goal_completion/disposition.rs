@@ -9,7 +9,7 @@ const EVENT: &str = "task.goal_completion_disposition";
 const NO_SUCCESSOR: &str = "no_matching_successor";
 const AMBIGUOUS: &str = "multiple_matching_successors";
 
-pub(super) async fn record(
+pub(in crate::ledger) async fn record(
     c: &mut Conn,
     log: &Log<'_>,
     conversation: &str,
@@ -29,7 +29,7 @@ pub(super) async fn record(
            AND json_array_length(g.state,'$.blockers')=0
            AND (?4 IS NULL OR EXISTS(SELECT 1 FROM ledger_goal_events old
              WHERE old.owner_id=g.owner_id AND old.conversation_id=g.conversation_id
-               AND old.goal_id=g.id AND old.goal_revision=g.revision AND old.occurred_ms<?4))",
+               AND old.goal_id=g.id AND old.goal_revision=g.revision AND old.occurred_ms<=?4))",
     )
     .bind(log.owner)
     .bind(conversation)

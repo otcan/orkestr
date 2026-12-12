@@ -28,6 +28,7 @@ const deskRequest = (input.method === 'GET' && ['/api/v2/desktops', '/api/v2/des
 // The Task Ledger: the owner overview, request list, open tasks (optionally
 // one conversation, with a page size), one task, and the command endpoint.
 const ledger = (input.method === "GET" && (["/api/v2/ledger", "/api/v2/ledger/needs-you", "/api/v2/operator-alerts"].includes(input.path) ||
+        /^\/api\/v2\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/ledger\/requests\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(input.path) ||
         /^\/api\/v2\/ledger\/tasks(?:\?(?:conversation=[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}&)?closed=(?:true|false)(?:&limit=[0-9]{1,3})?)?$/.test(input.path) ||
         /^\/api\/v2\/ledger\/tasks\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/.test(input.path))) ||
     (input.method === "GET" && /^\/api\/v2\/ledger\/conversations\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\/tasks(?:\?cursor=[A-Za-z0-9%._~-]{1,2048})?$/.test(input.path)) ||

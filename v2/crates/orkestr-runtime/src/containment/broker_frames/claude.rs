@@ -32,10 +32,7 @@ pub(super) fn validate(value: &Value) -> Result<(), Error> {
         .get("message")
         .and_then(Value::as_object)
         .ok_or(Error::InvalidFrame)?;
-    let content = message
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or(Error::InvalidFrame)?;
+    super::work_context::claude_content(message.get("content").ok_or(Error::InvalidFrame)?)?;
     let correlated = if let Some(input) = frame.get("uuid") {
         let input = input.as_str().ok_or(Error::InvalidFrame)?;
         // The consumed wrapper's message ID is the only permitted native input
@@ -69,8 +66,6 @@ pub(super) fn validate(value: &Value) -> Result<(), Error> {
         })
         || message.len() != 2
         || message.get("role").and_then(Value::as_str) != Some("user")
-        || content.is_empty()
-        || content.len() > 32768
     {
         return Err(Error::InvalidFrame);
     }

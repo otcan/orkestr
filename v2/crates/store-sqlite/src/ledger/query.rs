@@ -21,7 +21,6 @@ const GOAL_REVIEW_JOIN: &str = "LEFT JOIN ledger_goal_proposals gplan ON gplan.r
 // Leave space for the count summary within the live channel's 4 MiB read budget.
 const NEEDS_YOU_CARD_BYTES: usize = 3 * 1024 * 1024;
 
-const AGENT_REQUEST_WINDOW_MS: i64 = 86_400_000;
 /// Active tasks the overview derives display counts for (most recently
 /// updated first); counts beyond it are left out, never guessed.
 const OVERVIEW_ACTIVE_MAX: i64 = 5_000;
@@ -73,10 +72,11 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
-        .fetch_all(c)
+        .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
-    rows.iter()
+    let mut items = rows
+        .iter()
         .map(|row| {
             let number: Option<i64> = column(row, "task_number")?;
             let goal_id: Option<String> = column(row, "review_goal_id")?;
@@ -94,13 +94,18 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
                 task_short_ref: number.map(task_ref),
                 conversation_title: column(row, "conversation_title")?,
                 goal_review,
+                source: None,
                 question_anchor: None,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    for item in &mut items {
+        item.source = super::request_source::source(c, &item.request, owner).await?;
+    }
+    Ok(items)
 }
 
-async fn attach_question_anchors(
+pub(super) async fn attach_question_anchors(
     c: &mut Conn,
     owner: &str,
     items: &mut [NeedsYouRequest],
@@ -122,6 +127,16 @@ async fn attach_question_anchors(
         .await
         .map_err(unavailable)?;
     for item in items {
+        if let Some(source) = &item.source {
+            item.question_anchor = super::request_source::question_anchor(
+                c,
+                owner,
+                item.request.conversation_id,
+                source,
+            )
+            .await?;
+            continue;
+        }
         let request = &item.request;
         if !can_anchor(item) {
             continue;
@@ -345,8 +360,10 @@ impl Store {
         let system_continuations = sqlx::query("SELECT * FROM ledger_system_continuations WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
             .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(system_continuation).collect::<Result<Vec<_>>>()?;
+        let turn_dispositions = super::disposition::for_task(c, &me, &key).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(LedgerTaskDetail {
+            turn_dispositions,
             task,
             requests,
             responses,
@@ -392,52 +409,55 @@ impl Store {
         conversation: &ConversationId,
     ) -> Result<LedgerAgentSnapshot> {
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, false).await?;
-        let c: &mut Conn = &mut tx;
-        let me = caller.owner().to_string();
-        let here = conversation.to_string();
-        let enrolled = enrolled(c, &me, &here).await?;
-        let rows = sqlx::query(&format!("{TASK_SELECT} WHERE t.owner_id=? AND t.conversation_id=? AND t.lifecycle NOT IN ('completed','cancelled') ORDER BY t.priority DESC, t.number LIMIT ?"))
-            .bind(&me).bind(&here).bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c).await.map_err(unavailable)?;
-        let tasks = tasks_of(&rows)?;
-        // Unresolved first, newest first, so a page cut drops only the
-        // oldest already-resolved ones.
-        let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY state IN ('open','response_received') DESC, number DESC LIMIT ?")
-            .bind(&me).bind(&here).bind(now_ms() - AGENT_REQUEST_WINDOW_MS).bind(i64::from(LEDGER_PAGE_MAX))
-            .fetch_all(&mut *c).await.map_err(unavailable)?;
-        let requests = requests_with_answers(c, &me, &rows).await?;
-        let goals = super::goals::list(c, &me, &here, now_ms()).await?;
-        let snapshot_sequence = event_sequence(c, &me).await?;
-        let current_work = match &caller {
-            Caller::Agent { run_id, input, .. } if enrolled => {
-                let refresh = async {
-                    let source =
-                        super::current_work::refresh_scope(c, &me, &here, *run_id, *input).await?;
-                    super::current_work::read(c, &me, &here, *run_id, source, now_ms()).await
-                }
-                .await;
-                Some(refresh.unwrap_or_else(|_| {
-                    super::current_work::unavailable_state(conversation.0, *run_id, *input)
-                }))
-            }
-            _ => None,
-        };
-        tx.commit().await.map_err(unavailable)?;
-        Ok(LedgerAgentSnapshot {
-            conversation_id: conversation.0,
-            run_id: caller.run(),
-            enrolled,
-            goals_enabled: goals.goals_enabled,
-            goals: goals.goals,
-            goals_total: goals.total,
-            input_message_id: match &caller {
+        let mut snapshot = super::agent_snapshot::read(
+            &mut tx,
+            &caller.owner().to_string(),
+            conversation,
+            caller.run(),
+            match &caller {
                 Caller::Agent { input, .. } => Some(*input),
                 _ => None,
             },
-            tasks,
-            requests,
-            snapshot_sequence,
-            current_work,
-        })
+            now_ms(),
+        )
+        .await?;
+        if let Caller::Agent { run_id, input, .. } = &caller {
+            if snapshot.enrolled {
+                let refreshed = async {
+                    let source = super::current_work::refresh_scope(
+                        &mut tx,
+                        &caller.owner().to_string(),
+                        &conversation.to_string(),
+                        *run_id,
+                        *input,
+                    )
+                    .await?;
+                    if source != *input {
+                        snapshot.current_work = Some(
+                            super::current_work::read(
+                                &mut tx,
+                                &caller.owner().to_string(),
+                                &conversation.to_string(),
+                                *run_id,
+                                source,
+                                now_ms(),
+                            )
+                            .await?,
+                        );
+                    }
+                    Ok::<_, ResourceError>(())
+                }
+                .await;
+                if refreshed.is_err() {
+                    snapshot.current_work = Some(super::current_work::unavailable_state(
+                        conversation.0,
+                        *run_id,
+                        *input,
+                    ));
+                }
+            }
+        }
+        tx.commit().await.map_err(unavailable)?;
+        Ok(snapshot)
     }
 }

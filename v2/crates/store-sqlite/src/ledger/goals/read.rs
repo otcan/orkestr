@@ -2,11 +2,11 @@ use super::*;
 
 // Keep the facts used to rank the global list and populate both read models
 // in sync. A linked task pause overrides the recorded status.
-pub(super) const LINKED_PAUSE: &str =
-    "EXISTS(SELECT 1 FROM ledger_tasks t WHERE t.owner_id=g.owner_id
+pub(super) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
+        JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
+        WHERE l.owner_id=g.owner_id AND l.goal_id=g.id
         AND t.conversation_id=g.conversation_id AND t.control='paused'
-        AND t.lifecycle IN ('active','planned')
-        AND t.id IN (SELECT value FROM json_each(g.state,'$.linked_task_ids')))";
+        AND t.lifecycle IN ('active','planned'))";
 
 pub(super) const LATEST_PROPOSAL: &str =
     "(SELECT r.id FROM ledger_goal_proposals p JOIN ledger_requests r ON r.id=p.request_id
@@ -35,6 +35,10 @@ impl GoalRead {
         let row = self.goal;
         let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
         let mut state = row.state()?;
+        // Legacy goal JSON can retain an earlier reported task list. Project
+        // the current task assignments, including owner reassignment/unlink,
+        // without changing the authored goal, its revision or link authority.
+        state.linked_task_ids = super::super::task_links::task_ids_for_goal(c, owner, id).await?;
         // Delivery is internal bookkeeping. Goal readers follow the original goal.set event.
         state.notify_revision = None;
         let source_failure = row.failure()?;

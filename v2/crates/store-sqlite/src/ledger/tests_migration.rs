@@ -142,6 +142,13 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     let known = migrator.iter().count() as i64;
     let latest = migrator.iter().map(|m| m.version).max().unwrap();
     assert_eq!(versions(case.store()).await, (known, 1, latest));
+    let expected_tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ledger_%'
+          AND name NOT IN ('ledger_task_goal_links','ledger_task_message_links')",
+    )
+    .fetch_one(&case.store().pool)
+    .await
+    .unwrap();
     let mut tx = case
         .store()
         .pool
@@ -177,7 +184,7 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .fetch_one(&reopened.pool)
     .await
     .unwrap();
-    assert_eq!(tables, 22);
+    assert_eq!(tables, expected_tables);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)
@@ -279,7 +286,17 @@ async fn the_0112_down_step_preserves_scoped_credentials() {
 #[tokio::test]
 async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state() {
     let lab = Lab::new().await;
-    let id = lab.task("legacy").await;
+    // Historical task data predates turn-accountability obligations. A live
+    // agent command would correctly make the newer zero-loss guard refuse.
+    super::tests_task_center::seed_tasks(&lab.case, &lab.c, 1, 1).await;
+    let id: String =
+        sqlx::query_scalar("SELECT id FROM ledger_tasks WHERE owner_id=? AND conversation_id=?")
+            .bind(lab.case.owner().to_string())
+            .bind(lab.c.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    let id = LedgerTaskId(Uuid::parse_str(&id).unwrap());
     let before = lab.detail(id).await.task;
     let mut tx = lab
         .store()

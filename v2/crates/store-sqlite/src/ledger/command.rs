@@ -25,6 +25,7 @@ impl Ctx<'_> {
     }
     pub fn receipt(&self, kind: &str) -> LedgerReceipt {
         LedgerReceipt {
+            turn_disposition: None,
             command_id: self.command_id.to_owned(),
             kind: kind.to_owned(),
             applied: false,
@@ -91,6 +92,7 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (Caller::Owner { .. }, C::TurnDisposition(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner {
                 channel: LedgerChannel::Web,
@@ -123,6 +125,7 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
             C::TaskCreate(_)
             | C::TaskCheckpoint(_)
             | C::RequestOpen(_)
+            | C::RequestPublish(_)
             | C::RequestBindMessage(_)
             | C::TaskWait(_)
             | C::DependencyRecord(_)
@@ -233,6 +236,7 @@ pub(super) async fn apply_unstored(
     }
     let mut owner_edit_effect = EditEffect::None;
     let receipt = match &envelope.command {
+        C::TurnDisposition(command) => super::disposition_record::record(c, &ctx, command).await,
         C::TaskCreate(command) if command.registration.is_some() => {
             super::task_intake::auto_create(c, &ctx, command).await
         }
@@ -241,6 +245,8 @@ pub(super) async fn apply_unstored(
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
         C::TaskControl(command) => super::control::task_control(c, &ctx, command).await,
         C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
+        C::RequestPublish(command) => super::request_publish::publish(c, &ctx, command).await,
+        C::RequestAttachSource(command) => super::request_source::attach(c, &ctx, command).await,
         C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
         C::RequestAdoptQuestion(command) => super::request_adoption::adopt(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
@@ -292,6 +298,7 @@ pub(super) async fn apply_unstored(
         C::WorkUnassigned(command) => super::unassigned_work::record(c, &ctx, command).await,
     }?;
     let now = ctx.now;
+    super::disposition::touch(c, &ctx, &receipt).await?;
     Ok(Applied::Fresh(Fresh {
         receipt,
         owner: ctx.owner,
@@ -559,6 +566,7 @@ pub(super) async fn task_complete(
         "task.completed",
     )
     .await?;
+    super::goal_completion_fence::record(c, &ctx.owner, &task, task.revision + 1).await?;
     ctx.link(c, task.id).await?;
     let task = load_task(c, &ctx.owner, task.id.0).await?;
     let mut receipt = ctx.receipt("task.complete");

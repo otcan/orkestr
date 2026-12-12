@@ -107,10 +107,10 @@ impl CodexPump {
             }
             let frame = frame(&delivery);
             let mut bytes = serde_json::to_vec(&frame).map_err(|_| Blocker::Protocol)?;
-            bytes.push(b'\n');
-            if bytes.len() > 65536 {
+            if !crate::containment::input_frame_fits(&bytes) {
                 return Err(Blocker::Protocol);
             }
+            bytes.push(b'\n');
             let (lineage, envelope) = channel.steering(
                 delivery.request_id().to_string(),
                 delivery.expected_turn_id(),
@@ -188,8 +188,14 @@ impl CodexPump {
     }
 }
 fn frame(delivery: &ConsumedSteering) -> serde_json::Value {
-    let text = with_current_work(delivery.text(), delivery.current_work());
+    let input = super::work_context::render(
+        delivery.work_context(),
+        delivery.provider().run.role,
+        delivery.text(),
+        delivery.text().to_owned(),
+        super::house_rules::configured(),
+    );
     json!({"id":delivery.request_id().to_string(),"method":"turn/steer","params":{
         "threadId":delivery.thread_id(),"expectedTurnId":delivery.expected_turn_id(),
-        "input":[{"type":"text","text":text,"text_elements":[]}]}})
+        "input":input.codex()}})
 }

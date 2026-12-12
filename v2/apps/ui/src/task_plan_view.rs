@@ -10,27 +10,31 @@ pub fn use_task_meta(
     task_id: LedgerTaskId,
     revision: i64,
     enabled: Signal<bool>,
+    refresh: u64,
 ) -> Signal<Option<TaskMeta>> {
     let access = use_context::<TaskAccess>();
     let mut meta = use_signal(|| None);
-    use_resource(use_reactive((&task_id, &revision), move |(task_id, _)| {
-        let load = enabled();
-        let csrf = access.token();
-        async move {
-            if !load || !access.current() {
-                return;
-            }
-            let result = task_api::meta(&BrowserTasks(&csrf), task_id).await;
-            if access.current() {
-                match result {
-                    Ok(value) => meta.set(Some(value)),
-                    Err(error) => {
-                        let _ = access.error(error);
+    use_resource(use_reactive(
+        (&task_id, &revision, &refresh),
+        move |(task_id, _, _)| {
+            let load = enabled();
+            let csrf = access.token();
+            async move {
+                if !load || !access.current() {
+                    return;
+                }
+                let result = task_api::meta(&BrowserTasks(&csrf), task_id).await;
+                if access.current() {
+                    match result {
+                        Ok(value) => meta.set(Some(value)),
+                        Err(error) => {
+                            let _ = access.error(error);
+                        }
                     }
                 }
             }
-        }
-    }));
+        },
+    ));
     meta
 }
 
@@ -43,7 +47,7 @@ pub fn ObservedPlan(task_id: LedgerTaskId, revision: i64, now_ms: i64) -> Elemen
             let _ = eval.send(());
         }
     });
-    let meta = use_task_meta(task_id, revision, seen);
+    let meta = use_task_meta(task_id, revision, seen, 0);
     let row_id = format!("owner-task-row-{task_id}");
     rsx! {
         div {

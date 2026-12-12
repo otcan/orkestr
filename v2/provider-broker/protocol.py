@@ -1,5 +1,6 @@
 """Closed Codex-only owned-session protocol. Wire identity is NOT Core authority."""
 import json
+import copy
 import math
 import os
 import re
@@ -12,6 +13,9 @@ from pathlib import Path
 PROTOCOL = "orkestr-v2-provider-broker-v1"
 # One frame from the parent (Runtime), and from a contained provider.
 MAX_FRAME = 65536
+# Only an owned inference/steer carrying a validated observation pair can use
+# this buffer allowance. Its reconstructed legacy frame still fits MAX_FRAME.
+MAX_CONTEXT_FRAME = 96 * 1024
 # One frame this broker writes. Its output carries a whole reply of up to
 # MAX_REPLY_BYTES, which ASCII-only JSON grows up to six times (\u00XX), plus
 # the envelope (Runtime: broker::MAX_OUTPUT_FRAME_BYTES).
@@ -53,6 +57,56 @@ class Refused(Exception):
 
 CODEX_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 ROLLOUT_READ_LIMIT = 1024 * 1024
+
+
+def context_and_input(items, *, codex):
+    """One observation block plus one original input, never extra turns/tools.
+
+    The private consumed-input pipe supplies authority; a marker is only a
+    closed content shape. Core bounds owner input before adding existing
+    slot/history context. The consumed body retains its legacy frame budget.
+    """
+    require(isinstance(items, list) and len(items) == 2)
+    for item in items:
+        exact(item, ("type", "text", "text_elements") if codex else ("type", "text"))
+        require(item["type"] == "text" and isinstance(item["text"], str)
+                and "\0" not in item["text"])
+        require(not codex or item["text_elements"] == [])
+    require(items[0]["text"].startswith("[Orkestr current work v1.")
+            and len(items[0]["text"].encode()) <= 8192
+            and 0 < len(items[1]["text"].encode()) <= MAX_FRAME)
+
+
+def decode_parent(raw):
+    """Extra space belongs only to a managed observation, never larger work."""
+    value = decode(raw, MAX_CONTEXT_FRAME)
+    if len(raw) <= MAX_FRAME:
+        return value
+    legacy = copy.deepcopy(value)
+    require(isinstance(legacy, dict)
+            and legacy.get("method") in ("CommitExecution", "SteerExecution"))
+    require(isinstance(legacy.get("params"), dict))
+    native = legacy["params"].get("frame")
+    require(isinstance(native, dict))
+    codex = native.get("method") in ("turn/start", "turn/steer")
+    if legacy["method"] == "SteerExecution":
+        require(native.get("method") == "turn/steer")
+    elif codex:
+        require(native.get("method") == "turn/start")
+    if codex:
+        require(isinstance(native.get("params"), dict))
+        items = native["params"].get("input")
+        context_and_input(items, codex=True)
+        native["params"]["input"] = [items[1]]
+    else:
+        require(native.get("type") == "user" and isinstance(native.get("message"), dict)
+                and native["message"].get("role") == "user")
+        items = native["message"].get("content")
+        context_and_input(items, codex=False)
+        native["message"]["content"] = items[1]["text"]
+    require(len(json.dumps(legacy, ensure_ascii=False, separators=(",", ":")).encode()) <= MAX_FRAME,
+            Failure.FRAME_BOUND)
+    return value
 
 
 def owned_rollout(sessions, native, value):
@@ -480,12 +534,15 @@ class Channel:
             exact(frame["params"], ("threadId", "expectedTurnId", "input"))
             params = frame["params"]
             require(params["threadId"] == self.native and params["expectedTurnId"] == self.turn)
-            require(isinstance(params["input"], list) and len(params["input"]) == 1)
-            item = params["input"][0]
-            exact(item, ("type", "text", "text_elements"))
-            require(item["type"] == "text" and isinstance(item["text"], str)
-                    and 0 < len(item["text"].encode()) <= 32768 and "\0" not in item["text"]
-                    and item["text_elements"] == [])
+            require(isinstance(params["input"], list))
+            if len(params["input"]) == 1:
+                item = params["input"][0]
+                exact(item, ("type", "text", "text_elements"))
+                require(item["type"] == "text" and isinstance(item["text"], str)
+                        and 0 < len(item["text"].encode()) <= 32768 and "\0" not in item["text"]
+                        and item["text_elements"] == [])
+            else:
+                context_and_input(params["input"], codex=True)
             self.steer_ids.add(request_id)  # burn before preparation/partial write
             kind = "turn/steer"
         elif method == "CancelExecution":
@@ -601,10 +658,13 @@ class Channel:
             require(params["effort"] in CODEX_EFFORTS)
         exact(params, ("threadId", "clientUserMessageId", "input") + overrides)
         require(params["threadId"] == self.native and identifier(params["clientUserMessageId"]))
-        require(isinstance(params["input"], list) and len(params["input"]) == 1)
-        item = params["input"][0]
-        exact(item, ("type", "text", "text_elements"))
-        require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
+        require(isinstance(params["input"], list))
+        if len(params["input"]) == 1:
+            item = params["input"][0]
+            exact(item, ("type", "text", "text_elements"))
+            require(item["type"] == "text" and isinstance(item["text"], str) and item["text_elements"] == [])
+        else:
+            context_and_input(params["input"], codex=True)
 
     def observed_model(self, params):
         # Settings lack a turnId. Bind matching native evidence to the current

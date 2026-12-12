@@ -63,6 +63,7 @@ mod production_runtime;
 pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
+pub mod steering_rollback;
 pub use production_runtime::MetadataFenceDiagnostics;
 pub use production_runtime::{
     CutCandidate, CutPassRule, CutReleasePass, ReleasedHold, CUT_RELEASE_SLACK_MS,
@@ -312,7 +313,19 @@ impl Store {
         self
     }
     pub async fn close(&self) {
-        self.pool.close().await;
+        // SQLx 0.8.6 can finish its permit wait before a checked-out
+        // connection closes, or leave a late return in the idle queue. Its
+        // actual connection count must reach zero before a stopped-namespace
+        // reopen can inspect the database and sidecars safely.
+        loop {
+            self.pool.close().await;
+            if self.pool.size() == 0 {
+                return;
+            }
+            // The pool is closed to new work. Wait without spinning while
+            // existing borrowers finish, then drain any late idle return.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
     /// Commit notifications for the browser live channel.
     pub fn changes(&self) -> &ChangeFeed {

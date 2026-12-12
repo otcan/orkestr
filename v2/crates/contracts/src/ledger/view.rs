@@ -187,6 +187,8 @@ pub struct NeedsYouRequest {
     pub conversation_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_review: Option<GoalReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RequestSource>,
     /// Present only when the current request has a verified accepted question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_anchor: Option<QuestionAnchor>,
@@ -276,6 +278,8 @@ pub struct LedgerOverview {
 /// `GET /api/v2/ledger/tasks/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerTaskDetail {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_dispositions: Vec<LedgerTurnDisposition>,
     pub task: LedgerTask,
     pub requests: Vec<LedgerRequest>,
     /// Every response to this task's requests, including stale/conflicting.
@@ -295,6 +299,8 @@ pub struct LedgerTaskDetail {
 /// Compact snapshot for an agent run (its own conversation only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerAgentSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_dispositions: Vec<LedgerTurnDisposition>,
     pub conversation_id: uuid::Uuid,
     #[serde(default)]
     pub run_id: Option<uuid::Uuid>,

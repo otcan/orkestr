@@ -236,12 +236,38 @@ impl Store {
             )
             .await
             .unwrap_or(false);
+        let won = ledger::consume(
+            &mut tx,
+            Ledger::Production,
+            &claim.provider.run.run_id.to_string(),
+        )
+        .await?;
+        if won && ledger_enrolled && row.try_get::<i64, _>("deep_slot").unwrap_or(0) == 0 {
+            crate::ledger::disposition::start(
+                &mut tx,
+                row.get("owner_id"),
+                row.get("conversation_id"),
+                &claim.provider.run.run_id.to_string(),
+                &message_id,
+                crate::conversation_resources::now_ms(),
+            )
+            .await
+            .map_err(|_| RuntimeStoreError::Unavailable)?;
+        }
+        // Capture after starting this turn obligation, so orientation includes its current revision.
+        let work_context = crate::ledger::orientation::capture(
+            &mut tx,
+            &context.owner,
+            &claim.provider.run.conversation_id,
+            claim.provider.run.run_id.0,
+            Uuid::parse_str(&message_id).map_err(db)?,
+            claim.provider.run.role,
+            claim.provider.run.role == Role::Fast
+                || row.try_get::<i64, _>("deep_slot").unwrap_or(1) > 0,
+        )
+        .await;
         let source = Uuid::parse_str(&message_id).map_err(db)?;
-        let current_work = if ledger_enrolled {
-            crate::ledger::current_work::for_provider(&mut tx, &claim.provider, source).await
-        } else {
-            None
-        };
+        let current_work = crate::ledger::orientation::current_work(&work_context);
         let mut capability = ConsumedProviderDispatch {
             current_work,
             launch,
@@ -250,6 +276,7 @@ impl Store {
             ledger_enrolled,
             goals_enabled,
             goal_notice: false,
+            work_context,
             parent_run,
             provider: claim.provider.clone(),
             message_id: orkestr_v2_contracts::MessageId(source),
@@ -260,12 +287,6 @@ impl Store {
             namespace: context.namespace.clone(),
             incarnation: context.incarnation.clone(),
         };
-        let won = ledger::consume(
-            &mut tx,
-            Ledger::Production,
-            &claim.provider.run.run_id.to_string(),
-        )
-        .await?;
         let notice = orkestr_v2_contracts::ledger::GOAL_CHANGE_NOTE;
         capability.goal_notice = won
             && goals_enabled

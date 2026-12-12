@@ -22,6 +22,9 @@ pub struct WorkspaceNavigation {
 }
 
 pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
+    let ledger = use_context::<crate::ledger_controller::LedgerState>();
+    let mut thread_request = ledger.thread_request;
+    let mut thread_answer = ledger.thread_answer;
     let WorkspaceNavigation {
         mut current,
         mut tab,
@@ -36,6 +39,20 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
         mut question_focus,
         mut input_focus,
     } = navigation;
+    // Answer intent is local to one visible thread and authenticated session.
+    // A sidebar selection must clear it as reliably as browser history does.
+    use_effect(move || {
+        let selected = current();
+        let chat = tab() == Tab::Chat && linked().is_none();
+        let scope = ledger.scope.read();
+        if thread_answer
+            .read()
+            .as_ref()
+            .is_some_and(|mode| !chat || !mode.belongs_to(&selected, &scope))
+        {
+            thread_answer.set(None);
+        }
+    });
     // The URL follows the view: each change the owner makes is a history entry.
     let mut shown = use_signal(|| None::<Route>);
     use_effect(move || {
@@ -71,6 +88,15 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 range: host_range(),
             },
             None if current().is_empty() => return,
+            None if tab() == Tab::Chat
+                && thread_request
+                    .read()
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == current()) =>
+            {
+                let (id, request) = thread_request.read().as_ref().unwrap().clone();
+                Route::ConversationRequest { id, request }
+            }
             None => question.or(input).unwrap_or_else(|| Route::Conversation {
                 id: current(),
                 tab: tab(),
@@ -95,13 +121,16 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
             let Some(route) = Route::parse(&hash) else {
                 continue;
             };
+            thread_answer.set(None);
             shown.set(Some(route.clone()));
+            thread_request.set(None);
             let mut select_conversation =
                 |id: String,
                  wanted_tab: Tab,
                  question: Option<QuestionAnchor>,
                  input: Option<InputBookmark>| {
                     linked.set(None);
+                    wanted.set(None);
                     question_focus.set(question.map(|anchor| (id.clone(), anchor)));
                     input_focus.set(input.map(|anchor| (id.clone(), anchor)));
                     if *current.peek() != id {
@@ -121,6 +150,10 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 }
                 Route::ConversationInput { id, anchor } => {
                     select_conversation(id, Tab::History, None, Some(anchor));
+                }
+                Route::ConversationRequest { id, request } => {
+                    thread_request.set(Some((id.clone(), request)));
+                    select_conversation(id, Tab::Chat, None, None);
                 }
                 Route::VirtualDesks => {
                     linked.set(None);

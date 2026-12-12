@@ -13,6 +13,8 @@ pub struct LedgerCommandEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum LedgerCommand {
+    #[serde(rename = "turn.disposition")]
+    TurnDisposition(TurnDispositionRecord),
     #[serde(rename = "task.create")]
     TaskCreate(TaskCreate),
     #[serde(rename = "task.checkpoint")]
@@ -23,6 +25,10 @@ pub enum LedgerCommand {
     TaskControl(TaskControlCommand),
     #[serde(rename = "request.open")]
     RequestOpen(RequestOpen),
+    #[serde(rename = "request.publish")]
+    RequestPublish(RequestPublish),
+    #[serde(rename = "request.attach_source")]
+    RequestAttachSource(RequestAttachSource),
     /// Agent-only information request, published with its accepted thread reply.
     #[serde(rename = "request.stage")]
     RequestStage(RequestOpen),
@@ -82,11 +88,14 @@ pub enum LedgerCommand {
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::TurnDisposition(_) => "turn.disposition",
             Self::TaskCreate(_) => "task.create",
             Self::TaskCheckpoint(_) => "task.checkpoint",
             Self::TaskComplete(_) => "task.complete",
             Self::TaskControl(_) => "task.control",
             Self::RequestOpen(_) => "request.open",
+            Self::RequestPublish(_) => "request.publish",
+            Self::RequestAttachSource(_) => "request.attach_source",
             Self::RequestStage(_) => "request.stage",
             Self::RequestAdoptQuestion(_) => "request.adopt_question",
             Self::RequestCancel(_) => "request.cancel",
@@ -115,11 +124,14 @@ impl LedgerCommand {
     /// Shape validation only; state rules are the store's.
     pub fn is_valid(&self) -> bool {
         match self {
+            Self::TurnDisposition(c) => c.is_valid(),
             Self::TaskCreate(c) => c.is_valid(),
             Self::TaskCheckpoint(c) => c.is_valid(),
             Self::TaskComplete(c) => c.is_valid(),
             Self::TaskControl(c) => c.is_valid(),
             Self::RequestOpen(c) => c.is_valid(),
+            Self::RequestPublish(c) => c.is_valid(),
+            Self::RequestAttachSource(c) => c.is_valid(),
             Self::RequestStage(c) => {
                 c.is_valid()
                     && c.task_id.is_some()
@@ -447,7 +459,8 @@ pub struct RequestLinkTask {
     /// Required for an approval, absent for other request kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_action_digest: Option<String>,
-    /// Required for an in-reply request, absent for a web-only request.
+    /// Required for a canonical accepted result or a legacy in-reply request.
+    /// Absent for a verified canonical post/update or legacy web-only request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<QuestionAnchor>,
 }
@@ -574,6 +587,8 @@ impl ResponseValue {
 /// Durable result of one command; replayed verbatim for a repeated command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_disposition: Option<LedgerTurnDisposition>,
     pub command_id: String,
     pub kind: String,
     /// A state change was applied by this command.

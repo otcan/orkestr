@@ -220,6 +220,16 @@ class LedgerCli(unittest.TestCase):
               '--action-digest', DIGEST, '--action-summary', 'Send v3'],
              {'kind': 'request.open', 'request_key': 'ap', 'request_kind': 'approval', 'question': 'Q',
               'after_answer': 'A', 'action': {'digest': DIGEST, 'summary': 'Send v3'}}),
+            (['request-publish', '--key', 'addr', '--kind', 'information', '--question', 'Q', '--after-answer', 'A'],
+             {'kind': 'request.publish', 'request': {'request_key': 'addr', 'request_kind': 'information',
+              'question': 'Q', 'after_answer': 'A'}}),
+            (['request-publish', '--key', 'adopt', '--kind', 'information', '--question', 'Q', '--after-answer', 'A',
+              '--source-kind', 'post', '--source-id', MESSAGE],
+             {'kind': 'request.publish', 'request': {'request_key': 'adopt', 'request_kind': 'information',
+              'question': 'Q', 'after_answer': 'A'}, 'source': {'kind': 'post', 'id': MESSAGE}}),
+            (['request-attach-source', REQUEST, '--revision', '2', '--source-kind', 'result', '--source-id', MESSAGE, '--task', TASK],
+             {'kind': 'request.attach_source', 'request_id': REQUEST, 'expected_request_revision': 2,
+              'source': {'kind': 'result', 'id': MESSAGE}, 'task_id': TASK}),
             (['request-cancel', REQUEST], {'kind': 'request.cancel', 'request_id': REQUEST}),
             (['request-cancel', REQUEST, '--reason', 'moot'],
              {'kind': 'request.cancel', 'request_id': REQUEST, 'reason': 'moot'}),
@@ -513,7 +523,7 @@ class LedgerWaits(unittest.TestCase):
         for text in ('[Automatic continuation by the system, not an owner message]',
                      "standing authority of this chat's scheduled timers", 'approves nothing',
                      'Sends or outreach to third parties, money, production changes, credentials and deletions',
-                     'request-open --kind approval', 'stop after 3 in a row', 'never invent evidence'):
+                     'request-publish --kind approval', 'stop after 3 in a row', 'never invent evidence'):
             self.assertIn(text, flat)
         for code in ('ledger_wait_out_of_range', 'ledger_dependency_cycle', 'ledger_run_budget_spent',
                      'ledger_upstream_not_completed', 'ledger_dependency_is_wait'):

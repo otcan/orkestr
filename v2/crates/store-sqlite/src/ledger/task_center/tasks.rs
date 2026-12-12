@@ -286,6 +286,32 @@ async fn project(
     let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
         super::super::work::progress_on_subject(c, owner, subject, true).await?;
+    let work_disposition =
+        super::super::disposition::task_view(c, owner, &task.id, task.revision).await?;
+    let recorded_task = work_disposition
+        .as_ref()
+        .and_then(|view| view.task.as_ref());
+    let responsible = primary_request.map(|_| "owner".to_owned()).or_else(|| {
+        if work_disposition
+            .as_ref()
+            .is_some_and(|view| view.status == "unreconciled")
+        {
+            return Some("thread agent".into());
+        }
+        recorded_task.map(|item| match &item.responsible {
+            orkestr_v2_contracts::ledger::ResponsibleParty::Owner => "owner".into(),
+            orkestr_v2_contracts::ledger::ResponsibleParty::Agent { .. } => "thread agent".into(),
+            orkestr_v2_contracts::ledger::ResponsibleParty::Thread { .. } => "this thread".into(),
+            orkestr_v2_contracts::ledger::ResponsibleParty::External { label } => label.clone(),
+            orkestr_v2_contracts::ledger::ResponsibleParty::Unknown => {
+                "agent reconciliation needed".into()
+            }
+        })
+    });
+    let next_action = primary_request
+        .map(|(_, _, step)| step.clone())
+        .or_else(|| recorded_task.and_then(|item| item.next_action.clone()))
+        .or(details.next_step);
     let work_turn = super::super::work_turn::card(c, owner, &task.id, now).await?;
     let linked_runtime = if task.facts.running {
         Some(TaskRuntimeObservation::Running)
@@ -313,11 +339,11 @@ async fn project(
             objective: Some(details.outcome),
             current_task: Some(details.title),
             status: status.reason.map(str::to_owned),
+            runtime_state: task.facts.latest_run.clone(),
+            work_disposition,
             waiting_for,
-            responsible: primary_request.map(|_| "owner".to_owned()),
-            next_action: primary_request
-                .map(|(_, _, step)| step.clone())
-                .or(details.next_step),
+            responsible,
+            next_action,
             last_progress_ms: details.last_progress_ms,
             next_check_ms: details.next_check_ms,
             evidence,
