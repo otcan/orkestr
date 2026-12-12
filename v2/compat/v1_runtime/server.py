@@ -12,6 +12,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from . import input_revisions, instructions, local_inputs, participants, provisioning, reply_files, switch_command
+from . import goals_command
 from .read_receipts import start as start_read_receipts
 from .config import load
 from .conversation_watch import ConversationWatch
@@ -249,11 +250,11 @@ class Handler(BaseHTTPRequestHandler):
                 instructions.reserve(config.get("instructions_path")) >
                 (28672 if config["attachments"] else 32768)):  # Room for the attachment note.
             return self.answer(422, {"ok": False, "error": "text_only_pilot" if not config["attachments"] else "invalid_text"})
-        # `/switch ...` is answered by the adapter itself and never reaches a
-        # model (switch_command.py decides who may use it, at answer time).
-        command = switch_command.command_text(text) if not attachments else None
-        if command is not None:
-            command = {"kind": "switch", "text": command[:1000], "conversation": config["conversation_id"]}
+        # Adapter commands are answered by the worker without model admission.
+        # Ordinary text, including Task: intake for Core, stays untouched.
+        switch = switch_command.command_text(text) if not attachments else None
+        command = ({"kind": "switch", "text": switch[:1000], "conversation": config["conversation_id"]}
+                   if switch is not None else goals_command.capture(text, config["conversation_id"]))
         try:
             data, duplicate = binding.ledger.enqueue(dict(body, attachments=attachments), author, command)
         except Conflict as error:

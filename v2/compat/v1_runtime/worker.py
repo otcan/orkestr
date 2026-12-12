@@ -27,7 +27,9 @@ from . import deep_updates
 from . import needs_you, local_reply_mirror
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
-from . import switch_command
+from . import adapter_commands, goals_command, switch_command
+from .goals_tasks_client import GoalsTasksClient
+from .goals_footer import FooterCache
 from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
 from .participants import compose
 from .rust_client import ClientError
@@ -240,6 +242,10 @@ class Worker:
     def __init__(self, client, ledger, progress_updates=False, max_input_age_s=DEFAULT_MAX_INPUT_AGE_S,
                  attachment_dir=None, attachment_gid=None, burst_quiet_s=0.0, legacy_companions=False):
         self.client, self.ledger = client, ledger
+        self.goals_tasks = GoalsTasksClient(getattr(client, "request", None))
+        read_footer = getattr(client, "read_whatsapp_ledger_hint", None)
+        if read_footer is not None:
+            ledger.goal_footer_cache = FooterCache(self.goals_tasks, read_footer)
         if type(legacy_companions) is not bool:
             raise ValueError("config_legacy_companions")
         self.legacy_companions = legacy_companions
@@ -1620,8 +1626,7 @@ class Worker:
     def run_once(self, stop):
         """One pass. Authenticated intake proceeds ahead of the serial execution."""
         try:
-            # Owner /switch commands: answered here, never sent to Rust.
-            switch_command.drive(self)
+            adapter_commands.drive(self, {"switch": switch_command.handle, "goals_tasks": goals_command.drive_one})
         except Exception:
             pass  # Retried next pass; never blocks the binding.
         # Decide steering before independent Fast intake could admit the input.
