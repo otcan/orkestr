@@ -132,7 +132,11 @@ export async function needsYou({ page, state, origin, phone }) {
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
   const source = uuid(7115);
-  const question = request(4, C, 'Queued errands', 'information', 'What is the sample limit?', { delivery: 'in_reply' });
+  const priorLive = state.liveChannel;
+  state.liveChannel = createLive();
+  const question = request(4, C, 'Queued errands', 'approval', 'Approve the sample limit?', {
+    delivery: 'in_reply', action: { digest: APPROVAL_DIGEST, summary: 'Save the sample limit' },
+  });
   question.question_anchor = { completion_event_id: source, acceptance_sequence: 15 };
   state.anchoredQuestion = { answer: 15, text: `${question.request.short_ref} ${question.request.question}` };
   state.ledgerItems.push(question);
@@ -151,7 +155,39 @@ export async function needsYou({ page, state, origin, phone }) {
   await focused();
   assert.equal(state.ledgerPosts.length, 2, 'opening the exact question records no decision');
   assert.equal(state.intakePosts.length, intakeBefore, 'opening the exact question sends no input');
-  state.ledgerItems = state.ledgerItems.filter(item => item !== question);
+  const controls = `#transcript-message-${source} .anchored-request-controls`;
+  await page.waitForSelector(`${controls} [aria-label="Approval for R-4"]`, { visible: true });
+  assert.equal(await page.$('#needs-you-here [data-request="R-4"]'), null, 'the focused view mounts one form for this decision');
+  await page.type('#composer', 'Why is that the limit?');
+  assert.equal(state.ledgerPosts.length, 2, 'typing clarification makes no approval command');
+  const messagePath = `${origin}/api/v2/conversations/${C}/messages`;
+  const admitted = page.waitForResponse(response => response.url() === messagePath && response.request().method() === 'POST');
+  await page.click('.message-composer button[type="submit"]');
+  assert.equal((await admitted).status(), 202);
+  assert.equal(state.ledgerPosts.length, 2, 'sending clarification makes no approval command');
+  assert.equal(state.intakePosts.length, intakeBefore + 1);
+  assert.equal(state.intakePosts.at(-1).text, 'Why is that the limit?');
+  assert.equal(state.intakePosts.at(-1).owner_input_source, 'web_composer');
+
+  const requestsPath = '/api/v2/ledger/needs-you';
+  await page.waitForFunction(path => globalThis.orkestrLive?.current(path), {}, requestsPath);
+  question.request.revision = 2;
+  const revisedDigest = 'e'.repeat(64);
+  question.request.action = { digest: revisedDigest, summary: 'Save the revised sample limit' };
+  pushChanged(state, requestsPath);
+  const approveCurrent = `${controls} .ledger-actions button:first-child`;
+  await page.waitForSelector(`${approveCurrent}:disabled`);
+  assert.match(await page.$eval(`${controls} .ledger-action`, node => node.textContent), /revised sample limit/);
+  await page.click(`${controls} .ledger-error button`);
+  await page.click(approveCurrent);
+  await page.waitForSelector(controls, { hidden: true });
+  assert.deepEqual(state.ledgerPosts.at(-1).command, {
+    kind: 'request.respond', request_id: requestId(4), expected_request_revision: 2,
+    response: { kind: 'approval', decision: 'approve', action_digest: revisedDigest },
+  });
+  assert.equal(state.ledgerPosts.length, 3, 'one explicit control sends one decision');
+  assert.equal(state.intakePosts.length, intakeBefore + 1, 'the decision uses the existing ledger form');
+  state.liveChannel = priorLive;
   delete state.anchoredQuestion;
   await operatorAlerts({ page, state, origin, phone });
 }

@@ -2,7 +2,6 @@
 use super::{
     command::{check_revision, Ctx},
     rows::{load_request, load_task, ref_of_request, ref_of_task},
-    staged_question::opening_question,
     *,
 };
 

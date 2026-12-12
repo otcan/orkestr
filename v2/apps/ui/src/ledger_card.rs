@@ -2,7 +2,8 @@
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerTaskId, NeedsYouRequest, RequestDelivery, RequestKind, RequestState,
+    ApprovalDecision, LedgerTaskId, NeedsYouRequest, QuestionAnchor, RequestDelivery, RequestKind,
+    RequestState,
 };
 use orkestr_v2_ui::{
     ledger,
@@ -10,7 +11,37 @@ use orkestr_v2_ui::{
 };
 
 #[component]
-pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
+pub fn AnchoredRequestControls(
+    conversation: String,
+    anchor: QuestionAnchor,
+    source_text: String,
+) -> Element {
+    let ledger = use_context::<LedgerState>();
+    let now = (ledger.clock)();
+    if !ledger.requests.read_error.read().is_empty() {
+        return rsx! {};
+    }
+    let snapshot = ledger.requests.snapshot.read();
+    let cards: Vec<_> = snapshot
+        .as_ref()
+        .into_iter()
+        .flat_map(|list| list.anchored_reviews(&conversation, &anchor, &source_text, now))
+        .cloned()
+        .collect();
+    if cards.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "ledger-cards anchored-request-controls", "aria-label": "Decisions for this reply",
+            for item in cards {
+                NeedsYouCard { key: "{item.request.id}", item, at_source: true }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn NeedsYouCard(item: NeedsYouRequest, #[props(default)] at_source: bool) -> Element {
     let ledger = use_context::<LedgerState>();
     let request = item.request.clone();
     let goal_proposal = item.goal_review.is_some();
@@ -130,7 +161,7 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
             if !request.asked_by_coordinator {
                 p { class: "ledger-after", "After your answer: {request.after_answer}" }
             }
-            a { href: thread.hash(), "Open in thread" }
+            if !at_source { a { href: thread.hash(), "Open in thread" } }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
             } else if expired {

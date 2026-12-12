@@ -318,6 +318,10 @@ pub fn AcceptedReplies(
                     Some(Answer::Failed | Answer::Read(_))
                 )
         });
+    let decision_anchor = question.as_ref().and_then(|(target, row)| {
+        let row = row.as_ref()?;
+        (!row.payload_removed && row.payload_id.is_some()).then_some(target)
+    });
     // Every file of the shown messages: the owner's attachments and the
     // files of each answer whose text the chat has read.
     let shown_files = match (&rows, files.is_some()) {
@@ -426,8 +430,19 @@ pub fn AcceptedReplies(
                                 input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired,
                                 quote_target: input.reply_to.as_ref().and_then(|quote| chat_timeline::loaded_quote_target(quote, &loaded_targets)).map(str::to_owned)
                             } },
-                            Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired, can_reply,
-                                answer: answers.get(&reply.acceptance_sequence).cloned().unwrap_or(Answer::Loading) } },
+                            Row::Reply(reply) => rsx! {
+                                AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired, can_reply,
+                                    answer: answers.get(&reply.acceptance_sequence).cloned().unwrap_or(Answer::Loading) }
+                                if can_reply {
+                                    if let (Some(anchor), Some(Answer::Read(Some(text)))) = (
+                                        decision_anchor.filter(|target| target.completion_event_id == reply.completion_event_id
+                                            && target.acceptance_sequence == reply.acceptance_sequence),
+                                        answers.get(&reply.acceptance_sequence),
+                                    ) {
+                                        crate::ledger_card::AnchoredRequestControls { conversation: id.clone(), anchor: anchor.clone(), source_text: text.clone() }
+                                    }
+                                }
+                            },
                             Row::Post(post) => rsx! { crate::conversation_posts_view::PostBubble { conversation: id.clone(), post: post.clone(), can_reply, onexpired } },
                             Row::Update(update) => rsx! { crate::run_updates_view::UpdateBubble { conversation: id.clone(), update: update.clone(), can_reply,
                                 answer: update_answers.get(&update.sequence).cloned().unwrap_or(Answer::Loading), onexpired } },
