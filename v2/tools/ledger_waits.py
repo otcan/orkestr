@@ -36,6 +36,11 @@ Rules
   --message MESSAGE_ID to link follow-up chat to the task.
 - Checkpoint accepted progress and the next step (task-checkpoint); never put
   reasoning traces or secrets into it.
+- If substantial work on the original verified owner input still lacks a task
+  link, first try to reuse or register authorized work. If the task association
+  remains unresolved, record it once using work-unassigned --run RUN_ID
+  --source-message MESSAGE_ID --next-action TEXT. Use both identities from the
+  scoped snapshot. Brief chat and read-only review need no declaration.
 - Open a request only when existing information and authority do not settle
   the question: state the exact missing thing, why, and what you do after the
   answer. Choices need 2-8 --option KEY=LABEL; an approval needs
@@ -283,14 +288,18 @@ def receipt_lines(receipt):
 def input_lines(snapshot):
     message = snapshot.get('input_message_id')
     lines = [f'Current input message: {message}'] if message else []
+    if snapshot.get('run_id'):
+        lines.append(f'Current run: {snapshot["run_id"]}')
     work = snapshot.get('current_work') or {}
     if work.get('state') == 'unavailable':
         lines.append('Current work context is unavailable.')
     elif work.get('current_task_ambiguous'):
         lines.append('Current input links to multiple tasks. Resolve the scope before changing one.')
     elif work:
-        lines.append(f'Current task: {work.get("current_task_id") or "unassigned"}  '
-                   f'Accepted task goal: {work.get("selected_goal_id") or "unassigned"}')
+        lines.append(f'Current task: {work.get("current_task_id") or "no confirmed link"}  '
+                     f'Accepted task goal: {work.get("selected_goal_id") or "no confirmed link"}')
+    for item in work.get('unassigned_work') or []:
+        lines.append(f'Unassigned work (input {item["source_message_id"]}): {item["next_action"]}')
     for question in work.get('unpublished_questions') or []:
         lines.append(f'{question["ref"]} [{question["state"]}] agent publication follow-through')
     return lines

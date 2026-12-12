@@ -43,6 +43,28 @@ test('a question permalink selects and preserves only its source conversation',(
  assert.equal(selectedConversation(`#conversation/${id}?question=${event}&at=0`),null);
  assert.equal(selectedConversation(`${link}&owner=x`),null);
 });
+test('an original input bookmark retains the exact history location',()=>{
+ const message='00000000-0000-4000-8000-00000000000b';
+ const link=`#conversation/${id}/history?input=${message}&at=15`;
+ assert.equal(selectedConversation(link),id);
+ assert.equal(keepsFragment(link,id),true);
+ assert.equal(keepsFragment(link,message),false);
+ assert.equal(selectedConversation(`${link}&extra=1`),null);
+ assert.equal(selectedConversation(`#conversation/${id}/history?input=${message}&at=0`),null);
+});
+test('source bookmarks reject incomplete, nil and out-of-range identities',()=>{
+ const message='00000000-0000-4000-8000-00000000000b';
+ const nil='00000000-0000-0000-0000-000000000000';
+ for(const prefix of [`#conversation/${id}?question=`, `#conversation/${id}/history?input=`]) {
+  assert.equal(selectedConversation(`${prefix}${message}&at=9223372036854775807`),id);
+  for(const tail of [message, `${nil}&at=15`, `${message}&at=01`, `${message}&at=-1`,
+   `${message}&at=9223372036854775808`, `${message}&at=15&approve=true`]) {
+   const link=prefix+tail;
+   assert.equal(selectedConversation(link),null,link);
+   assert.equal(keepsFragment(link,id),false,link);
+  }
+ }
+});
 test('Orkestr settings are global: no conversation pointer, kept when the default conversation is selected (ORK-789)',()=>{
  assert.equal(selectedConversation('#settings'),null);
  for(const selected of [null,id]) assert.equal(keepsFragment('#settings',selected),true);

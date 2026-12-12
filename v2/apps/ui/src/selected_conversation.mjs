@@ -1,9 +1,14 @@
-const pattern = /^#conversation\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\?question=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}&at=[1-9][0-9]{0,18}|\/(?:chat|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|\/request\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/i;
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const seq = '[1-9][0-9]{0,18}';
+const pattern = new RegExp(`^#conversation/(${uuid})(?:(?:\\?question|/history\\?input)=(${uuid})&at=(${seq})|/(?:chat|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|/request/(${uuid}))?$`, 'i');
 const nil = '00000000-0000-0000-0000-000000000000';
 // This is a presentation pointer. Owner-authenticated discovery still gates mounting.
 export function selectedConversation(hash) {
  const match = typeof hash === 'string' && pattern.exec(hash);
- return match && match[1].toLowerCase() !== nil && match[2]?.toLowerCase() !== nil ? match[1].toLowerCase() : null;
+ if (!match || [match[1], match[2], match[4]].some(value => value?.toLowerCase() === nil)) return null;
+ // Source bookmarks use the same positive i64 sequence as the Rust router.
+ if (match[3] && BigInt(match[3]) > 9223372036854775807n) return null;
+ return match[1].toLowerCase();
 }
 const v1Link = /^#v1-link\/(ins_[A-Za-z0-9_-]{22})\/(thr_[A-Za-z0-9_-]{22})$/;
 // An old V1 deep link, redirected here by the server: [instance, thread] refs.

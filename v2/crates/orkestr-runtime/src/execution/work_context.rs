@@ -263,6 +263,7 @@ fn projection(context: &AgentWorkContext, role: Role, limit: usize) -> Value {
             let id = goal["id"].as_str().unwrap_or_default();
             if let Some(recorded) = snapshot.goals.iter().find(|row| row.id.to_string() == id) {
                 goal["progress_reported"] = optional(recorded.state.progress.as_deref(), 384);
+                goal["completion_check"] = json!(recorded.completion_check);
             }
         }
     }

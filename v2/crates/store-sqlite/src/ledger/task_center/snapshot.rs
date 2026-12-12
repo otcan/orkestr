@@ -17,6 +17,7 @@ pub(super) struct Directory {
     pub enrollment_source: Option<String>,
     pub excluded_reason: Option<String>,
     pub policy_revision: Option<String>,
+    pub unassigned_work: Option<String>,
 }
 
 impl Directory {
@@ -135,6 +136,7 @@ async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
                 &row.enrollment_source,
                 &row.excluded_reason,
                 &row.policy_revision,
+                &row.unassigned_work,
             ] {
                 let text = value.as_deref().unwrap_or("");
                 hash.update((text.len() as u64).to_le_bytes());

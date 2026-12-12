@@ -5,8 +5,9 @@ Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
-work-fields, work-evidence, work-progress, instructions (see `ledger.py SUBCOMMAND
---help`). Every change prints its command id first on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
+work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
+--help`). Every change prints its
+command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
 
 Command IDs hash the subcommand and arguments; goal commands use a fresh id.
@@ -83,6 +84,7 @@ HINTS = {
     **WAITS.HINTS,
     **DISPOSITION.HINTS,
     **GOALS.HINTS,
+    **WORK.HINTS,
 }
 
 
@@ -161,6 +163,8 @@ def parse_option(spec):
 
 
 def default_command_id(action, command):
+    if command['kind'] == 'work.unassigned':
+        return f'unassigned-work:{command["source_message_id"]}'
     body = json.dumps([action, command], sort_keys=True, separators=(',', ':'))
     return 'agent-' + hashlib.sha256(body.encode()).hexdigest()[:40]
 
@@ -321,6 +325,8 @@ def summary_lines(args, receipt):
         lines.append(receipt['note'])
     if args.action == 'request-adopt-question' and req and effective:
         lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
+    if receipt.get('unassigned_work') and effective:
+        lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective
 
 

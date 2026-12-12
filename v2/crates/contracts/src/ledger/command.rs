@@ -82,6 +82,8 @@ pub enum LedgerCommand {
     WorkEvidenceRecord(WorkEvidenceRecord),
     #[serde(rename = "work.progress.record")]
     WorkProgressRecord(WorkProgressRecord),
+    #[serde(rename = "work.unassigned")]
+    WorkUnassigned(WorkUnassigned),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
@@ -116,6 +118,7 @@ impl LedgerCommand {
             Self::WorkProgressRecord(_) => "work.progress.record",
             Self::WorkEvidenceRecord(_) => "work.evidence.record",
             Self::WorkFieldsUpdate(_) => "work.fields.update",
+            Self::WorkUnassigned(_) => "work.unassigned",
         }
     }
     /// Shape validation only; state rules are the store's.
@@ -169,17 +172,48 @@ impl LedgerCommand {
             Self::WorkProgressRecord(c) => c.is_valid(),
             Self::WorkEvidenceRecord(c) => c.is_valid(),
             Self::WorkFieldsUpdate(c) => c.is_valid(),
+            Self::WorkUnassigned(c) => c.is_valid(),
         }
     }
 }
 impl LedgerCommandEnvelope {
     pub fn is_valid(&self) -> bool {
-        valid_ledger_key(&self.command_id) && self.command.is_valid()
+        valid_ledger_key(&self.command_id)
+            && self.command.is_valid()
+            && match &self.command {
+                LedgerCommand::WorkUnassigned(command) => self.command_id == command.command_id(),
+                _ => !self.command_id.starts_with(UNASSIGNED_KEY_PREFIX),
+            }
     }
 }
 
 fn line(value: &str) -> bool {
     valid_ledger_text(value, LEDGER_LINE_MAX)
+}
+
+const UNASSIGNED_KEY_PREFIX: &str = "unassigned-work:";
+
+/// A report from the current primary agent that substantial work on the
+/// original owner input still lacks a task association. This grants no authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkUnassigned {
+    pub run_id: uuid::Uuid,
+    pub source_message_id: uuid::Uuid,
+    pub next_action: String,
+}
+
+impl WorkUnassigned {
+    pub fn command_id(&self) -> String {
+        format!("{UNASSIGNED_KEY_PREFIX}{}", self.source_message_id)
+    }
+
+    fn is_valid(&self) -> bool {
+        !self.run_id.is_nil()
+            && !self.source_message_id.is_nil()
+            && valid_ledger_text(&self.next_action, 200)
+            && !self.next_action.contains(['\n', '\r'])
+    }
 }
 
 /// Create a task in the caller's conversation. The same `task_key` in the
@@ -576,6 +610,8 @@ pub struct LedgerReceipt {
     pub request: Option<RequestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_question: Option<Box<StagedQuestion>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned_work: Option<UnassignedWork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

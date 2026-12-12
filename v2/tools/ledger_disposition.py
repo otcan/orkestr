@@ -32,6 +32,8 @@ Work turn disposition
   with current goal/task IDs and revisions, or unreconciled with a reason.
   A terminal task needs no invented next_action. Substantial work with no
   identified task must set no_change=false and unreconciled_reason.
+  work-unassigned records the missing association to an original owner input;
+  after that declaration, still record this explicit unreconciled disposition.
 - A known continuation_id is optional but must name a real current continuation.
   The disposition neither queues work nor grants new authority.
 - Reconcile an earlier unreconciled run only after checking its affected work;

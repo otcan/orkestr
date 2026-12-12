@@ -6,6 +6,7 @@ import { goalBar } from './headless-thread-goals.mjs';
 import { goalAuthoring } from './headless-task-center-goal-authoring.mjs';
 import { allGoals, jobsDecisionCards, taskCenterGoals } from './headless-task-center-goals.mjs';
 import { answerLayout, visibleClick } from './headless-request-answer-layout.mjs';
+import { unassignedInput } from './headless-unassigned-input.mjs';
 
 const WATCH = '/api/v2/ledger/needs-you';
 const COUNTERS = '/api/v2/task-center/counters';
@@ -311,4 +312,5 @@ export async function taskCenter({ page, state, origin, phone }) {
   await jobsDecisionCards({ page, state, origin });
   await goalAuthoring({ page, state, origin, phone });
   await goalBar({ page, state, origin, phone });
+  await unassignedInput({ page, state, origin });
 }

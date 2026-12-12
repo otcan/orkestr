@@ -35,6 +35,10 @@ pub fn Workspace(
         Some(Route::ConversationQuestion { id, anchor }) => Some((id.clone(), anchor.clone())),
         _ => None,
     });
+    let input_focus = use_signal(|| match &initial {
+        Some(Route::ConversationInput { id, anchor }) => Some((id.clone(), *anchor)),
+        _ => None,
+    });
     let mut title = use_signal(|| "Assistant".to_string());
     let mut ledger_route = use_signal(|| {
         initial
@@ -44,6 +48,7 @@ pub fn Workspace(
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
+        Some(Route::ConversationInput { .. }) => Tab::History,
         Some(Route::Host { .. }) => Tab::Host,
         Some(Route::VirtualDesks) => Tab::VirtualDesks,
         Some(Route::OrkestrSettings) => Tab::OrkestrSettings,
@@ -166,6 +171,7 @@ pub fn Workspace(
             execution,
             reload,
             question_focus,
+            input_focus,
         },
     );
     let mut link_notice = use_signal(String::new);
@@ -209,10 +215,17 @@ pub fn Workspace(
         }
         crate::conversation_location::replace(Some(&current.peek()));
     });
-    let selected = match linked() {
-        Some(entry) => entry.key,
-        None => format!("v2:{}", current()),
-    };
+    let sidebar_selection = use_memo(move || {
+        let id = current();
+        let linked = linked();
+        let bookmark = input_focus();
+        crate::conversation_sidebar::SidebarSelection::for_view(
+            &id,
+            linked.as_ref(),
+            tab(),
+            bookmark.as_ref().map(|(source, _)| source.as_str()),
+        )
+    });
     let header = live();
     let global = linked().is_none() && tab().is_global();
     let list_shown = !collapsed();
@@ -229,7 +242,7 @@ pub fn Workspace(
     rsx! {
         div { class: "workspace", "data-sidebar-open": "{sidebar}", "data-sidebar-collapsed": "{collapsed}",
             crate::conversation_sidebar::ConversationSidebar {
-                selected: selected.clone(), global_view: global, csrf: csrf.clone(), session_scope, onexpired,
+                selection: sidebar_selection, global_view: global, csrf: csrf.clone(), session_scope, onexpired,
                 onloaded: move |rows: Vec<SidebarEntry>| {
                     rows_seen.set(rows.clone());
                     let pending = wanted.peek().clone();
@@ -356,7 +369,14 @@ pub fn Workspace(
                         if tab() == Tab::Work {
                             crate::work_view::WorkView { key: "{current()}-{session_scope.read().generation()}", id: current(), csrf, session_scope, execution, held_inputs, onexpired }
                         } else if tab() == Tab::History {
-                            crate::history::History { key: "{current()}", id: current(), csrf, session_scope, onexpired }
+                            {
+                                let anchor = input_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor));
+                                let key = anchor.map_or_else(
+                                    || Route::Conversation { id: current(), tab: Tab::History }.hash(),
+                                    |anchor| Route::ConversationInput { id: current(), anchor }.hash(),
+                                );
+                                rsx! { crate::history::History { key: "{key}", id: current(), csrf, session_scope, onexpired, anchor } }
+                            }
                         } else if tab() == Tab::Projects {
                             crate::projects_view::Projects { key: "{session_scope.read().generation()}", csrf, session_scope, onexpired,
                                 onopen: move |(id, name): (String, String)| {

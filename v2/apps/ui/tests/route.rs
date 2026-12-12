@@ -1,11 +1,18 @@
 use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
-use orkestr_v2_ui::route::{Route, Tab};
+use orkestr_v2_ui::route::{InputBookmark, Route, Tab};
 
 const ID: &str = "969f5efc-a8f6-4112-a84c-6224d4c38174";
 
 #[test]
 fn every_view_round_trips_through_its_fragment() {
     let routes = [
+        Route::ConversationInput {
+            id: ID.into(),
+            anchor: InputBookmark {
+                message: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                sequence: 57,
+            },
+        },
         Route::ConversationQuestion {
             id: ID.into(),
             anchor: QuestionAnchor {
@@ -91,6 +98,37 @@ fn every_view_round_trips_through_its_fragment() {
             tab: Tab::Chat
         })
     );
+}
+
+#[test]
+fn input_bookmark_identity_includes_its_exact_sequence() {
+    let message = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let first = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 57,
+        },
+    };
+    let changed = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 58,
+        },
+    };
+    assert_ne!(first.hash(), changed.hash());
+    for query in [
+        format!("input={message}"),
+        "input=00000000-0000-0000-0000-000000000000&at=57".to_owned(),
+        format!("input={message}&at=9223372036854775808"),
+        format!("input={message}&at=57&approve=true"),
+    ] {
+        assert_eq!(
+            Route::parse(&format!("#conversation/{ID}/history?{query}")),
+            None
+        );
+    }
 }
 
 #[test]
@@ -236,12 +274,12 @@ fn the_reload_pointer_accepts_every_conversation_destination() {
     // a tab missing from its pattern would fall back to Chat (ORK-786).
     let pattern = include_str!("../src/selected_conversation.mjs")
         .lines()
-        .next()
-        .expect("pattern line");
+        .find(|line| line.starts_with("const pattern ="))
+        .expect("reload pattern declaration");
     // The tab alternative can be followed by another route alternative, so
     // read its own group instead of assuming it closes the outer pattern.
     let tabs: Vec<_> = pattern
-        .split(r"\/(?:")
+        .split("/(?:")
         .nth(1)
         .and_then(|tabs| tabs.split_once(')'))
         .expect("conversation tab alternative")

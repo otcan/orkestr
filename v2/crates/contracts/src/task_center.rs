@@ -2,8 +2,8 @@
 use crate::{
     ledger::{
         AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
-        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, WorkDependencies,
-        WorkFields,
+        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, UnassignedWork,
+        WorkDependencies, WorkFields,
     },
     ConversationId,
 };
@@ -170,6 +170,8 @@ pub struct ThreadSummary {
     pub last_verified_progress: Option<ProgressMark>,
     #[serde(default)]
     pub next_check: AdvisoryCheck,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned_work: Option<UnassignedWork>,
     #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
     pub signals: SignalPreview,
 }

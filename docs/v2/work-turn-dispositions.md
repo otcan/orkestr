@@ -29,8 +29,8 @@ conversation's work.
 
 A read-only or informational turn can record `no_change: true` without creating a
 task. That outcome is refused after the turn applied a Ledger mutation, including
-a goal or request mutation. Work whose task has not been identified can record an
-explicit `unreconciled_reason`; it cannot pass as no change.
+a goal, request or explicit unassigned-work mutation. Work whose task has not been
+identified can record an explicit `unreconciled_reason`; it cannot pass as no change.
 
 A task disposition names its exact current revision and one of these states:
 

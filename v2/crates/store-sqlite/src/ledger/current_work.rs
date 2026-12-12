@@ -157,6 +157,10 @@ pub(crate) async fn read(
             after_answer: compact(&request.after_answer, 160),
         });
     }
+    let mut unassigned_work =
+        unassigned_work::unresolved(c, owner, conversation, CONTEXT_ROWS + 1).await?;
+    let unassigned_truncated = unassigned_work.len() > CONTEXT_ROWS as usize;
+    unassigned_work.truncate(CONTEXT_ROWS as usize);
     Ok(CurrentWork {
         state: CurrentWorkState::Available,
         observed_ms: Some(observed_ms),
@@ -173,9 +177,11 @@ pub(crate) async fn read(
         requests,
         unpublished_questions: staged_question::awaiting_publication(c, owner, conversation)
             .await?,
+        unassigned_work,
         more_rows: task_rows.len() > CONTEXT_ROWS as usize
             || goals.total > CONTEXT_ROWS as u64
-            || request_rows.len() > CONTEXT_ROWS as usize,
+            || request_rows.len() > CONTEXT_ROWS as usize
+            || unassigned_truncated,
         ..unavailable_state(conversation_id, run, input)
     })
 }
@@ -257,6 +263,7 @@ pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> C
         goals: vec![],
         requests: vec![],
         unpublished_questions: vec![],
+        unassigned_work: vec![],
         more_rows: false,
     }
 }

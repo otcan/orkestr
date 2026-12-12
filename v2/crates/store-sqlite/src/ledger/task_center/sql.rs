@@ -222,11 +222,14 @@ pub(super) fn task_details() -> String {
 }
 
 fn directory_rows(source: &str, position: &str) -> String {
+    let unassigned = super::super::unassigned_work::projection_sql("v.conversation_id", "1");
     format!("SELECT v.conversation_id,v.name,{position} AS row_sequence,
         n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0 AS enrolled,
         coalesce(p.source, CASE WHEN n.conversation_id IS NOT NULL THEN 'manual' END) AS enrollment_source,
         CASE WHEN r.enabled=1 THEN 'restricted' WHEN p.opted_out=1 THEN 'opted out' END AS excluded_reason,
-        p.revision AS policy_revision
+        p.revision AS policy_revision,
+        CASE WHEN n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0
+          AND coalesce(r.enabled,0)=0 THEN ({unassigned}) END AS unassigned_work
      FROM {source} v
      LEFT JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
      LEFT JOIN ledger_enrollment_policy p ON p.owner_id=?1 AND p.conversation_id=v.conversation_id

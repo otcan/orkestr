@@ -198,6 +198,27 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
     );
     assert_eq!(state["omitted"]["tasks_from_snapshot"], 10);
     assert_eq!(state["omitted"]["task_metadata"], true);
+
+    // The authoritative typed view replaces the fallback goal rows. Its
+    // bounded native representation must retain the recorded completion finding.
+    let typed: CurrentWork = serde_json::from_value(json!({
+        "version":1,"state":"available","conversation_id":context.conversation_id,
+        "run_id":context.run_id,"input_message_id":context.input_message_id,
+        "observed_ms":123,"snapshot_sequence":42,"current_task_id":null,
+        "current_task_ambiguous":false,"selected_goal_id":null,"goals_enabled":true,
+        "tasks":[],"requests":[],"unpublished_questions":[],"more_rows":false,
+        "goals":[{"id":goal_id,"title":"Synthetic goal","revision":3,
+            "status":"unknown","done_when":null,"next_step":null,
+            "work":WorkFields::default(),"verified_result":null}]
+    }))
+    .unwrap();
+    context.snapshot.as_mut().unwrap().current_work = Some(typed);
+    let (rendered, _) = with_text(&context, Role::Deep, raw, raw.into(), Some(&rules()));
+    let state: Value = serde_json::from_str(rendered.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(
+        state["goals"][0]["completion_check"],
+        json!(context.snapshot.as_ref().unwrap().goals[0].completion_check)
+    );
 }
 
 #[test]
@@ -350,6 +371,7 @@ fn excerpts_are_utf8_safe_and_explicitly_truncated() {
 fn canonical_typed_work_uses_one_bounded_native_context_and_keeps_ambiguity() {
     let mut context = context();
     let task = LedgerTaskId(Uuid::from_u128(17));
+    let unassigned_source = Uuid::from_u128(18);
     let work: CurrentWork = serde_json::from_value(json!({
         "version":1, "state":"available", "conversation_id":context.conversation_id,
         "run_id":context.run_id, "input_message_id":context.input_message_id,
@@ -361,6 +383,9 @@ fn canonical_typed_work_uses_one_bounded_native_context_and_keeps_ambiguity() {
             "goal_id":null, "work":WorkFields::default(),
             "dependencies":{"waiting":[],"more":false}, "reconciliation":null, "verified_result":null}],
         "goals":[], "requests":[], "unpublished_questions":[], "more_rows":false,
+        "unassigned_work":[{"run_id":Uuid::from_u128(19),
+            "source_message_id":unassigned_source,"source_sequence":40,
+            "declared_ms":120,"next_action":"Link the earlier synthetic owner input"}],
     })).unwrap();
     context.snapshot = Some(
         serde_json::from_value(json!({
@@ -387,6 +412,11 @@ fn canonical_typed_work_uses_one_bounded_native_context_and_keeps_ambiguity() {
             "The synthetic report is reviewed"
         );
         assert!(state["tasks"][0]["verified_result"].is_null());
+        assert_eq!(state["unassigned_work"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            state["unassigned_work"][0]["source_message_id"],
+            json!(unassigned_source)
+        );
         if raw.len() == MAX_INPUT_BYTES {
             assert_eq!(blocks[1]["text"], raw);
             assert_eq!(input.claude()[1]["text"], raw);
@@ -407,4 +437,6 @@ fn canonical_typed_work_uses_one_bounded_native_context_and_keeps_ambiguity() {
     assert_eq!(state["current_task_selection"], "ambiguous");
     assert_eq!(state["current_task_ids"], json!([]));
     assert_eq!(state["omitted"]["tasks_from_projection"], 1);
+    assert_eq!(state["omitted"]["unassigned_work"], 1);
+    assert_eq!(state["unassigned_work_source"], json!(unassigned_source));
 }

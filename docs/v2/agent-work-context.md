@@ -30,6 +30,15 @@ are placed first, followed by the snapshot's existing priority order. At most
 eight tasks receive additional work metadata. Snapshot pages, metadata limits,
 text excerpts and omitted entries are disclosed.
 
+An explicit `work-unassigned` declaration identifies substantial work whose
+association with a task still needs resolution. It retains the original verified
+owner input and a concrete next action. Scoped context and the thread directory
+show it as agent-owned work with a read-only link to that exact source. A later
+canonical task association or explicit owner classification removes it from the
+unresolved projection while preserving its receipt. The declaration creates no
+task, goal or request and does not settle the turn's disposition. A taskless work
+turn still records an explicit unreconciled reason instead of claiming no change.
+
 Task membership is recorded in the canonical task-to-goal relationship. Native
 context, goal task lists, linked-task pauses, goal blockers and resolved-blocker
 progress attribution read that relationship. An explicit task goal change through
