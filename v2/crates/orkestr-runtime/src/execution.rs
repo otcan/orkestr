@@ -5,9 +5,11 @@ mod capacity;
 mod claude_lifecycle;
 mod claude_pump;
 mod claude_session;
+pub mod current_work;
 mod desk_result;
 mod fence;
-pub mod house_rules;
+mod house_rules;
+use current_work::with_current_work;
 mod lease_refresh;
 mod model_evidence;
 mod offline_pump;
@@ -129,7 +131,7 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         capability.goals_enabled(),
         capability.goal_notice(),
     );
-    match (binding.role, capability.work_deadline_ms()) {
+    let text = match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
             window_deadline::with_line(
                 text,
@@ -142,7 +144,8 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
             )
         }
         _ => text,
-    }
+    };
+    with_current_work(&text, capability.current_work())
 }
 
 fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {

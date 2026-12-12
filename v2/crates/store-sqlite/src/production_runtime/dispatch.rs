@@ -235,7 +235,16 @@ impl Store {
             )
             .await
             .unwrap_or(false);
+        let source = Uuid::parse_str(&message_id).map_err(db)?;
+        let current_work = if ledger_enrolled
+            && !text.starts_with(super::parallel_deep_turns::SLOT_NOTE)
+        {
+            Some(crate::ledger::current_work::for_provider(&mut tx, &claim.provider, source).await)
+        } else {
+            None
+        };
         let mut capability = ConsumedProviderDispatch {
+            current_work,
             launch,
             work_deadline_ms,
             extension_ceiling_ms: None,
@@ -244,7 +253,7 @@ impl Store {
             goal_notice: false,
             parent_run,
             provider: claim.provider.clone(),
-            message_id: orkestr_v2_contracts::MessageId(Uuid::parse_str(&message_id).map_err(db)?),
+            message_id: orkestr_v2_contracts::MessageId(source),
             source_event_id: orkestr_v2_contracts::EventId(
                 row.get::<String, _>("event_id").parse().map_err(db)?,
             ),

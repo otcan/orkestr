@@ -29,3 +29,71 @@ async fn the_dispatch_reads_enrollment_for_each_deep_turn() {
     assert!(!lab.case.start_turn_enrolled(&other, "other-1").await);
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn current_work_uses_an_exact_message_link_and_stays_in_its_conversation() {
+    use super::*;
+    let lab = Lab::new().await;
+    let task = lab.task("current-work").await;
+    let before = lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .unwrap();
+    let before = before.current_work.unwrap();
+    assert!(before["current_task_id"].is_null());
+    let other = lab.case.conversation("Other scope").await;
+    let other_grant = lab.case.grant(&other).await;
+    assert!(lab
+        .store()
+        .ledger_agent_snapshot(&other_grant, &lab.c)
+        .await
+        .is_err());
+
+    let source = lab
+        .message("work-link", "Inspect the sample", Some(InputAuthor::Owner))
+        .await;
+    let revision = lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .unwrap()
+        .tasks
+        .into_iter()
+        .find(|row| row.id == task)
+        .unwrap()
+        .revision;
+    lab.agent(
+        "link-work",
+        LedgerCommand::TaskLinkMessage(TaskMessageLink {
+            task_id: task,
+            expected_revision: revision,
+            message_id: source,
+        }),
+    )
+    .await
+    .unwrap();
+    lab.case.finish_turn(&lab.c, "turn-1").await;
+    let dispatch = lab.case.dispatch_next(&lab.c, "turn-2").await;
+    let from_dispatch = dispatch.current_work().unwrap();
+    assert_eq!(from_dispatch["state"], "available");
+    assert_eq!(from_dispatch["current_task_id"], task.to_string());
+    assert_eq!(from_dispatch["input_message_id"], source.to_string());
+    assert_eq!(
+        from_dispatch["tasks"][0]["acceptance"],
+        "The report opens and has three sections"
+    );
+    assert!(from_dispatch["selected_goal_id"].is_null());
+    let after = lab
+        .store()
+        .ledger_agent_snapshot(&lab.grant, &lab.c)
+        .await
+        .unwrap();
+    let after = after.current_work.unwrap();
+    assert_eq!(after["current_task_id"], from_dispatch["current_task_id"]);
+    assert_eq!(
+        after["snapshot_sequence"],
+        from_dispatch["snapshot_sequence"]
+    );
+    lab.finish().await;
+}

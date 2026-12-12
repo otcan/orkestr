@@ -68,6 +68,29 @@ impl Store {
         let context = self.context()?;
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
+        if let Some(conversation) = &self.goal_completion_pilot {
+            let mut tx = self.begin_writer().await?;
+            context.validate(&mut tx).await?;
+            if !super::thread_asks::unavailable_conversation(
+                &mut tx,
+                &owner,
+                &conversation.to_string(),
+            )
+            .await
+            .map_err(runtime)?
+                && !held_by_cut(&mut tx, &owner, conversation, release_cuts).await?
+            {
+                crate::ledger::goal_completion::recover(
+                    &mut tx,
+                    &owner,
+                    conversation,
+                    crate::conversation_resources::now_ms(),
+                )
+                .await
+                .map_err(runtime)?;
+            }
+            tx.commit().await.map_err(db)?;
+        }
         let now = crate::conversation_resources::now_ms();
         let mut tx = self.pool.begin().await.map_err(db)?;
         context.validate(&mut tx).await?;

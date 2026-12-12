@@ -182,6 +182,7 @@ fn TaskItem(row: TaskRow) -> Element {
                         task_short_ref: Some(short_ref.clone()),
                         conversation_title: row.conversation.title.clone(),
                         goal_review: None,
+                        question_anchor: None,
                     });
                 }
             }
@@ -243,6 +244,18 @@ fn TaskItem(row: TaskRow) -> Element {
         .map(|ms| format!("{} UTC", orkestr_v2_ui::host_metrics::clock(ms, 0, true)))
         .or_else(|| check_label(row.work_fields.next_check));
     let has_conditions = matches!(&row.work_fields.wait, RecordedWait::Conditions { .. });
+    let turn_repair = row.work_turn_repair.as_ref().map(|repair| {
+        use orkestr_v2_contracts::task_center::WorkTurnRepairReason;
+        match repair.reason {
+            WorkTurnRepairReason::MissingDisposition => {
+                "The thread agent finished its reply without recording an outcome or next step."
+            }
+            WorkTurnRepairReason::InterruptedWithoutDisposition => {
+                "The thread agent was interrupted before recording an outcome or next step."
+            }
+        }
+        .to_owned()
+    });
     rsx! {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
             "data-goal": row.goal_id.map(|id| id.to_string()),
@@ -265,6 +278,9 @@ fn TaskItem(row: TaskRow) -> Element {
                 }
                 if status_reason.is_some() {
                     Field { label: "Status detail", value: status_reason }
+                }
+                if turn_repair.is_some() {
+                    Field { label: "Thread agent needs to reconcile", value: turn_repair }
                 }
                 if row.waiting_for.is_some() || !has_conditions {
                     Field { label: "Waiting for", value: row.waiting_for }

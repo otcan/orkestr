@@ -163,6 +163,9 @@ impl Store {
         if let Some(auto) = &auto {
             auto.record(&mut tx, &input.run_id).await?;
         }
+        crate::ledger::work_turn::record(&mut tx, &input.run_id.to_string(), false)
+            .await
+            .map_err(db)?;
         #[cfg(all(test, unix))]
         super::process_tests::checkpoint("acceptance-before-commit");
         #[cfg(feature = "fixture-test-controls")]

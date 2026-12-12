@@ -68,6 +68,11 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let age = ledger::ago(now, request.created_ms);
     let checking = request.state == RequestState::ResponseReceived;
     let action = request.action.clone();
+    let id = request.conversation_id.to_string();
+    let thread = match item.question_anchor {
+        Some(anchor) => Route::ConversationQuestion { id, anchor },
+        None => Route::Conversation { id, tab: Tab::Chat },
+    };
     let request_for_approval = request.clone();
     let checkpoint_task = request.task_id.filter(|_| {
         request.kind == RequestKind::Review
@@ -125,16 +130,13 @@ pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
             if !request.asked_by_coordinator {
                 p { class: "ledger-after", "After your answer: {request.after_answer}" }
             }
+            a { href: thread.hash(), "Open in thread" }
             if checking {
                 p { class: "ledger-status", role: "status", "Your answer is recorded and is being checked." }
             } else if expired {
                 p { class: "ledger-status", role: "status", "This request has expired." }
             } else if incomplete {
                 p { class: "ledger-error", role: "alert", "Decision details unavailable." }
-                a {
-                    href: Route::Conversation { id: request.conversation_id.to_string(), tab: Tab::Chat }.hash(),
-                    "Open thread"
-                }
             } else if request.kind == RequestKind::Choice {
                 div { class: "ledger-answer", role: "group", "aria-label": "Options for {request.short_ref}",
                     label { class: "ledger-label", "Note (optional)"

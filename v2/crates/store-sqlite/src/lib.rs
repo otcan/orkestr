@@ -281,12 +281,14 @@ impl Store {
         })
     }
 
-    #[cfg(test)]
-    fn with_goal_completion_pilot(
+    /// Pin goal completion to one conversation in the trusted server bootstrap.
+    /// A plain Store remains off. Scheduling and admission verify the
+    /// conversation's owner opt-in and existing runtime authority separately.
+    pub fn with_goal_completion_pilot(
         mut self,
         conversation: orkestr_v2_contracts::ConversationId,
     ) -> Self {
-        self.goal_completion_pilot = Some(conversation);
+        self.goal_completion_pilot = (!conversation.0.is_nil()).then_some(conversation);
         self
     }
     /// Set the Deep burst quiet window (ms, clamped to

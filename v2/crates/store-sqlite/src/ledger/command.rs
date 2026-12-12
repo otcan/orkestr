@@ -473,6 +473,11 @@ async fn task_checkpoint(
         .bind(&command.checkpoint).bind(&command.next_step).bind(ctx.now).bind(task.id.to_string())
         .execute(&mut *c).await.map_err(unavailable)?;
     let id = task.id.to_string();
+    if command.next_step.is_some()
+        && task.checkpoint.as_deref() != Some(command.checkpoint.as_str())
+    {
+        super::work_turn::checkpoint(c, ctx, &conversation, &id, task.revision + 1).await?;
+    }
     ctx.log()
         .append(
             c,

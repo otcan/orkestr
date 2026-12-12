@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { A, B, C } from './headless-workspace-mock.mjs';
+import { uuid } from './headless-workspace-fixtures.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { operatorAlerts } from './headless-operator-alerts.mjs';
 
@@ -130,6 +131,28 @@ export async function needsYou({ page, state, origin, phone }) {
     kind: 'request.respond', request_id: requestId(1), expected_request_revision: 1,
     response: { kind: 'approval', decision: 'approve', action_digest: APPROVAL_DIGEST },
   });
+  const source = uuid(7115);
+  const question = request(4, C, 'Queued errands', 'information', 'What is the sample limit?', { delivery: 'in_reply' });
+  question.question_anchor = { completion_event_id: source, acceptance_sequence: 15 };
+  state.anchoredQuestion = { answer: 15, text: `${question.request.short_ref} ${question.request.question}` };
+  state.ledgerItems.push(question);
+  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const link = '.ledger-page [data-request="R-4"] a';
+  await page.waitForSelector(link);
+  assert.equal(await page.$eval(link, node => node.textContent), 'Open in thread');
+  const intakeBefore = state.intakePosts.length;
+  const focused = () => page.waitForFunction((event, text) => document.activeElement?.id === `transcript-message-${event}` &&
+    document.activeElement.textContent.includes(text), {}, source, state.anchoredQuestion.text);
+  await page.click(link);
+  await focused();
+  assert.equal(await page.evaluate(() => location.hash), `#conversation/${C}?question=${source}&at=15`);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await focused();
+  assert.equal(state.ledgerPosts.length, 2, 'opening the exact question records no decision');
+  assert.equal(state.intakePosts.length, intakeBefore, 'opening the exact question sends no input');
+  state.ledgerItems = state.ledgerItems.filter(item => item !== question);
+  delete state.anchoredQuestion;
   await operatorAlerts({ page, state, origin, phone });
 }
 

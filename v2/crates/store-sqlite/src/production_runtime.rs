@@ -25,7 +25,7 @@ mod acceptance_process_tests;
 #[cfg(test)]
 mod acceptance_tests;
 mod accepted_results;
-pub(crate) use accepted_results::accepted_quote;
+pub(crate) use accepted_results::{accepted_question_sources, accepted_quote};
 #[cfg(test)]
 mod accepted_results_tests;
 mod admission;

@@ -532,6 +532,7 @@ fn GoalDecisionCard(
                 item: NeedsYouRequest {
                     request, conversation_title: None, task_short_ref: None, task_title: None,
                     goal_review: Some(review),
+                    question_anchor: None,
                 },
             }
         }

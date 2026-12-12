@@ -343,6 +343,12 @@ def snapshot_text(snap):
     tasks, requests = snap.get('tasks') or [], snap.get('requests') or []
     out.append(f'Tasks: {len(tasks)}  Requests: {len(requests)}  (ledger sequence {snap.get("snapshot_sequence")})')
     out += WAITS.input_lines(snap)
+    work = snap.get('current_work') or {}
+    if work.get('current_task_ambiguous'):
+        out.append('Current input links to multiple tasks. Resolve the scope before changing one.')
+    elif work:
+        out.append(f'Current task: {work.get("current_task_id") or "unassigned"}  '
+                   f'Accepted task goal: {work.get("selected_goal_id") or "unassigned"}')
     for t in tasks:
         out.append(f'{t["short_ref"]} [{t["display"]}] {t["title"]}  (id {t["id"]}, key {t["task_key"]}, '
                    f'revision {t["revision"]}, priority {t["priority"]}, open requests {t["open_requests"]})')

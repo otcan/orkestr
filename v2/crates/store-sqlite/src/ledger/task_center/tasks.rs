@@ -283,6 +283,7 @@ async fn project(
     let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
         super::super::work::progress_on_subject(c, owner, subject, true).await?;
+    let work_turn_repair = super::super::work_turn::repair(c, owner, &task.id, now).await?;
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
@@ -315,6 +316,7 @@ async fn project(
             due_ms: task.deadline_ms,
             work_fields,
             last_verified_progress,
+            work_turn_repair,
             signals: Default::default(),
         },
         requests.len() > LEDGER_PAGE_MAX as usize,
