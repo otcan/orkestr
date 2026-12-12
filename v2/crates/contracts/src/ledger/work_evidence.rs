@@ -144,6 +144,9 @@ pub struct ProgressMark {
     pub occurred_ms: i64,
     pub summary: String,
     pub evidence: EvidenceRef,
+    /// Present only when message evidence resolves in the subject's conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_sequence: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

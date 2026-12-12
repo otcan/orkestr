@@ -1,9 +1,13 @@
 //! Owner task reads and presentation models.
 use crate::transport::{self, Failure};
 use orkestr_v2_contracts::{
-    ledger::{task_ref, LedgerGoalId, LedgerTaskDetail, LedgerTaskId, OwnerTaskStatus},
+    ledger::{
+        task_ref, LedgerGoalId, LedgerTaskDetail, LedgerTaskId, OwnerTaskStatus, ProgressMark,
+        WorkFields,
+    },
     task_center::{
-        ConversationTaskPage, TaskCenterState, TaskRow, TasksForMessagesPage, TasksForMessagesQuery,
+        ConversationTaskPage, TaskCenterState, TaskRow, TaskRuntimeObservation,
+        TasksForMessagesPage, TasksForMessagesQuery,
     },
 };
 use serde::Deserialize;
@@ -100,6 +104,20 @@ pub struct Task {
     pub linked_message_ids: Vec<String>,
     pub linked_messages_truncated: bool,
     pub evidence: Option<String>,
+    pub work: TaskOverview,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskOverview {
+    pub runtime: Option<TaskRuntimeObservation>,
+    pub active_run_id: Option<Uuid>,
+    pub reason: Option<String>,
+    pub next_action: Option<String>,
+    pub responsible: Option<String>,
+    pub waiting_for: Option<String>,
+    pub next_check_ms: Option<i64>,
+    pub fields: WorkFields,
+    pub verified_progress: Option<ProgressMark>,
 }
 
 pub(crate) fn short_ref(row: &TaskRow) -> String {
@@ -140,6 +158,17 @@ impl From<TaskRow> for Task {
                 .collect(),
             linked_messages_truncated: row.linked_messages_truncated,
             evidence,
+            work: TaskOverview {
+                runtime: row.linked_runtime,
+                active_run_id: row.active_run_id,
+                reason: row.status,
+                next_action: row.next_action,
+                responsible: row.responsible,
+                waiting_for: row.waiting_for,
+                next_check_ms: row.next_check_ms,
+                fields: row.work_fields,
+                verified_progress: row.last_verified_progress,
+            },
         }
     }
 }

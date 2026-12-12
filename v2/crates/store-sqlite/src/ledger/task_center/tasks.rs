@@ -313,7 +313,14 @@ async fn project(
         .or_else(|| recorded_task.and_then(|item| item.next_action.clone()))
         .or(details.next_step);
     let work_turn = super::super::work_turn::card(c, owner, &task.id, now).await?;
-    let linked_runtime = if task.facts.running {
+    let active_run_id = task
+        .facts
+        .active_run_id
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(unavailable)?;
+    let linked_runtime = if active_run_id.is_some() {
         Some(TaskRuntimeObservation::Running)
     } else if task.facts.queued {
         Some(TaskRuntimeObservation::Queued)
@@ -340,6 +347,7 @@ async fn project(
             current_task: Some(details.title),
             status: status.reason.map(str::to_owned),
             runtime_state: task.facts.latest_run.clone(),
+            active_run_id,
             work_disposition,
             waiting_for,
             responsible,

@@ -123,6 +123,7 @@ mod tests {
             linked_message_ids: vec!["00000000-0000-4000-8000-000000000011".into()],
             linked_messages_truncated: false,
             evidence: None,
+            work: Default::default(),
         }
     }
 

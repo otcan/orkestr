@@ -79,9 +79,11 @@ fn task_columns() -> String {
               AND r.kind='review' AND NOT {HAS_RESULT}) AS review_without_result,
           EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='response_received'
               AND {UNEXPIRED}) AS validating_answer,
-          EXISTS(SELECT 1 FROM ledger_task_runs l
+          (SELECT p.id FROM ledger_task_runs l
               JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.state IN ('starting','running')) AS running,
+              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.conversation_id=t.conversation_id
+              AND p.state IN ('starting','running')
+              ORDER BY l.linked_ms DESC,l.rowid DESC LIMIT 1) AS active_run_id,
           (SELECT p.state FROM ledger_task_runs l
               LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
               WHERE l.task_id=t.id AND l.owner_id=t.owner_id

@@ -355,6 +355,13 @@ async fn task_center_review_expiry_and_runtime_changes_share_a_snapshot() {
         .await
         .unwrap();
     let working = summary().await.unwrap();
+    let query = TaskListQuery::default();
+    let task_page = || store.task_center_tasks(browser, owner, &query);
+    let working_row = &task_page().await.unwrap().rows[0];
+    assert_eq!(
+        working_row.active_run_id,
+        Some(lab.case.running_run(&lab.c).await.0)
+    );
     lab.case.finish_turn(&lab.c, "projection-runtime").await;
     let finished = summary().await.unwrap();
     assert_eq!(
@@ -362,6 +369,7 @@ async fn task_center_review_expiry_and_runtime_changes_share_a_snapshot() {
         (0, 1)
     );
     assert_ne!(working.snapshot_revision, finished.snapshot_revision);
+    assert!(task_page().await.unwrap().rows[0].active_run_id.is_none());
     assert_eq!(finished.counters.needs_you, 0);
     assert!(store
         .ledger_enrollment(browser, owner, &lab.c)

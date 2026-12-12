@@ -282,6 +282,7 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     await text(page, goalTasks(firstGoal), '0 open tasks');
     assert.equal(await page.$(`${goalTasks(firstGoal)} .owner-task-row`), null);
     await text(page, goalTasks(secondGoal), '1 open task');
+    await page.click(`.task-center-row[data-goal="${secondGoal}"] > details > summary`);
     await page.click(`${goalTasks(secondGoal)} [data-task="${primary.task_id}"]`);
     await page.waitForSelector(`${modal} input[required]`);
     assert.equal(await page.$eval(`${modal} input[required]`, node => node.value), 'Review synthetic samples');

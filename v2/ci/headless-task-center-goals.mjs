@@ -110,6 +110,15 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
 export async function allGoals({ page, state, origin, phone }) {
   const approve = decision(23, A, 'Assistant', 'Check the sample reports');
   const decline = decision(24, B, 'Research notes', 'Switch to an unverified sample');
+  const verifiedMessage = {
+    subject: { kind: 'goal', id: id(4106) }, progress_kind: 'deliverable',
+    occurred_ms: Date.now() - 60000, summary: 'Sample result verified',
+    evidence: { id: id(4112), recorded_by: 'owner', recorded_ms: Date.now(),
+      evidence: { kind: 'message', source_id: id(4113), source_ms: Date.now(),
+        reason: 'Synthetic source message', verification: {
+          kind: 'verified', receipt: { kind: 'goal_event', sequence: 16 },
+        } } },
+  };
   const threads = [
     thread(A, 'Assistant', [
       goal(4101, { title: 'Unknown result', as_of_ms: null }),
@@ -120,9 +129,10 @@ export async function allGoals({ page, state, origin, phone }) {
     ]),
     thread(B, 'Research notes', [
       goal(4104, { title: 'Completed result', status: 'done' }),
-      goal(4105, { title: 'Failed result', status: 'failed' }),
+      goal(4105, { title: 'Failed result', status: 'failed', next_recommendation: 'Inspect the failure.' }),
       goal(4106, { title: 'Active result', status: 'active', progress: 'Three samples verified',
-        next_recommendation: 'Compare the final sample.' }),
+        next_recommendation: 'Compare the final sample.',
+        last_verified_progress: { ...verifiedMessage, message_sequence: 17 } }),
       goal(4107, { title: 'Another goal under review', status: 'active', pending_decision: decline.request }),
     ]),
   ];
@@ -150,7 +160,7 @@ export async function allGoals({ page, state, origin, phone }) {
   await page.click(tab);
   await page.waitForSelector(`${tab}[aria-current="page"]`);
   assert.equal(await page.evaluate(() => innerWidth), phone ? 390 : 1280);
-  await expectText(list, '3 threads');
+  await expectText(list, '2 threads');
   const filters = '.task-center-goal-filters button';
   const filterCounts = (all, goals, needed, empty) => page.waitForFunction((selector, expected) =>
     [...document.querySelectorAll(selector)].map(button => button.textContent.trim()).join('|') === expected.join('|'),
@@ -172,9 +182,12 @@ export async function allGoals({ page, state, origin, phone }) {
   assert.equal(await page.$eval(`[data-thread="${A}"] header a`, a => a.hash), `#conversation/${A}`);
   await expectText(`[data-thread="${A}"] header a`, 'Assistant');
   assert.equal(await page.$(`${row(4101)} [data-priority]`), null);
-  await expectText(`${row(4103)} dl`, 'Finish the existing sample.');
+  await expectText(`${row(4103)} details`, 'Finish the existing sample.');
+  await expectText(`${row(4105)} details dl`, 'Suggested next step');
+  assert.equal(await page.$eval(`${row(4105)} details dl`, n => n.textContent.includes('Last recorded next step')), false);
   assert.equal(await page.$eval(`${row(4103)} dl`, n => n.textContent.includes('Compare the synthetic evidence.')), false);
   await expectText(`${row(4106)} details`, 'Three samples verified');
+  assert.equal(await page.$eval(`${row(4106)} details a`, a => a.hash), `#conversation/${B}/history?input=${id(4113)}&at=17`);
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
   await expectText(`${row(4106)} small`, 'min ago');
   assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 0);
@@ -185,6 +198,7 @@ export async function allGoals({ page, state, origin, phone }) {
 
   const choose = async (n, item, option) => {
     assert.equal(await page.$(`${row(n)} .ledger-actions`), null);
+    await page.click(`${row(n)} > details > summary`);
     await page.click(`${row(n)} .ledger-open-request`);
     const buttons = '.request-thread-context .ledger-actions button';
     await page.waitForSelector(buttons, { visible: true });
@@ -200,7 +214,7 @@ export async function allGoals({ page, state, origin, phone }) {
     assert.equal(command.expected_request_revision, item.request.revision);
     assert.deepEqual(command.response, { kind: 'choice', option });
     await page.goto(`${origin}/#ledger/goals`, {waitUntil:'domcontentloaded'});
-    await expectText(list, '3 threads');
+    await expectText(list, '2 threads');
   };
   await choose(4103, approve, 'approve');
   await filterCounts(3, 2, 1, 1);
@@ -255,6 +269,7 @@ export async function jobsDecisionCards({ page, state, origin }) {
   state.taskCenter = { rows: [], threads: [thread(A, 'Jobs', [
     goal(4120, { title, status: 'active', pending_decision: review.request,
       progress: 'Inbox checked. No new sends. Listing B has a conversation-only DPIA question.',
+      blockers: ['Verify the original listing and recruiter before drafting.'],
       next_recommendation: 'Review Listing A and verify the other opportunities.',
       recorded: { status: 'active', next_step: 'Continue weekday inbox triage and source checks.' },
       work_fields: {
@@ -284,12 +299,19 @@ export async function jobsDecisionCards({ page, state, origin }) {
   try {
     await page.click('.task-center-views a[href="#ledger/goals"]');
     const card = `.task-center-row[data-goal="${id(4120)}"]`;
+    await text('[aria-label="Owner decisions"] [data-request="R-18"]', approval.request.question);
+    assert.equal(await page.$('[aria-label="Owner decisions"] [data-request="R-10"]'), null);
     await text(`${card} [data-request="R-10"]`, 'Work can continue.');
     await text(`${card} dl`, 'Scheduled review');
     await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
     await text(`${card} details`, 'Listing B');
+    await text(`${card} details dl`, 'Notes from the thread');
+    await text(`${card} details dl`, 'Verify the original listing and recruiter before drafting.');
+    assert.equal(await page.$eval(`${card} > dl`, node => node.textContent.includes('Verify the original listing')), false);
+    assert.equal(await page.$$eval('[aria-label="Owner decisions"] [data-request]', cards => cards.length), 1);
     assert.equal(await page.$eval(`${card} details`, details => details.open), false);
     assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
+    await page.click(`${card} > details > summary`);
     await page.click(`${card} [data-request="R-10"] .ledger-open-request`);
     await text('.request-thread-context', 'No accepted objective yet');
     await text('.request-thread-context', 'Work can continue. Answer in the web app.');

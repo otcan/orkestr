@@ -149,9 +149,16 @@ fn evidence_ref(row: &sqlx::sqlite::SqliteRow) -> Result<EvidenceRef> {
 }
 
 const PROGRESS: &str =
-    "SELECT e.*,p.kind AS progress_kind,p.summary,p.occurred_ms,p.subject_kind,p.subject_id
+    "SELECT e.*,p.kind AS progress_kind,p.summary,p.occurred_ms,p.subject_kind,p.subject_id,
+            m.sequence AS message_sequence
      FROM ledger_progress_marks p JOIN ledger_evidence_refs e
-       ON e.owner_id=p.owner_id AND e.id=p.evidence_id";
+       ON e.owner_id=p.owner_id AND e.id=p.evidence_id
+     LEFT JOIN messages m ON e.kind='message' AND m.id=e.source_id
+       AND m.owner_id=p.owner_id AND m.conversation_id=p.conversation_id
+       AND m.actor_kind='owner' AND NOT EXISTS(
+           SELECT 1 FROM message_revisions rev
+           WHERE rev.target_message_id=m.id OR rev.notice_message_id=m.id
+       )";
 
 pub(in crate::ledger) async fn progress_on_subject(
     c: &mut Conn,
@@ -209,5 +216,6 @@ fn progress(row: &sqlx::sqlite::SqliteRow) -> Result<ProgressMark> {
         occurred_ms: row.try_get("occurred_ms").map_err(unavailable)?,
         summary: row.try_get("summary").map_err(unavailable)?,
         evidence: evidence_ref(row)?,
+        message_sequence: row.try_get("message_sequence").map_err(unavailable)?,
     })
 }
