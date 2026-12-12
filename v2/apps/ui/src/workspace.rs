@@ -215,10 +215,17 @@ pub fn Workspace(
         }
         crate::conversation_location::replace(Some(&current.peek()));
     });
-    let selected = match linked() {
-        Some(entry) => entry.key,
-        None => format!("v2:{}", current()),
-    };
+    let sidebar_selection = use_memo(move || {
+        let id = current();
+        let linked = linked();
+        let bookmark = input_focus();
+        crate::conversation_sidebar::SidebarSelection::for_view(
+            &id,
+            linked.as_ref(),
+            tab(),
+            bookmark.as_ref().map(|(source, _)| source.as_str()),
+        )
+    });
     let header = live();
     let global = linked().is_none() && tab().is_global();
     let list_shown = !collapsed();
@@ -235,7 +242,7 @@ pub fn Workspace(
     rsx! {
         div { class: "workspace", "data-sidebar-open": "{sidebar}", "data-sidebar-collapsed": "{collapsed}",
             crate::conversation_sidebar::ConversationSidebar {
-                selected: selected.clone(), global_view: global, csrf: csrf.clone(), session_scope, onexpired,
+                selection: sidebar_selection, global_view: global, csrf: csrf.clone(), session_scope, onexpired,
                 onloaded: move |rows: Vec<SidebarEntry>| {
                     rows_seen.set(rows.clone());
                     let pending = wanted.peek().clone();

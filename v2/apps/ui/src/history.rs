@@ -6,10 +6,9 @@ fn bookmark_matches(anchor: InputBookmark, message: &orkestr_v2_contracts::Messa
     message.message_id.0 == anchor.message
         && message.sequence == anchor.sequence
         && message.actor_kind == "owner"
-        && message
-            .revisions
-            .as_ref()
-            .is_none_or(|state| state.latest.is_none() && state.notice_for.is_none())
+        && message.revisions.as_ref().is_none_or(|state| {
+            !state.part_revised && state.latest.is_none() && state.notice_for.is_none()
+        })
 }
 
 #[cfg(test)]
@@ -32,6 +31,7 @@ mod tests {
         .unwrap();
         message.revisions = Some(MessageRevisionState {
             can_revise: true,
+            part_revised: false,
             latest: None,
             notice_for: None,
         });
@@ -39,6 +39,9 @@ mod tests {
         message.message_id = MessageId(uuid::Uuid::new_v4());
         assert!(!bookmark_matches(source, &message));
         message.message_id.0 = id;
+        message.revisions.as_mut().unwrap().part_revised = true;
+        assert!(!bookmark_matches(source, &message));
+        message.revisions.as_mut().unwrap().part_revised = false;
         message.revisions.as_mut().unwrap().latest = Some(MessageRevisionSummary {
             revision: 1,
             kind: MessageRevisionKind::Edit,

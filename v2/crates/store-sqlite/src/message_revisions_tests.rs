@@ -242,11 +242,17 @@ async fn one_merged_part_tells_the_agent_but_leaves_the_merged_text() {
     let state = row.revisions.unwrap();
     assert!(state.latest.is_none());
     assert!(state.can_revise);
+    assert!(state.part_revised);
     let marker = f
         .snapshot_row(&edited.notice_message_id)
         .await
         .revisions
         .unwrap();
+    assert!(!marker.part_revised);
+    assert!(serde_json::to_value(&marker)
+        .unwrap()
+        .get("part_revised")
+        .is_none());
     assert!(marker.notice_for.unwrap().part);
     // Deleting a part does not delete the whole message, and numbers stay unique.
     let removed = f
