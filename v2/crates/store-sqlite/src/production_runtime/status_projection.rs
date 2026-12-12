@@ -4,7 +4,28 @@ use orkestr_v2_contracts::{
     ConversationId, ExecutionCapabilities, ExecutionPhase, ExecutionStatus, RunId,
 };
 
-const QUEUED_INPUT: &str = "SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER) FROM reasoning_inbox i JOIN events e ON e.id=i.event_id WHERE i.conversation_id=? AND i.state IN ('queued','claimed') AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id) ORDER BY i.sequence LIMIT 1";
+// Released inputs stay in the inbox for exact-source recovery. Only a
+// current queue intent or a new live opening can make one runnable again.
+// In-flight steering keeps its existing conservative pending-input fence.
+const QUEUED_INPUT: &str = "SELECT CAST((julianday(e.occurred_at)-2440587.5)*86400000 AS INTEGER)
+    FROM reasoning_inbox i JOIN events e ON e.id=i.event_id
+    WHERE i.conversation_id=?1 AND i.state IN ('queued','claimed')
+      AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
+      AND (?2 OR (
+        NOT EXISTS(SELECT 1 FROM execution_window_queue q
+          WHERE q.event_id=i.event_id AND q.state='withdrawn')
+        AND (
+          (NOT EXISTS(SELECT 1 FROM execution_window_open_failure_inputs f WHERE f.event_id=i.event_id)
+           AND NOT EXISTS(SELECT 1 FROM execution_window_released_inputs f WHERE f.event_id=i.event_id))
+          OR EXISTS(SELECT 1 FROM execution_window_queue q
+            WHERE q.event_id=i.event_id AND q.state='queued')
+          OR EXISTS(SELECT 1 FROM execution_windows w INDEXED BY execution_window_unresolved
+            WHERE w.owner_id=e.owner_id AND w.conversation_id=i.conversation_id
+                AND w.input_event_id=i.event_id AND w.state<>'closed'
+                AND w.state IN ('opening','active','retiring'))
+        )
+      ))
+    ORDER BY i.sequence LIMIT 1";
 
 // Start at the proposal for the exact run so a status refresh can seek its event.
 const PENDING_COMPLETIONS: &str = "SELECT o.event_id FROM production_observations o
@@ -100,8 +121,12 @@ impl Store {
         let queued: Option<i64> = if !has_queue {
             None
         } else {
+            let steering_fence = run
+                .as_ref()
+                .is_some_and(|row| row.get::<&str, _>("state") == "running");
             sqlx::query_scalar(QUEUED_INPUT)
                 .bind(conversation.to_string())
+                .bind(steering_fence)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?
@@ -261,10 +286,11 @@ mod tests {
         use crate::query_plan_tests::{assert_indexed, HOLD_LOOKUPS};
         let searches = [
             &["reasoning_inbox_active_sequence (conversation_id=?)"][..],
+            &["execution_window_unresolved (owner_id=? AND conversation_id=?)"][..],
             HOLD_LOOKUPS,
         ]
         .concat();
-        assert_indexed(QUEUED_INPUT, 1, &searches).await;
+        assert_indexed(QUEUED_INPUT, 2, &searches).await;
     }
 
     #[tokio::test]
