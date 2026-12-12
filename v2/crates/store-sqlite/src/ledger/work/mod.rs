@@ -163,6 +163,15 @@ pub(super) async fn update_fields(
     if fields == old {
         return Ok(receipt(ctx, KIND, subject, target.revision, None, false));
     }
+    if let WorkSubject::Task { id } = subject {
+        let changed_wait =
+            fields.wait != old.wait && matches!(&fields.wait, RecordedWait::Conditions { .. });
+        let changed_check = fields.next_check != old.next_check
+            && matches!(&fields.next_check, AdvisoryCheck::Date { .. });
+        if changed_wait || changed_check {
+            ctx.link(c, id).await?;
+        }
+    }
     let linked_goal_id = match fields.goal {
         GoalLink::Unknown => None,
         GoalLink::Linked { goal_id } => Some(goal_id.to_string()),
