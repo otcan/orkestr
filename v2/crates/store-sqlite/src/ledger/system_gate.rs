@@ -26,6 +26,7 @@ pub(crate) struct Facts {
     /// A release cut this process accepted (ORK-902) still holds inputs of
     /// the conversation (`production_runtime/ledger_system.rs`).
     pub held_by_cut: bool,
+    pub goal_completion_enabled: bool,
     pub now: i64,
 }
 
@@ -67,7 +68,15 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     }
     let (limits, _) = limits_in(c, &me, &conversation).await?;
     let now = facts.now;
-    let held = if limits.disabled() {
+    let goal_completion =
+        super::goal_completion::admission(c, &me, due, facts.goal_completion_enabled).await?;
+    if matches!(goal_completion, super::goal_completion::Admission::Stale) {
+        close(c, &me, due, SystemClosed::Replaced, now).await?;
+        return Ok(Gate::Closed);
+    }
+    let held = if limits.disabled()
+        || matches!(goal_completion, super::goal_completion::Admission::Disabled)
+    {
         Some((SystemDeferral::Disabled, now + 15 * MINUTE_MS, DEFERRED))
     } else if task.control == TaskControl::Paused {
         Some((SystemDeferral::Paused, now + MINUTE_MS, DEFERRED))

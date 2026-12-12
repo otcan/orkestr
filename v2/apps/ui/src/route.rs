@@ -2,6 +2,7 @@
 //! reload keeps the view and back/forward move between views:
 //!
 //! - `#conversation/<id>` (chat) or `#conversation/<id>/<tab>`
+//! - `#conversation/<id>?question=<event>&at=<sequence>` (accepted question)
 //! - `#v1/<thread>`: a linked V1 chat
 //! - `#host` (overview) and `#host/details?range=15m|1h|24h|7d`
 //! - `/virtual-desks`: owner-wide desks (old `#conversation/<id>/virtual-desks`
@@ -23,7 +24,7 @@
 //! keeps the rest under "More" ([`Tab::MORE`]); [`Tab::GLOBAL`] views belong
 //! to the app header and never take a conversation's scope.
 use crate::task_center::TaskFilters;
-use orkestr_v2_contracts::HostMetricsRange;
+use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -171,6 +172,10 @@ pub enum Route {
         id: String,
         tab: Tab,
     },
+    ConversationQuestion {
+        id: String,
+        anchor: QuestionAnchor,
+    },
     V1Thread {
         thread: String,
     },
@@ -203,6 +208,18 @@ fn thread(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+fn question_anchor(query: &str) -> Option<QuestionAnchor> {
+    let (id, sequence) = query.strip_prefix("question=")?.split_once("&at=")?;
+    let acceptance_sequence: i64 = sequence.parse().ok()?;
+    if acceptance_sequence <= 0 || sequence != acceptance_sequence.to_string() {
+        return None;
+    }
+    Some(QuestionAnchor {
+        completion_event_id: EventId(uuid(id)?.parse().ok()?),
+        acceptance_sequence,
+    })
+}
+
 impl Route {
     pub fn is_task_center(&self) -> bool {
         matches!(
@@ -221,10 +238,13 @@ impl Route {
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
-            ["conversation", id] => Some(Route::Conversation {
-                id: uuid(id)?,
-                tab: Tab::Chat,
-            }),
+            ["conversation", id] => {
+                let id = uuid(id)?;
+                Some(match question_anchor(query) {
+                    Some(anchor) => Route::ConversationQuestion { id, anchor },
+                    None => Route::Conversation { id, tab: Tab::Chat },
+                })
+            }
             ["conversation", id, "virtual-desks"] => {
                 uuid(id)?;
                 Some(Route::VirtualDesks)
@@ -288,6 +308,10 @@ impl Route {
             Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
+            Route::ConversationQuestion { id, anchor } => format!(
+                "#conversation/{id}?question={}&at={}",
+                anchor.completion_event_id, anchor.acceptance_sequence
+            ),
             Route::V1Thread { thread } => format!("#v1/{thread}"),
             Route::Host { charts: false, .. } => "#host".into(),
             Route::Host {

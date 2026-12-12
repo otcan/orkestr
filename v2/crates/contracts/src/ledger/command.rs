@@ -23,6 +23,9 @@ pub enum LedgerCommand {
     TaskControl(TaskControlCommand),
     #[serde(rename = "request.open")]
     RequestOpen(RequestOpen),
+    /// Agent-only information request, published with its accepted thread reply.
+    #[serde(rename = "request.stage")]
+    RequestStage(RequestOpen),
     #[serde(rename = "request.cancel")]
     RequestCancel(RequestCancel),
     #[serde(rename = "request.respond")]
@@ -76,6 +79,7 @@ impl LedgerCommand {
             Self::TaskComplete(_) => "task.complete",
             Self::TaskControl(_) => "task.control",
             Self::RequestOpen(_) => "request.open",
+            Self::RequestStage(_) => "request.stage",
             Self::RequestCancel(_) => "request.cancel",
             Self::RequestRespond(_) => "request.respond",
             Self::RequestBindMessage(_) => "request.bind_message",
@@ -105,6 +109,17 @@ impl LedgerCommand {
             Self::TaskComplete(c) => c.is_valid(),
             Self::TaskControl(c) => c.is_valid(),
             Self::RequestOpen(c) => c.is_valid(),
+            Self::RequestStage(c) => {
+                c.is_valid()
+                    && c.task_id.is_some()
+                    && c.blocking
+                    && matches!(
+                        c.request_kind,
+                        RequestKind::Information | RequestKind::Choice
+                    )
+                    && c.context.is_some()
+                    && !c.question.contains(['\r', '\n'])
+            }
             Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
             Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
             Self::RequestBindMessage(c) => {
@@ -469,6 +484,8 @@ pub struct LedgerReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_question: Option<Box<StagedQuestion>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<ContinuationRef>,
@@ -502,6 +519,17 @@ pub struct RequestRef {
     pub short_ref: String,
     pub revision: i64,
     pub state: RequestState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedQuestion {
+    pub id: LedgerRequestId,
+    pub number: i64,
+    pub run_id: uuid::Uuid,
+    pub goal_id: LedgerGoalId,
+    pub goal_revision: i64,
+    pub task_revision: i64,
+    pub draft: RequestOpen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,10 @@ use super::{
 };
 use orkestr_v2_contracts::{
     ledger::{task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
-    task_center::{TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow},
+    task_center::{
+        TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow,
+        TaskRuntimeObservation,
+    },
     ConversationId,
 };
 use std::{cmp::Reverse, collections::BTreeMap, fmt, str::FromStr};
@@ -283,6 +286,19 @@ async fn project(
     let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
         super::super::work::progress_on_subject(c, owner, subject, true).await?;
+    let work_turn = super::super::work_turn::card(c, owner, &task.id, now).await?;
+    let linked_runtime = if task.facts.running {
+        Some(TaskRuntimeObservation::Running)
+    } else if task.facts.queued {
+        Some(TaskRuntimeObservation::Queued)
+    } else if task.facts.latest_run.as_deref() == Some("awaiting_acceptance") {
+        Some(TaskRuntimeObservation::AwaitingAcceptance)
+    } else {
+        work_turn
+            .continuing
+            .as_ref()
+            .map(|_| TaskRuntimeObservation::Idle)
+    };
     Ok((
         TaskRow {
             conversation: TaskCenterConversation {
@@ -315,6 +331,9 @@ async fn project(
             due_ms: task.deadline_ms,
             work_fields,
             last_verified_progress,
+            work_turn_repair: work_turn.repair,
+            internal_work: work_turn.continuing,
+            linked_runtime,
             signals: Default::default(),
         },
         requests.len() > LEDGER_PAGE_MAX as usize,

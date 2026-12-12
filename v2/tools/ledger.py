@@ -258,7 +258,7 @@ def build_command(args):
             body['action'] = {'digest': args.action_digest, 'summary': args.action_summary}
         if args.expires is not None:
             body['expires_ms'] = instant_ms(args.expires)
-        return {'kind': 'request.open', **body}
+        return {'kind': 'request.stage' if getattr(args, 'in_thread', False) else 'request.open', **body}
     if action == 'request-cancel':
         return {'kind': 'request.cancel', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
                 **({} if args.reason is None else {'reason': args.reason})}
@@ -296,7 +296,7 @@ def receipt_lines(receipt):
     blockers = receipt.get('remaining_blockers') or []
     replay = ['This is the earlier result of the same command; run snapshot for the current state.'] \
         if receipt.get('duplicate') else []
-    if note == 'unchanged' or validation == 'duplicate':
+    if note in ('unchanged', 'already_staged') or validation == 'duplicate':
         return ['Already recorded; nothing new was started.'], True
     if validation == 'conflict':
         return replay + ['This request was already answered differently; the answer is kept but not applied.'], False
@@ -412,19 +412,7 @@ def parser():
                         '; the reference may contain colons, the validation text may not')
     p.add_argument('--expected-revision', type=int)
 
-    p = mutation('request-open')
-    p.add_argument('--key', required=True, help='stable request key; reusing it revises the same request')
-    p.add_argument('--task', metavar='TASK_ID')
-    p.add_argument('--kind', required=True, choices=REQUEST_KINDS)
-    p.add_argument('--question', required=True)
-    p.add_argument('--context')
-    p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL', help='choice options (2-8)')
-    p.add_argument('--recommended')
-    p.add_argument('--after-answer', required=True, help='what you will do after the answer')
-    p.add_argument('--non-blocking', action='store_true')
-    p.add_argument('--action-digest', help='sha256 of the exact action (approval only)')
-    p.add_argument('--action-summary')
-    p.add_argument('--expires', help='ISO 8601 with an offset')
+    WAITS.add_request_parser(mutation, REQUEST_KINDS)
 
     p = mutation('request-cancel')
     p.add_argument('request_id')
@@ -481,7 +469,8 @@ def main(argv=None):
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
-        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS or getattr(args, 'register', False)
+        fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'
+        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if fresh_id
                                          else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)

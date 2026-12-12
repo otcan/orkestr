@@ -698,6 +698,12 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
 
+#### Goal completion pilot
+
+The pilot is off by default. After owner approval for one dedicated conversation, the release operator may set `goal_completion_pilot_conversation` to its canonical UUID in the private `ORKESTR_V2_TIMER_CONFIG` JSON. Core requires its normal native execution configuration, the authenticated durable timer supervisor, and the conversation's existing Tasks enrollment and Goals opt-in. An absent or invalid optional selector leaves the pilot off. Remove the field and restart through the normal release procedure to stop new scheduling and defer any unadmitted pilot continuation. Remove it before starting a server revision older than the pilot.
+
+The ordinary completion command and timer sweep share one continuation decision. The sweep examines up to eight missed completion receipts per timer pass, from the last 24 hours and from succeeded canonical Deep runs. The receipt must prove an exact committed task completion in that conversation under the original run. A unique active, owner-created successor with an unchanged owner goal link and recorded dependency is required. Core rechecks waits, approval blockers and the owner Stop boundary, and admits via the usual continuation and rate-limit gates. The pilot neither creates successor tasks nor infers completion from successful provider execution.
+
 ## 16. Task Center P0 read projection
 
 The Task Center exposes three read-only routes to the interactive owner browser

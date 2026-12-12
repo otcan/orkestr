@@ -25,7 +25,7 @@ mod acceptance_process_tests;
 #[cfg(test)]
 mod acceptance_tests;
 mod accepted_results;
-pub(crate) use accepted_results::accepted_quote;
+pub(crate) use accepted_results::{accepted_question_sources, accepted_quote};
 #[cfg(test)]
 mod accepted_results_tests;
 mod admission;
@@ -152,7 +152,7 @@ mod worker_tasks;
 pub use worker::*;
 pub use worker_tasks::WorkerTaskClaim;
 mod agent_timers;
-pub(crate) use agent_timers::agent_grant_turn;
+pub(crate) use agent_timers::{agent_grant_turn, agent_has_ledger_read};
 #[cfg(test)]
 pub(crate) mod ledger_fixture;
 mod ledger_system;
@@ -292,6 +292,7 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
             agent_timer_daily: self.agent_timer_daily,
+            goal_completion_pilot: self.goal_completion_pilot.clone(),
             coordinator_config: None,
             changes: self.changes.clone(),
             pool: self.pool.clone(),
@@ -321,6 +322,7 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
             agent_timer_daily: self.agent_timer_daily,
+            goal_completion_pilot: store.goal_completion_pilot.clone(),
             coordinator_config: None,
             changes: store.changes.clone(),
             pool: store.pool.clone(),

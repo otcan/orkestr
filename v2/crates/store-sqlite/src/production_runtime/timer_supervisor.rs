@@ -109,6 +109,7 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: self.deep_burst_quiet_ms,
             agent_timer_daily: self.agent_timer_daily,
+            goal_completion_pilot: self.goal_completion_pilot.clone(),
             coordinator_config: None,
             changes: self.changes.clone(),
             pool: self.pool.clone(),

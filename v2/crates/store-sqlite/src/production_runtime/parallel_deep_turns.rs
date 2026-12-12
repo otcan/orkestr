@@ -37,7 +37,7 @@ fn excerpt(text: &str, limit: usize) -> &str {
 }
 
 /// The run's slot (0 = canonical writer, or a pre-83 test schema).
-async fn slot_of(tx: &mut SqliteConnection, run: &SqliteRow) -> Result<i64> {
+pub(super) async fn slot_of(tx: &mut SqliteConnection, run: &SqliteRow) -> Result<i64> {
     if run.get::<&str, _>("role") != "deep" || !super::parallel_deep::present(tx).await? {
         return Ok(0);
     }

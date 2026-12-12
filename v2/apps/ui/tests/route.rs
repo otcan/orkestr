@@ -1,4 +1,4 @@
-use orkestr_v2_contracts::HostMetricsRange;
+use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
 use orkestr_v2_ui::route::{Route, Tab};
 
 const ID: &str = "969f5efc-a8f6-4112-a84c-6224d4c38174";
@@ -6,6 +6,15 @@ const ID: &str = "969f5efc-a8f6-4112-a84c-6224d4c38174";
 #[test]
 fn every_view_round_trips_through_its_fragment() {
     let routes = [
+        Route::ConversationQuestion {
+            id: ID.into(),
+            anchor: QuestionAnchor {
+                completion_event_id: EventId(
+                    "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                ),
+                acceptance_sequence: 57,
+            },
+        },
         Route::Conversation {
             id: ID.into(),
             tab: Tab::Chat,
@@ -78,6 +87,25 @@ fn every_view_round_trips_through_its_fragment() {
             tab: Tab::Chat
         })
     );
+}
+
+#[test]
+fn malformed_question_anchor_opens_only_the_conversation() {
+    let expected = Route::Conversation {
+        id: ID.into(),
+        tab: Tab::Chat,
+    };
+    for query in [
+        "question=missing&at=3",
+        "question=00000000-0000-0000-0000-000000000000&at=3",
+        "question=00000000-0000-4000-8000-000000000001&at=0",
+        "question=00000000-0000-4000-8000-000000000001&at=9223372036854775808",
+    ] {
+        assert_eq!(
+            Route::parse(&format!("#conversation/{ID}?{query}")),
+            Some(expected.clone())
+        );
+    }
 }
 
 #[test]

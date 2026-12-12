@@ -10,6 +10,11 @@ pub fn anchor(id: &str) -> String {
     format!("transcript-message-{id}")
 }
 
+pub fn focus(target: &str) {
+    let id = serde_json::json!(anchor(target));
+    let _ = document::eval(&format!("const row = document.getElementById({id}); if (row) {{ row.focus({{preventScroll: true}}); row.scrollIntoView({{block: 'center', inline: 'nearest'}}); }} return null;"));
+}
+
 /// Only rows with visible text can serve as quote targets.
 pub fn loaded_targets(
     rows: &[Row],
@@ -52,10 +57,7 @@ pub fn TranscriptQuote(quote: ReplyTo, #[props(default)] target: Option<String>)
         blockquote { class: "reply-quote transcript-quote", "data-reply-quote": "true", "data-reply-unavailable": "{!available}",
             if let Some(target) = target {
                 button { r#type: "button", class: "quote-jump", "aria-label": "Go to quoted message", "aria-description": "{label}. {snippet}",
-                    onclick: move |_| {
-                        let id = serde_json::json!(anchor(&target));
-                        let _ = document::eval(&format!("const row = document.getElementById({id}); if (row) {{ row.focus({{preventScroll: true}}); row.scrollIntoView({{block: 'center', inline: 'nearest'}}); }} return null;"));
-                    },
+                    onclick: move |_| focus(&target),
                     cite { "{label}" }
                     span { class: "quote-snippet", "{snippet}" }
                 }

@@ -79,7 +79,8 @@ function answerPayload(state, payload) {
   const n = Number(payload.slice(-4)) - 7300;
   const markers = { 26: '  NO_REPLY\n', 27: '`NO_REPLY`', 28: 'Why does NO_REPLY appear?' };
   if (n < 1 || n > (state.silentReplies ? 28 : 25) || payload !== uuid(7300 + n)) return null;
-  return { payload_id: payload, conversation_id: C, run_id: uuid(7000 + n), text: markers[n] ?? `Synthetic answer ${n}` };
+  const question = state.anchoredQuestion?.answer === n ? state.anchoredQuestion.text : undefined;
+  return { payload_id: payload, conversation_id: C, run_id: uuid(7000 + n), text: question ?? markers[n] ?? `Synthetic answer ${n}` };
 }
 
 export async function conversationApi(state, req, res, url) {

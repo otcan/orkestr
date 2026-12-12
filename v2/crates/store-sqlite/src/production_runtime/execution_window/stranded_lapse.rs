@@ -127,6 +127,9 @@ impl Store {
                 if terminal != 1 {
                     return Err(RuntimeStoreError::Fenced);
                 }
+                crate::ledger::work_turn::record(&mut tx, &run, true)
+                    .await
+                    .map_err(db)?;
                 failed.push(RunId(run.parse().map_err(db)?));
             }
         }

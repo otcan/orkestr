@@ -383,3 +383,41 @@ async fn ordinary_output_pump_journals_started_and_completion_proposal() {
 async fn ordinary_output_pump_commits_progress_before_completion_proposal() {
     exercise(false, "subscription:local", false, Some(true)).await;
 }
+
+#[test]
+fn current_work_budget_preserves_input_and_exact_links() {
+    let full = json!({
+        "version": 1, "state": "available", "conversation_id": "synthetic-conversation",
+        "current_task_id": "synthetic-task", "selected_goal_id": "synthetic-goal",
+        "requests": [{"ref": "R-1", "blocking": true}], "tasks": [{"title": "Synthetic report"}],
+    });
+    let text = "Open the report.\nOriginal input stays intact.";
+    let rendered = with_current_work(text, Some(&full));
+    assert!(rendered.contains("Synthetic report"));
+    assert!(rendered.ends_with(text));
+    assert_eq!(with_current_work(text, None), text);
+
+    let input = "é".repeat((house_rules::PROVIDER_INPUT_MAX - 400) / 2);
+    let mut large = full;
+    large["tasks"][0]["title"] = json!("x".repeat(4_096));
+    let rendered = with_current_work(&input, Some(&large));
+    assert!(rendered.contains("details_omitted"));
+    assert!(rendered.contains("synthetic-task"));
+    assert!(rendered.contains("R-1"));
+    assert!(rendered.ends_with(&input));
+    assert!(rendered.len() <= house_rules::PROVIDER_INPUT_MAX);
+
+    let input = "x".repeat(house_rules::PROVIDER_INPUT_MAX - 100);
+    let rendered = with_current_work(&input, Some(&large));
+    assert!(rendered.contains("current work omitted"));
+    assert!(rendered.ends_with(&input));
+    assert!(rendered.len() <= house_rules::PROVIDER_INPUT_MAX);
+
+    let heavily_escaped = "\"".repeat(25_000);
+    assert!(current_work::fit_current_work(
+        &heavily_escaped,
+        &large,
+        house_rules::PROVIDER_INPUT_MAX
+    )
+    .is_none());
+}

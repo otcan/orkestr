@@ -41,6 +41,7 @@ async fn current(
         .await?;
     if authority.provider.run.role != Role::Deep
         || authority.provider.run.purpose != AdmissionPurpose::Execution
+        || super::parallel_deep_turns::slot_of(conn, &row).await? != 0
         || row.get::<&str, _>("state") != "running"
         || row.get::<&str, _>("dispatch_state") != "delivery_unknown"
     {

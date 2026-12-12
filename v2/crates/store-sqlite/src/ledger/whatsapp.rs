@@ -142,7 +142,7 @@ fn render(requests: &[LedgerRequest], final_text: &str) -> Option<WhatsappLedger
     })
 }
 
-fn question_words(text: &str) -> String {
+pub(super) fn question_words(text: &str) -> String {
     let words = text
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())

@@ -24,6 +24,7 @@ pub struct ConsumedSteering {
     pub(super) nonce: String,
     pub(super) offset: usize,
     pub(super) poisoned: bool,
+    pub(super) current_work: Option<serde_json::Value>,
 }
 pub enum SteeringConsumption {
     Deliver(Box<ConsumedSteering>),
@@ -48,6 +49,10 @@ impl ConsumedSteering {
     }
     pub fn text(&self) -> &str {
         &self.reservation.text
+    }
+    /// Current-conversation facts at the steer, refreshed as part of consumption.
+    pub fn current_work(&self) -> Option<&serde_json::Value> {
+        self.current_work.as_ref()
     }
     pub fn written_bytes(&self) -> usize {
         self.offset
