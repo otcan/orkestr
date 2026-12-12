@@ -93,7 +93,7 @@ async fn terminal_turn_only_flags_an_open_task_without_a_next_step() {
             goals,
             ..Default::default()
         };
-        let threads = super::super::threads::list(&mut tx, &owner, due, &query, "[]")
+        let threads = super::super::threads::list(&mut tx, &owner, due, &query, "[]", None)
             .await
             .unwrap();
         let preview = &threads

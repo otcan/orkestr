@@ -3,6 +3,7 @@ use crate::ledger::{
     tests_goal_completion::{setup, successor},
     *,
 };
+use orkestr_v2_contracts::task_center::{GoalThreadFilter, ThreadListQuery};
 
 async fn visible(lab: &Lab, store: &Store) -> LedgerGoal {
     store
@@ -12,6 +13,28 @@ async fn visible(lab: &Lab, store: &Store) -> LedgerGoal {
         .goals
         .into_iter()
         .next()
+        .unwrap()
+}
+
+async fn visible_by_thread(lab: &Lab, store: &Store, id: LedgerGoalId) -> LedgerGoal {
+    store
+        .task_center_threads(
+            lab.case.browser(),
+            lab.case.owner(),
+            &ThreadListQuery {
+                goals: Some(GoalThreadFilter::WithGoals),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|row| row.conversation.id == lab.c)
+        .unwrap()
+        .goals
+        .into_iter()
+        .find(|goal| goal.id == id)
         .unwrap()
 }
 
@@ -64,6 +87,22 @@ async fn completion_check_records_no_matching_successor_and_reuses_the_original_
         .unwrap()
         .rows;
     assert_eq!(rows[0].goal.completion_check.as_ref(), Some(&check));
+    assert_eq!(
+        visible_by_thread(&lab, &pilot, goal.id)
+            .await
+            .completion_check,
+        Some(check)
+    );
+    let other_pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(ConversationId(Uuid::new_v4()));
+    for store in [lab.store(), &other_pilot] {
+        assert!(visible_by_thread(&lab, store, goal.id)
+            .await
+            .completion_check
+            .is_none());
+    }
     assert_eq!(goal.revision, 1);
     assert_eq!(
         goal.state.objective.as_deref(),
@@ -77,6 +116,14 @@ async fn completion_check_records_no_matching_successor_and_reuses_the_original_
         1
     );
     assert!(lab.detail(target).await.system_continuations.is_empty());
+    pilot
+        .set_task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c, false)
+        .await
+        .unwrap();
+    assert!(visible_by_thread(&lab, &pilot, goal.id)
+        .await
+        .completion_check
+        .is_none());
     lab.finish().await;
 }
 
