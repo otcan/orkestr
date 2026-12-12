@@ -42,7 +42,7 @@ async fn current_work_uses_an_exact_message_link_and_stays_in_its_conversation()
         .unwrap();
     let before = before.current_work.unwrap();
     assert!(before["current_task_id"].is_null());
-    let other = lab.case.conversation("Other scope").await;
+    let other = lab.case.conversation("Other-scope").await;
     let other_grant = lab.case.grant(&other).await;
     assert!(lab
         .store()

@@ -4,7 +4,7 @@ use orkestr_v2_server::{
     router_with_google_catalog, AppState,
 };
 use orkestr_v2_store_sqlite::{store_diagnostics::Operation as StoreOperation, Store};
-use std::{ffi::OsStr, path::PathBuf};
+use std::path::PathBuf;
 mod bind_config;
 #[cfg(target_os = "linux")]
 mod password_recovery;
@@ -54,28 +54,6 @@ fn deep_burst_quiet_ms(value: Option<&str>) -> i64 {
             DEFAULT_DEEP_BURST_QUIET_MS
         }
     }
-}
-
-const GOAL_COMPLETION_PILOT_ENV: &str = "ORKESTR_V2_GOAL_COMPLETION_PILOT_CONVERSATION";
-
-fn goal_completion_pilot(
-    value: Option<&OsStr>,
-    native_execution: bool,
-    durable_timers: bool,
-) -> Option<orkestr_v2_contracts::ConversationId> {
-    let value = value?;
-    if !native_execution || !durable_timers {
-        eprintln!("{GOAL_COMPLETION_PILOT_ENV} requires native execution and the durable timer supervisor; pilot off");
-        return None;
-    }
-    let canonical = value.to_str().and_then(|value| {
-        let id = uuid::Uuid::parse_str(value).ok()?;
-        (!id.is_nil() && id.to_string() == value).then_some(id)
-    });
-    if canonical.is_none() {
-        eprintln!("{GOAL_COMPLETION_PILOT_ENV} requires one canonical non-nil conversation UUID; pilot off");
-    }
-    canonical.map(orkestr_v2_contracts::ConversationId)
 }
 
 /// Agent timers' rolling 24-hour create cap: the server default (chats with
@@ -140,12 +118,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "ORKESTR_V2_BOOTSTRAP_TOKEN is required")?;
     let execution_config = std::env::var_os("ORKESTR_V2_EXECUTION_CONFIG");
     let execution_set = std::env::var_os("ORKESTR_V2_EXECUTION_SET");
-    let timer_config = std::env::var_os("ORKESTR_V2_TIMER_CONFIG");
-    let pilot = goal_completion_pilot(
-        std::env::var_os(GOAL_COMPLETION_PILOT_ENV).as_deref(),
-        execution_config.is_some() ^ execution_set.is_some(),
-        timer_config.is_some(),
-    );
+    let beta = std::env::var_os("ORKESTR_V2_BETA_CONFIG");
+    let timer_config = std::env::var_os("ORKESTR_V2_TIMER_CONFIG").map(PathBuf::from);
+    let pilot = match (&timer_config, &beta, &execution_config, &execution_set) {
+        (Some(file), Some(_), None, None)
+        | (Some(file), None, Some(_), None)
+        | (Some(file), None, None, Some(_)) => {
+            orkestr_v2_server::timer_bootstrap::TimerSupervisorBootstrap::goal_completion_pilot(
+                &home, file,
+            )?
+        }
+        _ => None,
+    };
     let database = home.join("core.sqlite3");
     let store = match StoreOperation::Startup.scope(Store::open(&database)).await {
         Ok(store) => store,
@@ -198,14 +182,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let deploy_drain = state.deploy_drain();
     deploy_drain.bind(&home);
     deploy_drain.start();
-    let beta = std::env::var_os("ORKESTR_V2_BETA_CONFIG");
     if let Some(path) = &beta {
         // Timers may run beside beta windows: occurrences queue their Deep turn
         // through the same durable window queue as owner input.
-        if ["ORKESTR_V2_EXECUTION_CONFIG", "ORKESTR_V2_EXECUTION_SET"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some())
-        {
+        if execution_config.is_some() || execution_set.is_some() {
             return Err(
                 "beta configuration cannot be combined with execution configuration".into(),
             );
@@ -314,7 +294,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             let bootstrap = orkestr_v2_server::timer_bootstrap::TimerSupervisorBootstrap::new(
                 store.clone(),
                 home.clone(),
-                PathBuf::from(file),
+                file,
             );
             let supervisor = bootstrap.acquire().await?;
             if supervisor.is_none() {
@@ -443,32 +423,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        agent_timer_daily_caps, coordinator_config_path, deep_burst_quiet_ms,
-        goal_completion_pilot, OsStr, PathBuf,
-    };
-
-    #[test]
-    fn goal_completion_pilot_needs_one_pinned_conversation_and_both_runtime_paths() {
-        let id = "21516a42-b166-4a2d-b224-363ec3fe3ad3";
-        assert!(goal_completion_pilot(None, true, true).is_none());
-        assert!(goal_completion_pilot(Some(OsStr::new(id)), false, true).is_none());
-        assert!(goal_completion_pilot(Some(OsStr::new(id)), true, false).is_none());
-        for invalid in [
-            "",
-            "all",
-            "00000000-0000-0000-0000-000000000000",
-            &format!("{id},{id}"),
-        ] {
-            assert!(goal_completion_pilot(Some(OsStr::new(invalid)), true, true).is_none());
-        }
-        assert_eq!(
-            goal_completion_pilot(Some(OsStr::new(id)), true, true)
-                .unwrap()
-                .to_string(),
-            id
-        );
-    }
+    use super::{agent_timer_daily_caps, coordinator_config_path, deep_burst_quiet_ms, PathBuf};
 
     #[test]
     fn coordinator_config_file_override() {

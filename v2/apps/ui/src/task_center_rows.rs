@@ -8,7 +8,7 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{LedgerTaskDetail, NeedsYouRequest, RecordedWait, ResponsibleParty},
-    task_center::{TaskCenterConversation, TaskRow},
+    task_center::{TaskCenterConversation, TaskCenterState, TaskRow, TaskRuntimeObservation},
     ConversationId, SidebarEntry,
 };
 use orkestr_v2_ui::{
@@ -236,9 +236,6 @@ fn TaskItem(row: TaskRow) -> Element {
         (None, _) => "No linked goal".into(),
     };
     let goal_objective = row.goal_context.and_then(|goal| goal.objective);
-    let responsible = row
-        .responsible
-        .or_else(|| responsible_label(&row.work_fields.responsible, Some(&row.conversation)));
     let next_check = row
         .next_check_ms
         .map(|ms| format!("{} UTC", orkestr_v2_ui::host_metrics::clock(ms, 0, true)))
@@ -256,6 +253,18 @@ fn TaskItem(row: TaskRow) -> Element {
         }
         .to_owned()
     });
+    let internal_work = row
+        .internal_work
+        .as_ref()
+        .filter(|_| row.linked_runtime == Some(TaskRuntimeObservation::Idle));
+    let show_internal_work = internal_work.is_some();
+    let responsible = row
+        .responsible
+        .or_else(|| responsible_label(&row.work_fields.responsible, Some(&row.conversation)))
+        .or_else(|| show_internal_work.then(|| "Thread agent".to_owned()));
+    let internal_next_action = internal_work
+        .map(|work| work.next_action.clone())
+        .filter(|next| row.next_action.as_ref() != Some(next));
     rsx! {
         li { class: "task-center-row", "data-task": "{row.task_id}", "data-state": state_slug(row.state),
             "data-goal": row.goal_id.map(|id| id.to_string()),
@@ -263,7 +272,12 @@ fn TaskItem(row: TaskRow) -> Element {
                 h4 { class: if row.current_task.is_none() { "task-center-unknown" },
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
-                span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
+                if show_internal_work {
+                    span { class: "task-center-chip", "Working internally" }
+                }
+                if !show_internal_work || row.state != TaskCenterState::Unknown {
+                    span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
+                }
             }
             if let Some(signal) = row.signals.rows.first() {
                 p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
@@ -282,11 +296,17 @@ fn TaskItem(row: TaskRow) -> Element {
                 if turn_repair.is_some() {
                     Field { label: "Thread agent needs to reconcile", value: turn_repair }
                 }
-                if row.waiting_for.is_some() || !has_conditions {
+                if show_internal_work {
+                    Field { label: "Linked runtime", value: Some("Idle".to_owned()) }
+                }
+                if row.waiting_for.is_some() || (!has_conditions && !show_internal_work) {
                     Field { label: "Waiting for", value: row.waiting_for }
                 }
                 Field { label: "Responsible", value: responsible }
                 Field { label: "Next action", value: row.next_action }
+                if internal_next_action.is_some() {
+                    Field { label: "Thread agent’s next action", value: internal_next_action }
+                }
                 if next_check.is_some() {
                     Field { label: "Next check", value: next_check }
                 }

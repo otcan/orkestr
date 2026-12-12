@@ -146,6 +146,7 @@ pub(crate) async fn read(
         "current_task_id": current, "current_task_ambiguous": linked.len() > 1,
         "selected_goal_id": selected, "goals_enabled": goals.goals_enabled,
         "tasks": tasks, "goals": goal_summaries, "requests": requests,
+        "unpublished_questions": staged_question::awaiting_publication(c, owner, conversation).await?,
         "more_rows": task_rows.len() > CONTEXT_ROWS as usize
             || goals.total > CONTEXT_ROWS as u64 || request_rows.len() > CONTEXT_ROWS as usize,
         "refresh": "scoped task-ledger tool: snapshot --json",

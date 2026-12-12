@@ -44,3 +44,48 @@ fn timer_bootstrap_config_has_no_clock_provider_issuer_or_unknown_fields() {
     )
     .is_err());
 }
+
+#[test]
+fn goal_completion_pilot_reads_only_one_conversation_from_the_private_timer_config() {
+    let root = std::env::temp_dir().join(format!("timer-pilot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("timers.json");
+    let write = |setting: Option<serde_json::Value>| {
+        let mut config = serde_json::json!({"schema_version":1,"machine_token_file":"/tmp/fake"});
+        if let Some(setting) = setting {
+            config["goal_completion_pilot_conversation"] = setting;
+        }
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(None);
+    assert!(
+        TimerSupervisorBootstrap::goal_completion_pilot(&root, &path)
+            .unwrap()
+            .is_none()
+    );
+    let id = "21516a42-b166-4a2d-b224-363ec3fe3ad3";
+    for rejected in [
+        serde_json::json!(["21516a42-b166-4a2d-b224-363ec3fe3ad3"]),
+        serde_json::json!("all"),
+        serde_json::json!("00000000-0000-0000-0000-000000000000"),
+    ] {
+        write(Some(rejected));
+        assert!(
+            TimerSupervisorBootstrap::goal_completion_pilot(&root, &path)
+                .unwrap()
+                .is_none()
+        );
+    }
+    write(Some(serde_json::json!(id)));
+    assert_eq!(
+        TimerSupervisorBootstrap::goal_completion_pilot(&root, &path)
+            .unwrap()
+            .unwrap()
+            .to_string(),
+        id
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(TimerSupervisorBootstrap::goal_completion_pilot(&root, &path).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

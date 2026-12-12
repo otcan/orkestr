@@ -8,6 +8,7 @@ pub(crate) use recovery::recover;
 
 const MARKER: &str = "continuation.goal_completion_scheduled";
 const RECONCILED: &str = "task.goal_completion_reconciled";
+const DEFERRED: &str = "task.goal_completion_deferred";
 
 #[derive(sqlx::FromRow)]
 struct Candidate {
@@ -61,9 +62,10 @@ async fn reconcile(
     if claimed {
         return Ok(());
     }
-    // Both paths run in a writer transaction. The completion gets at most
-    // one selection even when reconciliation finds a wait or ambiguity.
-    schedule_successor(c, caller, &conversation, completed, source, recovery).await?;
+    // Both paths run in a writer transaction. A temporary blocker keeps the
+    // completion eligible for the timer's bounded retry instead of consuming it.
+    let decision =
+        schedule_successor(c, caller, &conversation, completed, source, recovery).await?;
     Log {
         owner: &owner,
         actor: LedgerActor::System,
@@ -77,7 +79,7 @@ async fn reconcile(
         "task",
         &source_id,
         source.revision,
-        RECONCILED,
+        decision,
     )
     .await?;
     Ok(())
@@ -90,7 +92,7 @@ async fn schedule_successor(
     completed: &LedgerReceipt,
     source: &TaskRef,
     recovery: Option<&recovery::Source>,
-) -> Result<()> {
+) -> Result<&'static str> {
     let owner = caller.owner().to_string();
     let candidates: Vec<Candidate> = sqlx::query_as(
         "SELECT t.id AS target,d.dependency_key AS dependency,g.id AS goal,
@@ -129,14 +131,14 @@ async fn schedule_successor(
     // Multiple ready successors need an explicit selection. Do not select
     // different work merely because an event or sweep examined it first.
     let [candidate] = candidates.as_slice() else {
-        return Ok(());
+        return Ok(RECONCILED);
     };
     if let Some(recovery) = recovery {
         if !recovery
             .still_authorized(c, &owner, conversation, source, candidate)
             .await?
         {
-            return Ok(());
+            return Ok(RECONCILED);
         }
     }
     let Candidate {
@@ -148,7 +150,7 @@ async fn schedule_successor(
     } = candidate;
     let target = LedgerTaskId(Uuid::parse_str(target).map_err(unavailable)?);
     let Some(run) = caller.run() else {
-        return Ok(());
+        return Ok(RECONCILED);
     };
     let goal_has_pending_follow_up: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l
@@ -170,7 +172,7 @@ async fn schedule_successor(
     .await
     .map_err(unavailable)?;
     if goal_has_pending_follow_up {
-        return Ok(());
+        return Ok(DEFERRED);
     }
     let already_caused: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ledger_system_continuations
@@ -186,11 +188,14 @@ async fn schedule_successor(
             .await?
             .0
             .disabled()
-        || !super::command::blockers(c, &owner, target, None)
-            .await?
-            .is_empty()
     {
-        return Ok(());
+        return Ok(RECONCILED);
+    }
+    if !super::command::blockers(c, &owner, target, None)
+        .await?
+        .is_empty()
+    {
+        return Ok(DEFERRED);
     }
     let command_id = format!("t32:{}:{goal}:{target_revision}", completed.event_sequence);
     let envelope = LedgerCommandEnvelope {
@@ -226,7 +231,7 @@ async fn schedule_successor(
         )
         .await?;
     }
-    Ok(())
+    Ok(RECONCILED)
 }
 
 pub(super) enum Admission {

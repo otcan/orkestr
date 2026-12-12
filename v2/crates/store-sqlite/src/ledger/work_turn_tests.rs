@@ -1,5 +1,7 @@
 use super::super::{tests_fixture::*, *};
-use orkestr_v2_contracts::task_center::{TaskListQuery, TaskRow, WorkTurnRepairReason};
+use orkestr_v2_contracts::task_center::{
+    TaskCenterState, TaskListQuery, TaskRow, TaskRuntimeObservation, WorkTurnRepairReason,
+};
 
 async fn owner_task(lab: &Lab, key: &str, source: Vec<Uuid>) -> LedgerTaskId {
     lab.owner(
@@ -107,7 +109,8 @@ async fn changed_checkpoint_completion_and_current_wait_have_distinct_outcomes()
     let completed = lab.task("completed").await;
     let waiting = lab.task("waiting").await;
     let scheduled = lab.task("scheduled").await;
-    lab.agent("checked", checkpoint(checked, 1, Some("Check page two")))
+    let checkpoint_receipt = lab
+        .agent("checked", checkpoint(checked, 1, Some("Check page two")))
         .await
         .unwrap();
     lab.agent("completed", complete(completed)).await.unwrap();
@@ -130,10 +133,60 @@ async fn changed_checkpoint_completion_and_current_wait_have_distinct_outcomes()
     assert_eq!(actual[&completed.to_string()], "task.work_turn_completed");
     assert_eq!(actual[&waiting.to_string()], "task.work_turn_waiting");
     assert_eq!(actual[&scheduled.to_string()], "task.work_turn_waiting");
+    let page = rows(&lab).await;
+    let row = page.iter().find(|row| row.task_id == checked).unwrap();
+    assert_eq!(row.state, TaskCenterState::Unknown);
+    assert_eq!(row.linked_runtime, Some(TaskRuntimeObservation::Idle));
+    let internal = row.internal_work.as_ref().unwrap();
+    assert_eq!(internal.run_id, lab.run);
+    assert_eq!(internal.next_action, "Check page two");
+    assert_eq!(
+        internal.checkpoint_event_sequence,
+        checkpoint_receipt.event_sequence
+    );
+    assert!(page.iter().all(|row| row.work_turn_repair.is_none()));
+    assert!(page
+        .iter()
+        .filter(|row| row.task_id != checked)
+        .all(|row| row.internal_work.is_none()));
+    lab.owner(
+        "pause-internal",
+        control(checked, TaskControlOp::Pause, None),
+    )
+    .await
+    .unwrap();
     assert!(rows(&lab)
         .await
         .iter()
-        .all(|row| row.work_turn_repair.is_none()));
+        .all(|row| row.internal_work.is_none()));
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn internal_work_requires_the_exact_checkpoint_command_payload() {
+    let lab = Lab::new().await;
+    let task = lab.task("internal-proof").await;
+    lab.agent(
+        "unversioned-checkpoint",
+        LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+            task_id: task,
+            expected_revision: None,
+            checkpoint: "Read the synthetic fixture".into(),
+            next_step: Some("Review the synthetic evidence".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    lab.case.finish_turn(&lab.c, "internal-proof").await;
+    assert!(rows(&lab).await[0].internal_work.is_some());
+    // Simulate inconsistent persisted data at the same revision. The
+    // unproven replacement must not inherit the original receipt.
+    sqlx::query("UPDATE ledger_tasks SET next_step='Different step' WHERE id=?")
+        .bind(task.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    assert!(rows(&lab).await[0].internal_work.is_none());
     lab.finish().await;
 }
 

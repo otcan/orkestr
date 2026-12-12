@@ -458,3 +458,76 @@ async fn goal_completion_supervisor_respects_a_new_owner_stop() {
     );
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn goal_completion_defers_a_blocked_successor_until_the_recorded_blocker_resolves() {
+    let lab = Lab::new().await;
+    let (_, source, target) = setup(&lab).await;
+    let request = lab
+        .open("sample-blocker", ask("sample-blocker", Some(target)))
+        .await;
+    let pilot = lab
+        .store()
+        .clone()
+        .with_goal_completion_pilot(lab.c.clone());
+    pilot
+        .ledger_agent_command(
+            &lab.grant,
+            &lab.c,
+            &env("complete-source", complete(source)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_events WHERE event='task.goal_completion_deferred'")
+            .await,
+        1
+    );
+    lab.owner(
+        "remove-sample-blocker",
+        LedgerCommand::RequestCancel(RequestCancel {
+            request_id: request.id,
+            reason: Some("The synthetic acceptance was already recorded.".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    lab.case.finish_turn(&lab.c, "sample-blocker").await;
+
+    let supervisor = pilot
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
+
+    // Authoritative reconciliation accepts a pass timestamp, so exercise
+    // the retry after its cooldown without sleeping for five minutes.
+    let mut tx = lab
+        .store()
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    goal_completion::recover(&mut tx, lab.case.owner(), &lab.c, now_ms() + 300_001)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(true, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
+    supervisor.retire_timer_supervisor().await.unwrap();
+    assert_eq!(lab.detail(target).await.system_continuations.len(), 1);
+    lab.finish().await;
+}

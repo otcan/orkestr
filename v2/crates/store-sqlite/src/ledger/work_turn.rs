@@ -1,8 +1,11 @@
 //! Semantic outcome of a terminal primary turn for work with a verified task
 //! association. A final message can be accepted while a task still needs repair.
 //! These records do not change the task, run state, scheduler or delivery.
-use super::{command::Ctx, unavailable, Conn, ResourceError, Result};
-use orkestr_v2_contracts::task_center::{WorkTurnRepair, WorkTurnRepairReason};
+use super::{command::Ctx, command_digest, unavailable, Conn, ResourceError, Result};
+use orkestr_v2_contracts::{
+    ledger::{LedgerCommand, LedgerTaskId, TaskCheckpoint},
+    task_center::{InternalTaskWork, WorkTurnRepair, WorkTurnRepairReason},
+};
 use uuid::Uuid;
 
 const PREFIX: &str = "work-turn:";
@@ -160,7 +163,65 @@ pub(super) async fn repair(
     task: &str,
     now: i64,
 ) -> Result<Option<WorkTurnRepair>> {
-    let row: Option<(String, String, i64, i64)> = sqlx::query_as(
+    match outcome(c, owner, task, now).await? {
+        Some(row) => row.repair(),
+        None => Ok(None),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CardWork {
+    pub repair: Option<WorkTurnRepair>,
+    pub continuing: Option<InternalTaskWork>,
+}
+
+pub(super) async fn card(c: &mut Conn, owner: &str, task: &str, now: i64) -> Result<CardWork> {
+    let Some(row) = outcome(c, owner, task, now).await? else {
+        return Ok(CardWork::default());
+    };
+    Ok(CardWork {
+        repair: row.repair()?,
+        continuing: if row.event == "task.work_turn_continuing" {
+            continuing(c, owner, task, now, row).await?
+        } else {
+            None
+        },
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct Outcome {
+    event: String,
+    command_id: String,
+    sequence: i64,
+    occurred_ms: i64,
+}
+
+impl Outcome {
+    fn run(&self) -> Result<Uuid> {
+        self.command_id
+            .strip_prefix(PREFIX)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or(ResourceError::Unavailable)
+    }
+
+    fn repair(&self) -> Result<Option<WorkTurnRepair>> {
+        let reason = match self.event.as_str() {
+            "task.work_turn_repair_required" => WorkTurnRepairReason::MissingDisposition,
+            "task.work_turn_interrupted" => WorkTurnRepairReason::InterruptedWithoutDisposition,
+            _ => return Ok(None),
+        };
+        Ok(Some(WorkTurnRepair {
+            reason,
+            run_id: self.run()?,
+            event_sequence: self.sequence,
+            occurred_ms: self.occurred_ms,
+        }))
+    }
+}
+
+async fn outcome(c: &mut Conn, owner: &str, task: &str, now: i64) -> Result<Option<Outcome>> {
+    sqlx::query_as(
         "SELECT e.event,e.command_id,e.sequence,e.occurred_ms
          FROM ledger_tasks t JOIN ledger_events e ON e.entity_id=t.id AND e.owner_id=t.owner_id
                AND e.conversation_id=t.conversation_id AND e.entity_revision=t.revision
@@ -180,24 +241,86 @@ pub(super) async fn repair(
     .bind(now)
     .fetch_optional(c)
     .await
+    .map_err(unavailable)
+}
+
+#[derive(sqlx::FromRow)]
+struct Checkpoint {
+    checkpoint: String,
+    next_step: String,
+    digest: String,
+    revision: i64,
+    sequence: i64,
+}
+
+async fn continuing(
+    c: &mut Conn,
+    owner: &str,
+    task: &str,
+    now: i64,
+    turn: Outcome,
+) -> Result<Option<InternalTaskWork>> {
+    let row: Option<Checkpoint> = sqlx::query_as(&format!(
+        "SELECT t.checkpoint,t.next_step,r.digest,p.entity_revision AS revision,p.sequence
+         FROM ledger_tasks t
+         JOIN ledger_events p ON p.sequence=(
+           SELECT e.sequence FROM ledger_events e
+           WHERE e.owner_id=t.owner_id AND e.conversation_id=t.conversation_id
+             AND e.entity='task' AND e.entity_id=t.id AND e.event='task.checkpointed'
+           ORDER BY e.sequence DESC LIMIT 1
+         )
+         JOIN ledger_command_receipts r ON r.owner_id=t.owner_id AND r.scope='agent:'||t.conversation_id
+           AND r.kind='task.checkpoint' AND r.command_id=p.command_id AND r.created_ms=p.occurred_ms
+           AND json_extract(r.receipt,'$.applied')=1 AND json_extract(r.receipt,'$.event_sequence')=p.sequence
+           AND json_extract(r.receipt,'$.task.id')=t.id
+           AND json_extract(r.receipt,'$.task.revision')=p.entity_revision
+         WHERE t.owner_id=?1 AND t.id=?2 AND t.lifecycle='active'
+           AND t.checkpoint IS NOT NULL AND t.next_step IS NOT NULL AND p.sequence<?3
+           AND EXISTS(SELECT 1 FROM ledger_enrollments n WHERE n.owner_id=t.owner_id
+               AND n.conversation_id=t.conversation_id AND {})
+           AND EXISTS(SELECT 1 FROM ledger_events m WHERE m.owner_id=t.owner_id
+               AND m.conversation_id=t.conversation_id AND m.entity='task' AND m.entity_id=t.id
+               AND m.entity_revision=p.entity_revision AND m.event=?4 AND m.command_id=?5
+               AND m.actor='agent' AND m.channel='agent' AND m.sequence<p.sequence)
+           AND NOT EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=t.owner_id
+               AND q.conversation_id=t.conversation_id AND q.task_id=t.id AND q.state='response_received'
+               AND q.blocking=1 AND (q.expires_ms IS NULL OR q.expires_ms>?6))
+           AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=t.owner_id
+               AND w.conversation_id=t.conversation_id AND w.task_id=t.id
+               AND (json_extract(w.fields,'$.wait.kind')='conditions'
+                 OR json_extract(w.fields,'$.responsible.kind') IN ('owner','external')
+                 OR json_extract(w.fields,'$.next_check.kind')='date'))",
+        super::enrollment::PARTICIPATING,
+    ))
+    .bind(owner)
+    .bind(task)
+    .bind(turn.sequence)
+    .bind(CHECKPOINT)
+    .bind(&turn.command_id)
+    .bind(now)
+    .fetch_optional(c)
+    .await
     .map_err(unavailable)?;
-    let Some((event, key, event_sequence, occurred_ms)) = row else {
+    let Some(row) = row else {
         return Ok(None);
     };
-    let reason = match event.as_str() {
-        "task.work_turn_repair_required" => WorkTurnRepairReason::MissingDisposition,
-        "task.work_turn_interrupted" => WorkTurnRepairReason::InterruptedWithoutDisposition,
-        _ => return Ok(None),
+    let mut command = TaskCheckpoint {
+        task_id: LedgerTaskId(Uuid::parse_str(task).map_err(unavailable)?),
+        expected_revision: Some(row.revision - 1),
+        checkpoint: row.checkpoint,
+        next_step: Some(row.next_step.clone()),
     };
-    let run_id = key
-        .strip_prefix(PREFIX)
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .ok_or(ResourceError::Unavailable)?;
-    Ok(Some(WorkTurnRepair {
-        reason,
-        run_id,
-        event_sequence,
-        occurred_ms,
+    if command_digest(&LedgerCommand::TaskCheckpoint(command.clone()))? != row.digest {
+        // Legacy agents may omit the optimistic revision.
+        command.expected_revision = None;
+        if command_digest(&LedgerCommand::TaskCheckpoint(command))? != row.digest {
+            return Ok(None);
+        }
+    }
+    Ok(Some(InternalTaskWork {
+        run_id: turn.run()?,
+        checkpoint_event_sequence: row.sequence,
+        next_action: row.next_step,
     }))
 }
 

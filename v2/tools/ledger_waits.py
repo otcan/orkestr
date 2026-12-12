@@ -46,6 +46,11 @@ Rules
   Open requests only for new questions.
 - request-open prints a reference such as R-4. Your reply is the ONLY delivery
   to WhatsApp: include that reference and the question in your reply text.
+- For a new blocking information or choice question on a task linked to an
+  active goal, use request-open --in-thread with the task, exact question,
+  context and after-answer. Use the exact prepared R-n line in the final reply.
+  The request is visible when Core accepts that reply. The snapshot shows
+  unpublished questions for you to reconcile. Check it before retrying.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
   in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
   never bind one. The ledger records numbered replies to a Needs you footer
@@ -132,6 +137,25 @@ def registration(args, uuid_arg, error):
     return {'registration': values}
 
 
+def add_request_parser(mutation, kinds):
+    p = mutation('request-open')
+    p.add_argument('--key', required=True, help='stable request key; reusing it revises the same request')
+    p.add_argument('--task', metavar='TASK_ID')
+    p.add_argument('--kind', required=True, choices=kinds)
+    p.add_argument('--question', required=True)
+    p.add_argument('--context')
+    p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL', help='choice options (2-8)')
+    p.add_argument('--recommended')
+    p.add_argument('--after-answer', required=True, help='what you will do after the answer')
+    p.add_argument('--non-blocking', action='store_true')
+    p.add_argument('--in-thread', action='store_true',
+                   help='publish an initial linked information or choice question with its accepted reply')
+    p.add_argument('--action-digest', help='sha256 of the exact action (approval only)')
+    p.add_argument('--action-summary')
+    p.add_argument('--expires', help='ISO 8601 with an offset')
+
+
+
 def add_parsers(mutation):
     """Register the subcommands on ledger.py's parser (`mutation` adds --command-id)."""
     for action in TASK_ACTIONS:
@@ -207,6 +231,10 @@ def receipt_lines(receipt):
         lines.append(f'Automatic continuation scheduled for {utc(scheduled["due_ms"])} (hop {scheduled["hop"]}, '
                      f'id {scheduled["id"]}). It runs as a system turn unless the task is paused, cancelled or '
                      'stopped by the owner, or the chain needs the owner\'s direction first.')
+    stage = receipt.get('staged_question')
+    if stage:
+        lines.append('Prepared question. To publish it, put this exact line in your final reply:')
+        lines.append(f'R-{stage["number"]} {stage["draft"]["question"]}')
     note = receipt.get('note')
     if receipt.get('applied') and note in NOTES:
         request = (receipt.get('request') or {}).get('short_ref', 'a direction request')
@@ -216,7 +244,16 @@ def receipt_lines(receipt):
 
 def input_lines(snapshot):
     message = snapshot.get('input_message_id')
-    return [f'Current input message: {message}'] if message else []
+    lines = [f'Current input message: {message}'] if message else []
+    work = snapshot.get('current_work') or {}
+    if work.get('current_task_ambiguous'):
+        lines.append('Current input links to multiple tasks. Resolve the scope before changing one.')
+    elif work:
+        lines.append(f'Current task: {work.get("current_task_id") or "unassigned"}  '
+                   f'Accepted task goal: {work.get("selected_goal_id") or "unassigned"}')
+    for question in work.get('unpublished_questions') or []:
+        lines.append(f'{question["ref"]} [{question["state"]}] agent publication follow-through')
+    return lines
 
 
 def task_lines(task):

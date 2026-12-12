@@ -4,6 +4,7 @@ use orkestr_v2_contracts::{
     ConversationId, EventId, ExecutionAcceptanceOutcome, ExecutionAcceptanceReceipt,
     ExecutionAcceptanceRequest,
 };
+use sqlx::Acquire;
 
 /// Who decides. The owner through their own boundary (a browser credential,
 /// or trusted composition that already authenticated them), or the server's
@@ -162,6 +163,23 @@ impl Store {
             .bind(event.to_string()).bind(&input.request_key).bind(input.expected_revision).bind(revision).execute(&mut *tx).await.map_err(db)?;
         if let Some(auto) = &auto {
             auto.record(&mut tx, &input.run_id).await?;
+        }
+        // The reply and its outbox remain valid if an optional question
+        // cannot be published. The agent sees the unpublished stage.
+        let mut publication = tx.begin().await.map_err(db)?;
+        if crate::ledger::staged_question::publish(
+            &mut publication,
+            owner,
+            conversation,
+            input.run_id.0,
+        )
+        .await
+        .is_ok()
+        {
+            publication.commit().await.map_err(db)?;
+        } else {
+            publication.rollback().await.map_err(db)?;
+            eprintln!("staged question publication needs reconciliation");
         }
         crate::ledger::work_turn::record(&mut tx, &input.run_id.to_string(), false)
             .await

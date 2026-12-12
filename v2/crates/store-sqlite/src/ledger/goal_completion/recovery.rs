@@ -6,6 +6,7 @@ use crate::history_import::timers::input::stop_revoked;
 
 const RECOVERY_LIMIT: i64 = 8;
 const RECOVERY_HORIZON_MS: i64 = 86_400_000;
+const RECOVERY_RETRY_MS: i64 = 300_000;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Source {
@@ -50,7 +51,7 @@ impl Source {
                    WHERE e.owner_id=?1 AND e.conversation_id=?2 AND e.entity='task'
                      AND e.entity_id IN (?4,?5) AND e.sequence>?9
                      AND NOT (e.actor='system' AND e.channel='system' AND (
-                       e.event='task.goal_completion_reconciled' OR (
+                       e.event IN ('task.goal_completion_reconciled','task.goal_completion_deferred') OR (
                          e.event GLOB 'task.work_turn_*'
                          AND coalesce(e.command_id,'')='work-turn:'||?10))))
                AND EXISTS(SELECT 1 FROM ledger_goal_events g
@@ -81,6 +82,11 @@ pub(crate) async fn recover(
     conversation: &ConversationId,
     now: i64,
 ) -> Result<()> {
+    let owner_key = owner.to_string();
+    let conversation_key = conversation.to_string();
+    if !enrolled(c, &owner_key, &conversation_key).await? {
+        return Ok(());
+    }
     let sources: Vec<Source> = sqlx::query_as(
         "SELECT e.sequence,e.occurred_ms,run.id AS run_id,run.message_id,
                 input.sequence AS input_sequence,r.receipt
@@ -121,15 +127,18 @@ pub(crate) async fn recover(
            AND NOT EXISTS(SELECT 1 FROM ledger_events claim
                WHERE claim.entity_id=t.id AND claim.owner_id=t.owner_id
                  AND claim.conversation_id=t.conversation_id AND claim.entity='task'
-                 AND claim.actor='system' AND claim.channel='system' AND claim.event=?5
+                 AND claim.actor='system' AND claim.channel='system'
+                 AND (claim.event=?5 OR (claim.event=?6 AND claim.occurred_ms>?7))
                  AND claim.command_id='t32:'||e.sequence||':reconcile')
-         ORDER BY e.sequence LIMIT ?6",
+         ORDER BY e.sequence LIMIT ?8",
     )
-    .bind(owner.to_string())
-    .bind(conversation.to_string())
+    .bind(owner_key)
+    .bind(conversation_key)
     .bind(now - RECOVERY_HORIZON_MS)
     .bind(now)
     .bind(RECONCILED)
+    .bind(DEFERRED)
+    .bind(now - RECOVERY_RETRY_MS)
     .bind(RECOVERY_LIMIT)
     .fetch_all(&mut **c)
     .await

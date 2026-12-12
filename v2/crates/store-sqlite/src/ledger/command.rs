@@ -35,6 +35,7 @@ impl Ctx<'_> {
             work: None,
             goal: None,
             request: None,
+            staged_question: None,
             response: None,
             continuation: None,
             system_continuation: None,
@@ -91,7 +92,9 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     match (caller, command) {
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
-        (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
+        (Caller::Coordinator { .. }, _) | (Caller::Owner { .. }, C::RequestStage(_)) => {
+            Err(ResourceError::Unauthorized)
+        }
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
             Err(ResourceError::Unauthorized)
         }
@@ -223,6 +226,7 @@ pub(super) async fn apply_unstored(
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
         C::TaskControl(command) => super::control::task_control(c, &ctx, command).await,
         C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
+        C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
         C::RequestRespond(command) => {
             let answer = super::respond::Answer {
