@@ -20,7 +20,7 @@ mod tests {
 
     #[test]
     fn unassigned_source_bookmark_rejects_replaced_or_unrelated_history() {
-        let id = uuid::Uuid::new_v4();
+        let id = uuid::Uuid::from_u128(1);
         let source = InputBookmark {
             message: id,
             sequence: 10,
@@ -42,7 +42,7 @@ mod tests {
         message.actor_kind = "agent".into();
         assert!(!bookmark_matches(source, &message));
         message.actor_kind = "owner".into();
-        message.message_id = MessageId(uuid::Uuid::new_v4());
+        message.message_id = MessageId(uuid::Uuid::from_u128(2));
         assert!(!bookmark_matches(source, &message));
         message.message_id.0 = id;
         message.revisions.as_mut().unwrap().part_revised = true;
