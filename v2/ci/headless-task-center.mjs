@@ -271,15 +271,31 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text('.ledger-receipts', 'Already recorded; nothing new was started.');
   await text('.global-needs-you .ledger-count', '1');
 
-  await page.goto(`${origin}/#ledger/all`, {waitUntil:'domcontentloaded'});
-  await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) && globalThis.orkestrLive?.current(counters), {timeout:10000}, WATCH, COUNTERS);
-  state.ledgerItems = [];
-  state.taskCenter.rows = [];
-  state.taskCenter.threads = [];
-  state.taskCenterSequence += 1;
+  // Task pages can arrive before the first counters snapshot. Hold every
+  // counters read so live recovery cannot accidentally establish a baseline.
+  let releaseCounters;
+  state.taskCenterCountersBarrier = new Promise(resolve => { releaseCounters = resolve; });
+  try {
+    await page.goto(`${origin}/#ledger/all`, {waitUntil:'domcontentloaded'});
+    await text('[aria-label="All tasks"]', '7 matching tasks');
+    await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) && globalThis.orkestrLive?.current(counters), {timeout:10000}, WATCH, COUNTERS);
+    const taskReads = () => state.requests.filter(call => call === 'GET /api/v2/task-center/tasks').length;
+    const beforeFirstCounters = taskReads();
+    state.ledgerItems = [];
+    state.taskCenter.rows = [];
+    state.taskCenter.threads = [];
+    state.taskCenterSequence += 1;
+    releaseCounters();
+    await text('.task-center-counters', '0 total tasks');
+    await text('[aria-label="All tasks"]', 'No tasks match these filters.');
+    assert.ok(taskReads() > beforeFirstCounters,
+      'the first counters snapshot must reread older task pages without another event');
+  } finally {
+    releaseCounters();
+    delete state.taskCenterCountersBarrier;
+  }
   assert.ok(pushChanged(state, WATCH) > 0);
   assert.ok(pushChanged(state, COUNTERS) > 0);
-  await text('[aria-label="All tasks"]', 'No tasks match these filters.');
   await page.click('.task-center-views a[href="#ledger"]');
   await text('[aria-label="Open requests"]', 'Nothing needs you right now.');
   await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });

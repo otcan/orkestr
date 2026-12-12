@@ -122,6 +122,11 @@ export async function taskCenterApi(state, req, res, url, json, body) {
     return true;
   }
   if (!url.pathname.startsWith('/api/v2/task-center/')) return false;
+  // The initial snapshot race holds all counters reads, including retries,
+  // before they capture state. Task pages remain independently readable.
+  if (url.pathname === '/api/v2/task-center/counters' && state.taskCenterCountersBarrier) {
+    await state.taskCenterCountersBarrier;
+  }
   const { rows = [], threads = [], pageSize = 50 } = state.taskCenter ?? {};
   const open = state.ledgerItems.filter(({ request }) => request.state === 'open');
   const current = rows.map(row => {
