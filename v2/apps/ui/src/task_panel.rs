@@ -100,7 +100,7 @@ fn TaskWorkDetails(task: Task, conversation: TaskCenterConversation) -> Element 
         dl { class: "task-center-fields owner-task-work",
             if let Some(mark) = work.verified_progress {
                 Field { label: "Last verified result", value: Some(mark.summary.clone()) }
-                VerifiedEvidence { mark }
+                VerifiedEvidence { mark, conversation: conversation.id.clone() }
             } else if !task.status.is_open() && task.evidence.is_some() {
                 Field { label: "Result evidence", value: task.evidence }
             }

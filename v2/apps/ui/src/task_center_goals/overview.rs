@@ -63,11 +63,14 @@ pub(super) fn GoalItem(
         .as_ref()
         .map(|mark| format!("{} · {}", mark.summary, ledger::ago(now, mark.occurred_ms)));
     let next_step = match goal.recorded {
-        Some(recorded) => recorded.next_step,
+        Some(recorded) => recorded.next_step.map(|step| ("Last recorded next step", step)),
         None if has_decision => None,
-        None => state.next_recommendation,
+        None => state.next_recommendation.map(|step| ("Suggested next step", step)),
     };
-    let next_step = next_step.or_else(|| sole_task.and_then(|task| task.work.next_action.clone()));
+    let next_step = next_step.or_else(|| {
+        sole_task.and_then(|task| task.work.next_action.clone())
+            .map(|step| ("Linked task next step", step))
+    });
     let needs_reconciliation = disposition == Some("Needs next-task reconciliation");
     let next_responsible = responsible.or_else(|| {
         needs_reconciliation.then(|| format!("{} agent", conversation_title(&conversation)))
@@ -88,7 +91,7 @@ pub(super) fn GoalItem(
                     Field { label: "Status detail", value: Some(disposition.into()) }
                 }
                 if show_next {
-                    Field { label: "Next step", value: Some(next_step.clone().unwrap_or_else(|| {
+                    Field { label: "Next step", value: Some(next_step.as_ref().map(|(_, step)| step.clone()).unwrap_or_else(|| {
                         if needs_reconciliation { "Thread agent to identify the next task or record the wait".into() }
                         else { "No next step recorded".into() }
                     })) }
@@ -125,11 +128,11 @@ pub(super) fn GoalItem(
                     if completion.is_some() {
                         Field { label: "Last completion check", value: completion }
                     }
-                    if !show_next && next_step.is_some() {
-                        Field { label: "Last recorded next step", value: next_step }
+                    if let Some((label, step)) = next_step.filter(|_| !show_next) {
+                        Field { label, value: Some(step) }
                     }
                     if let Some(mark) = goal.last_verified_progress {
-                        VerifiedEvidence { mark }
+                        VerifiedEvidence { mark, conversation: conversation.id.clone() }
                     }
                     if !state.blockers.is_empty() {
                         div {

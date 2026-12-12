@@ -205,13 +205,31 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
 }
 
 #[component]
-pub(super) fn VerifiedEvidence(mark: orkestr_v2_contracts::ledger::ProgressMark) -> Element {
+pub(super) fn VerifiedEvidence(
+    mark: orkestr_v2_contracts::ledger::ProgressMark,
+    conversation: String,
+) -> Element {
+    use orkestr_v2_contracts::ledger::WorkEvidenceKind;
+    use orkestr_v2_ui::route::{InputBookmark, Route};
+
     let evidence = mark.evidence.evidence;
+    let message_href = (evidence.kind == WorkEvidenceKind::Message)
+        .then(|| {
+            let message = uuid::Uuid::parse_str(&evidence.source_id).ok()?;
+            let sequence = mark.message_sequence.filter(|sequence| *sequence > 0)?;
+            Some(Route::ConversationInput {
+                id: conversation,
+                anchor: InputBookmark { message, sequence },
+            }.hash())
+        })
+        .flatten();
     rsx! {
         div {
             dt { "Result evidence" }
             dd {
-                if evidence.kind == orkestr_v2_contracts::ledger::WorkEvidenceKind::PullRequest
+                if let Some(href) = message_href {
+                    a { href, "Open source message" }
+                } else if evidence.kind == WorkEvidenceKind::PullRequest
                     && evidence.source_id.starts_with("https://")
                 {
                     a { href: "{evidence.source_id}", target: "_blank", rel: "noopener noreferrer", "Open pull request" }

@@ -110,6 +110,15 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
 export async function allGoals({ page, state, origin, phone }) {
   const approve = decision(23, A, 'Assistant', 'Check the sample reports');
   const decline = decision(24, B, 'Research notes', 'Switch to an unverified sample');
+  const verifiedMessage = {
+    subject: { kind: 'goal', id: id(4106) }, progress_kind: 'deliverable',
+    occurred_ms: Date.now() - 60000, summary: 'Sample result verified',
+    evidence: { id: id(4112), recorded_by: 'owner', recorded_ms: Date.now(),
+      evidence: { kind: 'message', source_id: id(4113), source_ms: Date.now(),
+        reason: 'Synthetic source message', verification: {
+          kind: 'verified', receipt: { kind: 'goal_event', sequence: 16 },
+        } } },
+  };
   const threads = [
     thread(A, 'Assistant', [
       goal(4101, { title: 'Unknown result', as_of_ms: null }),
@@ -120,9 +129,10 @@ export async function allGoals({ page, state, origin, phone }) {
     ]),
     thread(B, 'Research notes', [
       goal(4104, { title: 'Completed result', status: 'done' }),
-      goal(4105, { title: 'Failed result', status: 'failed' }),
+      goal(4105, { title: 'Failed result', status: 'failed', next_recommendation: 'Inspect the failure.' }),
       goal(4106, { title: 'Active result', status: 'active', progress: 'Three samples verified',
-        next_recommendation: 'Compare the final sample.' }),
+        next_recommendation: 'Compare the final sample.',
+        last_verified_progress: { ...verifiedMessage, message_sequence: 17 } }),
       goal(4107, { title: 'Another goal under review', status: 'active', pending_decision: decline.request }),
     ]),
   ];
@@ -173,8 +183,11 @@ export async function allGoals({ page, state, origin, phone }) {
   await expectText(`[data-thread="${A}"] header a`, 'Assistant');
   assert.equal(await page.$(`${row(4101)} [data-priority]`), null);
   await expectText(`${row(4103)} details`, 'Finish the existing sample.');
+  await expectText(`${row(4105)} details dl`, 'Suggested next step');
+  assert.equal(await page.$eval(`${row(4105)} details dl`, n => n.textContent.includes('Last recorded next step')), false);
   assert.equal(await page.$eval(`${row(4103)} dl`, n => n.textContent.includes('Compare the synthetic evidence.')), false);
   await expectText(`${row(4106)} details`, 'Three samples verified');
+  assert.equal(await page.$eval(`${row(4106)} details a`, a => a.hash), `#conversation/${B}/history?input=${id(4113)}&at=17`);
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
   await expectText(`${row(4106)} small`, 'min ago');
   assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 0);
