@@ -228,6 +228,21 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
         .await
         .unwrap();
     assert!(text.contains("Validate the clean synthetic dataset"));
+    let queued_page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    let queued = queued_page.goals[0]
+        .continuous
+        .as_ref()
+        .unwrap()
+        .latest
+        .as_ref()
+        .unwrap();
+    assert_eq!(queued.continuation_state.as_deref(), Some("queued"));
+    assert_eq!(queued.run_id, None);
+    assert_eq!(queued.run_state, None);
     lab.case
         .run_queued_turn(&lab.c, "automatic-successor")
         .await;
@@ -258,6 +273,15 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
     assert_eq!(latest.evidence_id, result.evidence_id);
     assert_eq!(latest.continuation_id, Some(continuation));
     assert_eq!(latest.run_id, Some(run));
+    assert_eq!(latest.continuation_state.as_deref(), Some("started"));
+    assert_eq!(latest.run_state.as_deref(), Some("starting"));
+    let stored_state: String =
+        sqlx::query_scalar("SELECT state FROM ledger_continuations WHERE id=?")
+            .bind(continuation.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_state, "queued");
     assert_eq!(
         before,
         lab.count("SELECT count(*) FROM ledger_events").await

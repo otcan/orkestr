@@ -31,7 +31,11 @@ pub(in crate::ledger) async fn read(
     let count = used(c, owner, &goal).await?;
     let latest: Option<Latest> = sqlx::query_as(
         "SELECT i.evidence_id,p.summary,i.outcome,i.recorded_ms,i.decision,
-          s.id AS continuation_id,coalesce(k.state,s.state) AS continuation_state,s.closed,s.deferral,
+          s.id AS continuation_id,
+          CASE WHEN k.state='queued' AND inbox.admitted_run_id=r.id
+                AND r.state IN ('starting','running') THEN 'started'
+               ELSE coalesce(k.state,s.state) END AS continuation_state,
+          s.closed,s.deferral,
           r.id AS run_id,r.state AS run_state,i.recovery_hold,
           coalesce(i.execution_id=s.id AND r.state IN ('succeeded','failed','cancelled','blocked')
             AND NOT EXISTS (SELECT 1 FROM ledger_goal_iterations next WHERE next.owner_id=i.owner_id
@@ -46,6 +50,7 @@ pub(in crate::ledger) async fn read(
          LEFT JOIN reasoning_inbox inbox ON inbox.message_id=s.message_id
          LEFT JOIN production_runs r ON r.id=coalesce(inbox.admitted_run_id,k.run_id)
             AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
+            AND r.role='deep' AND r.deep_slot=0
          WHERE i.owner_id=? AND i.goal_id=? ORDER BY i.recorded_ms DESC,i.rowid DESC LIMIT 1",
     )
     .bind(owner)

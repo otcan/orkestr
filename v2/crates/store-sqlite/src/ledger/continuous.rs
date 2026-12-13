@@ -1,6 +1,7 @@
 //! Optional, versioned standing-task iterations. Only the existing system
 //! supervisor may admit a continuation.
 use super::command::Ctx;
+use super::goals::LINKED_PAUSE;
 use super::rows::{load_task, ref_of_task};
 use super::wait::{agent, schedule_with_log, serving, Schedule};
 use super::*;
@@ -22,10 +23,11 @@ struct Scope {
 }
 
 async fn scope(c: &mut Conn, owner: &str, goal: &str) -> Result<Option<Scope>> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT g.conversation_id,p.task_id,p.revision,p.max_wakes,g.revision AS goal_revision,
             COALESCE(json_extract(g.state,'$.status')='active'
              AND json_extract(g.state,'$.owner_authored')=1
+             AND NOT ({LINKED_PAUSE})
              AND json_array_length(g.state,'$.blockers')=0
              AND g.source_failure IS NULL AND t.created_by='owner'
              AND t.lifecycle='active' AND t.control='enabled'
@@ -34,8 +36,8 @@ async fn scope(c: &mut Conn, owner: &str, goal: &str) -> Result<Option<Scope>> {
                          AND l.set_by='owner'),0) AS eligible
          FROM ledger_continuous_goals p JOIN ledger_goals g ON g.id=p.goal_id AND g.owner_id=p.owner_id
          JOIN ledger_tasks t ON t.id=p.task_id AND t.owner_id=g.owner_id
-              AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?",
-    )
+              AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?"
+    ))
     .bind(owner)
     .bind(goal)
     .fetch_optional(c)
@@ -56,15 +58,15 @@ pub(super) async fn standing_tasks(
     owner: &str,
     goal: LedgerGoalId,
 ) -> Result<Vec<LedgerTaskId>> {
-    let ids: Vec<String> = sqlx::query_scalar(
+    let ids: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT t.id FROM ledger_goals g
          JOIN ledger_task_goal_links l ON l.owner_id=g.owner_id AND l.goal_id=g.id
          JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=g.owner_id
            AND t.conversation_id=g.conversation_id
          WHERE g.owner_id=? AND g.id=? AND l.set_by='owner' AND t.created_by='owner'
-           AND t.lifecycle='active' AND t.control='enabled'
-         ORDER BY t.number",
-    )
+           AND t.lifecycle='active' AND t.control='enabled' AND NOT ({LINKED_PAUSE})
+         ORDER BY t.number"
+    ))
     .bind(owner)
     .bind(goal.to_string())
     .fetch_all(c)

@@ -2,7 +2,13 @@ use super::*;
 
 #[tokio::test]
 async fn queued_continuous_input_is_rechecked_when_deep_claims_it() {
-    for gate in ["disable", "task revision", "new blocker"] {
+    for gate in [
+        "disable",
+        "task revision",
+        "new blocker",
+        "paused active sibling",
+        "paused planned sibling",
+    ] {
         let lab = Lab::new().await;
         let (goal, task) = setup(&lab, 1).await;
         let result = evidence(&lab, goal, task, "finished-first").await;
@@ -60,6 +66,41 @@ async fn queued_continuous_input_is_rechecked_when_deep_claims_it() {
                 )
                 .await
                 .unwrap();
+            }
+            "paused active sibling" | "paused planned sibling" => {
+                let sibling = lab
+                    .owner(
+                        "sibling",
+                        LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                            conversation_id: lab.c.clone(),
+                            title: "Record the independent review".into(),
+                            done_when: "Verify the review receipt.".into(),
+                            due_ms: None,
+                            goal_id: Some(goal),
+                            source_message_ids: Vec::new(),
+                            origin: TaskLinkOrigin::Owner,
+                            start_now: gate == "paused active sibling",
+                        }),
+                    )
+                    .await
+                    .unwrap()
+                    .task
+                    .unwrap()
+                    .id;
+                lab.owner(
+                    "pause-sibling",
+                    control(sibling, TaskControlOp::Pause, None),
+                )
+                .await
+                .unwrap();
+                assert_eq!(lab.detail(task).await.task.control, TaskControl::Enabled);
+                let page = lab
+                    .store()
+                    .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+                    .await
+                    .unwrap();
+                assert_eq!(page.goals[0].state.status, GoalStatus::Paused);
+                assert!(page.goals[0].continuous_task_options.is_empty());
             }
             _ => {
                 lab.agent(

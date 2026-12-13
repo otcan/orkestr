@@ -15,7 +15,7 @@ pub(super) use observations::record_event;
 pub(crate) use order::take_notice;
 pub(super) use owner::{authorize_set, set};
 pub(crate) use read::enabled;
-pub(super) use read::list;
+pub(super) use read::{list, LINKED_PAUSE};
 
 const DISABLED: ResourceError = ResourceError::Conflict("ledger_goals_disabled");
 

@@ -2,7 +2,7 @@ use super::*;
 
 // Keep the facts used to rank the global list and populate both read models
 // in sync. A linked task pause overrides the recorded status.
-pub(super) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
+pub(in crate::ledger) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
         JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
         WHERE l.owner_id=g.owner_id AND l.goal_id=g.id
         AND t.conversation_id=g.conversation_id AND t.control='paused'
