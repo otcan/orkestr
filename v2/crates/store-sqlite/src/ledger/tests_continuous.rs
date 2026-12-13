@@ -469,8 +469,16 @@ async fn continuous_stop_disable_and_explicit_wait_do_not_admit() {
 }
 
 #[tokio::test]
-async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
-    for disable in [false, true] {
+async fn queued_goal_withdrawal_rechecks_expired_blocker_and_persistent_revocation() {
+    use orkestr_v2_application::runtime::RuntimeStoreError;
+    use orkestr_v2_contracts::{ExecutionWindowRequest, QueuedWindowState, QueuedWindowWithdrawal};
+
+    for gate in [
+        "expired blocker",
+        "active blocker",
+        "disabled",
+        "revoked grant",
+    ] {
         let lab = Lab::new().await;
         let (goal, task) = setup(&lab, 2).await;
         let result = evidence(&lab, goal, task, "failed").await;
@@ -480,8 +488,7 @@ async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
         )
         .await
         .unwrap();
-        let wake = lab.agent("select", next(&result)).await.unwrap();
-        let id = wake.system_continuation.unwrap().id;
+        lab.agent("select", next(&result)).await.unwrap();
         let supervisor = lab
             .store()
             .authorize_timer_supervisor(lab.case.token())
@@ -497,56 +504,134 @@ async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
         );
         supervisor.retire_timer_supervisor().await.unwrap();
 
-        let (message, key): (String, String) = sqlx::query_as(
-            "SELECT s.message_id,q.request_key FROM ledger_system_continuations s
-             JOIN execution_window_queue q ON q.message_id=s.message_id WHERE s.id=?",
-        )
-        .bind(id.to_string())
-        .fetch_one(&lab.store().pool)
-        .await
-        .unwrap();
-        let message = orkestr_v2_contracts::MessageId(Uuid::parse_str(&message).unwrap());
-        let mut connection = lab.store().pool.acquire().await.unwrap();
-        crate::source_continuation::validate(&mut connection, lab.case.owner(), &lab.c, &message)
+        let queue = lab
+            .store()
+            .execution_window_queue_authenticated(lab.case.browser(), Some(&lab.c))
             .await
             .unwrap();
-        drop(connection);
+        assert_eq!(queue.len(), 1);
+        let row = &queue[0];
+        let input = ExecutionWindowRequest {
+            request_key: row.request_key.clone(),
+            input_message_id: row.input_message_id.clone(),
+            input_event_id: row.input_event_id.clone(),
+            input_request_key: row.input_request_key.clone(),
+            expected_generation: 0,
+            window_id: None,
+            predecessor_window_id: None,
+        };
 
-        if disable {
-            lab.owner("disable", policy(goal, task, 1, 0))
+        match gate {
+            "disabled" => {
+                lab.owner("disable", policy(goal, task, 1, 0))
+                    .await
+                    .unwrap();
+            }
+            "revoked grant" => {
+                lab.store()
+                    .revoke_agent_timer_grant(lab.case.browser(), lab.case.owner(), &lab.c)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                lab.agent(
+                    "new-blocker",
+                    LedgerCommand::RequestOpen(ask("new-blocker", Some(task))),
+                )
                 .await
                 .unwrap();
-        } else {
-            lab.agent(
-                "new-blocker",
-                LedgerCommand::RequestOpen(ask("new-blocker", Some(task))),
-            )
-            .await
-            .unwrap();
+            }
         }
-        let mut connection = lab.store().pool.acquire().await.unwrap();
-        assert!(matches!(
-            crate::source_continuation::validate(
-                &mut connection,
-                lab.case.owner(),
-                &lab.c,
-                &message
-            )
-            .await,
-            Err(crate::StoreError::ProviderGenerationMismatch)
-        ));
-        drop(connection);
-        lab.store()
+        lab.case.finish_turn(&lab.c, "finish-score").await;
+        assert!(
+            matches!(
+                lab.store()
+                    .inspect_execution_window_request_authenticated(
+                        lab.case.browser(),
+                        &lab.c,
+                        &input
+                    )
+                    .await,
+                Err(RuntimeStoreError::Fenced)
+            ),
+            "{gate}"
+        );
+        if gate == "expired blocker" {
+            // Advance this blocker's effective deadline between the dispatch
+            // probe and the writer without sleeping or changing its state.
+            sqlx::query("UPDATE ledger_requests SET expires_ms=1 WHERE request_key='new-blocker'")
+                .execute(&lab.store().pool)
+                .await
+                .unwrap();
+        }
+        let settled = lab
+            .store()
             .withdraw_queued_execution_window_authenticated(
                 lab.case.browser(),
                 &lab.c,
-                &key,
-                orkestr_v2_contracts::QueuedWindowWithdrawal::InputUnavailable,
+                &input.request_key,
+                QueuedWindowWithdrawal::InputUnavailable,
             )
             .await
             .unwrap();
+        if gate == "expired blocker" {
+            assert_eq!(settled, *row);
+            assert_eq!(
+                lab.count("SELECT count(*) FROM ledger_continuations WHERE state='queued'")
+                    .await,
+                1
+            );
+            let admission = lab
+                .store()
+                .admit_execution_window_authenticated(lab.case.browser(), &lab.c, &input)
+                .await
+                .unwrap();
+            assert!(!admission.duplicate);
+            assert!(
+                lab.store()
+                    .admit_execution_window_authenticated(lab.case.browser(), &lab.c, &input)
+                    .await
+                    .unwrap()
+                    .duplicate
+            );
+            lab.case
+                .run_queued_turn(&lab.c, "automatic-successor")
+                .await;
+            assert_eq!(
+                lab.case.running_run(&lab.c).await.1,
+                input.input_message_id.0
+            );
+            assert_eq!(
+                lab.count("SELECT count(*) FROM production_runs WHERE role='deep'")
+                    .await,
+                2
+            );
+            lab.case.finish_turn(&lab.c, "finish-successor").await;
+            assert_eq!(
+                lab.count("SELECT count(*) FROM execution_window_queue WHERE state='dispatched'")
+                    .await,
+                1
+            );
+            lab.finish().await;
+            continue;
+        }
+        assert_eq!(settled.state, QueuedWindowState::Withdrawn, "{gate}");
+        assert_eq!(
+            settled.withdrawal,
+            Some(QueuedWindowWithdrawal::InputUnavailable)
+        );
         assert_eq!(
             lab.count("SELECT count(*) FROM ledger_continuations WHERE state='cancelled'")
+                .await,
+            1
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM owner_input_retirements")
+                .await,
+            1
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM production_runs WHERE role='deep'")
                 .await,
             1
         );

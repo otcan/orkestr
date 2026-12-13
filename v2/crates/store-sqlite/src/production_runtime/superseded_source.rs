@@ -12,7 +12,8 @@
 //! Nothing is replayed, no run is created and the source fence is unchanged.
 use super::*;
 use orkestr_v2_contracts::{
-    ConversationId, EventId, MessageId, OwnerInputRetirementReceipt, OwnerInputRetirementState,
+    ConversationId, EventId, ExecutionWindowRequest, MessageId, OwnerInputRetirementReceipt,
+    OwnerInputRetirementState,
 };
 
 pub(crate) const SUPERSEDED_SOURCE_REASON: &str = "source_superseded";
@@ -167,20 +168,22 @@ pub(crate) async fn retire_superseded_queued_in(
     retire_queued_in(tx, owner, conversation, event, true).await
 }
 
-/// Retire only the exact fenced continuous-goal input during a queued
-/// window withdrawal. Ordinary system timer inputs keep their old path.
-pub(crate) async fn retire_continuous_queued_in(
+/// Keep an exact continuous-goal intent if its full source is now eligible.
+/// Otherwise retire the fenced inbox input and ledger receipt in the same
+/// writer transaction as the caller's withdrawal. Unrelated or already held
+/// inputs follow the ordinary withdrawal path.
+pub(super) async fn keep_or_retire_continuous_queued_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
     conversation: &ConversationId,
-    event: &str,
+    input: &ExecutionWindowRequest,
 ) -> Result<bool> {
-    let candidate: Option<(String, i64)> = sqlx::query_as(&format!(
-        "SELECT i.message_id,i.sequence FROM reasoning_inbox i
+    let sequence: Option<i64> = sqlx::query_scalar(&format!(
+        "SELECT i.sequence FROM reasoning_inbox i
          JOIN messages m ON m.id=i.message_id
          LEFT JOIN message_authors a ON a.message_id=m.id
          LEFT JOIN message_request_sources s ON s.message_id=m.id
-         WHERE i.conversation_id=? AND i.event_id=? AND m.owner_id=?
+         WHERE i.conversation_id=? AND i.event_id=? AND i.message_id=? AND m.owner_id=?
            AND m.conversation_id=i.conversation_id AND {CONTINUOUS_INPUT} AND {AUTOMATIC_SOURCE}
            AND i.state='queued' AND i.claimant_session_id IS NULL
            AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
@@ -189,29 +192,31 @@ pub(crate) async fn retire_continuous_queued_in(
            AND {NO_PRIOR_RUN}"
     ))
     .bind(conversation.to_string())
-    .bind(event)
+    .bind(input.input_event_id.to_string())
+    .bind(input.input_message_id.to_string())
     .bind(owner.to_string())
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    let Some((id, sequence)) = candidate else {
+    let Some(sequence) = sequence else {
         return Ok(false);
     };
-    let message = MessageId(Uuid::parse_str(&id).map_err(db)?);
-    let valid = crate::ledger::continuous::admitted_is_current(
-        tx,
-        &owner.to_string(),
-        &conversation.to_string(),
-        &id,
-        crate::conversation_resources::now_ms(),
-    )
-    .await
-    .map_err(db)?;
-    if valid != Some(false) {
-        return Ok(false);
+    // Use this result for both writes. A timed blocker can expire even while
+    // the SQLite writer lock is held, so a second eligibility check is unsafe.
+    match super::execution_window::admission::source_in(tx, owner, conversation, input).await {
+        Ok(()) => return Ok(true),
+        Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {}
+        Err(error) => return Err(error),
     }
-    let event_id = EventId(Uuid::parse_str(event).map_err(db)?);
-    receipt_in(tx, owner, conversation, &message, &event_id, sequence).await?;
+    receipt_in(
+        tx,
+        owner,
+        conversation,
+        &input.input_message_id,
+        &input.input_event_id,
+        sequence,
+    )
+    .await?;
     sqlx::query(
         "UPDATE reasoning_inbox SET state='retired' WHERE conversation_id=? AND sequence=?",
     )
@@ -220,8 +225,8 @@ pub(crate) async fn retire_continuous_queued_in(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    cancel_continuous_receipt(tx, owner, &message).await?;
-    Ok(true)
+    cancel_continuous_receipt(tx, owner, &input.input_message_id).await?;
+    Ok(false)
 }
 
 async fn cancel_continuous_receipt(
