@@ -84,19 +84,21 @@ pub fn reservation_lines(desk: &DesktopResource, clock: impl Fn(i64) -> String) 
     let mut lines = Vec::new();
     if let Some(claim) = &desk.reservation {
         let chat = claim.chat.as_deref().unwrap_or("a chat");
-        let holder = match claim.kind {
-            DesktopReservationKind::OwnerHandoff => format!("by {chat}"),
-            _ => chat.to_owned(),
-        };
-        lines.push(format!(
-            "{} · {holder} · until {}",
-            reservation_kind_label(claim.kind),
-            if claim.until_ms == 253_402_300_799_999 {
-                "you release control".into()
-            } else {
+        if claim.until_ms == 253_402_300_799_999 {
+            lines.push(format!(
+                "New steps blocked · {chat} · until you release control"
+            ));
+        } else {
+            let holder = match claim.kind {
+                DesktopReservationKind::OwnerHandoff => format!("by {chat}"),
+                _ => chat.to_owned(),
+            };
+            lines.push(format!(
+                "{} · {holder} · until {}",
+                reservation_kind_label(claim.kind),
                 clock(claim.until_ms)
-            }
-        ));
+            ));
+        }
     }
     if let Some(viewer) = &desk.owner_viewer {
         lines.push(format!(
@@ -119,7 +121,7 @@ pub fn free_desk_help(desk: &DesktopResource) -> &'static str {
 
 /// End viewing ends the owner's window and revokes the link.
 pub const END_VIEWING_HELP: &str =
-    "End viewing and revoke this link. Separate desk holds remain in effect.";
+    "Once revoked, the link stops working. Separate desk holds remain in effect.";
 
 /// Shown when a link was made but Orkestr could not record that the owner is
 /// viewing the desk, so chats were not kept off it.
@@ -381,6 +383,20 @@ mod tests {
             reservation: claim.map(|(kind, chat)| view(kind, Some(chat), 60_000)),
             owner_viewer: viewer.then(|| view(DesktopReservationKind::OwnerViewer, None, 120_000)),
         }
+    }
+    #[test]
+    fn protected_control_never_implies_a_ready_or_expiring_desk() {
+        let mut held = desk(
+            "unreserved",
+            Some((DesktopReservationKind::OwnerHandoff, "Chat one")),
+            false,
+        );
+        held.reservation.as_mut().unwrap().until_ms = 253_402_300_799_999;
+        assert_eq!(
+            reservation_lines(&held, |_| panic!("no deadline")),
+            vec!["New steps blocked · Chat one · until you release control"]
+        );
+        assert!(END_VIEWING_HELP.contains("holds remain in effect"));
     }
     #[test]
     fn a_desk_reserved_between_steps_never_looks_free() {
