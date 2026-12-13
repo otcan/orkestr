@@ -20,6 +20,7 @@ mod current_work;
 mod decision;
 mod disposition;
 mod goal;
+mod iteration;
 mod orientation;
 #[macro_use]
 mod state;
@@ -34,6 +35,7 @@ pub use current_work::*;
 pub use decision::*;
 pub use disposition::*;
 pub use goal::*;
+pub use iteration::*;
 pub use orientation::*;
 pub use state::*;
 pub use view::*;
