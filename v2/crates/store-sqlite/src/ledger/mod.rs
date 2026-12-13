@@ -53,6 +53,9 @@ pub mod enrollment;
 pub(crate) mod fence;
 pub(crate) mod goal_completion;
 mod goal_completion_fence;
+mod goal_iteration;
+#[cfg(test)]
+mod goal_iteration_tests;
 pub(crate) mod goal_recovery;
 mod goal_recovery_evidence;
 mod goals;

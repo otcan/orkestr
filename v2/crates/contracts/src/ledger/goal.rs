@@ -92,6 +92,8 @@ pub struct LedgerGoal {
     /// What Core found when it checked the latest recorded completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_check: Option<GoalCompletionCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<GoalIterationState>,
     /// Original fields when the read model overlays a proposal or task pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<GoalRecordedFields>,

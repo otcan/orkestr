@@ -111,6 +111,7 @@ pub(crate) async fn admitted(
     if changed != 1 {
         return Err(ResourceError::Conflict("ledger_system_not_scheduled"));
     }
+    super::goal_iteration::charge(c, due).await?;
     let conversation = due.conversation.to_string();
     sqlx::query("INSERT INTO ledger_continuations(id,owner_id,conversation_id,task_id,purpose,dedupe_key,state,message_id,created_ms,updated_ms) VALUES(?,?,?,?,'continue_task_step',?,'queued',?,?,?)")
         .bind(&due.id).bind(&me).bind(&conversation).bind(due.task.to_string())

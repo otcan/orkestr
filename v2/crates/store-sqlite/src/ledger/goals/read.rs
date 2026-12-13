@@ -94,6 +94,7 @@ impl GoalRead {
             work_fields,
             last_verified_progress,
             completion_check: None,
+            iteration: super::super::goal_iteration::project(c, id).await?,
         })
     }
 }

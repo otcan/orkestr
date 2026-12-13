@@ -14,6 +14,7 @@ pub(super) fn GoalPanel(
         .as_ref()
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
+    let continuous = goal.clone();
     let state = goal.state;
     let review = GoalReview {
         goal_id: goal.id,
@@ -97,6 +98,7 @@ pub(super) fn GoalPanel(
                         }
                     }
                 }
+                super::iteration::ContinuousGoal { goal: continuous, enrolled }
                 if let Some(goal) = editor {
                     GoalEditor { conversation, goal, total }
                 }

@@ -76,6 +76,12 @@ pub enum LedgerCommand {
     GoalPropose(GoalPropose),
     #[serde(rename = "goal.event")]
     GoalEvent(GoalEvent),
+    #[serde(rename = "goal.iteration.configure")]
+    GoalIterationConfigure(GoalIterationConfigure),
+    #[serde(rename = "goal.iteration.result")]
+    GoalIterationResult(GoalIterationResult),
+    #[serde(rename = "goal.iteration.decide")]
+    GoalIterationDecide(GoalIterationDecide),
     #[serde(rename = "work.fields.update")]
     WorkFieldsUpdate(WorkFieldsUpdate),
     #[serde(rename = "work.evidence.record")]
@@ -115,6 +121,9 @@ impl LedgerCommand {
             Self::GoalUpdate(_) => "goal.update",
             Self::GoalPropose(_) => "goal.propose",
             Self::GoalEvent(_) => "goal.event",
+            Self::GoalIterationConfigure(_) => "goal.iteration.configure",
+            Self::GoalIterationResult(_) => "goal.iteration.result",
+            Self::GoalIterationDecide(_) => "goal.iteration.decide",
             Self::WorkProgressRecord(_) => "work.progress.record",
             Self::WorkEvidenceRecord(_) => "work.evidence.record",
             Self::WorkFieldsUpdate(_) => "work.fields.update",
@@ -169,6 +178,9 @@ impl LedgerCommand {
             Self::GoalUpdate(c) => c.is_valid(),
             Self::GoalPropose(c) => c.is_valid(),
             Self::GoalEvent(c) => c.is_valid(),
+            Self::GoalIterationConfigure(c) => c.is_valid(),
+            Self::GoalIterationResult(c) => c.is_valid(),
+            Self::GoalIterationDecide(c) => c.is_valid(),
             Self::WorkProgressRecord(c) => c.is_valid(),
             Self::WorkEvidenceRecord(c) => c.is_valid(),
             Self::WorkFieldsUpdate(c) => c.is_valid(),

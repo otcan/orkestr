@@ -102,6 +102,18 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
             C::RequestLinkTask(_),
         ) => Ok(()),
         (_, C::RequestLinkTask(_)) => Err(ResourceError::Unauthorized),
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::GoalIterationConfigure(_),
+        ) => Ok(()),
+        (_, C::GoalIterationConfigure(_))
+        | (Caller::Owner { .. }, C::GoalIterationResult(_) | C::GoalIterationDecide(_)) => {
+            Err(ResourceError::Unauthorized)
+        }
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
         (Caller::Coordinator { .. }, _)
@@ -292,6 +304,9 @@ pub(super) async fn apply_unstored(
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
         C::GoalEvent(command) => super::goals::record_event(c, &ctx, command).await,
+        C::GoalIterationConfigure(command) => super::goal_iteration::configure(c, &ctx, command).await,
+        C::GoalIterationResult(command) => super::goal_iteration::record(c, &ctx, command).await,
+        C::GoalIterationDecide(command) => super::goal_iteration::decide(c, &ctx, command).await,
         C::WorkFieldsUpdate(command) => super::work::update_fields(c, &ctx, command).await,
         C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
         C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,

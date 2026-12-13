@@ -66,6 +66,10 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         close(c, &me, due, SystemClosed::OwnerStop, facts.now).await?;
         return Ok(Gate::Closed);
     }
+    if !super::goal_iteration::admissible(c, &me, due, &task).await? {
+        close(c, &me, due, SystemClosed::Replaced, facts.now).await?;
+        return Ok(Gate::Closed);
+    }
     let (limits, _) = limits_in(c, &me, &conversation).await?;
     let now = facts.now;
     let goal_completion =

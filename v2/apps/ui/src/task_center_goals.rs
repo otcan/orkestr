@@ -26,6 +26,7 @@ use orkestr_v2_contracts::{
 };
 use orkestr_v2_ui::ledger;
 
+mod iteration;
 mod overview;
 mod panel;
 use overview::GoalItem;
