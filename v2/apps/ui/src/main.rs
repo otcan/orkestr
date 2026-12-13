@@ -123,6 +123,7 @@ mod v1_workers_view;
 mod views;
 mod virtual_desks_view;
 mod work_view;
+mod work_wait;
 mod worker_tasks_panel;
 mod worker_tasks_view;
 mod workers_view;

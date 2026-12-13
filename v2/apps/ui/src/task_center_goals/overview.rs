@@ -53,12 +53,19 @@ pub(super) fn GoalItem(
                 })
             })
         });
+    let waits = crate::work_wait::goal_wait(&goal).to_vec();
     let next_check = check_label(goal.work_fields.next_check).or_else(|| {
         sole_task.and_then(|task| {
             task_check(task.work.next_check_ms, task.work.fields.next_check.clone())
         })
     });
     let standing_tasks = healthy_tasks.unwrap_or_default().to_vec();
+    let task_wait = healthy_tasks
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|task| crate::work_wait::task_reason(task).map(|why| (task, why)))
+        .find(|(_, why)| !waits.iter().any(|w| w.reason == *why))
+        .map(|(task, why)| format!("{} · {why}", task.title));
     let state = goal.state;
     let verified = goal
         .last_verified_progress
@@ -97,6 +104,9 @@ pub(super) fn GoalItem(
                 if let Some(disposition) = disposition {
                     Field { label: "Status detail", value: Some(disposition.into()) }
                 }
+                if show_next && task_wait.is_some() {
+                    Field { label: "Task waiting", value: task_wait }
+                }
                 if show_next {
                     Field { label: "Next step", value: Some(next_step.as_ref().map(|(_, step)| step.clone()).unwrap_or_else(|| {
                         if needs_reconciliation { "Thread agent to identify the next task or record the wait".into() }
@@ -109,7 +119,7 @@ pub(super) fn GoalItem(
                 if next_check.is_some() {
                     Field { label: "Next check", value: next_check }
                 }
-                RecordedConditions { wait: goal.work_fields.wait, conversation: conversation.clone() }
+                crate::work_wait::WaitFields { waits, current: conversation.id.clone() }
             }
             details { class: "task-center-row-evidence",
                 summary { "Goal details and tasks" }
