@@ -13,7 +13,6 @@ pub struct ThreadBrief {
     pub actor: Option<String>,
     pub check: Option<String>,
     pub owner_action: Option<String>,
-    pub observed_ms: i64,
 }
 
 impl ThreadBrief {

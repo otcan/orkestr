@@ -108,9 +108,10 @@ fn important(row: &ThreadSummary) -> bool {
 
 #[component]
 pub fn BriefContent(brief: ThreadBrief) -> Element {
+    let clock = use_context::<crate::ledger_controller::LedgerState>().clock;
     let age = brief
         .verified_ms
-        .map(|ms| orkestr_v2_ui::ledger::ago(brief.observed_ms, ms));
+        .map(|ms| orkestr_v2_ui::ledger::ago(clock(), ms));
     rsx! {
         span {class:"thread-state","data-attention":brief.attention,"{brief.state}"}
         dl {class:"thread-facts",

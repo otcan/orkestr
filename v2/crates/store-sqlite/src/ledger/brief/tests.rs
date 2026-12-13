@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ledger::tests_fixture::*;
 use serde_json::json;

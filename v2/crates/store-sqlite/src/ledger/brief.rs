@@ -161,7 +161,6 @@ fn project(
         check: None,
         actor: None,
         owner_action: None,
-        observed_ms: now,
     };
     if goal.is_some_and(|g| g.source_failure.is_some() || g.state.status == GoalStatus::Unknown) {
         view.state = "Status unknown".into();
