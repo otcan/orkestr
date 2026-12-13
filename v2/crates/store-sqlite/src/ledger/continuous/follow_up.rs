@@ -1,4 +1,8 @@
 use super::*;
+
+mod gate;
+pub(crate) use gate::admitted_is_current;
+pub(in crate::ledger) use gate::{admission, Admission};
 use crate::history_import::timers::input::stop_revoked;
 
 #[derive(sqlx::FromRow)]
@@ -380,48 +384,6 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
                OR r.state IN ('succeeded','failed','cancelled','blocked')))")
         .bind(owner).execute(c).await.map_err(unavailable)?;
     Ok(recovered)
-}
-
-#[derive(PartialEq, Eq)]
-pub(in crate::ledger) enum Admission {
-    Unrelated,
-    Ready,
-    Stale,
-    Held,
-}
-
-pub(in crate::ledger) async fn admission(
-    c: &mut Conn,
-    owner: &str,
-    id: &str,
-    now: i64,
-) -> Result<Admission> {
-    let iteration: Option<Iteration> = sqlx::query_as(&format!(
-        "{ITERATION} WHERE owner_id=? AND (planning_id=?2 OR execution_id=?2)"
-    ))
-    .bind(owner)
-    .bind(id)
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(unavailable)?;
-    let Some(iteration) = iteration else {
-        return Ok(Admission::Unrelated);
-    };
-    let policy = scope(c, owner, &iteration.goal_id)
-        .await?
-        .ok_or(ResourceError::NotFound)?;
-    let planning = iteration.planning_id.as_deref() == Some(id);
-    if !iteration.current(c, owner, &policy).await?
-        || iteration.recovery_hold.is_some()
-        || planning == iteration.decision.is_some()
-        || used(c, owner, &iteration.goal_id).await? >= i64::from(policy.max_wakes)
-    {
-        return Ok(Admission::Stale);
-    }
-    if held(c, owner, &policy, &iteration.goal_id, now).await? {
-        return Ok(Admission::Held);
-    }
-    Ok(Admission::Ready)
 }
 
 pub(in crate::ledger) async fn render(

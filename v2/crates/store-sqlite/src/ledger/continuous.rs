@@ -7,7 +7,7 @@ use super::*;
 
 mod follow_up;
 mod view;
-pub(crate) use follow_up::recover;
+pub(crate) use follow_up::{admitted_is_current, recover};
 pub(super) use follow_up::{admission, decide, render, Admission};
 pub(super) use view::read;
 

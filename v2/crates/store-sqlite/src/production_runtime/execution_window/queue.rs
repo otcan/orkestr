@@ -274,6 +274,18 @@ impl Store {
             )
             .await?;
         }
+        if withdrawn == 1
+            && reason == QueuedWindowWithdrawal::InputUnavailable
+            && request_key.starts_with(crate::ledger::system_admit::SYSTEM_WINDOW_KEY)
+        {
+            crate::production_runtime::superseded_source::retire_continuous_queued_in(
+                &mut *tx,
+                &owner,
+                conversation,
+                row.get::<&str, _>("event_id"),
+            )
+            .await?;
+        }
         if withdrawn == 1 && request_key.starts_with(super::super::cut_timer_retry::KEY_PREFIX) {
             super::cut_retry::record_failure(&mut tx, &row).await?;
         }

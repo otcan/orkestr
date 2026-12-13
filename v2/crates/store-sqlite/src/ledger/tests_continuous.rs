@@ -424,3 +424,92 @@ async fn continuous_stop_disable_and_explicit_wait_do_not_admit() {
         lab.finish().await;
     }
 }
+
+#[tokio::test]
+async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
+    for disable in [false, true] {
+        let lab = Lab::new().await;
+        let (goal, task) = setup(&lab, 2).await;
+        let result = evidence(&lab, goal, task, "failed").await;
+        lab.agent("result", LedgerCommand::ContinuousGoalResult(result.clone()))
+            .await
+            .unwrap();
+        let wake = lab.agent("select", next(&result)).await.unwrap();
+        let id = wake.system_continuation.unwrap().id;
+        let supervisor = lab.store().authorize_timer_supervisor(lab.case.token()).await.unwrap();
+        assert_eq!(supervisor.advance_ledger_system(true, &[]).await.unwrap().admitted, 1);
+        supervisor.retire_timer_supervisor().await.unwrap();
+
+        let (message, key): (String, String) = sqlx::query_as(
+            "SELECT s.message_id,q.request_key FROM ledger_system_continuations s
+             JOIN execution_window_queue q ON q.message_id=s.message_id WHERE s.id=?",
+        )
+        .bind(id.to_string())
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+        let message = orkestr_v2_contracts::MessageId(Uuid::parse_str(&message).unwrap());
+        let mut connection = lab.store().pool.acquire().await.unwrap();
+        crate::source_continuation::validate(&mut connection, lab.case.owner(), &lab.c, &message)
+            .await
+            .unwrap();
+        drop(connection);
+
+        if disable {
+            lab.owner("disable", policy(goal, task, 1, 0)).await.unwrap();
+        } else {
+            lab.agent("new-blocker", LedgerCommand::RequestOpen(ask("new-blocker", Some(task))))
+                .await
+                .unwrap();
+        }
+        let mut connection = lab.store().pool.acquire().await.unwrap();
+        assert!(matches!(
+            crate::source_continuation::validate(&mut connection, lab.case.owner(), &lab.c, &message)
+                .await,
+            Err(crate::StoreError::ProviderGenerationMismatch)
+        ));
+        drop(connection);
+        lab.store().withdraw_queued_execution_window_authenticated(
+            lab.case.browser(),
+            &lab.c,
+            &key,
+            orkestr_v2_contracts::QueuedWindowWithdrawal::InputUnavailable,
+        ).await.unwrap();
+        assert_eq!(lab.count("SELECT count(*) FROM ledger_continuations WHERE state='cancelled'").await, 1);
+        assert_eq!(lab.count("SELECT count(*) FROM reasoning_inbox WHERE state='retired'").await, 1);
+        lab.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn later_wait_supersedes_continuous_action_without_a_task_revision_change() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 2).await;
+    let result = evidence(&lab, goal, task, "failed").await;
+    lab.agent("result", LedgerCommand::ContinuousGoalResult(result.clone()))
+        .await
+        .unwrap();
+    let continuous = lab.agent("select", next(&result)).await.unwrap().system_continuation.unwrap();
+    let wait = lab.agent(
+        "wait-first",
+        LedgerCommand::TaskWait(TaskWait {
+            task_id: task,
+            until_ms: now_ms() + 60_000,
+            timezone: "UTC".into(),
+            reason: "Wait for the independent sample.".into(),
+        }),
+    ).await.unwrap().system_continuation.unwrap();
+    assert_eq!(lab.detail(task).await.task.revision, result.expected_task_revision);
+    lab.case.finish_turn(&lab.c, "await-sample").await;
+    let supervisor = lab.store().authorize_timer_supervisor(lab.case.token()).await.unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.closed), (0, 1));
+    let state: String = sqlx::query_scalar("SELECT state FROM ledger_system_continuations WHERE id=?")
+        .bind(continuous.id.to_string()).fetch_one(&lab.store().pool).await.unwrap();
+    assert_eq!(state, "cancelled");
+    sqlx::query("UPDATE ledger_system_continuations SET due_ms=1 WHERE id=?")
+        .bind(wait.id.to_string()).execute(&lab.store().pool).await.unwrap();
+    assert_eq!(supervisor.advance_ledger_system(false, &[]).await.unwrap().admitted, 1);
+    supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}

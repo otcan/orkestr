@@ -27,6 +27,14 @@ pub(crate) const SUPERSEDED_SOURCE_KEY_PREFIX: &str = "source-superseded:";
 const AUTOMATIC_SOURCE: &str =
     "COALESCE(a.author,s.session_kind,'') NOT IN ('owner','v1_owner','browser')";
 
+// A continuous goal input is also system-authored and has a durable fence,
+// but its fence lives on its ledger iteration rather than a source session.
+const CONTINUOUS_INPUT: &str = "EXISTS(
+    SELECT 1 FROM ledger_system_continuations ls JOIN ledger_goal_iterations gi
+      ON gi.owner_id=ls.owner_id AND (gi.planning_id=ls.id OR gi.execution_id=ls.id)
+    WHERE ls.message_id=m.id AND ls.owner_id=m.owner_id
+      AND ls.conversation_id=m.conversation_id AND ls.state='admitted')";
+
 // Deep and fixture runs copy the inbox's unique conversation sequence.
 // Fast validates the exact message-accepted event for its message, and each
 // Worker uses its Deep parent's source, which the first probe already covers.
@@ -57,7 +65,7 @@ impl Store {
         crate::runtime::scope(&mut tx, &c.owner, &claim.conversation_id).await?;
         // This claim, still held by the same consumer and claim generation,
         // never admitted, with no run of any kind, and fenced to a source run.
-        let claimed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id JOIN source_admission_fences f ON f.message_id=m.id LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND {AUTOMATIC_SOURCE} AND {NO_PRIOR_RUN}"))
+        let claimed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id LEFT JOIN source_admission_fences f ON f.message_id=m.id LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND (f.message_id IS NOT NULL OR {CONTINUOUS_INPUT}) AND {AUTOMATIC_SOURCE} AND {NO_PRIOR_RUN}"))
             .bind(claim.conversation_id.to_string()).bind(claim.scope_sequence)
             .bind(claim.message_id.to_string()).bind(claim.event_id.to_string())
             .bind(claim.consumer_session_id.to_string()).bind(claim_generation)
@@ -97,6 +105,7 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
+        cancel_continuous_receipt(&mut tx, &c.owner, &claim.message_id).await?;
         self.commit_inbox(tx, &claim.conversation_id)
             .await
             .map_err(db)?;
@@ -156,6 +165,83 @@ pub(crate) async fn retire_superseded_queued_in(
     event: &str,
 ) -> Result<bool> {
     retire_queued_in(tx, owner, conversation, event, true).await
+}
+
+/// Retire only the exact fenced continuous-goal input during a queued
+/// window withdrawal. Ordinary system timer inputs keep their old path.
+pub(crate) async fn retire_continuous_queued_in(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    event: &str,
+) -> Result<bool> {
+    let candidate: Option<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT i.message_id,i.sequence FROM reasoning_inbox i
+         JOIN messages m ON m.id=i.message_id
+         LEFT JOIN message_authors a ON a.message_id=m.id
+         LEFT JOIN message_request_sources s ON s.message_id=m.id
+         WHERE i.conversation_id=? AND i.event_id=? AND m.owner_id=?
+           AND m.conversation_id=i.conversation_id AND {CONTINUOUS_INPUT} AND {AUTOMATIC_SOURCE}
+           AND i.state='queued' AND i.claimant_session_id IS NULL
+           AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
+           AND NOT EXISTS(SELECT 1 FROM execution_window_inputs w WHERE w.event_id=i.event_id)
+           AND {NO_PRIOR_RUN}"
+    ))
+    .bind(conversation.to_string())
+    .bind(event)
+    .bind(owner.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some((id, sequence)) = candidate else {
+        return Ok(false);
+    };
+    let message = MessageId(Uuid::parse_str(&id).map_err(db)?);
+    let valid = crate::ledger::continuous::admitted_is_current(
+        tx,
+        &owner.to_string(),
+        &conversation.to_string(),
+        &id,
+        crate::conversation_resources::now_ms(),
+    )
+    .await
+    .map_err(db)?;
+    if valid != Some(false) {
+        return Ok(false);
+    }
+    let event_id = EventId(Uuid::parse_str(event).map_err(db)?);
+    receipt_in(tx, owner, conversation, &message, &event_id, sequence).await?;
+    sqlx::query(
+        "UPDATE reasoning_inbox SET state='retired' WHERE conversation_id=? AND sequence=?",
+    )
+    .bind(conversation.to_string())
+    .bind(sequence)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    cancel_continuous_receipt(tx, owner, &message).await?;
+    Ok(true)
+}
+
+async fn cancel_continuous_receipt(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    message: &MessageId,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE ledger_continuations SET state='cancelled',hold=NULL,updated_ms=?
+         WHERE owner_id=? AND message_id=? AND state IN ('queued','pending')
+         AND id IN (SELECT planning_id FROM ledger_goal_iterations WHERE owner_id=?2
+                    UNION SELECT execution_id FROM ledger_goal_iterations WHERE owner_id=?2)",
+    )
+    .bind(crate::conversation_resources::now_ms())
+    .bind(owner.to_string())
+    .bind(message.to_string())
+    .execute(tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// ORK-837: a result a standing provider policy supersedes before its switch

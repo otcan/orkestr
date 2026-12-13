@@ -252,7 +252,7 @@ async fn defer(
 
 /// The conversation still has its live agent grant (the agent's standing
 /// access; a revoked grant keeps its row with `grant_hash` NULL).
-async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
+pub(super) async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_timer_grants WHERE owner_id=? AND conversation_id=? AND grant_hash IS NOT NULL)",
     )
@@ -264,7 +264,7 @@ async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> 
 }
 
 /// The owner paused this conversation's timers: system continuations wait too.
-async fn timers_paused(
+pub(super) async fn timers_paused(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
