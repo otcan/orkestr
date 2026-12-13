@@ -95,6 +95,61 @@ async fn queued_continuous_input_is_rechecked_when_deep_claims_it() {
 }
 
 #[tokio::test]
+async fn earlier_wait_wakes_before_pending_iteration_planning() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 3).await;
+    let result = evidence(&lab, goal, task, "first").await;
+    let wait = lab
+        .agent(
+            "ordinary-wait",
+            LedgerCommand::TaskWait(TaskWait {
+                task_id: task,
+                until_ms: now_ms() + 60_000,
+                timezone: "UTC".into(),
+                reason: "Recheck the fixture".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .system_continuation
+        .unwrap();
+    lab.agent(
+        "result",
+        LedgerCommand::ContinuousGoalResult(result.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        lab.agent("try-action", next(&result)).await,
+        Err(ResourceError::Conflict("continuous_wait_or_limits"))
+    );
+    lab.case.finish_turn(&lab.c, "finish-score").await;
+    let supervisor = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.recovered), (0, 0));
+    sqlx::query("UPDATE ledger_system_continuations SET due_ms=1 WHERE id=?")
+        .bind(wait.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.recovered), (1, 0));
+    lab.case.run_queued_turn(&lab.c, "ordinary-check").await;
+    lab.case.finish_turn(&lab.c, "check-done").await;
+    lab.store().ledger_observe(5).await.unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.recovered), (1, 1));
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.admitted, tick.recovered), (0, 0));
+    supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn staged_owner_question_stays_pending_until_the_exact_reply_publishes_it() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 2).await;
