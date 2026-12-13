@@ -92,6 +92,21 @@ impl Store {
             }
         }
         let now = crate::conversation_resources::now_ms();
+        match self.recover_continuous_goals(&owner, now).await {
+            Ok(recovered) => tick.recovered += recovered,
+            Err(
+                error @ (RuntimeStoreError::Unauthorized
+                | RuntimeStoreError::Fenced
+                | RuntimeStoreError::Expired),
+            ) => return Err(error),
+            Err(error) => {
+                tick.skipped += 1;
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"ledger_continuous_goal_sweep_failed","reason":format!("{error:?}")})
+                );
+            }
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         context.validate(&mut tx).await?;
         let due = system_admit::due(&mut tx, &owner, now, PASS_LIMIT)
@@ -130,6 +145,32 @@ impl Store {
             }
         }
         Ok(tick)
+    }
+
+    async fn recover_continuous_goals(&self, owner: &OwnerId, now: i64) -> Result<u32> {
+        let owner_string = owner.to_string();
+        let context = self.context()?;
+        let mut read = self.pool.begin().await.map_err(db)?;
+        context.validate(&mut read).await?;
+        let needed = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ledger_goal_iterations
+             WHERE owner_id=? AND decision IS NULL AND recovery_hold IS NULL)",
+        )
+        .bind(&owner_string)
+        .fetch_one(&mut *read)
+        .await
+        .map_err(db)?;
+        read.commit().await.map_err(db)?;
+        if !needed {
+            return Ok(0);
+        }
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        let count = crate::ledger::continuous::recover(&mut tx, &owner_string, now)
+            .await
+            .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        Ok(count)
     }
 
     async fn recover_ledger_goal_completion(

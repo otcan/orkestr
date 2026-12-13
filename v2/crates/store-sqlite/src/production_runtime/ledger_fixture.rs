@@ -92,6 +92,10 @@ impl LedgerCase {
             true,
         )
         .await;
+        self.run_queued_turn(c, key).await;
+    }
+    /// Start a turn from an already-admitted input without creating owner input.
+    pub(crate) async fn run_queued_turn(&self, c: &ConversationId, key: &str) {
         let turn = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), turn);
     }

@@ -1,7 +1,7 @@
 """Goal commands and snapshot output for the installed ledger tool."""
 import json
 
-ACTIONS = ('goal-update', 'goal-propose', 'goal-event')
+ACTIONS = ('goal-update', 'goal-propose', 'goal-event', 'goal-iteration-result', 'goal-iteration-decide')
 
 HINTS = {
     'ledger_goals_disabled': 'Goals are off for this conversation.',
@@ -11,6 +11,9 @@ HINTS = {
     'ledger_goal_decision_pending': 'The owner already has an open decision for this goal.',
     'ledger_goal_run_result_unverified': 'Core has no matching terminal run result in this conversation.',
     'ledger_goal_tool_run_mismatch': 'Tool observations must belong to this authenticated run.',
+    'continuous_result_requires_checkpoint_evidence': 'Use work.evidence_id from a progress receipt for this task. Reported checkpoint evidence must cite this turn’s applied task-checkpoint event.',
+    'continuous_budget_exhausted': 'The owner-authorized follow-up budget is spent. Record a stop or exact wait.',
+    'continuous_iteration_stale': 'The goal, task, permission or Stop boundary changed. Read snapshot before acting.',
     'ledger_goal_limit': 'This conversation has reached the goal limit.',
 }
 
@@ -38,13 +41,30 @@ def add_parsers(mutation):
     event.add_argument('--tool-ref', help='stable invocation identifier within the authenticated run')
     event.add_argument('--reason-code', required=True)
 
+    result = mutation('goal-iteration-result', 'Record a result supported by the standing task’s scoped evidence.')
+    result.add_argument('goal_id')
+    result.add_argument('evidence_id')
+    result.add_argument('--expected-goal-revision', required=True, type=int)
+    result.add_argument('--expected-task-revision', required=True, type=int)
+    result.add_argument('--expected-policy-revision', required=True, type=int)
+    result.add_argument('--outcome', required=True, choices=('progress', 'negative', 'inconclusive'))
+    decide = mutation('goal-iteration-decide', 'Record one decision for an existing iteration.')
+    decide.add_argument('goal_id')
+    decide.add_argument('evidence_id')
+    decide.add_argument('--decision', required=True, type=json.loads, metavar='JSON')
+
 
 def build(args, uuid_arg):
     command = {'kind': args.action.replace('-', '.'), 'goal_id': uuid_arg(args.goal_id, 'invalid_goal_id')}
+    if args.action in ('goal-iteration-result', 'goal-iteration-decide'):
+        command['kind'] = 'goal.' + args.action.removeprefix('goal-').replace('-', '_')
+        command['evidence_id'] = uuid_arg(args.evidence_id, 'invalid_evidence_id')
     fields = {
         'goal-update': ('title', 'status', 'owner', 'as_of_ms', 'progress', 'next_step', 'evidence', 'blockers', 'linked_task_ids'),
         'goal-propose': ('objective', 'next_recommendation'),
         'goal-event': ('event_kind', 'run_id', 'tool_ref', 'reason_code'),
+        'goal-iteration-result': ('expected_goal_revision', 'expected_task_revision', 'expected_policy_revision', 'outcome'),
+        'goal-iteration-decide': ('decision',),
     }
     for field in fields[args.action]:
         value = getattr(args, field)
@@ -68,6 +88,8 @@ def snapshot_lines(snapshot):
         for field in ('progress', 'blockers', 'evidence', 'linked_task_ids', 'source_failure', 'next_recommendation'):
             if goal.get(field):
                 out.append(f'    {field}: {json.dumps(goal[field], ensure_ascii=False)}')
+        if continuous := goal.get('continuous'):
+            out.append(f'    continuous: {json.dumps(continuous, ensure_ascii=False)}')
         if decision := goal.get('pending_decision'):
             out.append(f'    pending owner decision: {decision["short_ref"]} {decision.get("context", "")}')
             out.append(f'    proposed next move: {decision.get("recommended", "")}')

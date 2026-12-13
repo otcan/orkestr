@@ -85,6 +85,8 @@ pub struct CurrentWorkGoal {
     pub next_step: Option<String>,
     pub work: WorkFields,
     pub verified_result: Option<CurrentWorkProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuous: Option<ContinuousGoalStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

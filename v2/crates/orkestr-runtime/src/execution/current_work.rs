@@ -30,6 +30,26 @@ pub(super) fn projection(work: &CurrentWork, limit: usize) -> Value {
     });
     value["current_task_ids"] = json!(work.current_task_id.into_iter().collect::<Vec<_>>());
     value["current_goal_ids"] = json!(work.selected_goal_id.into_iter().collect::<Vec<_>>());
+    if let Some(goal) = work
+        .goals
+        .iter()
+        .find(|goal| Some(goal.id) == work.selected_goal_id)
+    {
+        if let Some(continuous) = &goal.continuous {
+            value["continuous_goal"] = json!({
+                "goal_id": goal.id,
+                "task_id": continuous.task_id,
+                "policy_revision": continuous.policy_revision,
+                "goal_revision": goal.revision,
+                "wakes_used": continuous.wakes_used,
+                "max_wakes": continuous.max_wakes,
+                "hold": continuous.hold,
+                "pending_evidence_id": continuous.latest.as_ref()
+                    .filter(|result| result.decision.is_none()).map(|result| result.evidence_id),
+                "guidance": (continuous.max_wakes > 0).then_some("Use the scoped ledger snapshot for details. On the standing task, checkpoint the result and next step, record checkpoint progress citing the applied event, then use goal-iteration-result and goal-iteration-decide. Stay within existing authority. A planning recovery only decides; it does not repeat the underlying task.")
+            });
+        }
+    }
     if limit == 0 {
         if let Some(declaration) = work.unassigned_work.first() {
             // Keep the exact owner-input bookmark even when the reported
