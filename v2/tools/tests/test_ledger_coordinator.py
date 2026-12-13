@@ -174,9 +174,18 @@ class IterationSetupTests(unittest.TestCase):
                 stream.read.return_value = json.dumps(plan)
                 client.return_value.request.return_value = {"receipt": None}
                 self.assertEqual(coordinator.main(), 0)
+                client.assert_called_once_with(iteration=True)
                 client.return_value.request.assert_called_once_with("POST", "iteration-setup", expected)
                 if mode == "read":
                     stream.read.assert_not_called()
+
+    def test_setup_refuses_card_credential_and_never_falls_back(self):
+        config = {"credentials_path": coordinator.CREDENTIAL}
+        with patch.object(coordinator.os, "geteuid", return_value=0), \
+                patch.object(coordinator, "read_config", return_value=config) as read, \
+                self.assertRaisesRegex(coordinator.service_client.ServiceError, "credential_path_refused"):
+            coordinator.CoordinatorClient(iteration=True)
+        read.assert_called_once_with(coordinator.ITERATION_CONFIG)
 
     def test_bad_plan_fails_before_client(self):
         import io

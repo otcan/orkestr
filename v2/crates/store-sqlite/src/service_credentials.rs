@@ -11,12 +11,14 @@ pub struct ServiceCredential {
     pub purpose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_scope: Option<String>,
+    pub iteration_setup: bool,
 }
 
 enum Purpose<'a> {
     Adapter,
     Coordinator(&'a ConversationId),
     Alerts,
+    Iteration(&'a ConversationId, &'a ledger::IterationPlan),
 }
 
 impl Store {
@@ -42,6 +44,25 @@ impl Store {
         let purpose = coordinator_conversation.map_or(Purpose::Adapter, Purpose::Coordinator);
         self.issue_service_credential(browser, verified_hash, label, token, purpose)
             .await
+    }
+
+    pub async fn create_iteration_service_credential(
+        &self,
+        browser: &str,
+        verified_hash: &str,
+        label: &str,
+        token: &str,
+        conversation: &ConversationId,
+        plan: &ledger::IterationPlan,
+    ) -> Result<Option<String>> {
+        self.issue_service_credential(
+            browser,
+            verified_hash,
+            label,
+            token,
+            Purpose::Iteration(conversation, plan),
+        )
+        .await
     }
 
     pub async fn create_alerts_service_credential(
@@ -72,7 +93,7 @@ impl Store {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        if let Purpose::Coordinator(conversation) = purpose {
+        if let Purpose::Coordinator(conversation) | Purpose::Iteration(conversation, _) = purpose {
             let owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM conversations WHERE owner_id=? AND id=?)",
             )
@@ -91,9 +112,20 @@ impl Store {
             return Err(StoreError::Conflict);
         }
         let id = Uuid::new_v4().to_string();
+        if let Purpose::Iteration(conversation, plan) = purpose {
+            plan.grant(&mut tx, &owner, conversation, &id)
+                .await
+                .map_err(|err| match err {
+                    conversation_resources::ResourceError::Unavailable => StoreError::Unavailable,
+                    conversation_resources::ResourceError::Conflict(_) => StoreError::Conflict,
+                    _ => StoreError::Invalid,
+                })?;
+        }
         let (coordinator, scope, alerts) = match purpose {
             Purpose::Adapter => (None, None, None),
-            Purpose::Coordinator(id) => (Some("coordinator"), Some(id.to_string()), None),
+            Purpose::Coordinator(id) | Purpose::Iteration(id, _) => {
+                (Some("coordinator"), Some(id.to_string()), None)
+            }
             Purpose::Alerts => (None, None, Some("alerts")),
         };
         sqlx::query("INSERT INTO service_credentials(id,owner_id,label,token_hash,expires_at,coordinator_purpose,conversation_scope,alerts_purpose) VALUES(?,?,?,?,unixepoch()+2592000,?,?,?)")
@@ -154,7 +186,7 @@ impl Store {
     }
 
     pub async fn service_credentials(&self, browser: &str) -> Result<Vec<ServiceCredential>> {
-        let rows = sqlx::query("SELECT k.id,k.label,k.expires_at,k.revoked,k.purpose,k.conversation_scope FROM service_credentials k JOIN auth_sessions s ON s.owner_id=k.owner_id WHERE s.token_hash=? AND s.kind='browser' AND s.expires_at>unixepoch() ORDER BY k.id")
+        let rows = sqlx::query("SELECT k.id,k.label,k.expires_at,k.revoked,k.purpose,k.conversation_scope,EXISTS(SELECT 1 FROM ledger_command_receipts r WHERE r.owner_id=k.owner_id AND r.scope='iteration-grant' AND r.command_id=k.id AND r.kind='iteration.grant') FROM service_credentials k JOIN auth_sessions s ON s.owner_id=k.owner_id WHERE s.token_hash=? AND s.kind='browser' AND s.expires_at>unixepoch() ORDER BY k.id")
             .bind(digest(browser)).fetch_all(&self.pool).await.map_err(db)?;
         Ok(rows
             .iter()
@@ -165,6 +197,7 @@ impl Store {
                 revoked: r.get(3),
                 purpose: r.get(4),
                 conversation_scope: r.get(5),
+                iteration_setup: r.get(6),
             })
             .collect())
     }

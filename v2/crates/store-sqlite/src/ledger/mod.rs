@@ -58,7 +58,7 @@ pub(crate) mod goal_recovery;
 mod goal_recovery_evidence;
 mod goals;
 mod iteration_setup;
-pub use iteration_setup::{IterationSetup, IterationSetupView};
+pub use iteration_setup::{IterationPlan, IterationSetup, IterationSetupView};
 mod observe;
 pub(crate) mod orientation;
 mod query;

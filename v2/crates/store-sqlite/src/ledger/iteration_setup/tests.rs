@@ -14,18 +14,6 @@ fn plan() -> IterationPlan {
 async fn setup() -> (Lab, String, String) {
     let lab = Lab::new().await;
     let token = "1".repeat(64);
-    let id = lab
-        .store()
-        .create_scoped_service_credential(
-            lab.case.browser(),
-            "synthetic-hash",
-            "test coordinator",
-            &token,
-            Some(&lab.c),
-        )
-        .await
-        .unwrap()
-        .unwrap();
     lab.store()
         .set_ledger_system_limits(
             lab.case.browser(),
@@ -38,6 +26,19 @@ async fn setup() -> (Lab, String, String) {
             }),
         )
         .await
+        .unwrap();
+    let id = lab
+        .store()
+        .create_iteration_service_credential(
+            lab.case.browser(),
+            "synthetic-hash",
+            "test coordinator",
+            &token,
+            &lab.c,
+            &plan(),
+        )
+        .await
+        .unwrap()
         .unwrap();
     (lab, token, id)
 }
@@ -279,5 +280,54 @@ async fn adapter_accepts_only_the_entire_exact_instruction_and_current_plan() {
         call(&lab, &token, dry()).await,
         Err(ResourceError::Conflict("ledger_iteration_setup_changed"))
     ));
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn ordinary_coordinator_and_unverified_issuance_cannot_obtain_a_setup_grant() {
+    let (lab, token, _) = setup().await;
+    let ordinary = "2".repeat(64);
+    lab.store()
+        .create_scoped_service_credential(
+            lab.case.browser(),
+            "synthetic-hash",
+            "cards",
+            &ordinary,
+            Some(&lab.c),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let source = post(&lab, instruction(&lab, &token).await).await;
+    for command in [
+        dry(),
+        commit(source),
+        IterationSetup::Read {
+            owner_message_id: source,
+        },
+    ] {
+        assert!(matches!(
+            call(&lab, &ordinary, command).await,
+            Err(ResourceError::Unauthorized)
+        ));
+    }
+    assert!(lab
+        .store()
+        .create_iteration_service_credential(
+            lab.case.browser(),
+            "wrong",
+            "setup",
+            &"3".repeat(64),
+            &lab.c,
+            &plan()
+        )
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_command_receipts WHERE scope='iteration-grant'")
+            .await,
+        1
+    );
     lab.finish().await;
 }

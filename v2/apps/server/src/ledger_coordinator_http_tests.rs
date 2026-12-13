@@ -485,7 +485,8 @@ async fn iteration_setup_requires_scoped_machine_and_exact_owner_delegation() {
     let case = fixture::running(false).await;
     enroll(&case).await;
     let token = "1".repeat(64);
-    issue(&case, &token, true).await;
+    let ordinary = "2".repeat(64);
+    issue(&case, &ordinary, true).await;
     let path = case.path("/ledger/iteration-setup");
     let headers = browser(&case);
     let owner: Vec<_> = headers.iter().map(String::as_str).collect();
@@ -502,12 +503,43 @@ async fn iteration_setup_requires_scoped_machine_and_exact_owner_delegation() {
         "goal":"Compare synthetic fixtures","objective":"Record a justified stop or eligible sample.",
         "task":"Compare one sample","done_when":"Record evidence per candidate."
     }});
+    let setup_plan = serde_json::from_value(body["plan"].clone()).unwrap();
+    let service = case
+        .state
+        .store
+        .create_iteration_service_credential(
+            &format!("browser:{}", case.cookie),
+            "synthetic-hash",
+            "test setup",
+            &token,
+            &case.conversation,
+            &setup_plan,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let credentials = case
+        .state
+        .store
+        .service_credentials(&format!("browser:{}", case.cookie))
+        .await
+        .unwrap();
+    assert_eq!(
+        credentials
+            .iter()
+            .filter(|k| k.iteration_setup)
+            .map(|k| &k.id)
+            .collect::<Vec<_>>(),
+        vec![&service]
+    );
+    let cards = auth(&ordinary);
     let bearer = auth(&token);
     let generic = case.auth();
     let payload = body.to_string();
     let invalid_headers: &[(&[&str], u16)] = &[
         (&[], 401),
         (&[&generic], 401),
+        (&[&cards], 401),
         (&[&bearer, &headers[0]], 403),
         (&[&bearer, &headers[2]], 403),
         (&[&bearer, &bearer], 401),
@@ -539,4 +571,5 @@ async fn iteration_setup_requires_scoped_machine_and_exact_owner_delegation() {
     let (_, view) = send(&case.state, "POST", &path, &[&bearer], &payload).await;
     assert_eq!(view["goals_enabled"], false);
     assert_eq!(view["limits"]["per_hour"], 0);
+    case.finish().await;
 }

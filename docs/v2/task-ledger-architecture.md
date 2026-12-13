@@ -958,6 +958,20 @@ The host CLI uses the same protected client for
 target conversation. An operator cannot supply a different conversation,
 an owner identity or a custom limit. Keep the plan and responses private.
 
+Issuance requires an authenticated owner session and password verification
+through the existing service credential route. Supply the exact plan in the
+optional `iteration_plan` field when creating a coordinator credential for
+the target conversation. Core checks eligibility and records an immutable
+`iteration.grant` receipt for that credential and plan in the same transaction.
+The credential listing flags this grant with `iteration_setup`. Ordinary
+coordinator credentials remain limited to cards. The server command runs
+under the scoped service identity after provisioning. No browser session
+is passed to the command. A Stop after issuance invalidates the plan.
+Use a separate protected `client.json` and `credential.json` in
+`/etc/orkestr-services/ledger-iteration-setup/` with the same custody and
+peer checks as the card client. There is no fallback to the card credential.
+Revoke the dedicated credential when finished.
+
 1. Run `orkestr-ledger-coordinator iteration-setup dry-run` with a single
    JSON object on stdin. The four required strings are `goal`, `objective`,
    `task` and `done_when`. The target must be visible and enrolled with

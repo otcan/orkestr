@@ -183,6 +183,66 @@ async fn preview(
         plan.goal,plan.objective,plan.task,plan.done_when))
 }
 
+const GRANT_SCOPE: &str = "iteration-grant";
+
+impl IterationPlan {
+    /// Called only inside password-verified credential issuance. Bind the
+    /// opt-in to a single plan, credential, conversation and Stop generation.
+    /// No pre-existing card credential acquires this authority on upgrade.
+    pub(crate) async fn grant(
+        &self,
+        c: &mut Conn,
+        owner: &str,
+        id: &ConversationId,
+        service: &str,
+    ) -> Result<()> {
+        self.validate(id)?;
+        task_center::visible_conversation(c, owner, id).await?;
+        let caller = Caller::Owner {
+            owner: OwnerId(owner.parse().map_err(unavailable)?),
+            channel: LedgerChannel::Web,
+            source_message: None,
+            binding: None,
+        };
+        goals::authorize_set(&caller)?;
+        let ctx = Ctx {
+            caller: &caller,
+            owner: owner.to_string(),
+            command_id: service,
+            now: now_ms(),
+        };
+        ctx.enter(c, &id.to_string()).await?;
+        let instruction = preview(c, owner, id, self, &self.digest(id, service)?).await?;
+        let mut grant = ctx.receipt("iteration.grant");
+        grant.applied = true;
+        grant.event_sequence = event_sequence(c, owner).await?;
+        store_receipt(
+            c,
+            owner,
+            GRANT_SCOPE,
+            &crate::digest(&instruction),
+            &grant,
+            ctx.now,
+        )
+        .await
+    }
+}
+
+async fn authorized_preview(
+    c: &mut Conn,
+    owner: &str,
+    id: &ConversationId,
+    plan: &IterationPlan,
+    digest: &str,
+    grant: &str,
+) -> Result<String> {
+    let required = preview(c, owner, id, plan, digest).await?;
+    if crate::digest(&required) != grant {
+        return Err(DENIED);
+    }
+    Ok(required)
+}
+
 impl Store {
     pub async fn coordinator_iteration_setup(
         &self,
@@ -194,16 +254,35 @@ impl Store {
         let (mut tx, operator) = self.ledger_coordinator_scope(secret, id, write).await?;
         let owner = operator.owner().to_string();
         task_center::visible_conversation(&mut tx, &owner, id).await?;
-        let service: String = sqlx::query_scalar(
-            "SELECT id FROM service_credentials WHERE token_hash=? AND owner_id=? AND conversation_scope=?",
+        let (service, grant): (String, String) = sqlx::query_as(
+            "SELECT s.id,r.digest FROM service_credentials s
+             JOIN ledger_command_receipts r ON r.owner_id=s.owner_id AND r.command_id=s.id
+             WHERE s.token_hash=? AND s.owner_id=? AND s.conversation_scope=?
+               AND r.scope=? AND r.kind='iteration.grant'",
         )
-            .bind(crate::digest(secret)).bind(&owner).bind(id.to_string()).fetch_one(&mut *tx).await.map_err(unavailable)?;
+        .bind(crate::digest(secret))
+        .bind(&owner)
+        .bind(id.to_string())
+        .bind(GRANT_SCOPE)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .ok_or(ResourceError::Unauthorized)?;
         let result = match request {
             IterationSetup::DryRun { plan } => {
                 plan.validate(id)?;
                 let mut view = inspect(&mut tx, &owner, id, None).await?;
-                view.required_instruction =
-                    Some(preview(&mut tx, &owner, id, &plan, &plan.digest(id, &service)?).await?);
+                view.required_instruction = Some(
+                    authorized_preview(
+                        &mut tx,
+                        &owner,
+                        id,
+                        &plan,
+                        &plan.digest(id, &service)?,
+                        &grant,
+                    )
+                    .await?,
+                );
                 view
             }
             IterationSetup::Read { owner_message_id } => {
@@ -226,8 +305,16 @@ impl Store {
                 owner_message_id,
             } => {
                 plan.validate(id)?;
-                let receipt =
-                    apply(&mut tx, &operator, id, &service, &plan, owner_message_id).await?;
+                let receipt = apply(
+                    &mut tx,
+                    &operator,
+                    id,
+                    &service,
+                    &plan,
+                    owner_message_id,
+                    &grant,
+                )
+                .await?;
                 inspect(&mut tx, &owner, id, Some(receipt)).await?
             }
         };
@@ -247,6 +334,7 @@ async fn apply(
     service: &str,
     plan: &IterationPlan,
     message: Uuid,
+    grant: &str,
 ) -> Result<LedgerReceipt> {
     let owner = operator.owner().to_string();
     let here = id.to_string();
@@ -256,7 +344,7 @@ async fn apply(
     if let Some(record) = replay(c, &owner, &scope, &key, &digest).await? {
         return Ok(record);
     }
-    let required = preview(c, &owner, id, plan, &digest).await?;
+    let required = authorized_preview(c, &owner, id, plan, &digest, grant).await?;
     let found = owner_message(c, &owner, &here, message).await?;
     let input = source::task_input(c, message, &found)
         .await?
