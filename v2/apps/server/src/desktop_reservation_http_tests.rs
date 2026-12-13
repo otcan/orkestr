@@ -56,6 +56,12 @@ fn handle(v1: &mut FakeV1, method: &str, path: &str, body: &Value) -> (u16, Valu
             "threadId": thread, "fencingToken": token, "fencingVersion": version,
             "expiresAt": "2026-11-26T20:00:00.000Z"})
     };
+    if method == "GET" && action == "lease" {
+        return (
+            200,
+            json!({"ok":true,"lease":v1.leases.get(&slug).map(|(id,_,_)|json!({"threadId":id}))}),
+        );
+    }
     match (method, action) {
         ("POST", "acquire") => match v1.leases.get(&slug).cloned() {
             Some((t, k, v)) if t == thread => (201, json!({"ok": true, "lease": lease(&t, &k, v)})),
@@ -81,7 +87,7 @@ fn handle(v1: &mut FakeV1, method: &str, path: &str, body: &Value) -> (u16, Valu
             Some(_) => (409, json!({"error": "lease_owned_by_other_thread"})),
             None => (404, json!({"error": "lease_fencing_token_invalid"})),
         },
-        ("POST", "share") => (
+        ("POST", "share" | "share-if-absent") => (
             201,
             json!({"ok": true, "url": SAFE_URL,
                 "share": {"id": "share-1", "expiresAt": "2099-01-01T00:00:00Z"}}),
@@ -597,5 +603,5 @@ async fn a_chat_changes_only_its_own_reservation_and_sees_other_chats_by_name() 
     c.finish().await;
 }
 
-#[path = "desktop_viewer_consent_tests.rs"]
-mod viewer_consent;
+#[path = "desktop_watch_tests.rs"]
+mod watch;

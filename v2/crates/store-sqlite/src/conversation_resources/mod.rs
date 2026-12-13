@@ -6,6 +6,7 @@ mod desktop_inventory;
 pub(crate) mod desktop_reservations;
 mod desktop_reservations_owner;
 pub(crate) mod desktop_sharing;
+mod desktop_watch;
 pub(crate) mod desktops;
 pub(crate) mod fast_settings;
 mod legacy_workers;

@@ -139,6 +139,7 @@ DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_desk_controls(c).await;
     downgrade_continuous_goals(c).await;
     crate::steering_rollback::downgrade_steering_context_limit(c).await;
     use sha2::{Digest, Sha384};
@@ -196,4 +197,26 @@ async fn downgrade_continuous_goals(c: &mut sqlx::SqliteConnection) {
         "historical fixture must preserve continuous goal records"
     );
     sqlx::raw_sql(ROLLBACK_0127_DDL).execute(c).await.unwrap();
+}
+
+/// An older server must never turn a protected owner takeover into a
+/// handoff the chat can revoke. Check and reverse in the same writer.
+pub const ROLLBACK_0128_SHA384: &str = "a5e06483f02a15b93be601ed461af73c61699c6dfb66b12a756e0bf06a5e60e32d25815ec68314bc4c17017fea86af20";
+pub const ROLLBACK_0128_CHECK: &str = "SELECT count(*) FROM desktop_owner_controls";
+pub const ROLLBACK_0128_DDL: &str = "DROP TABLE desktop_owner_controls;
+DELETE FROM _sqlx_migrations WHERE version=128;";
+
+#[cfg(test)]
+async fn downgrade_desk_controls(c: &mut sqlx::SqliteConnection) {
+    let (version, checksum): (i64,String) = sqlx::query_as(
+        "SELECT version,lower(hex(checksum)) FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    ).fetch_one(&mut *c).await.unwrap();
+    assert_eq!(version, 128);
+    assert_eq!(checksum, ROLLBACK_0128_SHA384);
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(used, 0);
+    sqlx::raw_sql(ROLLBACK_0128_DDL).execute(c).await.unwrap();
 }

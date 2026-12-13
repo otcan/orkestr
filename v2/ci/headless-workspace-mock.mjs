@@ -42,6 +42,21 @@ async function api(state, req, res, url) {
   if (await pushApi(state, req, res, url, { json, body })) return;
   if (await sitesApi(state, req, res, url, { json })) return;
   if (await appLinksApi(state, req, res, url, { json })) return;
+  if (path === '/api/v2/desktops/synthetic-desk/control') {
+    state.controlMode ??= 'task';
+    state.controlRevision ??= 1;
+    if (req.method === 'POST') {
+      const input = JSON.parse(await body(req));
+      if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf' || input.version !== String(state.controlRevision).padStart(64,'0'))
+        return json(res,409,{code:'control_changed'});
+      state.controlMode = {take:'owner',return:'task',stop:'stopped',release:'idle'}[input.action];
+      state.controlRevision++;
+    }
+    return json(res,200,{mode:state.controlMode,version:String(state.controlRevision).padStart(64,'0'),
+      chat:'Assistant',conversation_id:A,step_active:false,can_return:state.controlMode==='owner',
+      safe_to_control:['owner','stopped'].includes(state.controlMode)});
+  }
+  if (/^\/api\/v2\/desktops\/[a-z0-9_-]+\/control$/.test(path) && req.method === 'GET') return json(res,200,{mode:'idle'});
   if (path === '/api/v2/desktops' && req.method === 'GET') return json(res,200,{
     schema_version:1, observed_at_ms:Date.now(), resources:[
       {slug:'synthetic-desk',label:'Synthetic desk',state:'running',lease_state:state.deskReserved?'reserved':'unreserved',holder:state.deskReserved?'Assistant':null,expires_at:null},

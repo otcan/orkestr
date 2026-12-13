@@ -5,6 +5,7 @@ Uses only the conversation desktop grant (never owner credentials) against
 the V2 API, which forwards to V1's lease broker for the bound V1 thread.
 
   list
+  watch-refresh SLUG
   acquire SLUG --ttl-ms N [--purpose TEXT] [--system-step]
   heartbeat SLUG --fencing-token T [--extend-ttl-ms N]
   release SLUG --fencing-token T [--reason TEXT]
@@ -29,6 +30,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from urllib import error, parse, request
 
 GRANT_HEADER = 'X-Orkestr-Desktop-Grant'
@@ -36,7 +38,8 @@ LOST_EXIT = 75
 
 
 class LeaseError(RuntimeError):
-    def __init__(self, status, code):
+    def __init__(self, status, code, pause=None):
+        self.pause = pause
         super().__init__(f'{status}:{code}')
         self.status, self.code = status, code
 
@@ -73,13 +76,20 @@ class Client:
             with request.urlopen(req, timeout=self.timeout) as response:
                 raw = response.read()
         except error.HTTPError as failure:
+            pause = None
             try:
-                code = str(json.loads(failure.read()).get('code') or 'http_error')[:64]
+                detail = json.loads(failure.read())
+                code = str(detail.get('code') or 'http_error')[:64]
+                claim = detail.get('holder') or {}
+                if (failure.code == 409 and code == 'desk_handed_to_owner' and
+                        claim.get('mine') is True and claim.get('kind') == 'owner_handoff' and
+                        claim.get('until_ms') == 253402300799999 and type(claim.get('since_ms')) is int):
+                    pause = claim['since_ms']
             except (ValueError, AttributeError):
                 code = 'http_error'
             finally:
                 failure.close()
-            raise LeaseError(failure.code, code) from None
+            raise LeaseError(failure.code, code, pause) from None
         except (error.URLError, OSError):
             raise LeaseError(0, 'unreachable') from None
         return json.loads(raw) if raw else None
@@ -87,8 +97,20 @@ class Client:
     def list(self):
         return self.call('GET', '/desktops')
 
-    def acquire(self, slug, ttl_ms, purpose=None, system_step=False):
+    def reservation(self, slug):
+        return self.call('GET', f'/desktops/{parse.quote(slug, safe="")}/reservation')
+
+    def watch_refresh(self, slug):
+        claim = self.reservation(slug).get('reservation') or {}
+        if claim.get('mine') is not True or claim.get('kind') != 'task':
+            raise LeaseError(409, 'desktop_control_changed')
+        return self.call('POST', f'/desktops/{parse.quote(slug, safe="")}/watch-refresh',
+                         {'since_ms': claim['since_ms']})
+
+    def acquire(self, slug, ttl_ms, purpose=None, system_step=False, resume_since_ms=None):
         body = {'ttl_ms': ttl_ms}
+        if resume_since_ms is not None:
+            body['resume_since_ms'] = resume_since_ms
         if purpose:
             body['purpose'] = purpose
         if system_step:
@@ -111,7 +133,23 @@ class Client:
 def hold(client, slug, ttl_ms, command, purpose=None, interval=None, popen=subprocess.Popen,
          system_step=False):
     """Run `command` while holding the lease; returns the exit status."""
-    granted = client.acquire(slug, ttl_ms, purpose, system_step=system_step)
+    try:
+        granted = client.acquire(slug, ttl_ms, purpose, system_step=system_step)
+    except LeaseError as refusal:
+        # Only a definitive refusal before launch can wait. Never replay a
+        # command, retry an ambiguous acquire, or follow a replaced claim.
+        if system_step or refusal.pause is None:
+            raise
+        for _ in range(20):
+            time.sleep(3)
+            claim = client.reservation(slug).get('reservation') or {}
+            if claim.get('mine') is not True or claim.get('since_ms') != refusal.pause:
+                raise LeaseError(409, 'desktop_control_changed') from None
+            if claim.get('kind') == 'task':
+                granted = client.acquire(slug, ttl_ms, purpose, resume_since_ms=refusal.pause)
+                break
+        else:
+            raise
     token, lease = granted['fencing_token'], granted['lease']
     env = dict(os.environ, ORKESTR_DESKTOP_SLUG=slug, ORKESTR_DESKTOP_THREAD_ID=lease['v1_thread_id'],
                ORKESTR_DESKTOP_FENCING_TOKEN=token,
@@ -161,6 +199,7 @@ def parser():
     root.add_argument('--grant-file')
     commands = root.add_subparsers(dest='action', required=True)
     commands.add_parser('list')
+    commands.add_parser('watch-refresh').add_argument('slug')
     acquire = commands.add_parser('acquire')
     acquire.add_argument('slug')
     acquire.add_argument('--ttl-ms', type=int, required=True)
@@ -202,6 +241,7 @@ def main(argv=None):
             return hold(client, args.slug, args.ttl_ms, command, args.purpose, system_step=args.system_step)
         result = {
             'list': lambda: client.list(),
+            'watch-refresh': lambda: client.watch_refresh(args.slug),
             'acquire': lambda: client.acquire(args.slug, args.ttl_ms, args.purpose, args.system_step),
             'heartbeat': lambda: client.heartbeat(args.slug, args.fencing_token, args.extend_ttl_ms),
             'release': lambda: client.release(args.slug, args.fencing_token, args.reason),

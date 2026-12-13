@@ -72,7 +72,10 @@ pub fn DesktopResourceRow(
                 td { class: "desk-actions-cell", role: "cell", "data-label": "Actions",
                     div { class: "desk-action-bar",
                     crate::desk_owner_actions::DeskOwnerButtons { actions: owner_actions, desk: desk.clone(), runtime_state: runtime_state.clone(), csrf: csrf.clone(), session_scope, onexpired, onchanged }
-                    if desk.reservation.is_some() {
+                    if visible && !owner_actions.has_link() && (desk.reservation.is_some() || desk.owner_viewer.is_some()) {
+                        crate::desktop_watch_view::DeskControl { key:"{desk.slug}", slug:desk.slug.clone(),csrf:csrf.clone(), session_scope,onexpired,onchanged }
+                    }
+                    if desk.reservation.as_ref().is_some_and(|r| r.until_ms != 253_402_300_799_999) {
                         button { r#type: "button", class: "desk-free", title: free_desk_help(&desk), disabled: busy(), onclick: {
                             let (slug, csrf) = (desk.slug.clone(), csrf.clone());
                             move |_| {
@@ -105,7 +108,7 @@ pub fn DesktopResourceRow(
                                     busy.set(false);
                                     match result {
                                         Ok(value) if value["link_revoked"] == false => {status.set("Viewing ended, but the desk link was not revoked (it could not be, or none was recorded); it works until it expires.".into());onchanged.call(());}
-                                        Ok(_) => {status.set("Viewing ended. The desk link no longer works; chats may take this desk again.".into());onchanged.call(());}
+                                        Ok(_) => {status.set("Viewing ended. Any desk hold remains in effect.".into());onchanged.call(());}
                                         Err(error) if error.status == 401 => onexpired.call(()),
                                         Err(error) => status.set(error.message),
                                     }
@@ -137,7 +140,7 @@ pub fn DesktopResourceRow(
                     }
                 }
                 if !selected().is_empty() {
-                    p {class:"field-help","Viewing a desk does not reserve it or start agent work."}
+                    p {class:"field-help","Watching keeps the current chat on this desk. Take control to pause its desktop steps."}
                     ul { class: "desk-viewing",
                         crate::desktop_open_view::DesktopOpen {key: "{selected()}:{desk.slug}:{owner}:{link_generation}", conversation:selected(),slug:desk.slug.clone(),csrf:csrf.clone(),session_scope,onexpired,compact:true}
                     }

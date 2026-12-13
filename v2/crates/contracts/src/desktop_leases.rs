@@ -90,10 +90,16 @@ pub struct DesktopAcquireRequest {
     /// task reservation for the chat.
     #[serde(default)]
     pub system_step: bool,
+    /// Optional claim fence for a step that waited for explicit handback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_since_ms: Option<i64>,
 }
 impl DesktopAcquireRequest {
     pub fn is_valid(&self) -> bool {
         (DESKTOP_TTL_MIN_MS..=DESKTOP_TTL_MAX_MS).contains(&self.ttl_ms)
+            && self
+                .resume_since_ms
+                .is_none_or(|t| t > 0 && !self.system_step)
             && short_text(&self.purpose, 200)
     }
 }
@@ -234,12 +240,14 @@ mod tests {
             ttl_ms: 1000,
             purpose: None,
             system_step: false,
+            resume_since_ms: None,
         }
         .is_valid());
         assert!(DesktopAcquireRequest {
             ttl_ms: 600_000,
             purpose: Some("linkedin".into()),
             system_step: true,
+            resume_since_ms: None,
         }
         .is_valid());
         assert!(!DesktopHeartbeatRequest {

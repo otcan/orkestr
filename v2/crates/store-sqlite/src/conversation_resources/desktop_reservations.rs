@@ -303,6 +303,7 @@ impl Store {
         let now = now_ms();
         sweep(&mut tx, &owner, now).await?;
         let found = desk_reservations(&mut tx, &owner, slug, conversation, now).await?;
+        super::desktop_watch::unlocked(&mut tx, &owner, slug).await?;
         match reservation_change(request, found.claim.as_ref(), found.viewer.as_ref(), now)
             .map_err(ResourceError::Conflict)?
         {

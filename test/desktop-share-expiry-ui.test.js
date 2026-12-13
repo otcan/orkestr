@@ -80,7 +80,7 @@ test("expired desktop-share shell replaces an established desktop view with the 
   assert.match(nodes.status.textContent, /expired/i);
 });
 
-test("approved desktop shares navigate the top-level tab instead of framing noVNC", async () => {
+for (const watching of [false, true]) test(`approved desktop shares navigate the top-level tab (watching: ${watching})`, async () => {
   const source = await fs.readFile("apps/server/src/desktop-share-page.ts", "utf8");
   const desktopShareStart = source.indexOf("function serveDesktopSharePage");
   const scriptStart = source.indexOf("<script>", desktopShareStart) + "<script>".length;
@@ -104,7 +104,7 @@ test("approved desktop shares navigate the top-level tab instead of framing noVN
   let calls = 0;
   const location = {
     pathname: "/desktop-share/fixture/share-fixture",
-    search: "?key=sample",
+    search: watching ? "?key=sample&orkestr_watch=1" : "?key=sample",
     origin: "https://app.example.test",
     replace(value) { navigation = String(value); },
   };
@@ -122,7 +122,7 @@ test("approved desktop shares navigate the top-level tab instead of framing noVN
         ok: true,
         json: async () => calls === 1
           ? { ok: true, share: {}, attempt: { challenge: "desk-fixture" } }
-          : { ok: true, approved: true, desktopUrl: "/desktop/linkedin/vnc.html", share: {}, attempt: {} },
+          : { ok: true, approved: true, desktopUrl: "/desktop/linkedin/vnc.html?view_only=false&resize=scale", share: {}, attempt: {} },
       };
     },
     setTimeout: () => 0,
@@ -131,7 +131,8 @@ test("approved desktop shares navigate the top-level tab instead of framing noVN
   vm.runInNewContext(script, context);
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(navigation, "https://app.example.test/desktop/linkedin/vnc.html");
+  assert.equal(navigation, `https://app.example.test/desktop/linkedin/vnc.html?view_only=${watching}&resize=scale`);
+  if (watching) assert.equal(nodes.mobile.hidden, true);
   assert.equal(nodes["desktop-frame"].getAttribute("src"), null);
 });
 

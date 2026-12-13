@@ -28,19 +28,55 @@ pub(crate) async fn authenticated_slow_path(
     if !desktop_slug_valid(parts[6]) {
         return Err(invalid());
     }
-    state
-        .store
-        .prepare_desktop_acquire(
-            DesktopCaller::Owner {
-                credential: &credential,
-                owner: &owner,
-            },
-            &conversation(parts[4])?,
-            parts[6],
-        )
-        .await
-        .map_err(failure)?;
+    viewing_thread(
+        state,
+        &owner,
+        &credential,
+        &conversation(parts[4])?,
+        parts[6],
+    )
+    .await?;
     Ok(true)
+}
+
+/// A share-if-absent can borrow the same chat's active lease. Both
+/// the deadline guard and handler use the same permission check.
+async fn viewing_thread(
+    state: &AppState,
+    owner: &OwnerId,
+    credential: &str,
+    chat: &ConversationId,
+    slug: &str,
+) -> Result<String, Error> {
+    let viewer = DesktopCaller::Owner { credential, owner };
+    match state
+        .store
+        .prepare_desktop_acquire(viewer, chat, slug)
+        .await
+    {
+        Ok(prepared) => Ok(prepared.v1_thread_id),
+        Err(held @ orkestr_v2_store_sqlite::ResourceError::Conflict("desktop_lease_held")) => {
+            let claim = state
+                .store
+                .desktop_reservation(viewer, chat, slug)
+                .await
+                .map_err(failure)?;
+            if !claim
+                .reservation
+                .is_some_and(|r| r.mine && r.kind == DesktopReservationKind::Task)
+            {
+                return Err(failure(held));
+            }
+            state
+                .store
+                .desktop_binding(credential, owner, chat)
+                .await
+                .map_err(failure)?
+                .map(|b| b.v1_thread_id)
+                .ok_or_else(|| failure(held))
+        }
+        Err(error) => Err(failure(error)),
+    }
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -91,18 +127,7 @@ async fn open(
         .desktop_sharing(&credential, &owner)
         .await
         .map_err(failure)?;
-    let prepared = state
-        .store
-        .prepare_desktop_acquire(
-            DesktopCaller::Owner {
-                credential: &credential,
-                owner: &owner,
-            },
-            &conversation(&id)?,
-            &slug,
-        )
-        .await
-        .map_err(failure)?;
+    let thread = viewing_thread(&state, &owner, &credential, &conversation(&id)?, &slug).await?;
     let broker = state.desktop_broker.as_ref().ok_or(Error(
         StatusCode::SERVICE_UNAVAILABLE,
         "desktop_broker_unconfigured",
@@ -113,7 +138,7 @@ async fn open(
             Duration::from_secs(45),
             "POST",
             &format!("/api/desktops/{slug}/share-if-absent"),
-            json!({"threadId":prepared.v1_thread_id}),
+            json!({"threadId":thread}),
             1024 * 1024,
         )
         .await;

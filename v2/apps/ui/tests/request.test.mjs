@@ -311,14 +311,14 @@ test('owner desktop open uses a scoped cookie mutation and refuses unbound paths
 
 test('global desk discovery and scoped lease actions use fixed cookie and CSRF paths',async()=>{
     const root='/api/v2/conversations/00000000-0000-4000-8000-000000000001/desktops/desk-a';
-    for(const [method,path] of [['GET','/api/v2/desktops'],['GET','/api/v2/desktops?refresh=true'],...['acquire','release','reset'].map(a=>['POST',root+'/'+a])]) {
+    for(const [method,path] of [['GET','/api/v2/desktops/desk-a/control'],['POST','/api/v2/desktops/desk-a/control'],['GET','/api/v2/desktops'],['GET','/api/v2/desktops?refresh=true'],...['acquire','release','reset'].map(a=>['POST',root+'/'+a])]) {
         await execute({recv:async()=>({...base,method,path,csrf:'synthetic-csrf',body:method==='GET'?null:{confirm:true}})},async(actual,options)=>{
             assert.equal(actual,path);assert.equal(options.credentials,'same-origin');
             assert.equal(options.headers['x-orkestr-csrf'],method==='POST'?'synthetic-csrf':undefined);
             assert.equal(options.headers.Authorization,undefined);return Response.json({ok:true});
         });
     }
-    for(const [method,path] of [['POST','/api/v2/desktops'],['POST','/api/v2/desktops?refresh=true'],['GET',root+'/reset'],['POST',root+'/cleanup'],['POST',root+'/../reset'],['GET','/api/v2/desktops?owner=other'],['GET','/api/v2/desktops?refresh=true&owner=other'],['POST',root+'/reset?force=true']])
+    for(const [method,path] of [['DELETE','/api/v2/desktops/desk-a/control'],['POST','/api/v2/desktops/desk-a/control?force=true'],['POST',root+'/watch-refresh'],['POST','/api/v2/desktops'],['POST','/api/v2/desktops?refresh=true'],['GET',root+'/reset'],['POST',root+'/cleanup'],['POST',root+'/../reset'],['GET','/api/v2/desktops?owner=other'],['GET','/api/v2/desktops?refresh=true&owner=other'],['POST',root+'/reset?force=true']])
         await assert.rejects(execute({recv:async()=>({...base,method,path})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });
 
@@ -532,18 +532,4 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
     ]) {
         await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
     }
-});
-
-test('viewer consent is scoped to one chat and desk with same-origin CSRF',async()=>{
-    const path='/api/v2/conversations/00000000-0000-4000-8000-000000000001/desktops/demo/allow-while-viewing';
-    const body={binding_revision:2, grant_generation:1};
-    await execute({recv:async()=>({...base,method:'POST',path,csrf:'synthetic-csrf',body})},async(actual,options)=>{
-        assert.equal(actual,path);
-        assert.equal(options.credentials,'same-origin');
-        assert.equal(options.headers['x-orkestr-csrf'],'synthetic-csrf');
-        assert.deepEqual(JSON.parse(options.body),body);
-        return Response.json({ok:true});
-    });
-    for (const [method,bad] of [['GET',path],['DELETE',path],['POST',path+'?force=true'],['POST',path.replace('/demo/','/../')],['POST','/api/v2/desktops/demo/allow-while-viewing']])
-        await assert.rejects(execute({recv:async()=>({...base,method,path:bad,body})},()=>assert.fail('fetch must not run')),/Invalid API path/);
 });

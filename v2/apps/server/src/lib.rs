@@ -55,6 +55,7 @@ mod desktop_open_http;
 mod desktop_owner_actions_http;
 mod desktop_reservation_http;
 mod desktop_sharing_http;
+mod desktop_watch_http;
 mod encrypted_upload_http;
 pub mod encrypted_upload_ingest;
 mod execution;
@@ -854,6 +855,7 @@ pub fn router_with_google_catalog(
         .merge(host_metrics::router())
         .merge(observability::owner_http::router())
         .merge(desktop_http::router())
+        .merge(desktop_watch_http::router())
         .merge(desktop_inventory_http::router())
         .merge(desktop_owner_actions_http::router())
         .merge(desktop_open_http::router())

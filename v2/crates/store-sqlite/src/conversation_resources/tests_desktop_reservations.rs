@@ -278,7 +278,7 @@ async fn a_renewing_heartbeat_extends_the_task_with_the_lease() {
 }
 
 #[tokio::test]
-async fn while_the_owner_views_a_heartbeat_extends_nothing_and_a_release_cuts_the_task_back() {
+async fn while_the_owner_views_a_heartbeat_extends_nothing_and_release_keeps_the_viewing_window() {
     let case = Case::new().await;
     share_all(&case).await;
     let (t, o) = (&case.token, &case.owner);
@@ -329,7 +329,7 @@ async fn while_the_owner_views_a_heartbeat_extends_nothing_and_a_release_cuts_th
         made.until_ms,
         "no extension while the owner views the desk"
     );
-    // The step ends: 10 minutes from now, not the lease's planned end.
+    // The lease ends but the independent viewing window keeps this same task.
     case.store
         .end_desktop_lease(
             first.caller(),
@@ -342,7 +342,9 @@ async fn while_the_owner_views_a_heartbeat_extends_nothing_and_a_release_cuts_th
         .unwrap();
     let cut = verdict(&case, &first, "desk-a").await.reservation.unwrap();
     assert!(
-        cut.until_ms <= now_ms() + DESK_TASK_GRACE_MS && cut.until_ms < made.until_ms,
+        cut.until_ms == cut.reserved_until_ms.unwrap()
+            && cut.until_ms > now_ms() + DESK_TASK_GRACE_MS
+            && cut.until_ms < made.until_ms,
         "{cut:?}"
     );
     case.finish().await;

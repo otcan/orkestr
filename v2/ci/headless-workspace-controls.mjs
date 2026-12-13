@@ -223,9 +223,22 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       await clickWithin('[aria-label="Available desktops"]', 'Open desktop');
       await page.waitForSelector('[aria-label="Available desktops"] a[target="_blank"]');
       assert.equal(await page.$eval('[aria-label="Available desktops"] a', a => a.href),
-        'https://desktop.example.test/desktop-share/synthetic?key=fixture');
+        'https://desktop.example.test/desktop-share/synthetic?key=fixture&orkestr_watch=1');
       assert.equal(await page.$eval('[aria-label="Available desktops"] a', a => a.rel), 'noopener noreferrer');
       await waitText('The desktop may ask you to approve a viewing challenge.');
+      const area = '[aria-label="Available desktops"]';
+      assert.equal(state.controlMode, 'task');
+      await clickWithin(area, 'Take control');
+      await waitText('You have control.');
+      assert.equal(await page.$eval(area + ' a', a => new URL(a.href).searchParams.has('orkestr_watch')), false);
+      await clickWithin(area, 'Return to chat');
+      await waitText('Between desktop steps');
+      await clickWithin(area, 'Stop desk work');
+      await waitText('Desk work stopped.');
+      await clickWithin(area, 'Release desk');
+      await page.waitForFunction(selector=>!document.querySelector(selector+' .desk-watch'),{},area);
+      assert.equal(state.controlMode,'idle');
+      state.controlMode='task';
       assert.equal(await page.$eval('#desktop-thread', n => n.value), 'synthetic-thread');
       await page.type('#desktop-slugs', ', other-desk');
       await clickText('Save desktops');

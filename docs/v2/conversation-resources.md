@@ -156,8 +156,8 @@ acquire too: the row is not written and the V1 lease is released.
 | `owner_viewer` | the owner's viewing link: Link on Virtual Desks, or Open in a chat, until the link expires (60 minutes when V1 states no expiry, at most 120) or the owner ends viewing | only the chat that holds the desk's task. Opened from a chat, that chat gets the task for the window (kept like an explicit reserve, so its steps' releases do not cut it back) unless another chat already holds the desk |
 
 - **Limits.** A desk has at most one claim (`task` or `owner_handoff`) and at
-  most one `owner_viewer` window. A reservation ends at its time; nothing has
-  to remove it.
+  most one `owner_viewer` window. Timed reservations expire automatically.
+  An explicit owner takeover or stop lasts until the owner releases it.
 - **Heartbeat and release.** A heartbeat with `extend_ttl_ms` extends the
   chat's existing task, never makes one, and extends nothing while the owner
   views the desk. When the step ends (release, or a lost lease), the task is
@@ -190,37 +190,47 @@ holds it, it is handed over or viewed, a step is running there, the binding
 does not list it while sharing is off, or V1 does not list it or holds it for
 another V1 thread.
 
-#### Work in a desktop that is already open
+#### Watch a chat and take control
 
-A standalone viewer can stay connected after a task reservation expires.
-The connection alone establishes neither who controls the desktop nor which
-chat should work there. A desktop binding permits lease requests. It does
-not reserve the desktop or prove that a website is signed in.
+Open a desk from its chat or use **Link** in Virtual Desks. Watching keeps
+the current chat's reservation through the recorded viewing window, including
+the gaps between desktop steps. Opening from a chat can borrow that chat's
+active lease through the bridge's non-superseding share operation. It never
+publishes the worker token, renews a borrowed lease or takes another chat's
+desk. An existing window stays open. Use Virtual Desks to see the holder
+even after closing the chat settings.
 
-When you are only watching and nobody else is driving, open **Chat settings**
-in the intended chat. Under **Desktops**, expand **Already watching this
-desktop?** beside the exact desktop and choose **Let this chat work while I
-watch**. Keep the existing window open. The action never opens a new viewer,
-signs in, approves a device, sends a message or starts a run.
+A task link defaults to view-only input on the updated share page. This is
+a noVNC client preference. Treat the approved link as sensitive because
+it retains its original access. A standalone connection or a global link
+with no task identifies no authorized driver. Existing sign-in handoffs,
+viewer checks for protected credential input and desktop grants still apply.
 
-The owner's browser sends a same-origin, CSRF-protected
-`POST /api/v2/conversations/{id}/desktops/{slug}/allow-while-viewing`
-with `binding_revision` and `grant_generation` from the saved binding.
-A current explicit binding and issued grant are required even when sharing
-is on. Core checks both versions and the owner session in the writer
-transaction. An active lease, a handoff or another chat's claim refuses
-the change. An existing task for this chat keeps its expiry. Otherwise Core
-reserves the task for 30 minutes or the remaining recorded viewing window,
-whichever is shorter. The journal records the association. All subsequent
-steps still require the normal lease and grant checks.
+- **Take control** blocks new steps and lease renewals. A step in progress
+  can finish and release. Wait for confirmation that both Core and the
+  broker report no active step. Use **Open desktop** for interactive input.
+- Close the interactive tab and choose **Return to chat**. The original chat
+  can continue if its binding and grant are still current. A pending
+  `desktop_lease.py hold` waits up to 20 checks, three seconds apart, on a
+  confirmed owner takeover before command launch. It checks the original
+  handoff time again at acquire and in Core's writer transaction. The
+  client never replays input, starts a new turn or retries an uncertain call.
+- **Stop desk work** prevents handback. **Release desk** permits future work.
+  Neither closes the browser. Closing the page, ending viewing, losing a
+  connection or revoking a grant cannot silently release an owner hold.
+- The owner browser reads `GET /api/v2/desktops/{slug}/control`. Changes
+  use a CSRF-protected POST to that route with the displayed version and
+  one action (`take`, `return`, `stop`, `release`). A chat or coordinator
+  with the matching desktop grant can use `desktop_lease.py watch-refresh SLUG`
+  to extend the existing task up to its recorded viewing end. The scoped
+  `POST desktops/{slug}/watch-refresh` checks the task's `since_ms`. It
+  cannot claim a different desk, create a task or dismiss a pause.
 
-**Free desk** in **Virtual desks** removes the reservation and leaves the
-viewer connected. An already running step keeps its lease. To withdraw
-the chat's underlying access, revoke its desktop grant. The association
-does not confer permission to perform owner-only operations. For example,
-use the signed-in owner's **Task Center → Goals → Iteration settings** to
-configure automatic follow-ups directly. A chat grant cannot make that
-change.
+Migration 0128 adds the protected owner hold. Rollback requires the stopped
+writer to verify the migration checksum and zero protected holds in the same
+transaction as the inverse. Never discard a hold to permit rollback.
+Release the matching share page and native lease tools alongside Core and
+the Web UI. Verify input and handback on a disposable desk before activation.
 
 #### Reservation routes
 
@@ -237,7 +247,7 @@ Routes for a chat's grant or the owner, under `/api/v2/conversations/{id}/`:
 Owner only:
 
 - `DELETE /api/v2/desktops/{slug}/reservation` frees a desk: the chat's claim
-  (task or handoff) ends; the owner's own viewing stays.
+  (task or timed handoff) ends. Owner viewing stays. Protected holds refuse this action.
 - `DELETE /api/v2/desktops/{slug}/viewing` ends the owner's viewing window and
   revokes the V1 link it recorded. `link_revoked` is false when the link
   could not be revoked or none was recorded; the link then works until it

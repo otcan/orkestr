@@ -204,12 +204,6 @@ fn Desktops(
         .as_ref()
         .map(|l| l.leases.clone())
         .unwrap_or_default();
-    let grant_generation = list
-        .read()
-        .as_ref()
-        .and_then(|l| l.binding.as_ref())
-        .filter(|b| b.grant_issued)
-        .map(|b| b.grant_generation);
     let bound_slugs = list
         .read()
         .as_ref()
@@ -245,8 +239,7 @@ fn Desktops(
             ul { class: "lease-list", "aria-label": "Available desktops",
                 for slug in bound_slugs {
                     crate::desktop_open_view::DesktopOpen {
-                        key: "{conversation}:{revision}:{slug}:{grant_generation:?}", conversation: conversation.clone(), slug,
-                        association: grant_generation.map(|generation| (revision, generation)),
+                        key: "{conversation}:{revision}:{slug}", conversation: conversation.clone(), slug,
                         csrf: csrf.clone(), session_scope, onexpired,
                     }
                 }

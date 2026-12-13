@@ -30,6 +30,7 @@ pub struct PreparedAcquire {
     /// makes or extends no task reservation. Set by the caller before the
     /// record.
     pub system_step: bool,
+    pub resume_since_ms: Option<i64>,
 }
 #[derive(Debug, Clone)]
 pub struct V1LeaseGrant {
@@ -363,6 +364,7 @@ impl Store {
             binding_revision: binding.revision,
             shared,
             system_step: false,
+            resume_since_ms: None,
         })
     }
 
@@ -391,6 +393,21 @@ impl Store {
             return Err(ResourceError::Conflict("desktop_sharing_changed"));
         }
         let now = now_ms();
+        if let Some(expected) = prepared.resume_since_ms {
+            let state = super::desktop_reservations::desk_reservations(
+                &mut tx,
+                &owner,
+                slug,
+                conversation,
+                now,
+            )
+            .await?;
+            if !state.claim.is_some_and(|c| {
+                c.mine && c.kind == DesktopReservationKind::Task && c.since_ms == expected
+            }) {
+                return Err(ResourceError::Conflict("desktop_control_changed"));
+            }
+        }
         let expires_ms = now.saturating_add(ttl_ms as i64);
         let inserted = sqlx::query(
             "INSERT INTO desktop_leases(owner_id,conversation_id,desktop_slug,v1_thread_id,v1_lease_id,fencing_version,token_hash,state,expires_at,expires_at_ms,acquired_at_ms,heartbeat_at_ms)
@@ -531,6 +548,7 @@ impl Store {
             return Err(ResourceError::Conflict("desktop_fence_rejected"));
         }
         let lease = lease_row(&mut tx, fence.row).await?;
+        super::desktop_watch::unlocked(&mut tx, &owner, &lease.desktop_slug).await?;
         // A step that keeps its lease longer keeps the chat's existing task
         // with it (never a new one, never while the owner views the desk).
         if let Some(until) = expires_ms {

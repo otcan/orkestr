@@ -129,9 +129,18 @@ export function serveDesktopSharePage(response: any, appUrl = "") {
       copy.hidden = true;
       return true;
     }
+    // Default the client to passive input for a watched task. This is a
+    // presentation preference. The share still needs normal approval.
+    const watchOnly = new URLSearchParams(location.search).get('orkestr_watch') === '1';
     function showDesktop(desktopUrl) {
       const target = new URL(desktopUrl, location.origin);
       if (target.origin !== location.origin) throw new Error('desktop_share_origin_mismatch');
+      if (watchOnly && target.pathname.endsWith('/vnc.html')) {
+        target.searchParams.set('view_only', 'true');
+        open.href = target.href;
+        mobile.hidden = true;
+        mobile.removeAttribute('href');
+      }
       location.replace(target.href);
     }
     function lifecycleTime(value) {

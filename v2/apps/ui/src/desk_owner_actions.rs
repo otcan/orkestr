@@ -72,6 +72,9 @@ impl OwnerActions {
             _ => inventory_state.to_owned(),
         }
     }
+    pub fn has_link(&self) -> bool {
+        (self.link)().is_some()
+    }
     pub fn has_notice(&self) -> bool {
         (self.confirming)()
             || (self.link)().is_some()
@@ -285,7 +288,7 @@ pub fn DeskOwnerNotices(
         if let Some(desk_link) = link() {
             div { class: "desk-notice desk-link",
                 div {
-                    a { href: "{desk_link.url}", target: "_blank", rel: "noopener noreferrer", "Open desk link" }
+                    crate::desktop_watch_view::DeskControl { key:"{desk.slug}", slug:desk.slug.clone(),link_url:desk_link.url.clone(),csrf:csrf.clone(), session_scope,onexpired,onchanged }
                     p { class: "field-help", {link_grant(desk_link.expires_at.as_deref(), shown_lease_state(&desk))} }
                 }
                 button { r#type: "button", class: "desk-dismiss", "aria-label": "Hide the link for {desk.label}", onclick: move |_| link.set(None), "Hide" }

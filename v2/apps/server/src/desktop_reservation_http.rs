@@ -26,10 +26,6 @@ pub(crate) fn router() -> Router<AppState> {
             &format!("{base}/desktops/{{slug}}/reservation"),
             get(read).post(change),
         )
-        .route(
-            &format!("{base}/desktops/{{slug}}/allow-while-viewing"),
-            post(allow_while_viewing),
-        )
         .route(&format!("{base}/desktop-reservations"), get(list))
         .route("/api/v2/desktops/{slug}/reservation", delete(clear))
         .route("/api/v2/desktops/{slug}/viewing", delete(end_viewing))
@@ -174,39 +170,6 @@ async fn read(
             free_desks(&state, caller.store(), &conversation, &slug, &preferred).await;
     }
     Ok(Json(reservation).into_response())
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ViewerConsent {
-    binding_revision: i64,
-    grant_generation: i64,
-}
-
-/// No new viewing URL, broker lease, device login, or desktop grant.
-async fn allow_while_viewing(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((id, slug)): Path<(String, String)>,
-    request: Result<Json<ViewerConsent>, JsonRejection>,
-) -> Result<Response, Error> {
-    let caller = caller(&state, &headers).await?;
-    let conversation = conversation(&id)?;
-    let Json(consent) = request.map_err(|_| invalid())?;
-    let result = state
-        .store
-        .allow_chat_while_viewing(
-            caller.store(),
-            &conversation,
-            &slug,
-            consent.binding_revision,
-            consent.grant_generation,
-        )
-        .await
-        .map_err(failure)?;
-    eprintln!("desktop_watch_authorized conversation={conversation} desk={slug} binding_revision={} grant_generation={} until_ms={}",
-        consent.binding_revision, consent.grant_generation, result.reservation.as_ref().map_or(0, |r| r.until_ms));
-    Ok(Json(result).into_response())
 }
 
 async fn change(

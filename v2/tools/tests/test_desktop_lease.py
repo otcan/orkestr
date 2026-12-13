@@ -47,7 +47,14 @@ class FakeV2(http.server.BaseHTTPRequestHandler):
         path = self.path[len(prefix):]
         FakeV2.calls.append((self.command, path, body))
         lease = {'v1_thread_id': 'v1-parent', 'fencing_version': 3, 'state': 'active'}
+        if path == '/desktops/sales-nav/reservation':
+            return self._reply(200, {'reservation': {'mine': True, 'kind': 'task', 'since_ms': 123}})
+        if path == '/desktops/sales-nav/watch-refresh':
+            return self._reply(200, {'verdict': 'allowed'})
         if path == '/desktops/sales-nav/acquire':
+            if body.get('purpose') == 'paused' and not body.get('resume_since_ms'):
+                return self._reply(409, {'code': 'desk_handed_to_owner', 'holder': {
+                    'mine': True, 'kind': 'owner_handoff', 'since_ms': 123, 'until_ms': 253402300799999}})
             return self._reply(201, {'lease': lease, 'fencing_token': TOKEN})
         if path == '/desktops/sales-nav/heartbeat':
             beats = sum(1 for c in FakeV2.calls if c[1].endswith('heartbeat'))
@@ -74,6 +81,23 @@ class DesktopLeaseClientTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def test_refresh_scoped_without_acquiring_or_replaying(self):
+        self.assertEqual(self.client.watch_refresh('sales-nav')['verdict'], 'allowed')
+        self.assertEqual(FakeV2.calls, [('GET','/desktops/sales-nav/reservation',None),
+                                       ('POST','/desktops/sales-nav/watch-refresh',{'since_ms':123})])
+
+    @unittest.mock.patch.object(LEASE.time, 'sleep', return_value=None)
+    def test_handback_resumes_one_waiting_step_and_never_a_replaced_claim(self, _sleep):
+        launch = unittest.mock.Mock()
+        launch.return_value.wait.return_value = 0
+        self.assertEqual(0, LEASE.hold(self.client,'sales-nav',600000,['synthetic'],'paused',popen=launch))
+        launch.assert_called_once()
+        self.assertEqual(FakeV2.calls[2][2]['resume_since_ms'],123)
+        with unittest.mock.patch.object(self.client,'reservation',return_value={'reservation':None}):
+            with self.assertRaisesRegex(LEASE.LeaseError, 'desktop_control_changed'):
+                LEASE.hold(self.client,'sales-nav',600000,['synthetic'],'paused',popen=launch)
+        launch.assert_called_once()
 
     def test_grant_sources_are_private_and_well_formed(self):
         self.assertEqual(LEASE.read_grant(environ={'ORKESTR_V2_DESKTOP_GRANT': GRANT}), GRANT)

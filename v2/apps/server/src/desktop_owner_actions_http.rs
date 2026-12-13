@@ -82,7 +82,7 @@ async fn inventory_row(broker: &Broker, slug: &str) -> Result<DesktopResource, E
 
 /// V1's per-desk lease read. Unlike the inventory, whose lease join reports a
 /// store error as "no lease", any failure here surfaces as `unknown`.
-async fn read_lease(broker: &Broker, slug: &str) -> LeaseView {
+pub(crate) async fn read_lease(broker: &Broker, slug: &str) -> LeaseView {
     match broker
         .read(&format!("/api/desktops/{slug}/lease"), V1_BODY_CAP)
         .await

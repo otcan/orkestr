@@ -30,6 +30,7 @@ mod desk_owner_actions;
 mod desk_sharing_view;
 mod desktop_open_view;
 mod desktop_resource_row;
+mod desktop_watch_view;
 mod devices_view;
 mod enrollment_view;
 mod execution_panel;

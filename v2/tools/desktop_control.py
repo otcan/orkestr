@@ -465,7 +465,9 @@ def execute(config, operation, values, session_id, request_id):
             state['desktop_slug'] == config['desktop_slug'] and
             (operation == 'release' or state['target'] == target),
             'controller_session_or_target_changed')
-    lease.call('heartbeat', {'fencing_token': state['fencing_token'], 'extend_ttl_ms': 300000})
+    # A takeover fences renewals. The existing token can still be released.
+    if operation != 'release':
+        lease.call('heartbeat', {'fencing_token': state['fencing_token'], 'extend_ttl_ms': 300000})
     if operation == 'type-credential':
         lease.require_no_owner_viewer()
         value = credential.read_field(openbao_http, protected, service_listener_identity, slug, field,

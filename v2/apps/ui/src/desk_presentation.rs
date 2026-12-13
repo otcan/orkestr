@@ -91,7 +91,11 @@ pub fn reservation_lines(desk: &DesktopResource, clock: impl Fn(i64) -> String) 
         lines.push(format!(
             "{} · {holder} · until {}",
             reservation_kind_label(claim.kind),
-            clock(claim.until_ms)
+            if claim.until_ms == 253_402_300_799_999 {
+                "you release control".into()
+            } else {
+                clock(claim.until_ms)
+            }
         ));
     }
     if let Some(viewer) = &desk.owner_viewer {
@@ -115,7 +119,7 @@ pub fn free_desk_help(desk: &DesktopResource) -> &'static str {
 
 /// End viewing ends the owner's window and revokes the link.
 pub const END_VIEWING_HELP: &str =
-    "End your viewing now: the desk link stops working and chats may take the desk again.";
+    "End viewing and revoke this link. Separate desk holds remain in effect.";
 
 /// Shown when a link was made but Orkestr could not record that the owner is
 /// viewing the desk, so chats were not kept off it.

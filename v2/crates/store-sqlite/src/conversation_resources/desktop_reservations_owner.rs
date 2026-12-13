@@ -2,7 +2,6 @@
 //! conversations, the owner's viewing window when a link is opened, and
 //! freeing a desk. Owner session only; a chat's desktop grant cannot reach it.
 use super::desktop_reservations::{desk_reservations, sweep, view_of, write_claim, Claim, SELECT};
-use super::desktops::{binding, DesktopCaller};
 use super::{now_ms, owned, unavailable, ResourceError, Result};
 use crate::Store;
 use orkestr_v2_contracts::*;
@@ -18,7 +17,7 @@ pub(crate) fn share_id_valid(id: &str) -> bool {
 
 impl Store {
     /// The owner's own session (browser or Bearer), for owner-wide desk rows.
-    async fn owner_desk_scope(
+    pub(super) async fn owner_desk_scope(
         &self,
         credential: &str,
         owner: &OwnerId,
@@ -68,82 +67,6 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         tx.commit().await.map_err(unavailable)?;
         Ok(reservations)
-    }
-
-    /// The signed-in owner explicitly names the chat allowed to work while
-    /// they watch. A standalone viewer may have no Core viewing link. Never
-    /// infer consent from connectivity, a previous lease or shared mode.
-    pub async fn allow_chat_while_viewing(
-        &self,
-        caller: DesktopCaller<'_>,
-        conversation: &ConversationId,
-        slug: &str,
-        binding_revision: i64,
-        grant_generation: i64,
-    ) -> Result<DesktopReservationState> {
-        let DesktopCaller::Owner { credential, owner } = caller else {
-            return Err(ResourceError::Unauthorized);
-        };
-        if !desktop_slug_valid(slug) {
-            return Err(ResourceError::Invalid);
-        }
-        let mut tx = self
-            .owner_scope(credential, owner, conversation, true)
-            .await?;
-        let browser: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash=? AND owner_id=? AND kind='browser' AND service_credential_id IS NULL AND expires_at>unixepoch())",
-        ).bind(crate::digest(credential)).bind(owner.to_string()).fetch_one(&mut *tx).await.map_err(unavailable)?;
-        if !browser {
-            return Err(ResourceError::Unauthorized);
-        }
-        let bound = binding(&mut tx, conversation)
-            .await?
-            .ok_or(ResourceError::Conflict("desktop_binding_required"))?;
-        if bound.revision != binding_revision || bound.grant_generation != grant_generation {
-            return Err(ResourceError::Conflict("binding_revision_mismatch"));
-        }
-        if !bound.grant_issued || !bound.desktop_slugs.iter().any(|s| s == slug) {
-            return Err(ResourceError::Conflict("desktop_not_granted"));
-        }
-        let now = now_ms();
-        sweep(&mut tx, owner, now).await?;
-        let found = desk_reservations(&mut tx, owner, slug, conversation, now).await?;
-        // System steps can hold a lease without a task reservation.
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM desktop_leases WHERE desktop_slug=? AND state='active' AND expires_at_ms>?)",
-        ).bind(slug).bind(now).fetch_one(&mut *tx).await.map_err(unavailable)?;
-        if active {
-            return Err(ResourceError::Conflict("desktop_lease_active"));
-        }
-        if let Some(claim) = &found.claim {
-            if !claim.mine || claim.kind != DesktopReservationKind::Task {
-                return Err(ResourceError::Conflict("desk_busy"));
-            }
-            // A retry never extends an existing reservation.
-            tx.commit().await.map_err(unavailable)?;
-            return Ok(found.state(slug));
-        }
-        let mut until = now + DESK_RESERVE_DEFAULT_MS;
-        if let Some(viewer) = &found.viewer {
-            until = until.min(viewer.until_ms);
-        }
-        write_claim(
-            &mut tx,
-            owner,
-            slug,
-            Claim {
-                kind: DesktopReservationKind::Task,
-                conversation,
-                since_ms: now,
-                until_ms: until,
-                reserved_until_ms: Some(until),
-            },
-            now,
-        )
-        .await?;
-        let after = desk_reservations(&mut tx, owner, slug, conversation, now).await?;
-        tx.commit().await.map_err(unavailable)?;
-        Ok(after.state(slug))
     }
 
     /// The owner opened a viewing link to the desk (`share_id` at V1), valid
@@ -203,7 +126,16 @@ impl Store {
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
-        if let Some(conversation) = watching {
+        // Opening Virtual Desks independently keeps the current holder,
+        // never infers a new one from a connected socket or a past lease.
+        let holder: Option<String> = sqlx::query_scalar(
+            "SELECT conversation_id FROM desktop_reservations WHERE owner_id=? AND desktop_slug=? AND kind='task' AND until_ms>?",
+        ).bind(owner.to_string()).bind(slug).bind(now).fetch_optional(&mut *tx).await.map_err(unavailable)?;
+        let holder = holder
+            .map(|id| id.parse().map(ConversationId))
+            .transpose()
+            .map_err(unavailable)?;
+        if let Some(conversation) = holder.as_ref().or(watching) {
             owned(&mut tx, owner, conversation).await?;
             let found = desk_reservations(&mut tx, owner, slug, conversation, now).await?;
             // The window's end counts as an explicit reserve of the chat's
@@ -257,6 +189,7 @@ impl Store {
         let mut tx = self.owner_desk_scope(credential, owner, true).await?;
         let now = now_ms();
         sweep(&mut tx, owner, now).await?;
+        super::desktop_watch::unlocked(&mut tx, owner, slug).await?;
         let ended = sqlx::query(
             "DELETE FROM desktop_reservations WHERE owner_id=? AND desktop_slug=? AND kind IN ('task','owner_handoff')",
         )

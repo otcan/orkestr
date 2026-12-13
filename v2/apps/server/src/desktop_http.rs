@@ -219,6 +219,7 @@ async fn acquire(
     };
     // A system job's step leaves the chat no task (desk reservations still refuse it).
     prepared.system_step = request.system_step;
+    prepared.resume_since_ms = request.resume_since_ms;
     // A desk another chat holds between its steps, one handed to the owner or
     // one the owner is viewing: refused before V1 is asked.
     let reservation = store
@@ -227,6 +228,13 @@ async fn acquire(
         .map_err(failure)?;
     if reservation.verdict != DeskVerdict::Allowed {
         return Ok(refusal(&state, caller.store(), &conversation, reservation, &[]).await);
+    }
+    if let Some(expected) = request.resume_since_ms {
+        if !reservation.reservation.is_some_and(|c| {
+            c.mine && c.kind == DesktopReservationKind::Task && c.since_ms == expected
+        }) {
+            return Err(failure(ResourceError::Conflict("desktop_control_changed")));
+        }
     }
     let thread = prepared.v1_thread_id.clone();
     if !prepared.shared
@@ -358,6 +366,10 @@ async fn heartbeat(
     let token = request.fencing_token.as_str();
     let fence = store
         .desktop_fence(caller.store(), &conversation, &slug, token)
+        .await
+        .map_err(failure)?;
+    store
+        .check_desktop_renewal(caller.store(), &conversation, &slug)
         .await
         .map_err(failure)?;
     if let Err(error) = broker.heartbeat(&fence.v1_thread_id, &slug, token).await {
