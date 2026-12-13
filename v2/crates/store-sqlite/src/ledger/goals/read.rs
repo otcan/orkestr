@@ -173,20 +173,22 @@ impl Store {
         let owner = owner.to_string();
         super::super::task_center::visible_conversation(&mut tx, &owner, conversation).await?;
         let here = conversation.to_string();
-        let mut result = list(&mut tx, &owner, &here, now_ms()).await?;
-        if enrolled(&mut tx, &owner, &here).await? {
-            result.brief = Some(
-                super::super::brief::read(&mut tx, &owner, &here, now_ms(), &result.goals).await?,
-            );
-        }
+        let observed = now_ms();
+        let mut result = list(&mut tx, &owner, &here, observed).await?;
+        let participating = enrolled(&mut tx, &owner, &here).await?;
         if self.goal_completion_pilot.as_deref() == Some(conversation)
             && result.goals_enabled
-            && enrolled(&mut tx, &owner, &here).await.unwrap_or(false)
+            && participating
         {
             for goal in &mut result.goals {
                 super::super::goal_completion::disposition::attach(&mut tx, &owner, &here, goal)
                     .await;
             }
+        }
+        if participating {
+            result.brief = Some(
+                super::super::brief::read(&mut tx, &owner, &here, observed, &result.goals).await?,
+            );
         }
         tx.commit().await.map_err(unavailable)?;
         Ok(result)

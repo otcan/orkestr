@@ -1,0 +1,174 @@
+
+use super::*;
+use crate::ledger::tests_fixture::*;
+use serde_json::json;
+
+fn goal() -> LedgerGoal {
+    serde_json::from_value(json!({
+            "id":Uuid::new_v4(),"title":"Improve sample accuracy","status":"active","owner":"agent",
+            "progress":"Scanned inputs","next_recommendation":"Check the next batch",
+            "evidence":[],"blockers":["Routine checks"],"linked_task_ids":[],"revision":1,"last_actor":"agent"
+        })).unwrap()
+}
+#[test]
+fn recommendations_do_not_prove_progress_or_execution() {
+    let mut g = goal();
+    let view = project("thread", 42, Some(&g), None, None);
+    assert!(!view.attention);
+    assert_eq!(view.state, "Needs follow-up");
+    assert_eq!(view.verified_ms, None);
+    g.state.status = GoalStatus::Paused;
+    let view = project("thread", 42, Some(&g), None, None);
+    assert_eq!(view.state, "Paused");
+    assert!(!view.attention && view.next.is_none());
+}
+#[test]
+fn review_and_external_wait_are_distinct_from_internal_repair() {
+    let mut g = goal();
+    g.work_fields.next_check = AdvisoryCheck::Date {
+        date: "2099-12-01".into(),
+        timezone: "UTC".into(),
+        note: None,
+    };
+    let view = project("thread", 42, Some(&g), None, None);
+    assert!(!view.attention);
+    assert_eq!(view.state, "Review scheduled");
+    let overdue = project("thread", 4_133_980_800_000, Some(&g), None, None);
+    assert!(overdue.attention);
+    assert_eq!(overdue.state, "Review overdue");
+    g.work_fields.next_check = AdvisoryCheck::Unknown;
+    for (actor, attention) in [
+        (
+            ResponsibleParty::External {
+                label: "Reviewer".into(),
+            },
+            false,
+        ),
+        (
+            ResponsibleParty::Agent {
+                conversation_id: ConversationId(Uuid::new_v4()),
+            },
+            true,
+        ),
+    ] {
+        g.work_fields.wait = RecordedWait::Conditions {
+            conditions: vec![RecordedCondition {
+                actor,
+                condition: "Validation passes".into(),
+                reason: "Format changed".into(),
+                evidence_ids: vec![],
+            }],
+        };
+        let view = project("thread", 42, Some(&g), None, None);
+        assert_eq!(view.attention, attention);
+        assert!(view.owner_action.is_none());
+        assert_eq!(view.next.as_deref(), Some("Validation passes"));
+    }
+}
+#[test]
+fn no_recent_evidence_is_reviewable_but_scheduled_work_is_not_stalled() {
+    let task = || Focus {
+        control: "enabled".into(),
+        created_ms: 1,
+        ..Default::default()
+    };
+    let now = 9 * 86_400_000;
+    assert!(project("a", now, None, Some(task()), None).attention);
+    assert!(!project("a", now, None, Some(task()), Some(("Verified".into(), now))).attention);
+    let mut future = task();
+    future.until_ms = Some(now + 10_000);
+    assert!(!project("a", now, None, Some(future), None).attention);
+}
+#[tokio::test]
+async fn scoped_views_agree_and_never_admit_work() {
+    let lab = Lab::named("sample-planning").await;
+    let id = lab.task("sample").await;
+    let here = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    let brief = here.brief.unwrap();
+    let status = lab
+        .store()
+        .ledger_whatsapp_status(lab.case.adapter(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, brief.lines().join("\n"));
+    assert!(lab
+        .store()
+        .ledger_whatsapp_status(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .is_err());
+    let mut optional = ask("review", Some(id));
+    optional.blocking = false;
+    lab.open("optional", optional).await;
+    assert!(lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap()
+        .brief
+        .unwrap()
+        .owner_action
+        .is_none());
+    lab.open("required", ask("decision", Some(id))).await;
+    let status = lab
+        .store()
+        .ledger_whatsapp_status(lab.case.adapter(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.contains("Needs you"));
+    assert!(!status.contains("Which value"));
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_system_continuations")
+            .await,
+        0
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn stale_next_step_prompts_review_without_replaying_completed_work() {
+    let lab = Lab::named("finished").await;
+    let id = lab.task("report").await;
+    lab.agent(
+        "cp",
+        LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+            task_id: id,
+            expected_revision: Some(1),
+            checkpoint: "First section".into(),
+            next_step: Some("Repeat a costly action".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    lab.agent("published", complete(id)).await.unwrap();
+    for _ in 0..2 {
+        let view = lab
+            .store()
+            .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+            .await
+            .unwrap()
+            .brief
+            .unwrap();
+        assert_eq!(view.state, "Check follow-up");
+        assert!(view.attention && view.owner_action.is_none());
+        let reply = lab
+            .store()
+            .ledger_whatsapp_status(lab.case.adapter(), lab.case.owner(), &lab.c)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, view.lines().join("\n"));
+        assert!(!reply.contains("Repeat a costly action"));
+    }
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_system_continuations")
+            .await,
+        0
+    );
+    lab.finish().await;
+}
