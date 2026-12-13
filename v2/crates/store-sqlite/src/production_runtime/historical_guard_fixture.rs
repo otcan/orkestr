@@ -3,9 +3,10 @@
 //! SQLx inventory restoration checked. Never compiled into the application.
 use crate::Store;
 
-/// Admission re-checks source continuation and cut retry, reading tables the
-/// historical schema lacks. CHECK(0) forbids every insert.
-const ADMISSION_GUARDS: [(&str, &str); 3] = [
+/// Admission re-checks source continuations, ledger continuations and cut
+/// retries, reading tables the historical schema lacks. CHECK(0) forbids
+/// every insert.
+const ADMISSION_GUARDS: [(&str, &str); 5] = [
     (
         "source_admission_fences",
         "CREATE TABLE source_admission_fences (message_id TEXT CHECK(0), source_run_id TEXT, expected_provider_generation INTEGER, source_native_session_id TEXT, source_provider TEXT, source_binding_generation INTEGER)",
@@ -17,6 +18,14 @@ const ADMISSION_GUARDS: [(&str, &str); 3] = [
     (
         "execution_window_queue",
         "CREATE TABLE execution_window_queue (event_id TEXT CHECK(0), request_key TEXT)",
+    ),
+    (
+        "ledger_system_continuations",
+        "CREATE TABLE ledger_system_continuations (id TEXT CHECK(0), owner_id TEXT, conversation_id TEXT, message_id TEXT, state TEXT)",
+    ),
+    (
+        "ledger_goal_iterations",
+        "CREATE TABLE ledger_goal_iterations (owner_id TEXT CHECK(0), planning_id TEXT, execution_id TEXT)",
     ),
 ];
 
