@@ -54,14 +54,23 @@ impl Iteration {
     }
 }
 
-pub(in crate::ledger) async fn pending(c: &mut Conn, owner: &str, goal: &str) -> Result<bool> {
+pub(in crate::ledger) async fn pending(
+    c: &mut Conn,
+    owner: &str,
+    goal: &str,
+    run: Uuid,
+    input: Uuid,
+) -> Result<bool> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ledger_goal_iterations i
-         WHERE i.owner_id=? AND i.goal_id=? AND (
+         WHERE i.owner_id=?1 AND i.goal_id=?2 AND (
            (i.decision IS NULL AND i.recovery_hold IS NULL) OR EXISTS (
              SELECT 1 FROM ledger_system_continuations s LEFT JOIN ledger_continuations q ON q.id=s.id
+             LEFT JOIN reasoning_inbox inbox ON inbox.message_id=q.message_id
              WHERE s.id IN (i.planning_id,i.execution_id)
-               AND (s.state='scheduled' OR q.state IN ('pending','queued')))))")
-        .bind(owner).bind(goal).fetch_one(c).await.map_err(unavailable)
+               AND (s.state='scheduled' OR (q.state IN ('pending','queued')
+                 AND inbox.admitted_run_id IS NOT ?3 AND q.message_id IS NOT ?4)))))")
+        .bind(owner).bind(goal).bind(run.to_string()).bind(input.to_string())
+        .fetch_one(c).await.map_err(unavailable)
 }
 
 pub(in crate::ledger) async fn decide(
@@ -201,15 +210,23 @@ pub(in crate::ledger) async fn decide(
     Ok(receipt)
 }
 
-async fn held(c: &mut Conn, owner: &str, policy: &Scope, goal: &str, now: i64) -> Result<bool> {
-    let waiting: bool = sqlx::query_scalar("SELECT
-        EXISTS(SELECT 1 FROM ledger_dependencies WHERE owner_id=?1 AND task_id=?2 AND state='waiting')
-        OR EXISTS(SELECT 1 FROM ledger_goal_proposals p JOIN ledger_requests q ON q.id=p.request_id
-           WHERE p.goal_id=?3 AND q.owner_id=?1 AND q.blocking=1
-           AND q.state IN ('open','response_received') AND (q.expires_ms IS NULL OR q.expires_ms>?4))")
-        .bind(owner).bind(&policy.task_id).bind(goal).bind(now).fetch_one(&mut *c).await.map_err(unavailable)?;
-    let task = policy.task(c, owner).await?;
-    Ok(waiting || !blockers(c, owner, task.id, None).await?.is_empty())
+pub(super) async fn held(
+    c: &mut Conn,
+    owner: &str,
+    policy: &Scope,
+    goal: &str,
+    now: i64,
+) -> Result<bool> {
+    let goal_wait: bool = sqlx::query_scalar("SELECT EXISTS(
+        SELECT 1 FROM ledger_goal_proposals p JOIN ledger_requests q ON q.id=p.request_id
+        WHERE p.goal_id=? AND q.owner_id=? AND q.blocking=1
+          AND q.state IN ('open','response_received') AND (q.expires_ms IS NULL OR q.expires_ms>?))")
+        .bind(goal).bind(owner).bind(now).fetch_one(&mut *c).await.map_err(unavailable)?;
+    if goal_wait {
+        return Ok(true);
+    }
+    let task = LedgerTaskId(policy.task_id.parse().map_err(unavailable)?);
+    super::super::disposition_wait::blocked(c, owner, task, now).await
 }
 
 async fn wake(
@@ -237,12 +254,14 @@ async fn wake(
     let existing: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_system_continuations
         WHERE owner_id=?1 AND (task_id=?2 AND state='scheduled' OR created_run_id=?3))
-        OR EXISTS(SELECT 1 FROM ledger_continuations
-                  WHERE owner_id=?1 AND task_id=?2 AND state IN ('pending','queued'))",
+        OR EXISTS(SELECT 1 FROM ledger_continuations q LEFT JOIN reasoning_inbox inbox ON inbox.message_id=q.message_id
+                  WHERE q.owner_id=?1 AND q.task_id=?2 AND q.state IN ('pending','queued')
+                    AND inbox.admitted_run_id IS NOT ?3 AND q.message_id IS NOT ?4)",
     )
     .bind(owner)
     .bind(&policy.task_id)
     .bind(run.to_string())
+    .bind(input.to_string())
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;

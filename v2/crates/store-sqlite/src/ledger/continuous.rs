@@ -1,6 +1,6 @@
 //! Optional, versioned standing-task iterations. Only the existing system
 //! supervisor may admit a continuation.
-use super::command::{blockers, Ctx};
+use super::command::Ctx;
 use super::rows::{load_task, ref_of_task};
 use super::wait::{agent, schedule_with_log, serving, Schedule};
 use super::*;
@@ -205,7 +205,7 @@ pub(super) async fn result(
     let cut = stop_cut(c, owner, &conversation, run).await?;
     // A previous decision that is still actionable belongs to its original
     // iteration. A second result must not displace its scheduled work.
-    let pending = follow_up::pending(c, owner, &goal).await?;
+    let pending = follow_up::pending(c, owner, &goal, run, input).await?;
     if pending {
         return Err(ResourceError::Conflict("continuous_iteration_pending"));
     }

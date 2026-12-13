@@ -94,7 +94,7 @@ impl GoalRead {
             work_fields,
             last_verified_progress,
             completion_check: None,
-            continuous: super::super::continuous::read(c, owner, id).await?,
+            continuous: super::super::continuous::read(c, owner, id, now).await?,
         })
     }
 }

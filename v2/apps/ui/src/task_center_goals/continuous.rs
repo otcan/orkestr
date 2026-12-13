@@ -144,6 +144,10 @@ fn hold_label(code: &str) -> &str {
             "The goal, task or its permission changed."
         }
         "owner_stop" => "Stopped by the owner.",
+        "continuous_conversation_limits_disabled" => {
+            "Automatic continuations are disabled for this thread."
+        }
+        "continuous_work_waiting" => "A request or dependency is blocking the standing task.",
         "continuous_planning_ended" => "The planning run ended without a decision.",
         "continuous_wait_or_limits" => {
             "The task is waiting or automatic continuations are disabled."

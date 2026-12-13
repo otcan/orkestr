@@ -152,7 +152,7 @@ impl Store {
         let context = self.context()?;
         let mut read = self.pool.begin().await.map_err(db)?;
         context.validate(&mut read).await?;
-        let needed = sqlx::query_scalar(
+        let needed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM ledger_goal_iterations
              WHERE owner_id=? AND decision IS NULL AND recovery_hold IS NULL)",
         )

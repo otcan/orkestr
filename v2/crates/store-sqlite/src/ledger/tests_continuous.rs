@@ -153,6 +153,34 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
     );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.duplicate, b.duplicate);
+    assert_eq!(
+        lab.agent(
+            "another-result-command",
+            LedgerCommand::ContinuousGoalResult(result.clone())
+        )
+        .await
+        .unwrap()
+        .note
+        .as_deref(),
+        Some("continuous_result_already_recorded")
+    );
+    assert!(lab.count(ROLLBACK_0127_CHECK).await > 0);
+    assert_eq!(
+        lab.agent(
+            "unverified-completion",
+            LedgerCommand::ContinuousGoalDecide(ContinuousGoalDecide {
+                goal_id: goal,
+                evidence_id: result.evidence_id,
+                decision: IterationDecision::Complete {
+                    expected_goal_revision: 1
+                },
+            })
+        )
+        .await,
+        Err(ResourceError::Conflict(
+            "ledger_turn_goal_completion_unverified"
+        ))
+    );
     let planned = lab.agent("select", next(&result)).await.unwrap();
     assert!(planned.applied);
     let continuation = planned.system_continuation.unwrap().id;
@@ -233,6 +261,24 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
     assert_eq!(
         before,
         lab.count("SELECT count(*) FROM ledger_events").await
+    );
+    // The new run can report its own result immediately, even before the
+    // asynchronous observer updates the ledger's queue marker.
+    let next_result = evidence(&lab, goal, task, "clean-sample").await;
+    assert!(
+        lab.agent(
+            "second-result",
+            LedgerCommand::ContinuousGoalResult(next_result.clone())
+        )
+        .await
+        .unwrap()
+        .applied
+    );
+    assert_eq!(
+        lab.agent("repeated-selection", next(&next_result)).await,
+        Err(ResourceError::Conflict(
+            "continuous_action_already_attempted"
+        ))
     );
     lab.finish().await;
 }
