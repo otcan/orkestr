@@ -905,7 +905,7 @@ A coordinator service can open a thread-scoped choice or information card in
 its enrolled conversation. It uses a password-verified service credential
 issued with `purpose: "coordinator"` and one `conversation_scope` UUID through
 `POST /api/v2/browser/service-credentials`. Choose the conversation in private
-deployment configuration. This credential is a bearer for the two coordinator
+deployment configuration. This credential is a bearer for the scoped coordinator
 routes. The server checks its purpose, conversation, expiration, revocation
 and enrollment on each call. It cannot exchange into a service browser session.
 
@@ -950,6 +950,39 @@ markers, and the post flag. A reviewed reverse migration must check for zero
 rows with these fields set and drop the coordinator rate index and columns in
 the same immediate transaction. Use a migration-aware release to preserve any
 recorded coordinator cards, credentials or opted-in posts.
+
+### Delegated setup of a standing task
+
+The host CLI uses the same protected client for
+`POST /api/v2/conversations/{id}/ledger/iteration-setup`. The client fixes the
+target conversation. An operator cannot supply a different conversation,
+an owner identity or a custom limit. Keep the plan and responses private.
+
+1. Run `orkestr-ledger-coordinator iteration-setup dry-run` with a single
+   JSON object on stdin. The four required strings are `goal`, `objective`,
+   `task` and `done_when`. The target must be visible and enrolled with
+   explicit zero continuation limits, Goals disabled, no prior goals and
+   no unfinished tasks, outstanding requests or scheduled/admitted continuations.
+   Core returns the exact instruction binding the plan, credential, conversation,
+   enrollment time, limits timestamp and most recent Stop. Preview writes nothing.
+2. Apply only if the owner gave that exact instruction directly in this
+   conversation via the web composer or authenticated WhatsApp intake.
+   Core requires the unchanged original within 15 minutes. A reply,
+   retry, relay, generic confirmation, intervening owner message or Stop
+   cannot authorize setup. The instruction is specific to one plan.
+3. Run `orkestr-ledger-coordinator iteration-setup apply --owner-message UUID`
+   with the same plan on stdin. Under the writer lock Core rechecks scope and
+   authority, enables Goals, sets conversation limits of three per hour,
+   three per day and three consecutive hops, creates one active goal and one
+   linked active task and limits that goal to three lifetime automatic wakes.
+   It records the owner source and separate coordinator event. A failed
+   step rolls back the transaction. This command never starts a run.
+4. Use `orkestr-ledger-coordinator iteration-setup read --owner-message UUID`
+   after any ambiguous response. Compare the original receipt with current
+   settings, task eligibility, hold and wake count. Repeating the same apply
+   returns its receipt without restoring settings or resetting the budget.
+   A changed plan under the same message conflicts. Use normal owner controls
+   for any subsequent changes. Verify actual execution separately.
 
 ### Optional Task Center fields
 

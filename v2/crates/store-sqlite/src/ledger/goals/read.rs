@@ -197,45 +197,57 @@ impl Store {
         let mut tx = self.ledger_owner_scope(credential, owner, true).await?;
         super::super::task_center::visible_conversation(&mut tx, &owner.to_string(), conversation)
             .await?;
-        let owner_id = owner.to_string();
-        let here = conversation.to_string();
-        let statement = if goals_enabled {
-            if !enrolled(&mut tx, &owner_id, &here).await? {
-                return Err(ResourceError::Conflict("ledger_not_enrolled"));
-            }
-            "INSERT OR IGNORE INTO ledger_goal_settings(owner_id,conversation_id) VALUES(?,?)"
-        } else {
-            "DELETE FROM ledger_goal_settings WHERE owner_id=? AND conversation_id=?"
+        let caller = Caller::Owner {
+            owner: owner.clone(),
+            channel: LedgerChannel::Web,
+            source_message: None,
+            binding: None,
         };
-        let changed = sqlx::query(statement)
-            .bind(&owner_id)
-            .bind(&here)
-            .execute(&mut *tx)
-            .await
-            .map_err(unavailable)?
-            .rows_affected()
-            > 0;
-        if changed {
-            let caller = Caller::Owner {
-                owner: owner.clone(),
-                channel: LedgerChannel::Web,
-                source_message: None,
-                binding: None,
-            };
-            let ctx = Ctx {
-                caller: &caller,
-                owner: owner_id,
-                command_id: "goals.setting",
-                now: now_ms(),
-            };
-            let event = if goals_enabled {
-                "goals.enabled"
-            } else {
-                "goals.disabled"
-            };
-            append(&mut tx, &ctx, &here, None, event, None).await?;
-        }
+        let ctx = Ctx {
+            caller: &caller,
+            owner: owner.to_string(),
+            command_id: "goals.setting",
+            now: now_ms(),
+        };
+        let changed =
+            write_setting(&mut tx, &ctx, &conversation.to_string(), goals_enabled).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(changed)
     }
+}
+
+pub(in crate::ledger) async fn write_setting(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    here: &str,
+    enabled: bool,
+) -> Result<bool> {
+    if !ctx.caller.is_owner() {
+        return Err(ResourceError::Unauthorized);
+    }
+    let statement = if enabled {
+        if !enrolled(c, &ctx.owner, here).await? {
+            return Err(ResourceError::Conflict("ledger_not_enrolled"));
+        }
+        "INSERT OR IGNORE INTO ledger_goal_settings(owner_id,conversation_id) VALUES(?,?)"
+    } else {
+        "DELETE FROM ledger_goal_settings WHERE owner_id=? AND conversation_id=?"
+    };
+    let changed = sqlx::query(statement)
+        .bind(&ctx.owner)
+        .bind(here)
+        .execute(&mut *c)
+        .await
+        .map_err(unavailable)?
+        .rows_affected()
+        > 0;
+    if changed {
+        let event = if enabled {
+            "goals.enabled"
+        } else {
+            "goals.disabled"
+        };
+        append(c, ctx, here, None, event, None).await?;
+    }
+    Ok(changed)
 }
