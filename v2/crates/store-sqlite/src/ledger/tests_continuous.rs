@@ -734,3 +734,5 @@ async fn continuous_picker_lists_only_active_owner_standing_tasks() {
     assert_eq!(page.goals[0].continuous_task_options, [eligible]);
     lab.finish().await;
 }
+
+mod admission;

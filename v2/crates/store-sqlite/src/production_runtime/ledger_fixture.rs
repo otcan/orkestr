@@ -99,6 +99,49 @@ impl LedgerCase {
         let turn = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), turn);
     }
+    /// Attempt real provider admission of the next queued input, then let
+    /// the runtime settle the refused claim through the normal path.
+    pub(crate) async fn assert_queued_turn_fenced(&self, c: &ConversationId, message: Uuid) {
+        let deep = self
+            .case
+            .handle
+            .ensure_role_bindings(&self.case.owner, c)
+            .await
+            .unwrap()
+            .deep;
+        let claim = self
+            .case
+            .handle
+            .claim_next(
+                &self.case.owner,
+                c,
+                &deep.session_id,
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.message_id.0, message);
+        assert!(matches!(
+            self.case
+                .handle
+                .admit_run(
+                    &claim,
+                    &deep.session_id,
+                    deep.generation,
+                    "fenced-continuous"
+                )
+                .await,
+            Err(orkestr_v2_application::runtime::RuntimeStoreError::Fenced)
+        ));
+        assert!(self
+            .case
+            .handle
+            .retire_superseded_source_claim(&claim)
+            .await
+            .unwrap());
+    }
+
     pub(crate) async fn observe_turn_started(&self, c: &ConversationId) {
         let turn = self.turns.lock().unwrap().get(c).unwrap().clone();
         self.case

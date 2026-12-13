@@ -76,7 +76,11 @@ pub(super) fn ContinuousWork(
                             Field { label: "Wait", value: Some(format!("{actor} · {condition} · {reason}")) }
                         },
                         Some(IterationDecision::OwnerRequest { .. }) => rsx! {
-                            Field { label: "Next action", value: Some("See Needs You for the linked request.".into()) }
+                            if latest.request_unpublished {
+                                Field { label: "Question", value: Some("Waiting for the question to appear in the thread.".into()) }
+                            } else {
+                                Field { label: "Next action", value: Some("See Needs You for the linked request.".into()) }
+                            }
                         },
                         Some(IterationDecision::Complete { .. }) => rsx! {
                             Field { label: "Decision", value: Some("Goal completion confirmed".into()) }

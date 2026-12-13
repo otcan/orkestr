@@ -165,4 +165,6 @@ pub struct ContinuousIteration {
     pub run_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_state: Option<String>,
+    #[serde(default)]
+    pub request_unpublished: bool,
 }

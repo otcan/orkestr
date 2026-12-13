@@ -14,6 +14,7 @@ struct Latest {
     run_id: Option<String>,
     run_state: Option<String>,
     result_missing: bool,
+    request_unpublished: bool,
     recovery_hold: Option<String>,
 }
 
@@ -34,7 +35,10 @@ pub(in crate::ledger) async fn read(
           r.id AS run_id,r.state AS run_state,i.recovery_hold,
           coalesce(i.execution_id=s.id AND r.state IN ('succeeded','failed','cancelled','blocked')
             AND NOT EXISTS (SELECT 1 FROM ledger_goal_iterations next WHERE next.owner_id=i.owner_id
-              AND next.goal_id=i.goal_id AND next.result_run_id=r.id),0) AS result_missing
+              AND next.goal_id=i.goal_id AND next.result_run_id=r.id),0) AS result_missing,
+          coalesce(json_extract(i.decision,'$.state')='owner_request'
+            AND NOT EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=i.owner_id
+               AND q.task_id=i.task_id AND q.id=json_extract(i.decision,'$.request_id')),0) AS request_unpublished
          FROM ledger_goal_iterations i JOIN ledger_progress_marks p
               ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
          LEFT JOIN ledger_system_continuations s ON s.id=coalesce(i.execution_id,i.planning_id)
@@ -107,6 +111,7 @@ pub(in crate::ledger) async fn read(
                         .transpose()
                         .map_err(unavailable)?,
                     run_state: row.run_state,
+                    request_unpublished: row.request_unpublished,
                 })
             })
             .transpose()?,

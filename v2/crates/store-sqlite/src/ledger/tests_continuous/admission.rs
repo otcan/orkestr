@@ -1,0 +1,179 @@
+use super::*;
+
+#[tokio::test]
+async fn queued_continuous_input_is_rechecked_when_deep_claims_it() {
+    for gate in ["disable", "task revision", "new blocker"] {
+        let lab = Lab::new().await;
+        let (goal, task) = setup(&lab, 1).await;
+        let result = evidence(&lab, goal, task, "finished-first").await;
+        lab.agent(
+            "result",
+            LedgerCommand::ContinuousGoalResult(result.clone()),
+        )
+        .await
+        .unwrap();
+        let continuation = lab
+            .agent("select", next(&result))
+            .await
+            .unwrap()
+            .system_continuation
+            .unwrap()
+            .id;
+        let supervisor = lab
+            .store()
+            .authorize_timer_supervisor(lab.case.token())
+            .await
+            .unwrap();
+        assert_eq!(
+            supervisor
+                .advance_ledger_system(true, &[])
+                .await
+                .unwrap()
+                .admitted,
+            1
+        );
+        supervisor.retire_timer_supervisor().await.unwrap();
+        let message: String =
+            sqlx::query_scalar("SELECT message_id FROM ledger_system_continuations WHERE id=?")
+                .bind(continuation.to_string())
+                .fetch_one(&lab.store().pool)
+                .await
+                .unwrap();
+        match gate {
+            "disable" => {
+                lab.owner("disable", policy(goal, task, 1, 0))
+                    .await
+                    .unwrap();
+            }
+            "task revision" => {
+                lab.owner(
+                    "edit-task",
+                    LedgerCommand::TaskOwnerEdit(TaskOwnerEdit {
+                        task_id: task,
+                        expected_revision: result.expected_task_revision,
+                        title: Some("New synthetic comparison".into()),
+                        status: None,
+                        done_when: None,
+                        due_ms: None,
+                        goal_id: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            }
+            _ => {
+                lab.agent(
+                    "blocker",
+                    LedgerCommand::RequestOpen(ask("fixture-blocker", Some(task))),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        lab.case.finish_turn(&lab.c, "finish-score").await;
+        lab.case
+            .assert_queued_turn_fenced(&lab.c, message.parse().unwrap())
+            .await;
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_continuations WHERE state='cancelled'")
+                .await,
+            1
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM production_runs WHERE role='deep'")
+                .await,
+            1
+        );
+        let page = lab
+            .store()
+            .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+            .await
+            .unwrap();
+        assert_eq!(page.goals[0].continuous.as_ref().unwrap().wakes_used, 1);
+        lab.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn staged_owner_question_stays_pending_until_the_exact_reply_publishes_it() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 2).await;
+    let result = evidence(&lab, goal, task, "missing-input").await;
+    lab.agent(
+        "result",
+        LedgerCommand::ContinuousGoalResult(result.clone()),
+    )
+    .await
+    .unwrap();
+    let question = RequestOpen {
+        context: Some("The review requires an explicit sample choice.".into()),
+        ..ask("fixture-value", Some(task))
+    };
+    let draft = lab
+        .agent("stage-question", LedgerCommand::RequestStage(question))
+        .await
+        .unwrap()
+        .staged_question
+        .unwrap();
+    lab.agent(
+        "await-owner",
+        LedgerCommand::ContinuousGoalDecide(ContinuousGoalDecide {
+            goal_id: goal,
+            evidence_id: result.evidence_id,
+            decision: IterationDecision::OwnerRequest {
+                request_id: draft.id,
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert!(
+        page.goals[0]
+            .continuous
+            .as_ref()
+            .unwrap()
+            .latest
+            .as_ref()
+            .unwrap()
+            .request_unpublished
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
+    lab.case
+        .finish_turn_with_parts(
+            &lab.c,
+            "publish-question",
+            &[&format!(
+                "{} {}",
+                request_ref(draft.number),
+                draft.draft.question
+            )],
+        )
+        .await;
+    let page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert!(
+        !page.goals[0]
+            .continuous
+            .as_ref()
+            .unwrap()
+            .latest
+            .as_ref()
+            .unwrap()
+            .request_unpublished
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_system_continuations")
+            .await,
+        0
+    );
+    lab.finish().await;
+}
