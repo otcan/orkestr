@@ -230,10 +230,10 @@ async fn cancel_continuous_receipt(
     message: &MessageId,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE ledger_continuations SET state='cancelled',hold=NULL,updated_ms=?
-         WHERE owner_id=? AND message_id=? AND state IN ('queued','pending')
-         AND id IN (SELECT planning_id FROM ledger_goal_iterations WHERE owner_id=?2
-                    UNION SELECT execution_id FROM ledger_goal_iterations WHERE owner_id=?2)",
+        "UPDATE ledger_continuations SET state='cancelled',hold=NULL,updated_ms=?1
+         WHERE owner_id=?2 AND message_id=?3 AND state IN ('queued','pending')
+           AND EXISTS(SELECT 1 FROM ledger_goal_iterations i WHERE i.owner_id=ledger_continuations.owner_id
+             AND ledger_continuations.id IN (i.planning_id,i.execution_id))",
     )
     .bind(crate::conversation_resources::now_ms())
     .bind(owner.to_string())
