@@ -242,6 +242,35 @@ export async function allGoals({ page, state, origin, phone }) {
   assert.deepEqual(state.goalThreadQueries.slice(before).map(query => query.search).filter(Boolean), ['Research']);
   await expectText(`${list} [data-thread]`, 'Research notes');
 
+  const panel = `${list} [data-thread="${B}"] .iteration-settings`;
+  const off = { per_hour: 0, per_day: 0, max_hops: 0 };
+  const enabled = { per_hour: 3, per_day: 3, max_hops: 3 };
+  threads[1].goals_enabled = false;
+  const settings = { thread: B, limits: off, writes: [] };
+  state.taskCenter.iterationSettings = settings;
+  await page.click(`${panel} button[aria-expanded=false]`);
+  await expectText(panel, 'Agent goal updates off');
+  await expectText(panel, 'Automatic follow-ups off');
+  assert.deepEqual(settings.writes, []);
+  await page.click(`${panel} [data-goal-updates]`);
+  await expectText(panel, 'Agent goal updates on');
+  assert.deepEqual(settings.writes, [{ goals_enabled: true }]);
+  assert.deepEqual(settings.limits, off);
+  await page.click(`${panel} [data-follow-ups]`);
+  await expectText(panel, 'Automatic follow-ups on');
+  assert.deepEqual(settings.writes[1], { limits: enabled });
+  settings.limits = { ...enabled, per_day: 1 };
+  await page.click(`${panel} [data-follow-ups]`);
+  await expectText(`${panel} [role=alert]`, 'Settings or session changed');
+  assert.equal(settings.writes.length, 2, 'changed settings require a fresh read');
+  await page.click(`${panel} button:last-child`);
+  await expectText(panel, '1 per day');
+  await page.click(`${panel} [data-follow-ups]`);
+  await expectText(panel, 'Automatic follow-ups off');
+  assert.deepEqual(settings.writes[2], { limits: off });
+  assert.equal(threads[0].goals_enabled, true);
+
+
   state.taskCenter = { rows: [], threads: [] };
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, counters) > 0);

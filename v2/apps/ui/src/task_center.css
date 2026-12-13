@@ -212,3 +212,6 @@
 @media (max-width: 27rem) {
     .chat-goal .task-center-fields { display: grid; }
 }
+.iteration-settings { display: grid; justify-items: start; gap: .45rem; min-width: 0; }
+.iteration-settings p { margin: 0; max-width: 65ch; }
+.iteration-settings button { min-height: 44px; max-width: 100%; white-space: normal; }
