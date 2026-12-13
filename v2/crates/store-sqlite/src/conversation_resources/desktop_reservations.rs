@@ -29,7 +29,7 @@ pub(crate) struct DeskReservations {
     pub viewer: Option<DesktopReservationView>,
 }
 impl DeskReservations {
-    fn state(self, desk: &str) -> DesktopReservationState {
+    pub(super) fn state(self, desk: &str) -> DesktopReservationState {
         let (verdict, holder) = desk_verdict(self.claim.as_ref(), self.viewer.as_ref());
         DesktopReservationState {
             schema_version: 1,

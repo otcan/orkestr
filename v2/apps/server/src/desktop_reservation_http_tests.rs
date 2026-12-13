@@ -42,7 +42,7 @@ fn handle(v1: &mut FakeV1, method: &str, path: &str, body: &Value) -> (u16, Valu
         return (200, json!({"ok": true, "share": {"status": "revoked"}}));
     }
     if method == "GET" && path.ends_with("/desktop-grants") {
-        return (200, json!({"grants": []}));
+        return (200, json!({"grants": [{"desktopSlug":"demo"}]}));
     }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() != 5 || parts[2] != "desktops" {
@@ -596,3 +596,6 @@ async fn a_chat_changes_only_its_own_reservation_and_sees_other_chats_by_name() 
     assert_eq!(status, 401);
     c.finish().await;
 }
+
+#[path = "desktop_viewer_consent_tests.rs"]
+mod viewer_consent;

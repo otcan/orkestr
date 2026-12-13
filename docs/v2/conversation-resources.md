@@ -190,6 +190,40 @@ holds it, it is handed over or viewed, a step is running there, the binding
 does not list it while sharing is off, or V1 does not list it or holds it for
 another V1 thread.
 
+#### Work in a desktop that is already open
+
+A standalone viewer can stay connected after a task reservation expires.
+The connection alone establishes neither who controls the desktop nor which
+chat should work there. A desktop binding permits lease requests. It does
+not reserve the desktop or prove that a website is signed in.
+
+When you are only watching and nobody else is driving, open **Chat settings**
+in the intended chat. Under **Desktops**, expand **Already watching this
+desktop?** beside the exact desktop and choose **Let this chat work while I
+watch**. Keep the existing window open. The action never opens a new viewer,
+signs in, approves a device, sends a message or starts a run.
+
+The owner's browser sends a same-origin, CSRF-protected
+`POST /api/v2/conversations/{id}/desktops/{slug}/allow-while-viewing`
+with `binding_revision` and `grant_generation` from the saved binding.
+A current explicit binding and issued grant are required even when sharing
+is on. Core checks both versions and the owner session in the writer
+transaction. An active lease, a handoff or another chat's claim refuses
+the change. An existing task for this chat keeps its expiry. Otherwise Core
+reserves the task for 30 minutes or the remaining recorded viewing window,
+whichever is shorter. The journal records the association. All subsequent
+steps still require the normal lease and grant checks.
+
+**Free desk** in **Virtual desks** removes the reservation and leaves the
+viewer connected. An already running step keeps its lease. To withdraw
+the chat's underlying access, revoke its desktop grant. The association
+does not confer permission to perform owner-only operations. For example,
+use the signed-in owner's **Task Center → Goals → Iteration settings** to
+configure automatic follow-ups directly. A chat grant cannot make that
+change.
+
+#### Reservation routes
+
 Routes for a chat's grant or the owner, under `/api/v2/conversations/{id}/`:
 
 - `GET desktops/{slug}/reservation[?candidates=a,b]`: the desk as this chat

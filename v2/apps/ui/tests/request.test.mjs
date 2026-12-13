@@ -533,3 +533,17 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
         await assert.rejects(execute({recv: async () => ({...base, method, path})}, () => assert.fail('fetch must not run')), /Invalid API path/, `${method} ${path}`);
     }
 });
+
+test('viewer consent is scoped to one chat and desk with same-origin CSRF',async()=>{
+    const path='/api/v2/conversations/00000000-0000-4000-8000-000000000001/desktops/demo/allow-while-viewing';
+    const body={binding_revision:2, grant_generation:1};
+    await execute({recv:async()=>({...base,method:'POST',path,csrf:'synthetic-csrf',body})},async(actual,options)=>{
+        assert.equal(actual,path);
+        assert.equal(options.credentials,'same-origin');
+        assert.equal(options.headers['x-orkestr-csrf'],'synthetic-csrf');
+        assert.deepEqual(JSON.parse(options.body),body);
+        return Response.json({ok:true});
+    });
+    for (const [method,bad] of [['GET',path],['DELETE',path],['POST',path+'?force=true'],['POST',path.replace('/demo/','/../')],['POST','/api/v2/desktops/demo/allow-while-viewing']])
+        await assert.rejects(execute({recv:async()=>({...base,method,path:bad,body})},()=>assert.fail('fetch must not run')),/Invalid API path/);
+});
