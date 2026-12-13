@@ -45,6 +45,7 @@ mod disposition_validate;
 mod disposition_wait;
 pub use disposition_rollback::*;
 mod continue_web;
+pub(crate) mod continuous;
 mod control;
 mod coordinator;
 pub(crate) mod current_work;
@@ -511,3 +512,6 @@ impl Store {
         Ok(receipt)
     }
 }
+
+#[cfg(test)]
+mod tests_continuous;

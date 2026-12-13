@@ -203,7 +203,7 @@ pub(super) async fn release_unstarted(
     Ok(true)
 }
 
-pub(super) async fn source_in(
+pub(in crate::production_runtime) async fn source_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
     conversation: &ConversationId,

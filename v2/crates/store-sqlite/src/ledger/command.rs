@@ -92,6 +92,19 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::ContinuousGoalPolicy(_),
+        )
+        | (Caller::Agent { .. }, C::ContinuousGoalResult(_) | C::ContinuousGoalDecide(_)) => Ok(()),
+        (
+            _,
+            C::ContinuousGoalPolicy(_) | C::ContinuousGoalResult(_) | C::ContinuousGoalDecide(_),
+        ) => Err(ResourceError::Unauthorized),
         (Caller::Owner { .. }, C::TurnDisposition(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner {
@@ -288,6 +301,9 @@ pub(super) async fn apply_unstored(
             super::task_links::link_message(c, &ctx, command, false).await
         }
         C::TaskNotATask(command) => super::task_intake::undo(c, &ctx, command).await,
+        C::ContinuousGoalPolicy(command) => super::continuous::configure(c, &ctx, command).await,
+        C::ContinuousGoalResult(command) => super::continuous::result(c, &ctx, command).await,
+        C::ContinuousGoalDecide(command) => super::continuous::decide(c, &ctx, command).await,
         C::GoalSet(command) => super::goals::set(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,

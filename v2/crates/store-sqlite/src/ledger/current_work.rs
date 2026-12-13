@@ -126,6 +126,7 @@ pub(crate) async fn read(
                 next_step: bounded(next_step, 200),
                 work: goal.work_fields.clone(),
                 verified_result: progress_view(goal.last_verified_progress.as_ref()),
+                continuous: goal.continuous.clone(),
             }
         })
         .collect();

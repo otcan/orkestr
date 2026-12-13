@@ -12,7 +12,8 @@
 //! Nothing is replayed, no run is created and the source fence is unchanged.
 use super::*;
 use orkestr_v2_contracts::{
-    ConversationId, EventId, MessageId, OwnerInputRetirementReceipt, OwnerInputRetirementState,
+    ConversationId, EventId, ExecutionWindowRequest, MessageId, OwnerInputRetirementReceipt,
+    OwnerInputRetirementState,
 };
 
 pub(crate) const SUPERSEDED_SOURCE_REASON: &str = "source_superseded";
@@ -26,6 +27,14 @@ pub(crate) const SUPERSEDED_SOURCE_KEY_PREFIX: &str = "source-superseded:";
 // attributed to the owner, including unattributed input from the owner's browser.
 const AUTOMATIC_SOURCE: &str =
     "COALESCE(a.author,s.session_kind,'') NOT IN ('owner','v1_owner','browser')";
+
+// A continuous goal input is also system-authored and has a durable fence,
+// but its fence lives on its ledger iteration rather than a source session.
+const CONTINUOUS_INPUT: &str = "EXISTS(
+    SELECT 1 FROM ledger_system_continuations ls JOIN ledger_goal_iterations gi
+      ON gi.owner_id=ls.owner_id AND (gi.planning_id=ls.id OR gi.execution_id=ls.id)
+    WHERE ls.message_id=m.id AND ls.owner_id=m.owner_id
+      AND ls.conversation_id=m.conversation_id AND ls.state='admitted')";
 
 // Deep and fixture runs copy the inbox's unique conversation sequence.
 // Fast validates the exact message-accepted event for its message, and each
@@ -57,7 +66,7 @@ impl Store {
         crate::runtime::scope(&mut tx, &c.owner, &claim.conversation_id).await?;
         // This claim, still held by the same consumer and claim generation,
         // never admitted, with no run of any kind, and fenced to a source run.
-        let claimed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id JOIN source_admission_fences f ON f.message_id=m.id LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND {AUTOMATIC_SOURCE} AND {NO_PRIOR_RUN}"))
+        let claimed: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id LEFT JOIN source_admission_fences f ON f.message_id=m.id LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id WHERE i.conversation_id=? AND i.sequence=? AND i.message_id=? AND i.event_id=? AND i.state='claimed' AND i.claimant_session_id=? AND i.claim_generation=? AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL AND m.owner_id=? AND m.conversation_id=i.conversation_id AND (f.message_id IS NOT NULL OR {CONTINUOUS_INPUT}) AND {AUTOMATIC_SOURCE} AND {NO_PRIOR_RUN}"))
             .bind(claim.conversation_id.to_string()).bind(claim.scope_sequence)
             .bind(claim.message_id.to_string()).bind(claim.event_id.to_string())
             .bind(claim.consumer_session_id.to_string()).bind(claim_generation)
@@ -97,6 +106,7 @@ impl Store {
         if changed != 1 {
             return Err(RuntimeStoreError::Fenced);
         }
+        cancel_continuous_receipt(&mut tx, &c.owner, &claim.message_id).await?;
         self.commit_inbox(tx, &claim.conversation_id)
             .await
             .map_err(db)?;
@@ -156,6 +166,87 @@ pub(crate) async fn retire_superseded_queued_in(
     event: &str,
 ) -> Result<bool> {
     retire_queued_in(tx, owner, conversation, event, true).await
+}
+
+/// Keep an exact continuous-goal intent if its full source is now eligible.
+/// Otherwise retire the fenced inbox input and ledger receipt in the same
+/// writer transaction as the caller's withdrawal. Unrelated or already held
+/// inputs follow the ordinary withdrawal path.
+pub(super) async fn keep_or_retire_continuous_queued_in(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    input: &ExecutionWindowRequest,
+) -> Result<bool> {
+    let sequence: Option<i64> = sqlx::query_scalar(&format!(
+        "SELECT i.sequence FROM reasoning_inbox i
+         JOIN messages m ON m.id=i.message_id
+         LEFT JOIN message_authors a ON a.message_id=m.id
+         LEFT JOIN message_request_sources s ON s.message_id=m.id
+         WHERE i.conversation_id=? AND i.event_id=? AND i.message_id=? AND m.owner_id=?
+           AND m.conversation_id=i.conversation_id AND {CONTINUOUS_INPUT} AND {AUTOMATIC_SOURCE}
+           AND i.state='queued' AND i.claimant_session_id IS NULL
+           AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM ordinary_input_holds h WHERE h.event_id=i.event_id)
+           AND NOT EXISTS(SELECT 1 FROM execution_window_inputs w WHERE w.event_id=i.event_id)
+           AND {NO_PRIOR_RUN}"
+    ))
+    .bind(conversation.to_string())
+    .bind(input.input_event_id.to_string())
+    .bind(input.input_message_id.to_string())
+    .bind(owner.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some(sequence) = sequence else {
+        return Ok(false);
+    };
+    // Use this result for both writes. A timed blocker can expire even while
+    // the SQLite writer lock is held, so a second eligibility check is unsafe.
+    match super::execution_window::admission::source_in(tx, owner, conversation, input).await {
+        Ok(()) => return Ok(true),
+        Err(RuntimeStoreError::Fenced | RuntimeStoreError::Conflict) => {}
+        Err(error) => return Err(error),
+    }
+    receipt_in(
+        tx,
+        owner,
+        conversation,
+        &input.input_message_id,
+        &input.input_event_id,
+        sequence,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE reasoning_inbox SET state='retired' WHERE conversation_id=? AND sequence=?",
+    )
+    .bind(conversation.to_string())
+    .bind(sequence)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    cancel_continuous_receipt(tx, owner, &input.input_message_id).await?;
+    Ok(false)
+}
+
+async fn cancel_continuous_receipt(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    message: &MessageId,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE ledger_continuations SET state='cancelled',hold=NULL,updated_ms=?1
+         WHERE owner_id=?2 AND message_id=?3 AND state IN ('queued','pending')
+           AND EXISTS(SELECT 1 FROM ledger_goal_iterations i WHERE i.owner_id=ledger_continuations.owner_id
+             AND ledger_continuations.id IN (i.planning_id,i.execution_id))",
+    )
+    .bind(crate::conversation_resources::now_ms())
+    .bind(owner.to_string())
+    .bind(message.to_string())
+    .execute(tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// ORK-837: a result a standing provider policy supersedes before its switch

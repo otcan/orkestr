@@ -1063,3 +1063,45 @@ Advisory dates are inclusive through the end of the recorded local day. Objectiv
 enrollment and approval. The archive coverage check uses a 7-day age
 threshold. Guarded release Stops use the runtime's existing 6-hour slack
 and the server's accepted-cut state.
+
+### Continuous goals
+
+In Task Center, a browser-authenticated owner can opt an active goal into
+continuous work by selecting one active, owner-linked standing task and setting
+a lifetime follow-up limit. A limit of zero disables it. Only admitted wakes
+spend the limit, including planning recovery and cancelled or abandoned runs.
+Editing the policy never restores spent wakes. Existing supervisor limits,
+conversation grants, owner Stop, current revisions and blocking work still apply.
+
+A primary Deep turn can record one iteration per goal. For a reported result,
+first run `task-checkpoint` with the result and a next step. Then use
+`work-progress task` with `--progress-kind checkpoint`, `--evidence-kind receipt`
+and the applied checkpoint receipt’s `event_sequence` as `--source-id`. Obtain
+`work.evidence_id` and the task revision from the progress receipt. A verified
+existing progress mark for the same task and turn may also be used. Core checks
+provenance. The interpretation of the result remains the agent’s report.
+
+Use `goal-iteration-result` with that evidence ID and the task, goal and policy
+revisions from the scoped ledger. Follow it with `goal-iteration-decide` using the
+same goal and evidence IDs. Choose a bounded action with its rationale and up to
+two rejected alternatives, a specific wait with its actor and trigger, an existing
+blocking request, a stop with its reason, or completion already verified by the
+canonical goal rules. A wait must name a live task dependency or use a structured
+wait already recorded on that task. A same-turn staged blocking request can be
+linked before publication. A decision grants no new authority and cannot mark
+a goal complete. Run `goal-iteration-decide --help` for JSON examples.
+
+Core commits the result and pending decision together. It commits a continuation
+and its decision together, then rechecks admission in the ordinary supervisor.
+If the result turn ends without deciding, that supervisor can admit one planning
+turn to decide on the recorded result. It never schedules a replay of the scored
+step. Core revalidates the exact queued input again when opening a window or
+creating a Deep run. A later ordinary wait supersedes the older automatic
+action. Temporary blocks defer recovery; a terminal follow-up with no recorded
+result is visible without replaying it. The scoped ledger and Task Center
+show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
+request lifecycle remains in effect.
+
+Migration `0127` has a guarded inverse for an unused installation. It refuses
+when a policy, iteration or its command receipt exists. Once used, recovery
+must preserve those records and any admitted work.

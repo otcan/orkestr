@@ -2,7 +2,7 @@ use super::*;
 
 // Keep the facts used to rank the global list and populate both read models
 // in sync. A linked task pause overrides the recorded status.
-pub(super) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
+pub(in crate::ledger) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
         JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
         WHERE l.owner_id=g.owner_id AND l.goal_id=g.id
         AND t.conversation_id=g.conversation_id AND t.control='paused'
@@ -75,6 +75,14 @@ impl GoalRead {
         let subject = WorkSubject::Goal { id };
         let work_fields = work::summary_fields(c, owner, subject).await?;
         let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
+        let continuous_task_options = if state.owner_authored
+            && state.status == GoalStatus::Active
+            && source_failure.is_none()
+        {
+            super::super::continuous::standing_tasks(c, owner, id).await?
+        } else {
+            Vec::new()
+        };
         Ok(LedgerGoal {
             id,
             state,
@@ -94,6 +102,8 @@ impl GoalRead {
             work_fields,
             last_verified_progress,
             completion_check: None,
+            continuous_task_options,
+            continuous: super::super::continuous::read(c, owner, id, now).await?,
         })
     }
 }

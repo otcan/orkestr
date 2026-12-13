@@ -5,7 +5,7 @@ Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
-work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
+goal-iteration-result, goal-iteration-decide, work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
@@ -52,7 +52,7 @@ REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
 OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
-AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS + DISPOSITION.INSTRUCTIONS
+AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS
 
 
 def agent_instructions(args):
@@ -282,7 +282,8 @@ def receipt_lines(receipt):
     blockers = receipt.get('remaining_blockers') or []
     replay = ['This is the earlier result of the same command; run snapshot for the current state.'] \
         if receipt.get('duplicate') else []
-    if note in ('unchanged', 'already_staged') or validation == 'duplicate':
+    if note in ('unchanged', 'already_staged', 'continuous_result_already_recorded',
+                'continuous_decision_already_recorded') or validation == 'duplicate':
         return ['Already recorded; nothing new was started.'], True
     if validation == 'conflict':
         return replay + ['This request was already answered differently; the answer is kept but not applied.'], False

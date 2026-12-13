@@ -44,6 +44,7 @@ pub(super) fn GoalItem(
         .as_ref()
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
+    let continuous_goal = goal.clone();
     let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation))
         .or_else(|| {
             sole_task.and_then(|task| {
@@ -57,6 +58,7 @@ pub(super) fn GoalItem(
             task_check(task.work.next_check_ms, task.work.fields.next_check.clone())
         })
     });
+    let standing_tasks = healthy_tasks.unwrap_or_default().to_vec();
     let state = goal.state;
     let verified = goal
         .last_verified_progress
@@ -111,6 +113,7 @@ pub(super) fn GoalItem(
             }
             details { class: "task-center-row-evidence",
                 summary { "Goal details and tasks" }
+                super::continuous::ContinuousWork { goal: continuous_goal, conversation: conversation.id.clone(), enabled: enrolled, tasks: standing_tasks }
                 if let Some(goal_tasks) = healthy_tasks {
                     div { "data-task-slot": "goal-open-tasks",
                         GoalOpenTasks { tasks: goal_tasks.to_vec(), show_work: Some(conversation.clone()),

@@ -14,6 +14,7 @@ pub(super) fn GoalPanel(
         .as_ref()
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
+    let continuous_goal = goal.clone();
     let state = goal.state;
     let review = GoalReview {
         goal_id: goal.id,
@@ -51,6 +52,7 @@ pub(super) fn GoalPanel(
                     decision: goal.pending_decision.clone() }
             }
             div { class: "task-center-goal-detail",
+                super::continuous::ContinuousWork { goal: continuous_goal, conversation: conversation.clone(), enabled: false }
                 dl { class: "task-center-fields",
                     Field { label: "Approved objective", value: state.objective }
                     Field { label: "Responsible party", value: responsible }

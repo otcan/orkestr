@@ -184,7 +184,7 @@ pub(super) async fn render(
 ) -> Result<String> {
     let row: CauseRow = sqlx::query_as("SELECT dependency_key,description,until_ms,timezone,satisfied_by,satisfied_run_id,satisfied_reason FROM ledger_dependencies WHERE id=? AND owner_id=?")
         .bind(&due.dependency).bind(owner)
-        .fetch_one(c).await.map_err(unavailable)?;
+        .fetch_one(&mut *c).await.map_err(unavailable)?;
     let CauseRow {
         dependency_key: key,
         description,
@@ -194,26 +194,31 @@ pub(super) async fn render(
         satisfied_run_id: run,
         satisfied_reason: reason,
     } = row;
-    let cause = match (due.cause, until, zone) {
-        (SystemCause::WaitElapsed, Some(until), Some(zone)) => {
-            let at = crate::history_import::timers::local_time_label(&zone, until)
-                .unwrap_or_else(|| format!("{until} ms UTC"));
-            format!("the wait until {at} ({zone}) was reached: {description}")
-        }
-        _ => {
-            let attribution = match actor.as_deref() {
-                Some("agent") => format!(
-                    "this conversation's agent (run {})",
-                    run.as_deref().and_then(|r| r.get(..8)).unwrap_or("unknown")
-                ),
-                Some("system") => "the system from a recorded ledger fact".into(),
-                Some("owner") => "the owner".into(),
-                _ => "an unrecorded actor".into(),
-            };
-            format!(
-                "dependency \"{key}\" ({description}) was satisfied by {attribution}: {}",
-                reason.as_deref().unwrap_or("no reason recorded")
-            )
+    let iteration = super::continuous::render(c, owner, &due.id).await?;
+    let cause = if let Some(iteration) = iteration {
+        iteration
+    } else {
+        match (due.cause, until, zone) {
+            (SystemCause::WaitElapsed, Some(until), Some(zone)) => {
+                let at = crate::history_import::timers::local_time_label(&zone, until)
+                    .unwrap_or_else(|| format!("{until} ms UTC"));
+                format!("the wait until {at} ({zone}) was reached: {description}")
+            }
+            _ => {
+                let attribution = match actor.as_deref() {
+                    Some("agent") => format!(
+                        "this conversation's agent (run {})",
+                        run.as_deref().and_then(|r| r.get(..8)).unwrap_or("unknown")
+                    ),
+                    Some("system") => "the system from a recorded ledger fact".into(),
+                    Some("owner") => "the owner".into(),
+                    _ => "an unrecorded actor".into(),
+                };
+                format!(
+                    "dependency \"{key}\" ({description}) was satisfied by {attribution}: {}",
+                    reason.as_deref().unwrap_or("no reason recorded")
+                )
+            }
         }
     };
     Ok(format!(

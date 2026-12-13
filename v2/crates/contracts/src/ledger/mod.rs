@@ -15,6 +15,7 @@
 mod task_owner;
 pub use task_owner::*;
 mod command;
+mod continuous;
 mod coordinator;
 mod current_work;
 mod decision;
@@ -29,6 +30,7 @@ mod work;
 mod work_dependencies;
 mod work_evidence;
 pub use command::*;
+pub use continuous::*;
 pub use coordinator::*;
 pub use current_work::*;
 pub use decision::*;

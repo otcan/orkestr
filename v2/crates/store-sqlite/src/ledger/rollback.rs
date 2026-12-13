@@ -139,6 +139,7 @@ DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_continuous_goals(c).await;
     crate::steering_rollback::downgrade_steering_context_limit(c).await;
     use sha2::{Digest, Sha384};
     let checksum: Vec<u8> =
@@ -162,4 +163,37 @@ pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
         "historical fixture must preserve recovery cursors and Stop fences"
     );
     sqlx::raw_sql(ROLLBACK_0125_DDL).execute(c).await.unwrap();
+}
+
+/// Continuous goal policies and decisions are owner work. Check the pinned
+/// migration and verify this returns zero inside the inverse transaction.
+pub const ROLLBACK_0127_SHA384: &str = "d122dd00b4b6be3ad8234dafbe127443e1dd49f6dfb93543d1c307d292a606f3d812d9e03f82dd0c62acda9be9f0e7d2";
+pub const ROLLBACK_0127_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_continuous_goals)
+ +(SELECT count(*) FROM ledger_goal_iterations)
+ +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN
+ ('goal.continuous_policy','goal.iteration_result','goal.iteration_decide'))";
+pub const ROLLBACK_0127_DDL: &str = "DROP TABLE ledger_goal_iterations;
+DROP TABLE ledger_continuous_goals;
+DELETE FROM _sqlx_migrations WHERE version=127;";
+
+#[cfg(test)]
+async fn downgrade_continuous_goals(c: &mut sqlx::SqliteConnection) {
+    use sha2::{Digest, Sha384};
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    ).fetch_one(&mut *c).await.unwrap();
+    assert_eq!(version, 127, "undo later migrations first");
+    let expected = Sha384::digest(include_bytes!("../../migrations/0127_continuous_goals.sql"));
+    assert_eq!(format!("{expected:x}"), ROLLBACK_0127_SHA384);
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0127_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must preserve continuous goal records"
+    );
+    sqlx::raw_sql(ROLLBACK_0127_DDL).execute(c).await.unwrap();
 }

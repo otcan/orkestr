@@ -68,6 +68,11 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     }
     let (limits, _) = limits_in(c, &me, &conversation).await?;
     let now = facts.now;
+    let iteration = super::continuous::admission(c, &me, &due.id, now).await?;
+    if iteration == super::continuous::Admission::Stale {
+        close(c, &me, due, SystemClosed::Replaced, now).await?;
+        return Ok(Gate::Closed);
+    }
     let goal_completion =
         super::goal_completion::admission(c, &me, due, facts.goal_completion_enabled).await?;
     if matches!(goal_completion, super::goal_completion::Admission::Stale) {
@@ -86,6 +91,12 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         Some((
             SystemDeferral::ConversationUnavailable,
             now + 5 * MINUTE_MS,
+            DEFERRED,
+        ))
+    } else if iteration == super::continuous::Admission::Held {
+        Some((
+            SystemDeferral::ConversationUnavailable,
+            now + MINUTE_MS,
             DEFERRED,
         ))
     } else if facts.held_by_cut {
@@ -241,7 +252,7 @@ async fn defer(
 
 /// The conversation still has its live agent grant (the agent's standing
 /// access; a revoked grant keeps its row with `grant_hash` NULL).
-async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
+pub(super) async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM agent_timer_grants WHERE owner_id=? AND conversation_id=? AND grant_hash IS NOT NULL)",
     )
@@ -253,7 +264,7 @@ async fn granted(c: &mut Conn, owner: &str, conversation: &str) -> Result<bool> 
 }
 
 /// The owner paused this conversation's timers: system continuations wait too.
-async fn timers_paused(
+pub(super) async fn timers_paused(
     c: &mut Conn,
     owner: &str,
     conversation: &str,

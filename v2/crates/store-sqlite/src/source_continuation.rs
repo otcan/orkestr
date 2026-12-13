@@ -65,7 +65,20 @@ pub(crate) async fn validate(
         .bind(message.to_string()).bind(owner.to_string()).bind(conversation.to_string())
         .fetch_optional(&mut *tx).await.map_err(db)?;
     let Some(row) = row else {
-        return Ok(());
+        let eligible = crate::ledger::continuous::admitted_is_current(
+            tx,
+            &owner.to_string(),
+            &conversation.to_string(),
+            &message.to_string(),
+            crate::conversation_resources::now_ms(),
+        )
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+        return if eligible == Some(false) {
+            Err(StoreError::ProviderGenerationMismatch)
+        } else {
+            Ok(())
+        };
     };
     let run = RunId(parse(row.get("source_run_id"))?);
     if row.get::<i64, _>("expected_provider_generation")
