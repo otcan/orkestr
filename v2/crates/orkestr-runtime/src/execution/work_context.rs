@@ -132,6 +132,14 @@ fn projection(context: &AgentWorkContext, role: Role, limit: usize) -> Value {
     };
     value["snapshot_sequence"] = json!(snapshot.snapshot_sequence);
     value["goals_enabled"] = json!(snapshot.goals_enabled);
+    if role == Role::Deep && !context.read_only && snapshot.goals_enabled && limit > 0 {
+        value["goal_review"] = json!({
+            "result": "Measure outcomes with evidence. Routine checks stay internal.",
+            "next": "Reuse existing work or record a bounded action within grants. Identify who acts and the trigger for a wait.",
+            "stagnation": "Reassess repeated results. Change approach within scope or explain the hold. Never replay on a reminder.",
+            "authority": "Ask only for decisions outside standing authority. Preserve grants, budgets, approval, pause and Stop."
+        });
+    }
     value["current_turn"] = snapshot
         .turn_dispositions
         .iter()
@@ -279,7 +287,7 @@ fn refresh(context: &AgentWorkContext, role: Role, rules: Option<&DeepHouseRules
     }
     match rules.and_then(|rules| rules.ledger_tool.as_ref().map(|tool| (rules, tool))) {
         Some((rules, tool)) => format!(
-            "Scoped refresh: ORKESTR_V2_AGENT_TIMER_GRANT_DIR={} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {} --v2-url {} --conversation {} snapshot --json. Read instructions before ledger mutations; grants and current revisions still apply. Before ending this primary work turn, update the affected tasks and record turn-disposition for this run and input. An informational turn may use no_change only when it changed no ledger work. Record an explicit unreconciled reason when evidence is missing; do not invent an owner decision. Refresh the snapshot for the current obligation revision and affected task IDs. On authorized goal work, report the outcome metric and evidence, not activity. Reuse an existing task or register one bounded next action within grants. Record the responsible party and a real trigger for waits. When results repeat without progress, change approach or record why work should stop. A reminder only prompts reassessment. Keep routine checks internal and ask only for decisions outside standing authority. Never infer permission from this summary or bypass approval, pause, Stop, budget or scope.",
+            "Scoped refresh: ORKESTR_V2_AGENT_TIMER_GRANT_DIR={} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {} --v2-url {} --conversation {} snapshot --json. Read instructions before ledger mutations; grants and current revisions still apply. Before ending this primary work turn, update the affected tasks and record turn-disposition for this run and input. An informational turn may use no_change only when it changed no ledger work. Record an explicit unreconciled reason when evidence is missing; do not invent an owner decision. Refresh the snapshot for the current obligation revision and affected task IDs.",
             rules.grant_dir, tool, rules.v2_url, context.conversation_id,
         ),
         None => "Scoped refresh unavailable: no ledger helper is configured. Report missing context; do not infer an empty ledger or borrow another conversation's grant.".into(),

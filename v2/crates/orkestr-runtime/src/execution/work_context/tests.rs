@@ -65,6 +65,16 @@ fn compact_context_keeps_the_current_obligation_and_exposes_coverage_limits() {
         .unwrap(),
     );
     let rendered = projection(&context, Role::Deep, 0);
+    assert!(rendered.get("goal_review").is_none());
+    assert!(projection(&context, Role::Deep, 2)["goal_review"].is_object());
+    assert!(projection(&context, Role::Worker, 2)
+        .get("goal_review")
+        .is_none());
+    let mut scoped = context.clone();
+    scoped.read_only = true;
+    assert!(projection(&scoped, Role::Deep, 2)
+        .get("goal_review")
+        .is_none());
     assert_eq!(rendered["current_turn"]["revision"], 3);
     assert_eq!(rendered["current_turn"]["affected_tasks_total"], 17);
     assert_eq!(
