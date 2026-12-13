@@ -119,6 +119,11 @@ pub fn ChatGoals(conversation: String) -> Element {
             } else {
                 span { class: "ledger-meta", "No goal yet" }
             }
+            if let Some((scope, reason)) = wait {
+                div { class: "chat-goal-wait", title: "{reason}",
+                    strong { "{scope} · " } "{reason}"
+                }
+            }
             span { "data-task-slot": "thread-open-task-count",
                 if let Some(snapshot) = snapshot.as_ref() {
                     OpenTaskCount { count: snapshot.open_count() }
@@ -130,11 +135,6 @@ pub fn ChatGoals(conversation: String) -> Element {
                         action_label: "Edit goals".to_owned() }
                 } else {
                     GoalEditor { conversation: conversation_id.clone(), total }
-                }
-            }
-            if let Some((scope, reason)) = wait {
-                div { class: "chat-goal-wait", title: "{reason}",
-                    strong { "{scope} · " } "{reason}"
                 }
             }
             if let Some(Err(message)) = read.as_ref() {

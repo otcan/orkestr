@@ -201,6 +201,9 @@
 .chat-goal-bar [data-task-slot]:empty, .chat-goal-panel [data-task-slot]:empty { display: none; }
 @container conversation-pane (max-width: 809px) {
  .chat-goal-bar-title { flex-basis: 8rem; }
+ /* The expanded panel includes the reason, actor and resume condition.
+    Reserve the compact summary for the collapsed state on phones. */
+ .chat-goal-bar:has(.chat-goal-collapse[aria-expanded=true]) .chat-goal-wait { display: none; }
 }
 .chat-goal-panel {
  grid-area: goal-strip;

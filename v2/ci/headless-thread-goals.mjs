@@ -59,10 +59,13 @@ export async function goalBar({ page, state, origin, phone }) {
     for (const width of [320, 390]) {
       await page.setViewport({ width, height: width === 320 ? 720 : 844, isMobile: true, hasTouch: true });
       await page.waitForSelector(panel, { hidden: true });
+      await page.waitForSelector(bar + ' .chat-goal-wait', { visible: true });
       await composerVisible(width);
       await page.waitForSelector('[aria-label="Expand goals"]', { visible: true });
       await page.click('[aria-label="Expand goals"]');
       await page.waitForSelector(panel, { visible: true });
+      await page.waitForSelector(bar + ' .chat-goal-wait', { hidden: true });
+      await text(panel + ' .recorded-work-wait', 'The sample format changed');
       await composerVisible(width);
       await page.click('[aria-label="Collapse goals"]');
     }
