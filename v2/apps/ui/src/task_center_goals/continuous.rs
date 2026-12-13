@@ -16,7 +16,7 @@ pub(super) fn ContinuousWork(
     let settings = goal.continuous.as_ref();
     let options = tasks
         .into_iter()
-        .filter(|task| task.status.is_open())
+        .filter(|task| goal.continuous_task_options.contains(&task.task_id))
         .map(|task| (task.task_id, format!("{} · {}", task.t_ref, task.title)))
         .collect::<Vec<_>>();
     let mut task = use_signal(String::new);
@@ -50,7 +50,11 @@ pub(super) fn ContinuousWork(
     let can_save = selected.is_some()
         && budget.is_some()
         && !busy
-        && (settings.is_some() || budget != Some(0));
+        && if budget == Some(0) {
+            settings.is_some_and(|policy| Some(policy.task_id) == selected)
+        } else {
+            selected.is_some_and(|task_id| goal.continuous_task_options.contains(&task_id))
+        };
     let goal_id = goal.id;
     let revision = goal.revision;
     let policy_revision = settings.map_or(0, |p| p.policy_revision);
@@ -68,7 +72,7 @@ pub(super) fn ContinuousWork(
                             Field { label: "Selected next action", value: Some(action.clone()) }
                             Field { label: "Reason", value: Some(reason.clone()) }
                         },
-                        Some(IterationDecision::Wait { actor, condition, reason }) => rsx! {
+                        Some(IterationDecision::Wait { actor, condition, reason, .. }) => rsx! {
                             Field { label: "Wait", value: Some(format!("{actor} · {condition} · {reason}")) }
                         },
                         Some(IterationDecision::OwnerRequest { .. }) => rsx! {
@@ -151,6 +155,7 @@ fn hold_label(code: &str) -> &str {
         }
         "continuous_work_waiting" => "A request or dependency is blocking the standing task.",
         "continuous_planning_ended" => "The planning run ended without a decision.",
+        "continuous_execution_result_missing" => "The follow-up ended without a recorded result.",
         "continuous_wait_or_limits" => {
             "The task is waiting or automatic continuations are disabled."
         }

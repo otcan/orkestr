@@ -154,6 +154,7 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
         work_fields: WorkFields::default(),
         last_verified_progress: None,
         continuous: None,
+        continuous_task_options: Vec::new(),
         completion_check: Some(GoalCompletionCheck {
             finding: GoalCompletionFinding::NoMatchingSuccessor,
             task_id: LedgerTaskId(Uuid::from_u128(500)),

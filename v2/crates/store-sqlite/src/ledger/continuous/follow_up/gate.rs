@@ -63,11 +63,14 @@ pub(crate) async fn admitted_is_current(
     .map_err(unavailable)?;
     let ready = check_admission(c, owner, &id, now, &iteration, true).await? == Admission::Ready;
     let granted = super::super::super::system_gate::granted(c, owner, conversation).await?;
-    let timer_pause = super::super::super::system_gate::timers_paused(c, owner, conversation, now).await?;
+    let timer_pause =
+        super::super::super::system_gate::timers_paused(c, owner, conversation, now).await?;
     let limits = super::super::super::system_limits::limits_in(c, owner, conversation)
         .await?
         .0;
-    Ok(Some(ready && granted && timer_pause.is_none() && !limits.disabled()))
+    Ok(Some(
+        ready && granted && timer_pause.is_none() && !limits.disabled(),
+    ))
 }
 
 async fn check_admission(
@@ -103,7 +106,7 @@ async fn check_admission(
         consumed >= maximum
     };
     if !epoch_matches
-        || !iteration.current(c, owner, &policy).await?
+        || !iteration.current(c, owner, &policy, true).await?
         || iteration.recovery_hold.is_some()
         || planning == iteration.decision.is_some()
         || over_budget

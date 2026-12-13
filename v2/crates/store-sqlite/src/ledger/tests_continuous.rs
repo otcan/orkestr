@@ -359,6 +359,24 @@ async fn continuous_stop_disable_and_explicit_wait_do_not_admit() {
         .unwrap();
         if case == "wait" {
             lab.agent(
+                "record-wait",
+                LedgerCommand::TaskWait(TaskWait {
+                    task_id: task,
+                    until_ms: now_ms() + 60_000,
+                    timezone: "UTC".into(),
+                    reason: "Wait for an independent review.".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                lab.agent("blocked-by-prior-wait", next(&result)).await,
+                Err(ResourceError::Conflict("continuous_wait_or_limits"))
+            );
+            let dependency_key = lab.detail(task).await.dependencies[0]
+                .dependency_key
+                .clone();
+            lab.agent(
                 "wait",
                 LedgerCommand::ContinuousGoalDecide(ContinuousGoalDecide {
                     goal_id: goal,
@@ -367,6 +385,7 @@ async fn continuous_stop_disable_and_explicit_wait_do_not_admit() {
                         actor: "Fixture reviewer".into(),
                         condition: "Review is returned".into(),
                         reason: "The input is incomplete".into(),
+                        dependency_key: Some(dependency_key),
                     },
                 }),
             )
@@ -431,13 +450,27 @@ async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
         let lab = Lab::new().await;
         let (goal, task) = setup(&lab, 2).await;
         let result = evidence(&lab, goal, task, "failed").await;
-        lab.agent("result", LedgerCommand::ContinuousGoalResult(result.clone()))
-            .await
-            .unwrap();
+        lab.agent(
+            "result",
+            LedgerCommand::ContinuousGoalResult(result.clone()),
+        )
+        .await
+        .unwrap();
         let wake = lab.agent("select", next(&result)).await.unwrap();
         let id = wake.system_continuation.unwrap().id;
-        let supervisor = lab.store().authorize_timer_supervisor(lab.case.token()).await.unwrap();
-        assert_eq!(supervisor.advance_ledger_system(true, &[]).await.unwrap().admitted, 1);
+        let supervisor = lab
+            .store()
+            .authorize_timer_supervisor(lab.case.token())
+            .await
+            .unwrap();
+        assert_eq!(
+            supervisor
+                .advance_ledger_system(true, &[])
+                .await
+                .unwrap()
+                .admitted,
+            1
+        );
         supervisor.retire_timer_supervisor().await.unwrap();
 
         let (message, key): (String, String) = sqlx::query_as(
@@ -456,27 +489,48 @@ async fn queued_goal_input_is_fenced_after_disable_or_new_owner_blocker() {
         drop(connection);
 
         if disable {
-            lab.owner("disable", policy(goal, task, 1, 0)).await.unwrap();
-        } else {
-            lab.agent("new-blocker", LedgerCommand::RequestOpen(ask("new-blocker", Some(task))))
+            lab.owner("disable", policy(goal, task, 1, 0))
                 .await
                 .unwrap();
+        } else {
+            lab.agent(
+                "new-blocker",
+                LedgerCommand::RequestOpen(ask("new-blocker", Some(task))),
+            )
+            .await
+            .unwrap();
         }
         let mut connection = lab.store().pool.acquire().await.unwrap();
         assert!(matches!(
-            crate::source_continuation::validate(&mut connection, lab.case.owner(), &lab.c, &message)
-                .await,
+            crate::source_continuation::validate(
+                &mut connection,
+                lab.case.owner(),
+                &lab.c,
+                &message
+            )
+            .await,
             Err(crate::StoreError::ProviderGenerationMismatch)
         ));
         drop(connection);
-        lab.store().withdraw_queued_execution_window_authenticated(
-            lab.case.browser(),
-            &lab.c,
-            &key,
-            orkestr_v2_contracts::QueuedWindowWithdrawal::InputUnavailable,
-        ).await.unwrap();
-        assert_eq!(lab.count("SELECT count(*) FROM ledger_continuations WHERE state='cancelled'").await, 1);
-        assert_eq!(lab.count("SELECT count(*) FROM reasoning_inbox WHERE state='retired'").await, 1);
+        lab.store()
+            .withdraw_queued_execution_window_authenticated(
+                lab.case.browser(),
+                &lab.c,
+                &key,
+                orkestr_v2_contracts::QueuedWindowWithdrawal::InputUnavailable,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_continuations WHERE state='cancelled'")
+                .await,
+            1
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM reasoning_inbox WHERE state='retired'")
+                .await,
+            1
+        );
         lab.finish().await;
     }
 }
@@ -486,30 +540,197 @@ async fn later_wait_supersedes_continuous_action_without_a_task_revision_change(
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 2).await;
     let result = evidence(&lab, goal, task, "failed").await;
-    lab.agent("result", LedgerCommand::ContinuousGoalResult(result.clone()))
+    lab.agent(
+        "result",
+        LedgerCommand::ContinuousGoalResult(result.clone()),
+    )
+    .await
+    .unwrap();
+    let continuous = lab
+        .agent("select", next(&result))
+        .await
+        .unwrap()
+        .system_continuation
+        .unwrap();
+    let wait = lab
+        .agent(
+            "wait-first",
+            LedgerCommand::TaskWait(TaskWait {
+                task_id: task,
+                until_ms: now_ms() + 60_000,
+                timezone: "UTC".into(),
+                reason: "Wait for the independent sample.".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .system_continuation
+        .unwrap();
+    assert_eq!(
+        lab.detail(task).await.task.revision,
+        result.expected_task_revision
+    );
+    lab.case.finish_turn(&lab.c, "await-sample").await;
+    let supervisor = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
         .await
         .unwrap();
-    let continuous = lab.agent("select", next(&result)).await.unwrap().system_continuation.unwrap();
-    let wait = lab.agent(
-        "wait-first",
-        LedgerCommand::TaskWait(TaskWait {
-            task_id: task,
-            until_ms: now_ms() + 60_000,
-            timezone: "UTC".into(),
-            reason: "Wait for the independent sample.".into(),
-        }),
-    ).await.unwrap().system_continuation.unwrap();
-    assert_eq!(lab.detail(task).await.task.revision, result.expected_task_revision);
-    lab.case.finish_turn(&lab.c, "await-sample").await;
-    let supervisor = lab.store().authorize_timer_supervisor(lab.case.token()).await.unwrap();
     let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
     assert_eq!((tick.admitted, tick.closed), (0, 1));
-    let state: String = sqlx::query_scalar("SELECT state FROM ledger_system_continuations WHERE id=?")
-        .bind(continuous.id.to_string()).fetch_one(&lab.store().pool).await.unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM ledger_system_continuations WHERE id=?")
+            .bind(continuous.id.to_string())
+            .fetch_one(&lab.store().pool)
+            .await
+            .unwrap();
     assert_eq!(state, "cancelled");
     sqlx::query("UPDATE ledger_system_continuations SET due_ms=1 WHERE id=?")
-        .bind(wait.id.to_string()).execute(&lab.store().pool).await.unwrap();
-    assert_eq!(supervisor.advance_ledger_system(false, &[]).await.unwrap().admitted, 1);
+        .bind(wait.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
     supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn recovery_waits_for_temporary_limits_and_plans_once_after_they_clear() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 2).await;
+    let result = evidence(&lab, goal, task, "failed").await;
+    lab.agent("result", LedgerCommand::ContinuousGoalResult(result))
+        .await
+        .unwrap();
+    let disabled = LedgerSystemLimits {
+        per_hour: 0,
+        ..LedgerSystemLimits::DEFAULT
+    };
+    lab.store()
+        .set_ledger_system_limits(
+            lab.case.browser(),
+            lab.case.owner(),
+            &lab.c,
+            Some(&disabled),
+        )
+        .await
+        .unwrap();
+    lab.case.finish_turn(&lab.c, "await-recovery").await;
+    let supervisor = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.recovered, tick.admitted), (0, 0));
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_goal_iterations WHERE recovery_hold IS NOT NULL")
+            .await,
+        0
+    );
+    lab.store()
+        .set_ledger_system_limits(lab.case.browser(), lab.case.owner(), &lab.c, None)
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.recovered, tick.admitted), (1, 1));
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.recovered, tick.admitted), (0, 0));
+    supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn execution_without_an_iteration_result_is_visible_and_never_replayed() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 2).await;
+    let result = evidence(&lab, goal, task, "failed").await;
+    lab.agent(
+        "result",
+        LedgerCommand::ContinuousGoalResult(result.clone()),
+    )
+    .await
+    .unwrap();
+    lab.agent("select", next(&result)).await.unwrap();
+    lab.case.finish_turn(&lab.c, "decision-recorded").await;
+    let supervisor = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    assert_eq!(
+        supervisor
+            .advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
+    supervisor.retire_timer_supervisor().await.unwrap();
+
+    lab.case.run_queued_turn(&lab.c, "missing-result").await;
+    lab.case
+        .finish_turn(&lab.c, "report-without-iteration")
+        .await;
+    let page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    let continuous = page.goals[0].continuous.as_ref().unwrap();
+    assert_eq!(
+        continuous.hold.as_deref(),
+        Some("continuous_execution_result_missing")
+    );
+    assert_eq!(continuous.wakes_used, 1);
+    let supervisor = lab
+        .store()
+        .authorize_timer_supervisor(lab.case.token())
+        .await
+        .unwrap();
+    let tick = supervisor.advance_ledger_system(false, &[]).await.unwrap();
+    assert_eq!((tick.recovered, tick.admitted), (0, 0));
+    supervisor.retire_timer_supervisor().await.unwrap();
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn continuous_picker_lists_only_active_owner_standing_tasks() {
+    let lab = Lab::new().await;
+    let (goal, eligible) = setup(&lab, 2).await;
+    let planned = lab
+        .owner(
+            "planned",
+            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                conversation_id: lab.c.clone(),
+                title: "Future synthetic work".into(),
+                done_when: "Verify future work.".into(),
+                due_ms: None,
+                goal_id: Some(goal),
+                source_message_ids: Vec::new(),
+                origin: TaskLinkOrigin::Owner,
+                start_now: false,
+            }),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap()
+        .id;
+    let page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert!(page.goals[0].state.linked_task_ids.contains(&planned));
+    assert_eq!(page.goals[0].continuous_task_options, [eligible]);
     lab.finish().await;
 }

@@ -75,6 +75,14 @@ impl GoalRead {
         let subject = WorkSubject::Goal { id };
         let work_fields = work::summary_fields(c, owner, subject).await?;
         let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
+        let continuous_task_options = if state.owner_authored
+            && state.status == GoalStatus::Active
+            && source_failure.is_none()
+        {
+            super::super::continuous::standing_tasks(c, owner, id).await?
+        } else {
+            Vec::new()
+        };
         Ok(LedgerGoal {
             id,
             state,
@@ -94,6 +102,7 @@ impl GoalRead {
             work_fields,
             last_verified_progress,
             completion_check: None,
+            continuous_task_options,
             continuous: super::super::continuous::read(c, owner, id, now).await?,
         })
     }

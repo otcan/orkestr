@@ -94,6 +94,8 @@ pub struct LedgerGoal {
     pub completion_check: Option<GoalCompletionCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuous: Option<ContinuousGoalStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuous_task_options: Vec<LedgerTaskId>,
     /// Original fields when the read model overlays a proposal or task pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<GoalRecordedFields>,

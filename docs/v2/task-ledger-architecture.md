@@ -1086,16 +1086,20 @@ revisions from the scoped ledger. Follow it with `goal-iteration-decide` using t
 same goal and evidence IDs. Choose a bounded action with its rationale and up to
 two rejected alternatives, a specific wait with its actor and trigger, an existing
 blocking request, a stop with its reason, or completion already verified by the
-canonical goal rules. The decision alone cannot mark a goal complete or authorize
-new work outside the standing task. A wait starts no work. When an authorized
-trigger occurs, use its current evidence before deciding again.
+canonical goal rules. A wait must name a live task dependency or use a structured
+wait already recorded on that task. A same-turn staged blocking request can be
+linked before publication. A decision grants no new authority and cannot mark
+a goal complete. Run `goal-iteration-decide --help` for JSON examples.
 
 Core commits the result and pending decision together. It commits a continuation
 and its decision together, then rechecks admission in the ordinary supervisor.
 If the result turn ends without deciding, that supervisor can admit one planning
 turn to decide on the recorded result. It never schedules a replay of the scored
-step. The scoped ledger and Task Center show the decision, held or queued input,
-actual run receipt when available, and remaining budget. The normal task and
+step. Core revalidates the exact queued input again when opening a window or
+creating a Deep run. A later ordinary wait supersedes the older automatic
+action. Temporary blocks defer recovery; a terminal follow-up with no recorded
+result is visible without replaying it. The scoped ledger and Task Center
+show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
 request lifecycle remains in effect.
 
 Migration `0127` has a guarded inverse for an unused installation. It refuses

@@ -66,6 +66,9 @@ pub enum IterationDecision {
         actor: String,
         condition: String,
         reason: String,
+        /// A live task dependency. Without a key, a structured task wait is required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dependency_key: Option<String>,
     },
     OwnerRequest {
         request_id: LedgerRequestId,
@@ -124,7 +127,13 @@ impl IterationDecision {
                 actor,
                 condition,
                 reason,
-            } => line(actor) && line(condition) && line(reason),
+                dependency_key,
+            } => {
+                line(actor)
+                    && line(condition)
+                    && line(reason)
+                    && dependency_key.as_deref().is_none_or(valid_ledger_key)
+            }
             Self::OwnerRequest { request_id } => !request_id.0.is_nil(),
             Self::Stop { reason } => line(reason),
             Self::Complete {

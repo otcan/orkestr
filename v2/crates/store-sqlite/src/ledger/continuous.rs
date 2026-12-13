@@ -7,8 +7,8 @@ use super::*;
 
 mod follow_up;
 mod view;
-pub(crate) use follow_up::{admitted_is_current, recover};
 pub(super) use follow_up::{admission, decide, render, Admission};
+pub(crate) use follow_up::{admitted_is_current, recover};
 pub(super) use view::read;
 
 #[derive(sqlx::FromRow)]
@@ -31,11 +31,7 @@ async fn scope(c: &mut Conn, owner: &str, goal: &str) -> Result<Option<Scope>> {
              AND t.lifecycle='active' AND t.control='enabled'
              AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
                          WHERE l.owner_id=g.owner_id AND l.task_id=t.id AND l.goal_id=g.id
-                         AND l.set_by='owner')
-             AND NOT EXISTS (SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=g.owner_id
-                   AND w.conversation_id=g.conversation_id AND (w.goal_id=g.id OR w.task_id=t.id)
-                   AND (json_extract(w.fields,'$.wait.kind')='conditions'
-                    OR json_extract(w.fields,'$.next_check.kind')='date')),0) AS eligible
+                         AND l.set_by='owner'),0) AS eligible
          FROM ledger_continuous_goals p JOIN ledger_goals g ON g.id=p.goal_id AND g.owner_id=p.owner_id
          JOIN ledger_tasks t ON t.id=p.task_id AND t.owner_id=g.owner_id
               AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?",
@@ -51,6 +47,32 @@ impl Scope {
     async fn task(&self, c: &mut Conn, owner: &str) -> Result<LedgerTask> {
         load_task(c, owner, self.task_id.parse().map_err(unavailable)?).await
     }
+}
+
+/// Authoritative choices for the owner control. Agent-created or paused
+/// tasks cannot become the standing authorization for automatic follow-ups.
+pub(super) async fn standing_tasks(
+    c: &mut Conn,
+    owner: &str,
+    goal: LedgerGoalId,
+) -> Result<Vec<LedgerTaskId>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT t.id FROM ledger_goals g
+         JOIN ledger_task_goal_links l ON l.owner_id=g.owner_id AND l.goal_id=g.id
+         JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=g.owner_id
+           AND t.conversation_id=g.conversation_id
+         WHERE g.owner_id=? AND g.id=? AND l.set_by='owner' AND t.created_by='owner'
+           AND t.lifecycle='active' AND t.control='enabled'
+         ORDER BY t.number",
+    )
+    .bind(owner)
+    .bind(goal.to_string())
+    .fetch_all(c)
+    .await
+    .map_err(unavailable)?;
+    ids.into_iter()
+        .map(|id| id.parse().map(LedgerTaskId).map_err(unavailable))
+        .collect()
 }
 
 pub(super) async fn configure(
@@ -85,20 +107,9 @@ pub(super) async fn configure(
             return Err(ResourceError::NotFound);
         }
     } else {
-        let linked: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links l JOIN ledger_tasks t
-                 ON t.id=l.task_id AND t.owner_id=l.owner_id
-             WHERE l.owner_id=? AND l.goal_id=? AND t.id=? AND t.conversation_id=?
-             AND l.set_by='owner' AND t.created_by='owner' AND t.lifecycle='active'
-             AND t.control='enabled')",
-        )
-        .bind(owner)
-        .bind(&goal)
-        .bind(&task)
-        .bind(&conversation)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?;
+        let linked = standing_tasks(c, owner, command.goal_id)
+            .await?
+            .contains(&command.task_id);
         if !active || !linked || !goals::enabled(c, owner, &conversation).await? {
             return Err(ResourceError::Conflict(
                 "continuous_goal_requires_standing_task",

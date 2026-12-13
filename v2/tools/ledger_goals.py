@@ -1,7 +1,26 @@
 """Goal commands and snapshot output for the installed ledger tool."""
+import argparse
 import json
 
 ACTIONS = ('goal-update', 'goal-propose', 'goal-event', 'goal-iteration-result', 'goal-iteration-decide')
+
+DECISION_EXAMPLES = """Examples for --decision (pass one JSON object in single quotes):
+  '{"state":"continue","action":"Verify the clean sample","reason":"Its manifest matches","alternatives":[{"action":"Reuse the damaged sample","reason":"Checksum failed"}]}'
+  '{"state":"wait","actor":"Reviewer","condition":"Review is recorded","reason":"The sample needs review","dependency_key":"review-ready"}'
+  '{"state":"owner_request","request_id":"00000000-0000-0000-0000-000000000001"}'
+  '{"state":"stop","reason":"The follow-up limit was reached"}'
+  '{"state":"complete","expected_goal_revision":4}'
+Use a live task dependency key or an existing structured task wait for a wait decision.
+The request ID must identify a blocking request on this task, which may be staged in the current turn.
+A complete decision requires completion already verified by Core.
+"""
+
+INSTRUCTIONS = """
+Continuous goals
+- When a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
+- Run goal-iteration-result GOAL_ID EVIDENCE_ID --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative. Use work.evidence_id and work.revision from the progress receipt and the current scoped goal and policy revisions.
+- Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON. A planning recovery records only a decision and never repeats the work that produced the result.
+""" + DECISION_EXAMPLES.replace("{", "{{").replace("}", "}}")
 
 HINTS = {
     'ledger_goals_disabled': 'Goals are off for this conversation.',
@@ -51,7 +70,10 @@ def add_parsers(mutation):
     decide = mutation('goal-iteration-decide', 'Record one decision for an existing iteration.')
     decide.add_argument('goal_id')
     decide.add_argument('evidence_id')
-    decide.add_argument('--decision', required=True, type=json.loads, metavar='JSON')
+    decide.add_argument('--decision', required=True, type=json.loads, metavar='JSON',
+                        help='one structured decision object; see examples below')
+    decide.epilog = DECISION_EXAMPLES
+    decide.formatter_class = argparse.RawDescriptionHelpFormatter
 
 
 def build(args, uuid_arg):

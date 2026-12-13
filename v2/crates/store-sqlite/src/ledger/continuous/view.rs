@@ -13,6 +13,7 @@ struct Latest {
     deferral: Option<String>,
     run_id: Option<String>,
     run_state: Option<String>,
+    result_missing: bool,
     recovery_hold: Option<String>,
 }
 
@@ -30,7 +31,10 @@ pub(in crate::ledger) async fn read(
     let latest: Option<Latest> = sqlx::query_as(
         "SELECT i.evidence_id,p.summary,i.outcome,i.recorded_ms,i.decision,
           s.id AS continuation_id,coalesce(k.state,s.state) AS continuation_state,s.closed,s.deferral,
-          r.id AS run_id,r.state AS run_state,i.recovery_hold
+          r.id AS run_id,r.state AS run_state,i.recovery_hold,
+          coalesce(i.execution_id=s.id AND r.state IN ('succeeded','failed','cancelled','blocked')
+            AND NOT EXISTS (SELECT 1 FROM ledger_goal_iterations next WHERE next.owner_id=i.owner_id
+              AND next.goal_id=i.goal_id AND next.result_run_id=r.id),0) AS result_missing
          FROM ledger_goal_iterations i JOIN ledger_progress_marks p
               ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
          LEFT JOIN ledger_system_continuations s ON s.id=coalesce(i.execution_id,i.planning_id)
@@ -49,6 +53,8 @@ pub(in crate::ledger) async fn read(
         Some("disabled".into())
     } else if !policy.eligible || !goals::enabled(c, owner, &policy.conversation_id).await? {
         Some("standing_work_ineligible".into())
+    } else if latest.as_ref().is_some_and(|row| row.result_missing) {
+        Some("continuous_execution_result_missing".into())
     } else if count >= i64::from(policy.max_wakes) {
         Some("continuous_budget_exhausted".into())
     } else if super::super::system_limits::limits_in(c, owner, &policy.conversation_id)

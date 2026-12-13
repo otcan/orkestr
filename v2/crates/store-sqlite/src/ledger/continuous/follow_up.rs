@@ -1,9 +1,9 @@
 use super::*;
 
 mod gate;
+use crate::history_import::timers::input::stop_revoked;
 pub(crate) use gate::admitted_is_current;
 pub(in crate::ledger) use gate::{admission, Admission};
-use crate::history_import::timers::input::stop_revoked;
 
 #[derive(sqlx::FromRow)]
 struct Iteration {
@@ -37,7 +37,13 @@ impl Iteration {
         .map_err(unavailable)
     }
 
-    async fn current(&self, c: &mut Conn, owner: &str, policy: &Scope) -> Result<bool> {
+    async fn current(
+        &self,
+        c: &mut Conn,
+        owner: &str,
+        policy: &Scope,
+        check_task_revision: bool,
+    ) -> Result<bool> {
         let task = policy.task(c, owner).await?;
         let revoked: bool =
             sqlx::query_scalar(&format!("SELECT {}", stop_revoked("?1", "?2", "?3")))
@@ -53,7 +59,7 @@ impl Iteration {
             && policy.task_id == self.task_id
             && policy.revision == self.policy_revision
             && policy.goal_revision == self.goal_revision
-            && task.revision == self.task_revision
+            && (!check_task_revision || task.revision == self.task_revision)
             && goals::enabled(c, owner, &policy.conversation_id).await?)
     }
 }
@@ -128,7 +134,14 @@ pub(in crate::ledger) async fn decide(
     }
     if iteration.recovery_hold.is_some()
         || (!matches!(command.decision, IterationDecision::Complete { .. })
-            && !iteration.current(c, owner, &policy).await?)
+            && !iteration
+                .current(
+                    c,
+                    owner,
+                    &policy,
+                    !matches!(command.decision, IterationDecision::Wait { .. }),
+                )
+                .await?)
     {
         return Err(ResourceError::Conflict("continuous_iteration_stale"));
     }
@@ -148,16 +161,16 @@ pub(in crate::ledger) async fn decide(
                 Some(wake(c, &ctx.log(), &policy, &iteration, run, input, false).await?)
             }
             IterationDecision::OwnerRequest { request_id } => {
-                let request = super::super::rows::load_request(c, owner, request_id.0).await?;
-                if !request.blocking
-                    || request.task_id != Some(task.id)
-                    || !request.state.is_unresolved()
-                    || request.expires_ms.is_some_and(|expires| expires <= ctx.now)
-                {
-                    return Err(ResourceError::Conflict(
-                        "continuous_request_not_blocking_task",
-                    ));
-                }
+                super::super::disposition_wait::validate(
+                    c,
+                    owner,
+                    task.id,
+                    Some(*request_id),
+                    None,
+                    ctx.now,
+                    Some(run),
+                )
+                .await?;
                 None
             }
             IterationDecision::Complete {
@@ -183,7 +196,20 @@ pub(in crate::ledger) async fn decide(
                 .await?;
                 None
             }
-            IterationDecision::Wait { .. } | IterationDecision::Stop { .. } => None,
+            IterationDecision::Wait { dependency_key, .. } => {
+                super::super::disposition_wait::validate(
+                    c,
+                    owner,
+                    task.id,
+                    None,
+                    dependency_key.as_deref(),
+                    ctx.now,
+                    Some(run),
+                )
+                .await?;
+                None
+            }
+            IterationDecision::Stop { .. } => None,
         };
     sqlx::query(
         "UPDATE ledger_goal_iterations SET decision=?,decision_run_id=?,execution_id=?
@@ -223,8 +249,11 @@ pub(super) async fn held(
 ) -> Result<bool> {
     let goal_wait: bool = sqlx::query_scalar("SELECT EXISTS(
         SELECT 1 FROM ledger_goal_proposals p JOIN ledger_requests q ON q.id=p.request_id
-        WHERE p.goal_id=? AND q.owner_id=? AND q.blocking=1
-          AND q.state IN ('open','response_received') AND (q.expires_ms IS NULL OR q.expires_ms>?))")
+        WHERE p.goal_id=?1 AND q.owner_id=?2 AND q.blocking=1
+          AND q.state IN ('open','response_received') AND (q.expires_ms IS NULL OR q.expires_ms>?3))
+        OR EXISTS(SELECT 1 FROM ledger_work_fields WHERE owner_id=?2 AND goal_id=?1
+          AND ((json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
+            OR json_extract(fields,'$.next_check.kind')='date'))")
         .bind(goal).bind(owner).bind(now).fetch_one(&mut *c).await.map_err(unavailable)?;
     if goal_wait {
         return Ok(true);
@@ -257,7 +286,7 @@ async fn wake(
     }
     let existing: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ledger_system_continuations
-        WHERE owner_id=?1 AND (task_id=?2 AND state='scheduled' OR created_run_id=?3))
+        WHERE owner_id=?1 AND (task_id=?2 AND state='scheduled' OR (NOT ?5 AND created_run_id=?3)))
         OR EXISTS(SELECT 1 FROM ledger_continuations q LEFT JOIN reasoning_inbox inbox ON inbox.message_id=q.message_id
                   WHERE q.owner_id=?1 AND q.task_id=?2 AND q.state IN ('pending','queued')
                     AND inbox.admitted_run_id IS NOT ?3 AND q.message_id IS NOT ?4)",
@@ -266,6 +295,7 @@ async fn wake(
     .bind(&policy.task_id)
     .bind(run.to_string())
     .bind(input.to_string())
+    .bind(planning)
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
@@ -319,12 +349,31 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
     // At most one planning wake per result, and only after its scored run
     // has reached a terminal state. Neither path retries the scored work.
     let waiting: Vec<Iteration> = sqlx::query_as(&format!(
-        "{ITERATION} i WHERE i.owner_id=? AND i.decision IS NULL AND i.recovery_hold IS NULL
+        "{ITERATION} i WHERE i.owner_id=?1 AND i.decision IS NULL AND i.recovery_hold IS NULL
            AND i.planning_id IS NULL AND EXISTS (SELECT 1 FROM production_runs r
              WHERE r.id=i.result_run_id AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
                AND r.state IN ('succeeded','failed','cancelled','blocked'))
+           AND NOT EXISTS (SELECT 1 FROM ledger_system_limits lim
+             WHERE lim.owner_id=i.owner_id AND lim.conversation_id=i.conversation_id
+               AND (lim.per_hour=0 OR lim.per_day=0 OR lim.max_hops=0))
+           AND NOT EXISTS (SELECT 1 FROM ledger_system_continuations s WHERE s.owner_id=i.owner_id
+             AND s.task_id=i.task_id AND s.state='scheduled')
+           AND NOT EXISTS (SELECT 1 FROM ledger_continuations q
+             LEFT JOIN reasoning_inbox inbox ON inbox.message_id=q.message_id
+             WHERE q.owner_id=i.owner_id AND q.task_id=i.task_id AND q.state IN ('pending','queued')
+               AND inbox.admitted_run_id IS NOT i.result_run_id AND q.message_id IS NOT i.result_input_id)
+           AND NOT EXISTS (SELECT 1 FROM ledger_dependencies d WHERE d.owner_id=i.owner_id
+             AND d.task_id=i.task_id AND d.state='waiting')
+           AND NOT EXISTS (SELECT 1 FROM ledger_requests q WHERE q.owner_id=i.owner_id AND q.blocking=1
+             AND q.state IN ('open','response_received') AND (q.expires_ms IS NULL OR q.expires_ms>?2)
+             AND (q.task_id=i.task_id OR EXISTS (SELECT 1 FROM ledger_goal_proposals p
+               WHERE p.goal_id=i.goal_id AND p.request_id=q.id)))
+           AND NOT EXISTS (SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=i.owner_id
+             AND (w.goal_id=i.goal_id OR w.task_id=i.task_id)
+             AND ((json_extract(w.fields,'$.wait.kind')='conditions' AND json_array_length(w.fields,'$.wait.conditions')>0)
+               OR json_extract(w.fields,'$.next_check.kind')='date'))
          ORDER BY i.recorded_ms,i.evidence_id LIMIT 4"))
-         .bind(owner).fetch_all(&mut *c).await.map_err(unavailable)?;
+         .bind(owner).bind(now).fetch_all(&mut *c).await.map_err(unavailable)?;
     let mut recovered = 0;
     for iteration in waiting {
         let policy = scope(c, owner, &iteration.goal_id)
@@ -338,7 +387,7 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
             command_id: &command,
             now,
         };
-        let outcome = if iteration.current(c, owner, &policy).await? {
+        let outcome = if iteration.current(c, owner, &policy, true).await? {
             wake(
                 c,
                 &log,
@@ -357,6 +406,9 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
                 recovered += 1;
                 (Some(ref_id.id.to_string()), None)
             }
+            Err(ResourceError::Conflict(
+                "continuous_wait_or_limits" | "continuous_wake_already_carried",
+            )) => continue,
             Err(ResourceError::Conflict(reason)) => (None, Some(reason)),
             Err(error) => return Err(error),
         };
