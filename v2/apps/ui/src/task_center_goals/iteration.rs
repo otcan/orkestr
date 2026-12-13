@@ -27,6 +27,8 @@ pub(super) fn ContinuousGoal(goal: LedgerGoal, enrolled: bool) -> Element {
     };
     let default_budget = state.map_or(0, |state| state.max_dispatches).to_string();
     let budget_value = if budget().is_empty() { default_budget } else { budget() };
+    let chosen_task = task_value.parse::<uuid::Uuid>().ok().map(LedgerTaskId);
+    let chosen_budget = budget_value.parse::<u16>().ok().filter(|n| *n <= GOAL_ITERATION_MAX_BUDGET);
     let usage = state.map_or_else(
         || "Off".to_owned(),
         |state| if state.max_dispatches == 0 { "Off".to_owned() } else {
@@ -59,9 +61,7 @@ pub(super) fn ContinuousGoal(goal: LedgerGoal, enrolled: bool) -> Element {
             form { onsubmit: move |event| {
                 event.prevent_default();
                 if saving() { return; }
-                let task = task_value.parse::<uuid::Uuid>().ok().map(LedgerTaskId);
-                let limit = budget_value.parse::<u16>().ok().filter(|n| *n <= GOAL_ITERATION_MAX_BUDGET);
-                let (Some(task), Some(max_dispatches)) = (task, limit) else {
+                let (Some(task), Some(max_dispatches)) = (chosen_task, chosen_budget) else {
                     error.set(Some("Choose a linked task and a dispatch budget from 0 to 100.".into()));
                     return;
                 };
@@ -69,7 +69,7 @@ pub(super) fn ContinuousGoal(goal: LedgerGoal, enrolled: bool) -> Element {
                 error.set(None);
                 let session = access.session();
                 spawn(async move {
-                    let result = async {
+                    let result: Result<_, transport::Failure> = async {
                         let detail: LedgerTaskDetail = task_center_client::get(
                             &format!("/api/v2/ledger/tasks/{task}"),
                         ).await?;
