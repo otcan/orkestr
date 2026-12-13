@@ -40,7 +40,8 @@ const taskCenter = input.method === "GET" && (
     /^\/api\/v2\/task-center\/tasks(?:\?(?:status=(?:needs_you|working|waiting|ready_for_review|stalled|completed|unknown)&)?(?:conversation=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}&)?(?:cursor=[A-Za-z0-9%._~-]{1,2048}&)?limit=[0-9]{1,3})?$/.test(input.path) ||
     /^\/api\/v2\/task-center\/threads(?!.*[?&]$)(?:\?(?:without_goals=true(?:&|$))?(?:goals=(?:all|with_goals|decision_needed|no_goal_yet)(?:&|$))?(?:search=[A-Za-z0-9%._~-]{0,600}(?:&|$))?(?:cursor=[A-Za-z0-9%._~-]{1,2048}(?:&|$))?(?:limit=[0-9]{1,3})?)?$/.test(input.path)
 );
-const goals = (['GET', 'POST'].includes(input.method) && /^\/api\/v2\/task-center\/goals\?conversation=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(input.path)) ||
+const goals = (['GET', 'PUT'].includes(input.method) && /^\/api\/v2\/conversations\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/ledger\/system-limits$/.test(input.path)) ||
+    (['GET', 'POST', 'PUT'].includes(input.method) && /^\/api\/v2\/task-center\/goals\?conversation=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(input.path)) ||
     (input.method === 'PUT' && /^\/api\/v2\/task-center\/goals\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(input.path)) ||
     (input.method === 'GET' && /^\/api\/v2\/task-center\/goals\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/history(?:\?before=[1-9][0-9]{0,18})?$/.test(input.path));
 // Coverage sends a dry run and Chat Settings edits one conversation's policy.

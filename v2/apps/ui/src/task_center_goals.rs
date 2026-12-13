@@ -27,6 +27,7 @@ use orkestr_v2_contracts::{
 use orkestr_v2_ui::ledger;
 
 mod continuous;
+mod iteration_settings;
 mod overview;
 mod panel;
 use overview::GoalItem;
@@ -186,6 +187,7 @@ fn GoalThreadCard(row: ThreadSummary) -> Element {
             }
             if row.enrolled {
                 GoalEditor { conversation: row.conversation.id.clone(), total }
+                iteration_settings::IterationSettings { conversation: row.conversation.id.clone() }
             }
             if total > 0 {
                 ol { class: "task-center-list",
