@@ -146,3 +146,20 @@ test("only explicitly observed remote effort and original identities are importe
     remoteLayer: "deep", remoteOriginalInputId: "input-one", remoteRunId: "run-one", remoteObservedReasoningEffort: "low", remoteIdentitySource: "run",
   });
 });
+
+test("coordinator activity stays separate from a standalone post transport receipt", () => {
+  const parent = { id: "p", role: "user", source: "orkestr-v2-timer", timerId: "post",
+    postAuthor: "coordinator", text: "Coordinator · Working", remoteBackend: "example", remoteThreadId: "example-thread" };
+  const message = { ...coordinator, parentMessageId: parent.id, phase: "final_answer" };
+  for (const activity of ["Starting", "Working", "Interrupted", "Answer part", "Finished"]) {
+    const lines = footerLines(message, [{ ...parent, text: `Coordinator · ${activity}` }], quotaThread, "timer_reply");
+    const type = activity === "Finished" ? "final" : "update";
+    assertSpec(lines, `🤖 claude opus-5.5 · Coordinator · ${activity} · msg:*${type}*`);
+    assert.equal(stripWhatsAppDebugFooter(`Example\n\n${lines.join("\n")}`), "Example");
+  }
+  for (const changed of [{ postAuthor: "agent" }, { timerId: "reminder" }, { text: "Coordinator" }, { id: "other" },
+    { remoteThreadId: "other" }, { remoteBackend: "other" }, { source: "web" }]) {
+    assertSpec(footerLines(message, [{ ...parent, ...changed }]), "🤖 claude opus-5.5 · Coordinator · msg:*final*");
+  }
+  assertSpec(footerLines({ ...message, remoteIdentitySource: "run" }, [parent]), "🤖 Coordinator · msg:*final*");
+});

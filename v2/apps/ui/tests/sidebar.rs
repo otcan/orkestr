@@ -230,3 +230,20 @@ fn the_channel_is_one_small_icon_with_the_badge_text_as_its_label() {
         "WhatsApp group: Synthetic group chat · on V1 · coordinator attached"
     );
 }
+
+#[test]
+fn active_coordinator_is_visible_in_both_surfaces_and_clears_after_completion() {
+    use orkestr_v2_ui::sidebar::entry_activity;
+    let mut item = entry(A, None, None, 0);
+    item.coordinator = true;
+    for busy in [false, true, false] {
+        item.activity.deep = busy;
+        let screen = rows(&[item.clone()], &BTreeSet::new(), "");
+        let label = busy.then(|| "Coordinator working…".to_string());
+        assert_eq!(entry_activity(&item), label);
+        assert_eq!(work_state(&screen[0], None).map(|state| state.label), label);
+    }
+    item.coordinator = false;
+    item.activity.deep = true;
+    assert_eq!(entry_activity(&item).as_deref(), Some("thinking…"));
+}

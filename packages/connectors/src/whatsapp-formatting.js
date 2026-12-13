@@ -363,6 +363,26 @@ function footerMessageType(deliveryType = "", message = {}) {
     : "final";
 }
 
+// Only the coordinator post's own label carries the observed turn state.
+// Its standalone delivery must remain final for acknowledgements and retries.
+const coordinatorStates = new Map([
+  ["Coordinator · Working", "Working"],
+  ["Coordinator · Starting", "Starting"],
+  ["Coordinator · Interrupted", "Interrupted"],
+  ["Coordinator · Answer part", "Answer part"],
+  ["Coordinator · Finished", "Finished"],
+]);
+
+function coordinatorPostActivity(message, messages) {
+  if (message.remoteLayer !== "coordinator" || message.remoteIdentitySource !== "post"
+      || !message.parentMessageId || !message.remoteThreadId || !message.remoteBackend) return null;
+  const parent = messages.find(row => row.id === message.parentMessageId);
+  if (parent?.role !== "user" || parent.source !== "orkestr-v2-timer" || parent.timerId !== "post"
+      || parent.postAuthor !== "coordinator" || parent.remoteThreadId !== message.remoteThreadId
+      || parent.remoteBackend !== message.remoteBackend) return null;
+  return coordinatorStates.get(parent.text);
+}
+
 // Four lines: the model line and message type, one quota line per provider
 // (with time left until each reset), then queue and host load. A remote reply's
 // model line is "🤖 <provider> <model>/<effort> · <Coordinator|Agent>".
@@ -372,9 +392,12 @@ export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], 
   const agent = threadQuotaProvider(thread) || "api-agent";
   const mode = codexModeDebugValue(message, thread);
   const runtimeSurface = runtimeSurfaceDebugValue(thread);
+  const activity = coordinatorPostActivity(message, messages);
+  const type = activity && activity !== "Finished" ? "update" : footerMessageType(deliveryType, message);
   const identity = remoteRuntimeReply(message, env) ? [
     singleAgentFooter(message),
-    `msg:*${footerMessageType(deliveryType, message)}*`,
+    ...(activity ? [activity] : []),
+    `msg:*${type}*`,
   ] : [
     `dbg: ${agent}/${modelDebugLabel(message, thread, env)}`,
     ...(runtimeSurface ? [`rt:${runtimeSurface}`] : []),
