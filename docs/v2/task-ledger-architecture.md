@@ -1097,3 +1097,7 @@ turn to decide on the recorded result. It never schedules a replay of the scored
 step. The scoped ledger and Task Center show the decision, held or queued input,
 actual run receipt when available, and remaining budget. The normal task and
 request lifecycle remains in effect.
+
+Migration `0127` has a guarded inverse for an unused installation. It refuses
+when a policy, iteration or its command receipt exists. Once used, recovery
+must preserve those records and any admitted work.

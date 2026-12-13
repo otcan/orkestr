@@ -1,6 +1,7 @@
 use super::*;
 use orkestr_v2_contracts::ledger::{
-    ContinuousGoalPolicy, IterationDecision, LedgerCommand, LedgerTaskId, CONTINUOUS_MAX_WAKES,
+    ContinuousGoalPolicy, IterationDecision, IterationOutcome, LedgerCommand, LedgerTaskId,
+    CONTINUOUS_MAX_WAKES,
 };
 
 #[component]
@@ -11,15 +12,16 @@ pub(super) fn ContinuousWork(
     #[props(default)] tasks: Vec<crate::task_api::Task>,
 ) -> Element {
     let access = use_context::<TaskCenterAccess>();
+    let now = (access.ledger.clock)();
     let settings = goal.continuous.as_ref();
     let options = tasks
         .into_iter()
         .filter(|task| task.status.is_open())
         .map(|task| (task.task_id, format!("{} · {}", task.t_ref, task.title)))
         .collect::<Vec<_>>();
-    let mut task = use_signal(|| String::new());
+    let mut task = use_signal(String::new);
     let mut cap = use_signal(|| None::<String>);
-    let initial_task = settings.map(|p| p.task_id).or_else(|| {
+    let initial_task = settings.map(|p| p.task_id).or({
         if let [(only, _)] = options.as_slice() {
             Some(*only)
         } else {
@@ -60,7 +62,7 @@ pub(super) fn ContinuousWork(
                     Field { label: "Hold", value: Some(hold_label(hold).into()) }
                 }
                 if let Some(latest) = &policy.latest {
-                    Field { label: "Last recorded result", value: Some(latest.result.clone()) }
+                    Field { label: "Last recorded result", value: Some(format!("{} · {} · {}", outcome_label(latest.outcome), latest.result, ledger::ago(now, latest.recorded_ms))) }
                     match &latest.decision {
                         Some(IterationDecision::Continue { action, reason, .. }) => rsx! {
                             Field { label: "Selected next action", value: Some(action.clone()) }
@@ -153,5 +155,13 @@ fn hold_label(code: &str) -> &str {
             "The task is waiting or automatic continuations are disabled."
         }
         _ => code,
+    }
+}
+
+fn outcome_label(outcome: IterationOutcome) -> &'static str {
+    match outcome {
+        IterationOutcome::Progress => "Progress",
+        IterationOutcome::Negative => "Negative result",
+        IterationOutcome::Inconclusive => "Inconclusive",
     }
 }
