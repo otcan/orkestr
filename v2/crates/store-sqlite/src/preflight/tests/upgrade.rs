@@ -166,6 +166,8 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_turn_disposition_events",
         "ledger_goal_recovery_cursors",
         "ledger_goal_completion_fences",
+        "ledger_continuous_goals",
+        "ledger_goal_iterations",
     ] {
         expected.insert(table.into(), Vec::new());
     }
