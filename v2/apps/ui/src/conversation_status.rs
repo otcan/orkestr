@@ -98,3 +98,22 @@ pub fn row_status(
     };
     Some(RowStatus { label, tone })
 }
+
+/// Match the server's status request cap. Keep the recent set live and
+/// refresh the rest in bounded batches without growing the live watch URL.
+pub const STATUS_BATCH: usize = 50;
+
+pub fn status_groups(ids: impl IntoIterator<Item = String>) -> [Vec<String>; 2] {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut recent = Vec::new();
+    for id in ids {
+        if seen.insert(id.clone()) {
+            recent.push(id);
+        }
+    }
+    let mut rest = recent.split_off(recent.len().min(STATUS_BATCH));
+    // Reordering a conversation within a group needn't restart its poll.
+    recent.sort_unstable();
+    rest.sort_unstable();
+    [recent, rest]
+}

@@ -113,3 +113,24 @@ fn slot_summary_never_overstates_use() {
         "1 of 8 work slots in use · 3 queued"
     );
 }
+
+#[test]
+fn status_covers_entire_sidebar_and_keeps_watch_stable_on_reorder() {
+    use orkestr_v2_contracts::SIDEBAR_MAX_ENTRIES;
+    use orkestr_v2_ui::conversation_status::{status_groups, STATUS_BATCH};
+    let mut ids = (0..SIDEBAR_MAX_ENTRIES)
+        .map(|n| format!("00000000-0000-4000-8000-{n:012}"))
+        .collect::<Vec<_>>();
+    let groups = status_groups(ids.clone());
+    assert_eq!(groups[0].len(), STATUS_BATCH);
+    assert_eq!(groups[1].len(), SIDEBAR_MAX_ENTRIES - STATUS_BATCH);
+    assert_eq!(groups.concat(), ids);
+    ids.swap(0, 49);
+    ids.swap(50, 51);
+    ids.insert(1, ids[0].clone());
+    assert_eq!(status_groups(ids), groups);
+    assert_eq!(
+        status_groups([ID.to_string()]),
+        [vec![ID.to_string()], vec![]]
+    );
+}
