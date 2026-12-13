@@ -279,7 +279,7 @@ impl Store {
             && request_key.starts_with(crate::ledger::system_admit::SYSTEM_WINDOW_KEY)
         {
             crate::production_runtime::superseded_source::retire_continuous_queued_in(
-                &mut *tx,
+                &mut tx,
                 &owner,
                 conversation,
                 row.get::<&str, _>("event_id"),
