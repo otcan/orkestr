@@ -153,6 +153,7 @@ pub(in crate::ledger) async fn list(
         goals.push(goal);
     }
     Ok(GoalPage {
+        brief: None,
         goals_enabled,
         goals,
         total,
@@ -173,6 +174,11 @@ impl Store {
         super::super::task_center::visible_conversation(&mut tx, &owner, conversation).await?;
         let here = conversation.to_string();
         let mut result = list(&mut tx, &owner, &here, now_ms()).await?;
+        if enrolled(&mut tx, &owner, &here).await? {
+            result.brief = Some(
+                super::super::brief::read(&mut tx, &owner, &here, now_ms(), &result.goals).await?,
+            );
+        }
         if self.goal_completion_pilot.as_deref() == Some(conversation)
             && result.goals_enabled
             && enrolled(&mut tx, &owner, &here).await.unwrap_or(false)

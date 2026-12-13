@@ -176,6 +176,7 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                 | Route::LedgerAll(_)
                 | Route::LedgerThreads
                 | Route::LedgerAlerts
+                | Route::LedgerOverview
                 | Route::LedgerGoals
                 | Route::LedgerCoverage) => {
                     wanted.set(None);

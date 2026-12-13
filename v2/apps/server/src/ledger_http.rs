@@ -77,6 +77,10 @@ pub(crate) fn router() -> Router<AppState> {
             post(agent_command),
         )
         .route(
+            "/api/v2/conversations/{id}/ledger/whatsapp-status",
+            get(whatsapp_status),
+        )
+        .route(
             "/api/v2/conversations/{id}/ledger/whatsapp-footer",
             post(whatsapp_footer).layer(DefaultBodyLimit::max(512 * 1024)),
         )
@@ -402,7 +406,33 @@ async fn agent_command(
 #[path = "ledger_http_tests.rs"]
 mod tests;
 
-/// Read-only footer rendering, called with the adapter's authenticated session.
+/// Scoped status rendering for the authenticated adapter.
+async fn whatsapp_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let text = state
+        .store
+        .ledger_whatsapp_status(
+            &credential,
+            &owner,
+            &crate::conversation_resources_http::conversation(&id)?,
+        )
+        .await
+        .map_err(|error| match error {
+            ResourceError::Unauthorized => Error(
+                StatusCode::FORBIDDEN,
+                "adapter_required",
+                "Adapter session required",
+            ),
+            other => failure(other),
+        })?;
+    Ok(Json(serde_json::json!({"text":text})).into_response())
+}
+
+/// Read-only footer rendering for the authenticated adapter.
 async fn whatsapp_footer(
     State(state): State<AppState>,
     headers: HeaderMap,

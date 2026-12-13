@@ -100,6 +100,7 @@ mod task_detail_dialog;
 mod task_dialogs;
 mod task_panel;
 mod task_plan_view;
+mod thread_overview;
 mod timer_bridge;
 mod timer_card_view;
 mod timer_detail_view;

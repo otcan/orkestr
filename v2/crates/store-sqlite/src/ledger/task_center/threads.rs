@@ -175,6 +175,7 @@ async fn project(
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
+            brief: None,
             conversation,
             counters: snapshot::exact_counters(),
             objective: None,
@@ -283,6 +284,10 @@ async fn with_goals(
     let goals = super::super::goals::list(c, owner, &conversation_id, now).await?;
     summary.goals_enabled = goals.goals_enabled;
     summary.goals = goals.goals;
+    if summary.enrolled && summary.excluded_reason.is_none() {
+        summary.brief =
+            Some(super::super::brief::read(c, owner, &conversation_id, now, &summary.goals).await?);
+    }
     let work = super::super::work::thread_summary(c, owner, &conversation_id, now).await?;
     summary.dependencies = work.dependencies;
     summary.last_verified_progress = work.last_verified_progress;

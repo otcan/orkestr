@@ -35,6 +35,7 @@ mod binding;
 mod binding_pass;
 mod binding_text;
 mod binding_web;
+mod brief;
 mod caller;
 mod command;
 pub(crate) mod disposition;

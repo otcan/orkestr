@@ -489,3 +489,16 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
         "—\n*Needs you here (1)*\n1 · Which legal address goes on the cover page? Reply 1 + answer"
     );
 }
+
+#[tokio::test]
+async fn whatsapp_status_reads_only_enrolled_adapter_conversation() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-status");
+    let read = || async { send(&case.state, "GET", &path, &[&case.auth()], "").await };
+    assert_eq!(read().await, (200, json!({"text":null})));
+    enroll(&case).await;
+    let (status, value) = read().await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["text"], "No active work");
+    assert_ne!(send(&case.state, "GET", &path, &[], "").await.0, 200);
+}

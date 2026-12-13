@@ -1105,3 +1105,22 @@ request lifecycle remains in effect.
 Migration `0127` has a guarded inverse for an unused installation. It refuses
 when a policy, iteration or its command receipt exists. Once used, recovery
 must preserve those records and any admitted work.
+
+### Thread overview
+
+The Task Center landing route is `#ledger/overview`. It groups visible
+threads by attention, then opens the original conversation. The All threads
+filter includes unmonitored rows and marks missing status as unavailable.
+The chat summary and owner WhatsApp `/status` use the same read model.
+The adapter GET `/api/v2/conversations/{id}/ledger/whatsapp-status`
+requires the existing service session, visible conversation and enabled
+enrollment. The adapter checks the current binding and originating owner.
+Decision text and the post-answer action stay in the authenticated web UI.
+This command never admits a model turn, answers a request or schedules work.
+
+The summary prioritizes open blocking requests, excludes optional objective
+proposals, and keeps reported activity separate from verified results. It
+flags a past check in its recorded time zone. A week without verified
+progress is a review signal only. An old next step on completed work can
+trigger a check when no goal or task remains. It never authorizes replay.
+Thread summaries do not replace per-goal work, role checks or action receipts.

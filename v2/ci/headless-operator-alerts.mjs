@@ -41,13 +41,13 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     await page.waitForSelector('.chat-needs-you');
     const priorChatCounts = await chatCounts();
     await page.click('.global-needs-you');
-    await page.waitForFunction(() => location.hash === '#ledger/goals');
+    await page.waitForFunction(() => location.hash === '#ledger/overview');
     await page.click('.task-center-views a[href="#ledger"]');
     await page.waitForSelector('.ledger-thread .ledger-card');
     await counter(2);
     assert.equal(await page.evaluate(() => location.hash), '#ledger');
     assert.deepEqual(await page.$$eval('.task-center-views a', links => links.map(link => link.hash)),
-      ['#ledger/goals', '#ledger', '#ledger/alerts', '#ledger/threads', '#ledger/all', '#ledger/coverage']);
+      ['#ledger/overview', '#ledger/goals', '#ledger', '#ledger/alerts', '#ledger/threads', '#ledger/all', '#ledger/coverage']);
     assert.equal(await page.$('.operator-alerts'), null);
     await openAlerts();
     await page.waitForFunction(() =>

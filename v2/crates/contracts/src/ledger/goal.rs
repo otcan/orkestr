@@ -206,6 +206,8 @@ pub struct GoalFailure {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<ThreadBrief>,
     pub goals_enabled: bool,
     pub goals: Vec<LedgerGoal>,
     pub total: u64,
