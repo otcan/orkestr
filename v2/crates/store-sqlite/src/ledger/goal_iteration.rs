@@ -261,8 +261,9 @@ pub(super) async fn decide(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalIterationDecid
     if let Some(previous) = row.decision {
         return if previous == decision { Ok(receipt) } else { Err(BUSY) };
     }
-    if cmd.expected_task_revision != result.expected_task_revision || cmd.expected_goal_revision != result.expected_goal_revision {
-        return Err(ResourceError::Conflict("ledger_revision_conflict"));
+    if !matches!(cmd.decision, GoalIterationDecision::Complete { .. }) {
+        check_revision(Some(result.expected_task_revision), cmd.expected_task_revision)?;
+        check_revision(Some(result.expected_goal_revision), cmd.expected_goal_revision)?;
     }
     let scheduled = match &cmd.decision {
         GoalIterationDecision::Complete { .. } => {
@@ -272,7 +273,11 @@ pub(super) async fn decide(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalIterationDecid
             if task.lifecycle != TaskLifecycle::Completed {
                 return Err(UNAVAILABLE);
             }
-            goal_revision(c, &ctx.owner, &task, cmd.goal_id, false).await?;
+            check_revision(Some(cmd.expected_task_revision), task.revision)?;
+            let revision = goal_revision(c, &ctx.owner, &task, cmd.goal_id, false).await?;
+            check_revision(Some(cmd.expected_goal_revision), revision)?;
+            let policy = settings(c, cmd.goal_id).await?.ok_or(UNAVAILABLE)?;
+            check_revision(Some(row.settings_revision), policy.revision)?;
             None
         }
         action => {
@@ -340,6 +345,18 @@ pub(super) async fn admissible(c: &mut Conn, owner: &str, due: &system_admit::Du
     if policy.revision != settings_revision || policy.task_id != task.id.to_string()
         || policy.dispatches >= policy.max_dispatches
     {
+        return Ok(false);
+    }
+    let waiting_on_owner: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=? AND task_id=?
+         AND blocking=1 AND state IN ('open','response_received'))",
+    )
+    .bind(owner)
+    .bind(task.id.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if waiting_on_owner {
         return Ok(false);
     }
     let result: GoalIterationResult = serde_json::from_str(&payload).map_err(unavailable)?;

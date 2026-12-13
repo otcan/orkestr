@@ -26,8 +26,9 @@ impl GoalIterationConfigure {
     }
 }
 
-/// Agent-only `goal.iteration.result`. The run or tool observation uses
-/// the same provenance checks as `goal.event`.
+/// Agent-only `goal.iteration.result`. Without a tool reference, the run
+/// must have a matching terminal state and belong to this task. A tool
+/// reference names a delivered worker result in the authenticated run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalIterationResult {
