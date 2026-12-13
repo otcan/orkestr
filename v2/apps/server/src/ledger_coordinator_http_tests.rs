@@ -505,15 +505,17 @@ async fn iteration_setup_requires_scoped_machine_and_exact_owner_delegation() {
     let bearer = auth(&token);
     let generic = case.auth();
     let payload = body.to_string();
-    for denied in [
-        vec![],
-        vec![&generic[..]],
-        vec![&bearer, &headers[0]],
-        vec![&bearer, &bearer],
-    ] {
+    let invalid_headers: &[(&[&str], u16)] = &[
+        (&[], 401),
+        (&[&generic], 401),
+        (&[&bearer, &headers[0]], 403),
+        (&[&bearer, &headers[2]], 403),
+        (&[&bearer, &bearer], 401),
+    ];
+    for (denied, expected) in invalid_headers {
         assert_eq!(
-            send(&case.state, "POST", &path, &denied, &payload).await.0,
-            401
+            send(&case.state, "POST", &path, denied, &payload).await.0,
+            *expected
         );
     }
     let (status, view) = send(&case.state, "POST", &path, &[&bearer], &payload).await;
