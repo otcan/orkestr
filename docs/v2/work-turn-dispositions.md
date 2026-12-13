@@ -133,3 +133,13 @@ A recorded obligation, outcome, event or command receipt blocks destructive
 rollback. The code only exposes DDL and guards; it never runs the down-step.
 
 Production activation and verification belong to the existing release train.
+
+## Ledger helper release check
+
+Stage the CLI and its sibling modules from the same commit as Core. From the
+selected release checkout, run
+`python3 -I -S -B v2/tools/ledger_bundle.py stage STAGING_DIRECTORY` with a
+new staging directory. After installation, run the same tool with
+`check INSTALLED_DIRECTORY`. The check compares the module set and contents
+against the release and runs `ledger.py turn-disposition --help` in isolated
+Python without a grant. A failed check blocks activation of the helper bundle.
