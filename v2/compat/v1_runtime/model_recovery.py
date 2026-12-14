@@ -145,7 +145,8 @@ def retry(worker, data, deep, rejected, window):
     text = deep_group.carry(worker.ledger, data, data.get("intake_text") or compose(data))
     text = auto_steer.carry(worker.ledger, data, text)
     prior_message = data["intake"]["message_id"]
-    for key in (*RESET_KEYS, "window_server_queued", "window_refusal", "model_recovery_plan"):
+    for key in (*RESET_KEYS, "window_server_queued", "window_refusal",
+                "model_recovery_plan", "model_failure_seen_at"):
         data.pop(key, None)
     for key in ("message", "window", "fast", "deep"):
         data["keys"][key] = str(uuid.uuid4())
@@ -182,6 +183,10 @@ def handle(worker, data, deep, ids, caught_up, now=None):
         if error.code != "window_reconciling":
             raise
         current = "reconciliation_required"
+    # Keep driving reconciliation even when no further launch is possible.
+    # An idle dispatcher without queued input may stop polling the window.
+    if current not in ("closed", None) and now - before < CLOSE_WAIT_S:
+        return True
     if is_retry(data):
         return finish(worker, data, window, known, "retry_rejected")
     if (not window or models.get("provider") != "codex" or not model_name(rejected)
@@ -190,7 +195,5 @@ def handle(worker, data, deep, ids, caught_up, now=None):
             or recovery.blocking_export(worker.ledger, data)):
         return finish(worker, data, window, known, "retry_not_safe")
     if current != "closed":
-        if now - before >= CLOSE_WAIT_S or current is None:
-            return finish(worker, data, window, known, "window_close_unconfirmed")
-        return True
+        return finish(worker, data, window, known, "window_close_unconfirmed")
     return retry(worker, data, deep, rejected, window)

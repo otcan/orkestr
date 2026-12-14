@@ -26,6 +26,7 @@ class RecoveryPeer(Peer):
         self.kind = recovery.KIND
         self.clean = True
         self.closed = False
+        self.close_next_window = None
         self.windows = 0
 
     def request(self, method, route, body=None, allowed=(200,)):
@@ -39,6 +40,8 @@ class RecoveryPeer(Peer):
                                  state="closed" if self.closed else "reconciliation_required")
             status, admitted = super().request(method, route, body, allowed)
             self.windows += 1
+            if self.close_next_window is not None:
+                self.closed, self.close_next_window = self.close_next_window, None
             admitted["status"].update(window_id=f"window-{self.windows}")
             self.saved_window = admitted
             return status, admitted
@@ -144,6 +147,28 @@ class ModelRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.alerts()), 1)
         self.assertIn('chat="Example chat"', self.alerts()[0])
         self.assertIn("model=" + DEFAULT, self.alerts()[0])
+        self.assertIn("cause=retry_rejected", self.alerts()[0])
+
+    def test_a_rejected_retry_keeps_polling_without_later_inputs(self):
+        self.tool.records = []
+        self.peer.closed = True
+        self.enqueue()
+        for _ in range(3):
+            self.advance(1)
+            if self.tool.calls:
+                break
+        self.assertEqual(len(self.tool.calls), 1)
+        self.assertEqual(self.ledger.next_input()["phase"], "queued")
+        self.peer.close_next_window = False
+        self.advance(3)
+        self.assertEqual(len(self.posts()), 2)
+        self.assertIsNotNone(self.ledger.next_input())
+        self.assertEqual(self.alerts(), [])
+        self.peer.closed = True
+        self.advance()
+        self.assertIsNone(self.ledger.next_input())
+        self.assertEqual(len(self.posts()), 2)
+        self.assertEqual(len(self.alerts()), 1)
         self.assertIn("cause=retry_rejected", self.alerts()[0])
 
     def test_same_chat_and_model_cooldown_survives_restart(self):
