@@ -1,6 +1,108 @@
 use super::*;
 
 #[tokio::test]
+async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due_or_waiting() {
+    let lab = Lab::new().await;
+    let create = owner_create(lab.c.clone(), vec![]);
+    let active = TaskOwnerCreate {
+        start_now: true,
+        ..create.clone()
+    };
+    lab.owner("planned", LedgerCommand::TaskOwnerCreate(create))
+        .await
+        .unwrap();
+    lab.owner("active", LedgerCommand::TaskOwnerCreate(active.clone()))
+        .await
+        .unwrap();
+    let waiting = lab
+        .owner(
+            "waiting",
+            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                due_ms: Some(1),
+                ..active.clone()
+            }),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    let reason = format!("Sample   review {}", "é".repeat(100));
+    lab.owner(
+        "record-wait",
+        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            subject: WorkSubject::Task { id: waiting.id },
+            expected_revision: waiting.revision,
+            responsible: None,
+            next_check: None,
+            goal: None,
+            wait: Some(RecordedWait::Conditions {
+                conditions: vec![RecordedCondition {
+                    condition: "The sample review arrives".into(),
+                    actor: ResponsibleParty::External {
+                        label: "Synthetic reviewer".into(),
+                    },
+                    reason,
+                    evidence_ids: vec![],
+                }],
+            }),
+        }),
+    )
+    .await
+    .unwrap();
+    let stalled = lab.task("recover-sample").await;
+    let dropped = lab
+        .owner("drop-me", LedgerCommand::TaskOwnerCreate(active))
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    lab.owner(
+        "drop",
+        LedgerCommand::TaskOwnerEdit(edit(&dropped, Some(OwnerTaskStatus::Dropped))),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE production_runs SET state='blocked' WHERE id=?")
+        .bind(lab.run.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+
+    let response = lab
+        .store()
+        .ledger_whatsapp_tasks(lab.case.adapter(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            response.open_count,
+            response.waiting_count,
+            response.stalled_count,
+            response.due_count
+        ),
+        (4, 1, 1, 1)
+    );
+    let [planned, active, due, recovery] = response.tasks.as_slice() else {
+        panic!("expected four open tasks");
+    };
+    assert_eq!(planned.state, WhatsappTaskState::Planned);
+    assert_eq!(active.state, WhatsappTaskState::Waiting);
+    assert_eq!(active.waiting_reason, None);
+    assert_eq!(due.state, WhatsappTaskState::Due);
+    assert_eq!(
+        due.waiting_reason.as_deref(),
+        Some(format!("Sample review {}…", "é".repeat(86)).as_str())
+    );
+    assert_eq!(
+        due.resume_condition.as_deref(),
+        Some("The sample review arrives")
+    );
+    assert_eq!(recovery.state, WhatsappTaskState::Stalled);
+    assert_eq!(recovery.title, lab.detail(stalled).await.task.title);
+    assert_eq!(recovery.waiting_reason, None);
+}
+
+#[tokio::test]
 async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
     let lab = Lab::new().await;
     let one = lab

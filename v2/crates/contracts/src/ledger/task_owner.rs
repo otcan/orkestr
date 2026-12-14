@@ -203,14 +203,30 @@ pub struct WhatsappOpenTask {
     pub t_number: i64,
     pub title: String,
     pub goal_n: Option<i64>,
+    /// Legacy WhatsApp display bucket with deadline precedence.
     pub state: WhatsappTaskState,
     pub due_ms: Option<i64>,
+    /// Compact reason for a task projected as Waiting in Task Center.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
+    /// The first recorded resume condition, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_condition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhatsappOpenTasks {
     pub tasks: Vec<WhatsappOpenTask>,
     pub open_count: u64,
+    /// Uses Task Center's projection. A waiting task can also be due.
+    #[serde(default)]
+    pub waiting_count: u64,
+    /// Uses Task Center's projection. A stalled task can also be due.
+    #[serde(default)]
+    pub stalled_count: u64,
+    /// Open tasks with a deadline at or before the snapshot time.
+    #[serde(default)]
+    pub due_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +249,28 @@ pub struct WhatsappTaskCommand {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn whatsapp_open_tasks_accept_legacy_rows() {
+        let old_row = json!({
+            "t_number": 1, "title": "Check the sample", "goal_n": null,
+            "state": "planned", "due_ms": null
+        });
+        let page: WhatsappOpenTasks = serde_json::from_value(json!({
+            "tasks": [old_row], "open_count": 1
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                page.open_count,
+                page.waiting_count,
+                page.stalled_count,
+                page.due_count
+            ),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(serde_json::to_value(&page.tasks[0]).unwrap(), old_row);
+    }
 
     #[test]
     fn task_registration_edit_distinguishes_ignored_and_cleared_fields() {

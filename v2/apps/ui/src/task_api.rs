@@ -192,6 +192,12 @@ pub struct ThreadTasks {
     pub no_goal: Vec<Task>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub open: usize,
+    pub waiting: usize,
+}
+
 impl ThreadTasks {
     pub fn for_goal(&self, goal_id: &str) -> &[Task] {
         self.goals
@@ -200,8 +206,13 @@ impl ThreadTasks {
             .map_or(&[], |group| group.tasks.as_slice())
     }
 
-    pub fn open_count(&self) -> usize {
-        self.tasks().filter(|task| task.status.is_open()).count()
+    pub fn counts(&self) -> TaskCounts {
+        let mut counts = TaskCounts::default();
+        for task in self.tasks() {
+            counts.open += usize::from(task.status.is_open());
+            counts.waiting += usize::from(task.status == Status::Waiting);
+        }
+        counts
     }
 
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {

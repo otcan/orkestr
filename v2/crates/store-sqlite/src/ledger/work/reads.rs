@@ -21,11 +21,15 @@ pub(in crate::ledger) async fn summary_fields(
     owner: &str,
     subject: WorkSubject,
 ) -> Result<WorkFields> {
-    let fields = stored_fields(c, owner, subject)
-        .await?
-        .and_then(|fields| serde_json::from_str(&fields).ok())
-        .unwrap_or_default();
+    let fields = stored_fields(c, owner, subject).await?;
+    let fields = decode_summary_fields(fields.as_deref());
     with_task_goal(c, owner, subject, fields).await
+}
+
+pub(in crate::ledger) fn decode_summary_fields(fields: Option<&str>) -> WorkFields {
+    fields
+        .and_then(|fields| serde_json::from_str(fields).ok())
+        .unwrap_or_default()
 }
 
 async fn with_task_goal(

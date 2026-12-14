@@ -6,7 +6,7 @@ use crate::{
     task_center_goals::GoalChips,
     task_center_rows::Field,
     task_controller::{Dialog, ThreadTaskState},
-    task_panel::{NewTaskButton, OpenTaskCount, TaskReadError, TaskRows},
+    task_panel::{NewTaskButton, PendingTaskCount, TaskReadError, TaskRows},
     transport,
     work_wait::{self, WaitFields},
 };
@@ -126,7 +126,7 @@ pub fn ChatGoals(conversation: String) -> Element {
             }
             span { "data-task-slot": "thread-open-task-count",
                 if let Some(snapshot) = snapshot.as_ref() {
-                    OpenTaskCount { count: snapshot.open_count() }
+                    PendingTaskCount { counts: snapshot.counts() }
                 }
             }
             if enrolled && goals.is_some() {

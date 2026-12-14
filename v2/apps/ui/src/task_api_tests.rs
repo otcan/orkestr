@@ -108,6 +108,42 @@ fn task_center_rows_keep_read_fields_and_conversation_grouping() {
 }
 
 #[test]
+fn task_counts_include_waiting_in_goals_and_without_a_goal() {
+    let task = |status| {
+        let mut task = Task::from(decode::<TaskRow>(row()).unwrap());
+        task.status = status;
+        task
+    };
+    let tasks = ThreadTasks {
+        goals: vec![GoalGroup {
+            goal: Goal {
+                id: GOAL.into(),
+                number: 1,
+                title: "Sample goal".into(),
+            },
+            tasks: vec![
+                task(Status::Planned),
+                task(Status::Waiting),
+                task(Status::Done),
+            ],
+        }],
+        no_goal: vec![
+            task(Status::Active),
+            task(Status::Waiting),
+            task(Status::Stalled),
+            task(Status::Dropped),
+        ],
+    };
+    assert_eq!(
+        tasks.counts(),
+        TaskCounts {
+            open: 5,
+            waiting: 2
+        }
+    );
+}
+
+#[test]
 fn task_detail_accepts_the_shared_response_and_optional_plan() {
     let detail = json!({
         "task": {

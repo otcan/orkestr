@@ -123,10 +123,17 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
     let case = fixture::running(false).await;
     let create = json!({"command_id": "new", "command": {
         "kind": "task.owner_create", "conversation_id": case.conversation,
-        "title": "Review the sample", "done_when": "Pass or fail recorded",
+        "title": "Review the sample", "done_when": "Pass or fail recorded", "due_ms": 1,
     }})
     .to_string();
-    assert_eq!(owner_post(&case, COMMANDS, &create).await.0, 201);
+    let (status, made) = owner_post(&case, COMMANDS, &create).await;
+    assert_eq!(status, 201, "{made}");
+    let pause = json!({"command_id": "waiting", "command": {
+        "kind": "task.owner_edit", "task_id": made["task"]["id"],
+        "expected_revision": made["task"]["revision"], "status": "waiting",
+    }})
+    .to_string();
+    assert_eq!(owner_post(&case, COMMANDS, &pause).await.0, 201);
     let path = case.path("/ledger/whatsapp/tasks");
     let cookie = browser(&case);
     assert_eq!(
@@ -163,7 +170,13 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
     let (status, value) = send(&adapter.state, "GET", &path, &[&cookie[0]], "").await;
     assert_eq!(status, 200, "{value}");
     assert_eq!(value["open_count"], 1);
+    assert_eq!(value["waiting_count"], 1);
+    assert_eq!(value["stalled_count"], 0);
+    assert_eq!(value["due_count"], 1);
     assert_eq!(value["tasks"][0]["t_number"], 1);
+    assert_eq!(value["tasks"][0]["state"], "due");
+    assert_eq!(value["tasks"][0]["waiting_reason"], "Task paused");
+    assert!(value["tasks"][0].get("resume_condition").is_none());
     let (status, source) = owner_post(
         &adapter,
         &adapter.path("/messages"),

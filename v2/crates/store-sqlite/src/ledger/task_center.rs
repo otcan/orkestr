@@ -28,6 +28,7 @@ mod threads;
 
 pub(super) use page::{Page, STALE};
 pub(super) use sql::{goal_enrollment, visible};
+pub(super) use tasks::open_task_statuses;
 
 impl Store {
     pub async fn task_center_signals(

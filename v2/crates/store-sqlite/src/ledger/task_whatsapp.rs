@@ -2,8 +2,12 @@
 use super::command::Ctx;
 use super::source::{require_adapter_input, task_input};
 use super::task_links::NUMBERED_GOALS;
+use super::whatsapp::short_line;
 use super::*;
+use orkestr_v2_contracts::task_center::TaskCenterState;
 use sqlx::Row;
+
+const WAIT_DETAIL_CHARS: usize = 100;
 
 impl Store {
     async fn whatsapp_task_scope(
@@ -63,31 +67,49 @@ impl Store {
             .into_iter()
             .collect();
         let now = now_ms();
-        let tasks = rows
-            .iter()
-            .map(|row| {
-                let task = rows::task(row)?;
-                let due_ms = task.deadline_ms;
-                let state = match task.display {
-                    _ if due_ms.is_some_and(|due| due <= now) => WhatsappTaskState::Due,
-                    DisplayState::NeedsRecovery => WhatsappTaskState::Stalled,
-                    DisplayState::Planned => WhatsappTaskState::Planned,
-                    _ => WhatsappTaskState::Waiting,
-                };
-                Ok(WhatsappOpenTask {
-                    t_number: row.try_get("number").map_err(unavailable)?,
-                    title: task.title,
-                    goal_n: links.get(&task.id.to_string()).copied(),
-                    state,
-                    due_ms,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut statuses = task_center::open_task_statuses(&mut tx, &me, &here, now).await?;
+        let mut summary = WhatsappOpenTasks {
+            tasks: Vec::with_capacity(rows.len()),
+            open_count: rows.len() as u64,
+            waiting_count: 0,
+            stalled_count: 0,
+            due_count: 0,
+        };
+        for row in &rows {
+            let task = rows::task(row)?;
+            let t_number = row.try_get("number").map_err(unavailable)?;
+            let due_ms = task.deadline_ms;
+            let due = due_ms.is_some_and(|due| due <= now);
+            let state = match task.display {
+                _ if due => WhatsappTaskState::Due,
+                DisplayState::NeedsRecovery => WhatsappTaskState::Stalled,
+                DisplayState::Planned => WhatsappTaskState::Planned,
+                _ => WhatsappTaskState::Waiting,
+            };
+            let status = statuses
+                .remove(&t_number)
+                .ok_or(ResourceError::Unavailable)?;
+            summary.due_count += u64::from(due);
+            summary.stalled_count += u64::from(status.state == TaskCenterState::Stalled);
+            let (waiting_reason, resume_condition) = if let Some((wait, waiting_for)) = status.wait
+            {
+                summary.waiting_count += 1;
+                wait_detail(&wait, waiting_for.as_deref())
+            } else {
+                (None, None)
+            };
+            summary.tasks.push(WhatsappOpenTask {
+                t_number,
+                title: task.title,
+                goal_n: links.get(&task.id.to_string()).copied(),
+                state,
+                due_ms,
+                waiting_reason,
+                resume_condition,
+            });
+        }
         tx.commit().await.map_err(unavailable)?;
-        Ok(WhatsappOpenTasks {
-            open_count: tasks.len() as u64,
-            tasks,
-        })
+        Ok(summary)
     }
 
     pub async fn ledger_whatsapp_task_command(
@@ -188,4 +210,22 @@ impl Store {
         }
         Ok(receipt)
     }
+}
+
+fn wait_detail(wait: &RecordedWait, waiting_for: Option<&str>) -> (Option<String>, Option<String>) {
+    let first = match wait {
+        RecordedWait::Conditions { conditions } => conditions.first(),
+        _ => None,
+    };
+    let compact = |text| short_line(text, WAIT_DETAIL_CHARS);
+    let reason = first
+        .map(|condition| condition.reason.as_str())
+        .or(waiting_for)
+        .filter(|text| !text.trim().is_empty())
+        .map(compact);
+    let condition = first
+        .map(|condition| condition.condition.as_str())
+        .filter(|text| !text.trim().is_empty())
+        .map(compact);
+    (reason, condition)
 }

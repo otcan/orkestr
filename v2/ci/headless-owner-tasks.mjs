@@ -68,6 +68,8 @@ async function appendMessage(page, state, number, messageText) {
 export async function ownerTasks({ page, state, origin, phone = false, compact = phone }) {
   const firstRequest = state.requests.length;
   const firstGoal = uuid(4411), secondGoal = uuid(4412);
+  const barCount = `${bar} [data-task-slot="thread-open-task-count"]`;
+  const sidebarCount = '.conversation-choice[aria-current="page"] [data-task-slot="sidebar-open-task-count"]';
   const makeRow = (n, fields) => ({
     task_id: uuid(5500 + n), task_number: n, t_ref: `T-${n}`,
     conversation: { id: A, title: 'Assistant' },
@@ -131,8 +133,10 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     await text(page, `${panel} [data-goal="${secondGoal}"] .chat-goal-group-heading`, 'Goal 2');
     await text(page, `${panel} .chat-goal-no-goal`, 'No goal');
     await page.waitForSelector(`${panel} .chat-goal-no-goal [data-task="${uuid(5532)}"]`, { visible: true });
-    await text(page, `${bar} [data-task-slot="thread-open-task-count"]`, '2 open tasks');
-    await text(page, '.conversation-choice[aria-current="page"] [data-task-slot="sidebar-open-task-count"]', '2 open tasks');
+    for (const counts of [barCount, sidebarCount]) {
+      await text(page, counts, '2 open tasks');
+      await text(page, counts, '0 waiting');
+    }
     const primaryRow = `#owner-task-row-${primary.task_id}`;
     await page.waitForSelector(primaryRow, { visible: true });
     // The plan read starts once the row intersects the panel's scroll viewport.
@@ -197,6 +201,10 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     await text(page, modal, 'Synthetic interruption');
     await clickLabel(page, modal, 'Retry save');
     await page.waitForSelector(modal, { hidden: true });
+    for (const counts of [barCount, sidebarCount]) {
+      await text(page, counts, '2 open tasks');
+      await text(page, `${counts} .owner-task-status[data-state="waiting"]`, '1 waiting');
+    }
     assert.deepEqual(fixture.commands.map(call => call.command.kind), [
       'task.link_message', 'task.owner_edit', 'task.set_goal', 'task.set_goal',
     ]);
