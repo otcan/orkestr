@@ -37,7 +37,7 @@ def admit(binding, body):
         now = time.time()
         rows = _validate(page, worker.client.conversation, now)
         live = {r["task"]: _signature(r) for r in rows or ()}
-        if (parent.get("settled") or parent["public_thread_id"] != body["thread"]
+        if (rows is None or notice["issued"] > now or parent.get("settled") or parent["public_thread_id"] != body["thread"]
                 or not now * 1000 < body["deadline"] == int(notice["until"] * 1000)
                 or not all(live.get(k) == v for k, v in notice["observed"].items())):
             return False

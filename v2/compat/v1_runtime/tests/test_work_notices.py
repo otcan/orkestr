@@ -253,3 +253,23 @@ class WorkNotices(Base):
             parentPublicMessageId=parent["publicMessageId"]))
         with self.ledger.connect() as db:
             self.assertEqual(float(db.execute("SELECT value FROM ledger_meta WHERE key='work_delivered'").fetchone()[0]), T+200)
+
+    def test_detached_coordinator_uses_expiring_guard_even_without_a_task(self):
+        from types import SimpleNamespace
+        from v2.compat.v1_runtime.work_delivery import admit
+        self.worker.work_notices = self.worker.deep_heartbeat = True
+        b = SimpleNamespace(ledger=self.ledger, worker=self.worker, state="enabled",
+                            config=SCOPE | dict(owner_only_verified=True, progress_updates=True))
+        record = post(request_key=f"codex-coordinator-background-{T}-" + "a"*32)
+        with patch("time.time", return_value=T+8), patch.object(self.worker,"call") as call:
+            self.ledger.enqueue_post(record)
+            parent, reply = self.ledger.messages()
+            self.assertEqual(parent["timerSourceId"], "work-status")
+            req = dict(thread=SCOPE["public_thread_id"], parent=parent["id"], export=reply["id"],
+                       deadline=reply["workDeadlineMs"])
+            call.return_value = page()
+            self.assertTrue(admit(b, req))
+            call.return_value = page() | {"rows":None}
+            self.assertFalse(admit(b, req))
+        with patch("time.time", return_value=T+301):
+            self.assertEqual([], self.ledger.messages())

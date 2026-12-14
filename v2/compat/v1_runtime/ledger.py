@@ -479,6 +479,17 @@ class Ledger:
                     "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "post": {"id": post_id, "author": record.get("author")},
                     "phase": "completed", "admitted_at": time.time(), "keys": {}, "reply": reply}
+            # Detached coordinator notifications carry their observation
+            # time in a fixed key. They require the same guarded relay as
+            # task updates, even when the post arrives after a restart.
+            key = record.get("request_key") or ""
+            if record["author"] == "coordinator" and key.startswith("codex-coordinator-background-"):
+                match = re.fullmatch(r"codex-coordinator-background-([0-9]{10})-[a-f0-9]{32}", key)
+                issued = int(match[1]) if match else 0
+                until = issued + 300
+                data["timer"]["source_timer_id"] = "work-status"
+                data["activity_notice"] = dict(thread_work=True, observed={}, states={}, issued=issued, until=until)
+                reply.update(workDeadlineMs=until*1000, activityNotice=True)
             db.execute("INSERT INTO inputs VALUES (?,?,?,?)", (public_id, digest, remote_id, json.dumps(data)))
             self._export(db, data, "final", "final:" + remote_id, reply)
             return reply, False

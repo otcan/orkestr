@@ -107,7 +107,7 @@ def _retire(ledger, db, rows, now):
     for export_id, raw in pending:
         parent = json.loads(raw)
         notice = parent["activity_notice"]
-        if notice["until"] > now and all(live.get(k) == v for k,v in notice["observed"].items()):
+        if rows is not None and notice["until"] > now and all(live.get(k) == v for k,v in notice["observed"].items()):
             continue
         if notice.get("claimed"):
             receipt(db, parent, {"outcome": "uncertain"})
