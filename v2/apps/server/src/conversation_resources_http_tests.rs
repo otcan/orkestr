@@ -106,6 +106,32 @@ async fn coordinator_heading_settings_are_opt_in_and_expire() {
         .clone()
         .with_coordinator_fixture(config, uid);
     let auth = case.auth();
+    // Attachment alone is idle. No native run or open execution window is needed.
+    for working in [false, true, false] {
+        write(
+            &heartbeat,
+            serde_json::json!({
+                "session": session, "refreshed_at": now, "live_until": now+120, "working":working,
+            }),
+        );
+        let (status, page) = send(&case.state, "GET", "/api/v2/sidebar", &[&auth], "").await;
+        assert_eq!(status, 200);
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries
+            .iter()
+            .find(|row| row["conversation_id"] == serde_json::json!(case.conversation))
+            .unwrap();
+        assert_eq!(entry["activity"]["deep"], working);
+        assert_eq!(entry["coordinator"], working);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|row| row["activity"]["deep"] == true)
+                .count(),
+            usize::from(working)
+        );
+    }
+    beat(now + 120);
     for suffix in ["/settings", "/settings?include_default_model=true"] {
         let (status, value) = send(&case.state, "GET", &case.path(suffix), &[&auth], "").await;
         assert_eq!(status, 200);

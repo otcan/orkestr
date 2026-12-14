@@ -178,6 +178,20 @@ pub fn rows(entries: &[SidebarEntry], expanded: &BTreeSet<String>, selected: &st
     out
 }
 
+/// Only the native sidebar reports coordinator work through the activity flags.
+pub fn entry_activity(entry: &SidebarEntry) -> Option<String> {
+    if entry.source == SidebarSource::V2
+        && entry.coordinator
+        && entry.activity.deep
+        && !entry.activity.fast
+        && entry.activity.workers == 0
+    {
+        Some("Coordinator working…".into())
+    } else {
+        activity_label(&entry.activity)
+    }
+}
+
 /// `typing…` while a Fast reply is produced, `thinking…` for Deep or Worker work.
 pub fn activity_label(activity: &SidebarActivity) -> Option<String> {
     if activity.fast {
@@ -269,7 +283,7 @@ pub fn work_state(row: &Row, status: Option<&RowStatus>) -> Option<WorkState> {
             tone: status.tone,
         });
     }
-    let live = activity_label(&row.entry.activity).or_else(|| {
+    let live = entry_activity(&row.entry).or_else(|| {
         row.hidden_activity
             .then(|| "sub-chat thinking…".to_string())
     });

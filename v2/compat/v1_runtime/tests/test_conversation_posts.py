@@ -19,6 +19,19 @@ def post(text="Deploy finished.\n\nAll checks green.", provider="claude", model=
 
 
 class PostTests(Base):
+    def test_coordinator_label_survives_delivery_without_reclassifying_timer_transport(self):
+        record = post(label="Coordinator · Working", text="Checking the sample.")
+        self.ledger.enqueue_post(record)
+        self.assertTrue(self.ledger.enqueue_post(record)[1])
+        parent, answer = self.ledger.messages()
+        self.assertEqual((parent["timerSourceId"], parent["postAuthor"], parent["text"]),
+                         ("post", "coordinator", "Coordinator · Working"))
+        self.assertEqual((answer["layer"], answer["identitySource"], answer["phase"]),
+                         ("coordinator", "post", "final_answer"))
+        self.assertEqual(answer["text"], record["text"])
+        self.assertFalse(self.ledger.next_input())
+
+
     def test_replayed_post_keeps_its_first_footer_when_model_metadata_changes(self):
         first, existed = self.ledger.enqueue_post(post(), {"provider": "claude", "model": "unreported"})
         self.assertFalse(existed)
