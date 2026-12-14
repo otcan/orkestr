@@ -45,11 +45,8 @@ owner-scoped and sends `Cache-Control: no-store`.
 
 ## Migration and rollback
 
-`v2/crates/store-sqlite/migrations/0122_ledger_run_plans.sql` is provisional.
-Versions 0120 and 0121 belong to other lane changes. The coordinator should
-reconcile migration order, rollback constants and SQLx version checks in
-the tests when renumbering. The SQLx SHA-384 of the forward SQL in this
-branch is
+`v2/crates/store-sqlite/migrations/0128_ledger_run_plans.sql` follows
+`0127_continuous_goals.sql`. The SQLx SHA-384 of the forward SQL is
 `46988931117f9e4d57c2cab42749cd88f3e93335eaacb8555248302ffae63bc214bf6299fb32bcae811f0a7ca6acf764`.
 
 Forward DDL creates `ledger_run_plans` with columns `owner_id`, `run_id`,
@@ -78,22 +75,22 @@ CREATE TABLE ledger_run_plans (
 );
 ```
 
-The DDL-only inverse is in `v2/crates/store-sqlite/src/ledger/rollback.rs`.
+The inverse is in `v2/crates/store-sqlite/src/ledger/rollback.rs`.
 Verify the applied migration checksum and schema. In a single
-`BEGIN IMMEDIATE` transaction, run `ROLLBACK_0122_CHECK` and proceed only
-if the result is zero.
+`BEGIN IMMEDIATE` transaction, run `ROLLBACK_0128_CHECK` to count the derived
+snapshots. `ROLLBACK_0128_DDL` discards them. If rollback policy requires an
+empty table, get an owner decision record before permitting their deletion.
 
 ```sql
 SELECT count(*) FROM ledger_run_plans;
--- Continue only when the count is zero.
+DELETE FROM ledger_run_plans;
 DROP TABLE ledger_run_plans;
-DELETE FROM _sqlx_migrations WHERE version=122;
+DELETE FROM _sqlx_migrations WHERE version=128;
 ```
 
-The historical fixture down-step runs before 0119. The Rust migration test
+The historical fixture down-step runs before 0127. The Rust migration test
 applies the inverse, reopens the store, and compares SQLx's restored
-checksum against the forward bytes. A populated plan table requires
-compatible forward recovery or an authorized checkpoint.
+checksum against the forward bytes.
 
 ## Release packaging
 

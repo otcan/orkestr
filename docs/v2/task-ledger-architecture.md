@@ -831,10 +831,10 @@ while its newest linked run is starting or running. Clients display labels
 as plain text in the owner's task detail. Each new snapshot write prunes a
 bounded batch of that owner's snapshots older than seven days.
 
-For the provisional `0122_ledger_run_plans.sql` down-step, verify the pinned
+For the provisional `0128_ledger_run_plans.sql` down-step, verify the pinned
 migration checksum and schema. In one `BEGIN IMMEDIATE` transaction, count
-the derived snapshots with `ROLLBACK_0122_CHECK` and apply
-`ROLLBACK_0122_DDL`. The inverse discards those snapshots before dropping
+the derived snapshots with `ROLLBACK_0128_CHECK` and apply
+`ROLLBACK_0128_DDL`. The inverse discards those snapshots before dropping
 their table. A rollback policy that requires an empty table needs an owner
 decision record before it can permit this deletion.
 

@@ -77,9 +77,9 @@ DROP TABLE ledger_goal_settings;
 DELETE FROM _sqlx_migrations WHERE version=115;";
 
 /// Count disposable snapshots before the inverse, in the same transaction.
-pub const ROLLBACK_0122_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
+pub const ROLLBACK_0128_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
 /// After verifying the applied migration checksum, discard derived snapshots
 /// and remove the table in a single `BEGIN IMMEDIATE` transaction.
-pub const ROLLBACK_0122_DDL: &str = "DELETE FROM ledger_run_plans;
+pub const ROLLBACK_0128_DDL: &str = "DELETE FROM ledger_run_plans;
 DROP TABLE ledger_run_plans;
-DELETE FROM _sqlx_migrations WHERE version=122;";
+DELETE FROM _sqlx_migrations WHERE version=128;";

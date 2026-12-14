@@ -26,7 +26,7 @@ async fn run_plan_appears_after_link_and_never_uses_an_older_or_foreign_plan() {
     );
     assert_eq!(detail["agent_plan"]["provider"], "codex");
     assert!(detail["agent_plan"]["updated_ms"].as_i64().unwrap() > 0);
-    assert_eq!(lab.count(ROLLBACK_0122_CHECK).await, 1);
+    assert_eq!(lab.count(ROLLBACK_0128_CHECK).await, 1);
 
     let foreign = OwnerId(Uuid::new_v4());
     let mut conn = lab.store().pool.acquire().await.unwrap();
@@ -126,26 +126,26 @@ async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    let used: i64 = sqlx::query_scalar(ROLLBACK_0122_CHECK)
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
         .fetch_one(&mut *tx)
         .await
         .unwrap();
     assert_eq!(used, 1);
-    let forward = include_bytes!("../../migrations/0122_ledger_run_plans.sql");
+    let forward = include_bytes!("../../migrations/0128_ledger_run_plans.sql");
     let checksum: Vec<u8> =
-        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=122")
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=128")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
     assert_eq!(checksum, Sha384::digest(forward).to_vec());
-    sqlx::raw_sql(ROLLBACK_0122_DDL)
+    sqlx::raw_sql(ROLLBACK_0128_DDL)
         .execute(&mut *tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let exists: (bool, bool) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ledger_run_plans'),
-                EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=122)",
+                EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=128)",
     )
     .fetch_one(&case.store().pool)
     .await
@@ -154,12 +154,12 @@ async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
     case.store().close().await;
     let reopened = Store::open(&case.database()).await.unwrap();
     let checksum: Vec<u8> =
-        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=122")
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=128")
             .fetch_one(&reopened.pool)
             .await
             .unwrap();
     assert_eq!(checksum, Sha384::digest(forward).to_vec());
-    let used: i64 = sqlx::query_scalar(ROLLBACK_0122_CHECK)
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
         .fetch_one(&reopened.pool)
         .await
         .unwrap();
