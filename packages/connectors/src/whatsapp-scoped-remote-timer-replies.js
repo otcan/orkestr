@@ -138,6 +138,7 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     const baseId = 'timer:' + notificationKey([threadId, event.messageId]);
     const prior = proofs.get(baseId + ':0');
     const quick = isQuickReply(parent, answer);
+    const work = parent.timerId === 'work-status' || event.timerSourceId === 'work-status' || answer.remoteWorkDeadline !== undefined;
     // Checked on every pass, so also for a Quick prepared before a restart.
     if (quick && await dropQuick(threadId, event, parent, answer, messages, baseId)) return 0;
     let chunks;
@@ -170,8 +171,21 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     for (let i = 0; i < chunks.length; i++) {
       const id = baseId + ':' + i, row = proofs.get(id);
       if (row.state === 'sent' || row.state === 'revoked') continue;
+      if (row.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
       if (Date.parse(row.expires_at) < now()) { proofs.mark(id, 'revoked'); continue; }
       if (!delegatedTo(await thread(threadId), event.remoteThreadId)) { proofs.mark(id, 'revoked'); continue; }
+      if (work) {
+        const deadline = Number(answer.remoteWorkDeadline);
+        const valid = parent.timerId === 'work-status' && Number.isSafeInteger(deadline)
+          && deadline > now() && deadline <= now() + 300000;
+        const permission = valid && await api(
+          `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(answer.id)}/scoped-work-admission`,
+          {method:'POST', body:{}});
+        if (!permission || permission.ok !== true || permission.allowed !== true
+            || permission.threadId !== threadId || permission.messageId !== answer.id || deadline <= now()) {
+          proofs.mark(id, 'revoked'); continue;
+        }
+      }
       fence.assertActive(config.routeControl.routeId);
       // Send time: the newest messages, so a final imported since this pass
       // began still withdraws the Quick.
@@ -186,6 +200,10 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
         if (error?.definitive === true) {
           // Rejected before dispatch: nothing reached the provider.
           proofs.mark(id, 'revoked');
+          if (work && chunkRows(baseId).some(part => part.state === 'sent')) {
+            for (const part of chunkRows(baseId)) if (part.state === 'prepared') proofs.mark(part.id, 'revoked');
+            break; // report real receipts, never retry a partial send as an unsent notice
+          }
           await close(threadId, event, answer, 'failed', 'send_rejected', 'rejected');
           throw new Error('timer_notification_send_rejected');
         }

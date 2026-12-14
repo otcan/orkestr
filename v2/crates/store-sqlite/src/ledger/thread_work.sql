@@ -2,11 +2,11 @@
 -- from assignment, a recent edit, a pending timer or a completed provider run.
 SELECT t.id,t.title,t.outcome,t.lifecycle,t.control,t.next_step,t.completion,
        l.goal_id,w.fields,d.kind AS dependency_kind,d.description,d.until_ms,
-       EXISTS(SELECT 1 FROM ledger_requests q
+       (SELECT min(coalesce(q.expires_ms,9223372036854775807)) FROM ledger_requests q
          WHERE q.owner_id=t.owner_id AND q.conversation_id=t.conversation_id
            AND q.task_id=t.id AND q.blocking=1 AND q.state='open'
            AND (q.expires_ms IS NULL OR q.expires_ms>?3)
-           AND NOT EXISTS(SELECT 1 FROM ledger_goal_proposals g WHERE g.request_id=q.id)) AS needs_owner,
+           AND NOT EXISTS(SELECT 1 FROM ledger_goal_proposals g WHERE g.request_id=q.id)) AS decision_until,
        (SELECT max(r.lease_deadline_ms) FROM ledger_task_runs x
           -- Keep SQLite on the task's run links first. Starting with the
           -- entire conversation history repeats that read for every task.

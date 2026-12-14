@@ -1,3 +1,5 @@
+import { threadHasNonOwnerMembers } from "./whatsapp-footer-audience.js";
+import { threadSuppressesWhatsAppUpdates, threadSuppressesWhatsAppDebugFooter } from "./whatsapp-mirror-policy.js";
 import { backendForBinding, configuredRemoteThreadBackends, remoteEndpointUrl, remoteHeaders, remoteJson } from "../../core/src/remote-runtime-http.js";
 export { backendForBinding, configuredRemoteThreadBackends, remoteEndpointUrl, remoteHeaders, remoteJson } from "../../core/src/remote-runtime-http.js";
 import path from "node:path";
@@ -158,6 +160,25 @@ export async function reviseRemoteWhatsAppThreadInput({ thread, message, revisio
   return { ...remote, backend, payload, duplicate: payload?.duplicate === true };
 }
 
+// Only the stored mirror identity determines the peer and export. Never take
+// a remote path, deadline, conversation or provider payload from the caller.
+export async function admitWorkNotice(thread, message, env = process.env, fetchImpl = fetch) {
+  const remote = remoteWhatsAppRuntimeBinding(thread, env);
+  const deadline = Number(message?.remoteWorkDeadline);
+  if (!remote || !Number.isSafeInteger(deadline) || deadline <= Date.now()
+      || message.role !== "assistant" || message.remoteBackend !== remote.backendId
+      || !message.remoteMessageId || !message.remoteParentMessageId || message.remoteThreadId !== remote.remoteThreadId
+      || message.chatId !== remote.binding.chatId || remote.binding.enabled === false
+      || remote.binding.mirrorReplies === false || threadSuppressesWhatsAppDebugFooter(thread, message.chatId, env)
+      || threadHasNonOwnerMembers(thread) || threadSuppressesWhatsAppUpdates(thread, message.chatId, env)) return false;
+  const result = await remoteJson(backendForBinding(remote.binding, env),
+    `threads/${encodeURIComponent(remote.remoteThreadId)}/work-admission`, fetchImpl, {
+      method: "POST", body: JSON.stringify({ thread: thread.id, export: message.remoteMessageId,
+        parent: message.remoteParentMessageId, deadline }),
+    });
+  return result.ok === true && result.allowed === true && deadline > Date.now();
+}
+
 async function fetchRemoteThreadMessages(remote, env = process.env, fetchImpl = fetch, signal = null) {
   const backend = backendForBinding(remote.binding, env);
   const payload = await remoteJson(
@@ -258,6 +279,9 @@ async function appendRemoteAssistantMessage({ thread, remote, remoteMessage, par
     ...(pickString(remoteMessage.provider) ? { remoteProvider: pickString(remoteMessage.provider).slice(0, 64) } : {}),
     ...(pickString(remoteMessage.model) ? { remoteModel: pickString(remoteMessage.model).slice(0, 64) } : {}),
     ...remoteLayerMetadata(remoteMessage, parent),
+    ...(remoteMessage.workDeadlineMs !== undefined
+      ? { remoteWorkDeadline: String(Number.isSafeInteger(remoteMessage.workDeadlineMs) ? remoteMessage.workDeadlineMs : 0) }
+      : {}),
     ...(Number.isSafeInteger(remoteMessage.exportSequence) ? { remoteExportSequence: String(remoteMessage.exportSequence) } : {}),
     ...(pickString(remoteMessage.kind).toLowerCase() === "progress" ? { remoteKind: "progress" } : {}),
     remoteSyncedAt: new Date().toISOString(),

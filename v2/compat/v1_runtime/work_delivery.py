@@ -1,0 +1,73 @@
+"""One-way notice admission and receipt reconciliation. No provider sends."""
+import json
+import time
+from . import activity
+
+KEY = "thread_work_notice_v1"
+
+
+def admit(binding, body):
+    """Just before each unsent part, bind fresh evidence to this exact export."""
+    from .work_notices import _validate, _signature
+    from .registry import scrubs_paths
+    worker = binding.worker
+
+    def enabled():
+        return (binding.state == "enabled" and binding.worker is worker and worker
+                and worker.work_notices and worker.deep_heartbeat and binding.ledger.work_notices
+                and binding.config["progress_updates"] and not scrubs_paths(binding.config)
+                and binding.config["public_thread_id"] == body["thread"]
+                and binding.config["conversation_id"] == worker.client.conversation
+                and binding.ledger.scope["conversation_id"] == worker.client.conversation)
+
+    if not enabled():
+        return False
+    page = worker.call("GET", "/ledger/whatsapp-activity")
+    with binding.ledger.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT i.data FROM exports e JOIN inputs i ON i.remote_id=e.input_id "
+            "WHERE e.export_id=? AND e.input_id=? AND e.outcome IS NULL AND e.ack IS NULL "
+            "AND e.kind='final' AND json_extract(i.data,'$.activity_notice.thread_work')=1",
+            (body["export"], body["parent"])).fetchone()
+        if not row or not enabled():
+            return False
+        parent = json.loads(row[0])
+        notice = parent["activity_notice"]
+        now = time.time()
+        rows = _validate(page, worker.client.conversation, now)
+        live = {r["task"]: _signature(r) for r in rows or ()}
+        if (parent.get("settled") or parent["public_thread_id"] != body["thread"]
+                or not now * 1000 < body["deadline"] == int(notice["until"] * 1000)
+                or not all(live.get(k) == v for k, v in notice["observed"].items())):
+            return False
+        notice["claimed"] = True
+        binding.ledger.save(parent, db)
+        return True
+
+
+def receipt(db, parent, ack):
+    """Only confirmed deliveries advance the cursor. An unresolved send
+    fences the same transition, without blocking unrelated future updates."""
+    note = parent["activity_notice"]
+    outcome = ack.get("outcome")
+    stamp = activity.delivered_at(json.dumps(ack))
+    stored = db.execute("SELECT value FROM ledger_meta WHERE key=?", (KEY,)).fetchone()
+    if not stored:
+        return
+    cursor = json.loads(stored[0])
+    for key, signature in note["observed"].items():
+        old = cursor["tasks"].get(key, {})
+        if old.get("seq", 0) > note["issued"]:
+            continue
+        if outcome == "delivered":
+            cursor["tasks"][key] = dict(state=note["states"][key], signature=signature,
+                                         at=max(note["issued"], stamp or 0), seq=note["issued"])
+        elif outcome == "uncertain" or ack.get("connectorMessageIds") or ack.get("deliveryState") == "partial_delivery":
+            cursor["tasks"][key] = dict(state=note["states"][key], signature=signature,
+                                         at=note["issued"], seq=note["issued"], uncertain=True)
+        elif old.get("uncertain") and old.get("seq") == note["issued"]:
+            cursor["tasks"].pop(key)
+    db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)", (KEY, json.dumps(cursor)))
+    if stamp:
+        db.execute("INSERT OR REPLACE INTO ledger_meta VALUES ('work_delivered',?)", (str(stamp),))

@@ -11,9 +11,9 @@ import time
 import uuid
 
 from . import activity
+from .work_delivery import KEY, receipt
 
 FEATURE = "whatsapp_activity_v1"
-KEY = "thread_work_notice_v1"
 POLL = 60
 INTERVAL = 300
 SPACING = 30
@@ -67,6 +67,8 @@ def _signature(row):
 def _line(row, previous, now):
     state = row["state"]
     unchanged = previous and previous["signature"] == _signature(row)
+    if unchanged and previous.get("uncertain"):
+        return None
     title, detail = row["title"], row.get("detail")
     if state == "running":
         if not unchanged:
@@ -109,6 +111,8 @@ def _retire(ledger, db, rows, now):
         notice = parent["activity_notice"]
         if notice["until"] > now and all(live.get(k) == v for k,v in notice["observed"].items()):
             continue
+        if notice.get("claimed"):
+            receipt(db, parent, {"outcome": "uncertain"})
         db.execute("UPDATE exports SET outcome='superseded' WHERE export_id=? AND outcome IS NULL", (export_id,))
         ledger._settle(db, parent, "superseded")
 
@@ -121,8 +125,8 @@ def observe(worker, page, now):
     rows = _validate(page, conversation, now)
     with ledger.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        stored = db.execute("SELECT value FROM ledger_meta WHERE key=?", (KEY,)).fetchone()
         _retire(ledger, db, rows, now)
+        stored = db.execute("SELECT value FROM ledger_meta WHERE key=?", (KEY,)).fetchone()
         if rows is None:
             db.execute("DELETE FROM ledger_meta WHERE key=?", (KEY,))
             return
@@ -154,14 +158,13 @@ def observe(worker, page, now):
             if not in_transit:
                 pending.sort(key=lambda pair: STATES.index(pair[0]["state"]))
                 batch = pending[:MAX_LINES]
-                for row, _ in batch:
-                    after[row["task"]] = dict(state=row["state"], signature=_signature(row), at=now)
                 running = any(row["state"] == "running" for row, _ in batch)
                 parent = batch[0][0]["task"]
                 until = min([now + INTERVAL] + [r["expires_ms"] / 1000 for r, _ in batch if r.get("expires_ms")])
                 observed = {r["task"]: _signature(r) for r, _ in batch}
                 activity.post_status(ledger, db, {"remote_id": parent}, "\n".join(s for _, s in batch),
-                                     now, running=running, thread_work=True, observed=observed, until=until)
+                                     now, running=running, thread_work=True, observed=observed, until=until,
+                                     issued=now, states={r["task"]: r["state"] for r, _ in batch})
                 db.execute("INSERT OR REPLACE INTO ledger_meta VALUES ('activity_notice',?)",
                            (json.dumps(dict(at=now, input_id=parent, running=running)),))
         if before.get("tasks") == after and now - before["at"] < INTERVAL:

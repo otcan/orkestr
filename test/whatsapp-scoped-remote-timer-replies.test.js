@@ -37,6 +37,10 @@ function fixture(t, {footer = false} = {}) {
   const api = async (url, options = {}) => {
     if (url === '/api/timers') return {timers: state.timers};
     if (url.startsWith('/api/events')) return {events: state.events};
+    if (url.endsWith('/scoped-work-admission')) {
+      if (state.work === 'unavailable') throw new Error('admission_unavailable');
+      return {ok:true, allowed:state.work, messageId:'answer1', threadId:'thread-1'};
+    }
     if (url.endsWith('/scoped-relay-delivery')) {
       if (state.reportFail) throw new Error('report_unavailable');
       state.reports.push({url, body: options.body});
@@ -346,5 +350,27 @@ test('each V2 pseudo-timer reply kind carries its agent and message type in the 
     assert.equal((await notifier.tick()).sent, 1, name);
     assert.match(state.sent[0].text, /^Good morning\.\n\ncodex: no data\nclaude: no data\nq:0 · /, name);
     assert.doesNotMatch(state.sent[0].text, /🤖|msg:/, name);
+  }
+});
+
+test('work updates require fresh authorization before a prepared part and keep confirmed proof', async t => {
+  for (const mode of ['revoked','expired','delivered']) {
+    const {state, notifier, advance} = fixture(t);
+    state.messages[0].timerId = 'work-status';
+    state.messages[1].remoteWorkDeadline = String(epoch + 12000);
+    state.work = 'unavailable';
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, 0);
+    if (mode === 'expired') advance(3000);
+    state.work = mode !== 'revoked';
+    state.reportFail = mode === 'delivered';
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, mode === 'delivered' ? 1 : 0);
+    advance(3000);
+    state.work = false;
+    state.reportFail = false;
+    await notifier.tick();
+    if (mode === 'delivered') assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+    else assert.equal(state.reports[0].body.outcome, 'suppressed');
   }
 });

@@ -22,7 +22,7 @@ struct Row {
     description: Option<String>,
     next_step: Option<String>,
     until_ms: Option<i64>,
-    needs_owner: bool,
+    decision_until: Option<i64>,
     live_until: Option<i64>,
     verified: bool,
     scheduled: Option<i64>,
@@ -77,8 +77,8 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
             expires_ms,
         })
     };
-    if row.needs_owner {
-        return item(Decision, None, None);
+    if let Some(until) = row.decision_until.filter(|until| *until > now) {
+        return item(Decision, None, (until != i64::MAX).then_some(until));
     }
     if row.lifecycle == "completed" {
         let completion: TaskCompletion = serde_json::from_str(row.completion.as_deref()?).ok()?;
@@ -257,7 +257,9 @@ mod tests {
         assert!(!project(&row, &[], 99).unwrap().line().contains('\n'));
         row.dependency_kind = Some("scheduled_time".into());
         assert_eq!(project(&row, &[], 99).unwrap().state, Waiting);
-        row.needs_owner = true;
+        row.decision_until = Some(100);
+        assert_eq!(project(&row, &[], 99).unwrap().expires_ms, Some(100));
+        assert_ne!(project(&row, &[], 100).unwrap().state, Decision);
         assert_eq!(project(&row, &[], 99).unwrap().state, Decision);
     }
 
@@ -269,7 +271,7 @@ mod tests {
             ..assigned("Example 3")
         });
         candidates.push(Row {
-            needs_owner: true,
+            decision_until: Some(i64::MAX),
             ..assigned("Example 8")
         });
         let rows = group(candidates, &[], 123);

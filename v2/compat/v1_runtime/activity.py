@@ -154,10 +154,15 @@ def status_slot_free(db, now, spacing):
     prior = db.execute("SELECT value FROM ledger_meta WHERE key='activity_notice'").fetchone()
     if prior and now - json.loads(prior[0])["at"] < spacing:
         return False
+    stamp = db.execute("SELECT value FROM ledger_meta WHERE key='work_delivered'").fetchone()
+    if stamp and 0 <= now - float(stamp[0]) < spacing:
+        return False
     pending = db.execute("SELECT 1 FROM exports e JOIN inputs i ON i.remote_id=e.input_id "
                          "WHERE (e.source_key LIKE 'heartbeat:%' OR e.source_key LIKE 'stalled:%' "
                          "OR json_extract(i.data,'$.activity_notice') IS NOT NULL) "
-                         "AND (e.outcome IS NULL OR e.outcome='uncertain') LIMIT 1").fetchone()
+                         "AND (e.outcome IS NULL OR e.outcome='uncertain') "
+                         "AND coalesce(json_extract(i.data,'$.activity_notice.until'),?+1)>? LIMIT 1",
+                         (now, now)).fetchone()
     return not pending
 
 
@@ -173,9 +178,11 @@ def post_status(ledger, db, data, text, now, identity=None, **notice):
     message = dict(id=str(uuid.uuid5(NOTICE_NAMESPACE, "reply:" + source)), role="assistant", state="completed",
                    phase="final_answer", source="rust-v2-adapter",
                    parentMessageId=remote, text=text, activityNotice=True)
+    if notice.get("thread_work"):
+        message["workDeadlineMs"] = int(notice["until"] * 1000)
     message.update(identity or {})
     ledger._pseudo_timer(db, remote, "Status", sequence,
-        {"activity_notice": dict(input_id=data["remote_id"], **notice)}, message, source_id="status")
+        {"activity_notice": dict(input_id=data["remote_id"], **notice)}, message, source_id="work-status" if notice.get("thread_work") else "status")
 
 
 # A person's input that waits behind this binding's own running turn (the

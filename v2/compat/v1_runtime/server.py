@@ -200,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         binding, action = self.route(self.path)
-        if binding is None or action not in ("input", "attachments", "mirror-acks", "input-revision"):
+        if binding is None or action not in ("input", "attachments", "mirror-acks", "input-revision", "work-admission"):
             return self.answer(404, {"ok": False, "error": "route_not_found"})
         if action == "mirror-acks":
             # Acknowledgements only record transport outcomes, so they stay open
@@ -209,6 +209,18 @@ class Handler(BaseHTTPRequestHandler):
         if binding.state != "enabled":
             status = {"disabled": 503, "revoked": 410, "refused": 503}[binding.state]
             return self.answer(status, {"ok": False, "error": binding.error or "binding_" + binding.state})
+        if action == "work-admission":
+            from .work_delivery import admit
+            from .rust_client import ClientError
+            try:
+                body = self.json_body(2048)
+                if (not isinstance(body, dict) or type(body.get("deadline")) is not int
+                        or not all(isinstance(body.get(k), str) for k in ("export", "parent", "thread"))):
+                    raise ValueError()
+                allowed = admit(binding, body)
+            except (TypeError, KeyError, ValueError, ClientError):
+                return self.answer(503, {"ok": False, "error": "notice_evidence_unavailable"})
+            return self.answer(200, {"ok": True, "allowed": allowed})
         if action == "attachments":
             return self.upload(binding)
         if action == "input-revision":

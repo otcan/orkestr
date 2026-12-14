@@ -1034,6 +1034,9 @@ class Ledger:
             if current is not None and current not in ("uncertain", "superseded"):
                 raise Conflict("ack_conflict")
             record = dict(ack, ackedAtMs=int(time.time() * 1000))
+            if (data.get("activity_notice") or {}).get("thread_work"):
+                from .work_delivery import receipt
+                receipt(db, data, record)
             if current == "superseded":
                 db.execute("UPDATE exports SET ack=? WHERE seq=?", (json.dumps(record), seq))
                 return {"duplicate": False, "sequence": seq, "settled": False, "ackedThrough": self._acked_through(db)}

@@ -1166,3 +1166,15 @@ uncertain acknowledgement cannot launch work or produce a second pending
 status. Unsent stale entries are retired and late delivery reports retain
 their original keys. To stop proactive updates use the existing heartbeat
 or footer setting. No deployment needs a new timer or a new chat.
+
+Work notices require the paired relay. Stage the scoped work-admission
+handler and mirror metadata first, then the part-aware relay and adapter.
+Keep ORKESTR_V2_WORK_RELAY_V1 unset until all three match and the
+owner-only synthetic admission, withdrawal and receipt checks pass.
+Set it to 1 only on that adapter after qualification. Disable the writer
+first on rollback and settle or revoke pending notices before reverting
+either consumer. Every unsent part checks the stored deadline, current
+binding, footer policy, exact export and current scoped evidence. A failed
+admission cannot send. An uncertain delivery fences its transition without
+monopolizing the status slot beyond its lifetime. Only confirmed delivery
+starts the five-minute reminder interval.

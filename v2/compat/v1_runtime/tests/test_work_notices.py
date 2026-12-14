@@ -31,7 +31,7 @@ class WorkNotices(Base):
 
     def consume(self):
         parent, reply = self.ledger.messages()
-        self.assertEqual(parent["timerSourceId"], "status")
+        self.assertEqual(parent["timerSourceId"], "work-status")
         self.assertTrue(reply["activityNotice"])
         self.assertNotIn("needsYou", reply)
         self.assertIsNone(self.ledger.next_input())
@@ -162,3 +162,64 @@ class WorkNotices(Base):
         self.poll(360, work())
         with self.ledger.connect() as db:
             self.assertEqual(db.execute("SELECT outcome FROM exports").fetchall(), [("uncertain",)])
+
+    def test_definitely_unsent_transition_returns_and_spacing_uses_delivery_time(self):
+        from datetime import datetime, timezone
+        self.poll(0)
+        block = work("blocked", detail="Import failed")
+        self.poll(60, block)
+        first = self.ledger.messages()[1]["id"]
+        self.poll(365, block)
+        self.assertNotEqual(first, self.ledger.messages()[1]["id"])
+        self.assertIn("Blocked", self.consume())
+        done = work("verified", progress_ms=(T+381)*1000, result="Fixed")
+        self.poll(401, done)
+        parent, reply = self.ledger.messages()
+        self.ledger.acknowledge(reply["id"], dict(outcome="failed",parentPublicMessageId=parent["publicMessageId"]))
+        self.poll(461, done)
+        self.assertIn("Fixed", self.consume())
+        self.poll(521, work())
+        parent, reply = self.ledger.messages()
+        at = datetime.fromtimestamp(T+820, timezone.utc).isoformat()
+        self.ledger.acknowledge(reply["id"], dict(outcome="delivered", outboxJobId="receipt",
+            deliveredAt=at, connectorMessageIds=["part"], parentPublicMessageId=parent["publicMessageId"]))
+        self.poll(821, work())
+        self.assertEqual(self.ledger.messages(), [])
+        self.poll(1120, work())
+        self.assertIn("Still working", self.consume())
+
+    def test_expired_uncertain_never_replays_or_locks_another_transition(self):
+        self.poll(0, work(expires_ms=(T+20)*1000))
+        parent, reply = self.ledger.messages()
+        self.ledger.acknowledge(reply["id"], dict(outcome="uncertain", parentPublicMessageId=parent["publicMessageId"]))
+        with patch("time.time", return_value=T+370):
+            self.poll(370, work())
+            self.assertEqual(self.ledger.messages(), [])
+            self.poll(430, work("blocked", detail="File missing"))
+            self.assertIn("File missing", self.consume())
+            self.poll(500, work("verified", progress_ms=(T+481)*1000, result="Success"))
+            self.assertIn("Success", self.consume())
+
+    def test_admission_checks_exact_current_state_and_holds_an_unacknowledged_send(self):
+        from types import SimpleNamespace
+        from v2.compat.v1_runtime.work_delivery import admit
+        self.worker.work_notices = True
+        self.worker.deep_heartbeat = True
+        b = SimpleNamespace(ledger=self.ledger, worker=self.worker, state="enabled",
+                            config=SCOPE | dict(owner_only_verified=True, progress_updates=True))
+        self.poll(0, work())
+        parent, reply = self.ledger.messages()
+        req = dict(thread=SCOPE["public_thread_id"], parent=parent["id"], export=reply["id"],
+                   deadline=reply["workDeadlineMs"])
+        with patch("time.time", return_value=T+10), patch.object(self.worker, "call") as call:
+            call.return_value = page(work())
+            self.assertFalse(admit(b, req | dict(export="wrong")))
+            self.assertFalse(admit(b, req | dict(deadline=req["deadline"]+1)))
+            self.assertTrue(admit(b, req))
+            call.return_value = page(work("waiting", detail="Permission needed"))
+            self.assertFalse(admit(b, req))
+            call.return_value = page(work())
+            b.config["participants"] = ["member"]
+            self.assertFalse(admit(b, req))
+        self.poll(301, work())
+        self.assertEqual(self.ledger.messages(), [])

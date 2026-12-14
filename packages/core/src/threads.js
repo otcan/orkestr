@@ -109,6 +109,7 @@ const messageStringFields = [
   "remoteParentMessageId",
   "remoteKind",
   "remoteExportSequence",
+  "remoteWorkDeadline",
   "remoteProvider",
   "remoteModel",
   "remoteLayer",
