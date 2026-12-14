@@ -596,6 +596,16 @@ answers that switching is not configured. The tool keeps its own record and
 coordination log; the adapter also writes one `SWITCH orkestr-v2-wa-adapter
 conversation=... exit=... args=...` line to stderr per call and refusal.
 
+A Codex model rejection on a verified owner's Deep turn can trigger one
+automatic retry. Core closes the failed window using its normal custody and
+lease checks. If the broker proved that the attempt did no work, the adapter
+uses the root switch tool to restore the previous same-provider override from
+the current switch record, or clears it to Core's default. The retry opens a
+successor window and the chat receives a switch-back notice through the
+ordinary export path. An unavailable fallback, a refused reset or a second
+model rejection settles the input. The adapter records one operator alert per
+chat and rejected model per hour in its binding ledger and health output.
+
 ## Delivery acknowledgement
 
 `GET /threads/<id>/messages` lists, oldest first, every **unsettled** input and

@@ -198,6 +198,8 @@ class Ledger:
             initialize_fast_watch(db)
             from .recovery import initialize as initialize_recovery
             initialize_recovery(db)
+            from .model_recovery import initialize as initialize_model_recovery
+            initialize_model_recovery(db)
             from .input_revisions import initialize as initialize_input_revisions
             initialize_input_revisions(db)
             version = db.execute("SELECT value FROM ledger_meta WHERE key='schema'").fetchone()

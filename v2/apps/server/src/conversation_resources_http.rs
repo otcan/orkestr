@@ -92,9 +92,9 @@ async fn settings(
         .map_err(failure)?;
     // Retained UI bundles decode the original settings response strictly.
     let heading = query.as_deref() == Some("include_default_model=true&include_coordinator=true");
-    if (heading || query.as_deref() == Some("include_default_model=true"))
+    if (query.as_deref() == Some("include_default_model=true")
+        || (heading && value.model.is_none()))
         && value.provider == ConversationProvider::Codex
-        && value.model.is_none()
     {
         value.default_model = Some(orkestr_v2_store_sqlite::codex_default_model());
     }

@@ -27,7 +27,7 @@ from . import deep_updates
 from . import needs_you, local_reply_mirror
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
-from . import adapter_commands, goals_command, switch_command
+from . import adapter_commands, goals_command, model_recovery, switch_command
 from .goals_tasks_client import GoalsTasksClient
 from .goals_footer import FooterCache
 from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
@@ -1018,6 +1018,8 @@ class Worker:
                 return
         if not single and parallel_watch.head_failed(self, data, statuses.get("deep"), ids):
             return  # A failed slot turn: the writer answers this input.
+        if model_recovery.handle(self, data, statuses["deep"], ids, caught_up):
+            return
         notice = policy_notice(statuses["deep"], ids)
         if notice:
             self.settle_own_fast(data, statuses.get("fast"), ids)

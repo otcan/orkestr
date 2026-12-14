@@ -235,6 +235,34 @@ def capacity_error(error):
     return isinstance(message, str) and any(text in message.lower() for text in CAPACITY_TEXT)
 
 
+# Match provider errors, never arbitrary mentions of unsupported features.
+_MODEL_TOKEN = r"[a-z0-9._:/-]+"
+_UNAVAILABLE_MODEL = re.compile(
+    rf"^(?:the\s+)?['\"]?(?P<leading>{_MODEL_TOKEN})['\"]?\s+model is not supported\b|"
+    rf"^(?:the\s+)?model ['\"]?(?P<trailing>{_MODEL_TOKEN})['\"]? is not supported\b|"
+    r"^(?:unknown model|model[_ ]not[_ ](?:found|supported)|model is not supported)\b",
+    re.IGNORECASE,
+)
+
+
+def unavailable_model_error(error, requested):
+    if not isinstance(error, dict):
+        return False
+    data = error.get("data")
+    for value in (error, data, data.get("error") if isinstance(data, dict) else None):
+        if not isinstance(value, dict):
+            continue
+        if value.get("code") == "model_not_found" or value.get("codexErrorInfo") in (
+                "modelNotFound", "model_not_found"):
+            return True
+    message = error.get("message")
+    match = _UNAVAILABLE_MODEL.match(message.strip()) if isinstance(message, str) else None
+    if not match:
+        return False
+    model = match["leading"] or match["trailing"]
+    return not model or not requested or model.lower() == requested.lower()
+
+
 def policy_error(error):
     if not isinstance(error, dict):
         return False
@@ -460,6 +488,7 @@ class Channel:
         # an answer the provider's moderation withheld.
         self.side_effects = False
         self.capacity = False
+        self.unavailable_turn = None
         self.withheld = False
         self.activity = False
         self.native = None
@@ -556,6 +585,7 @@ class Channel:
             else:
                 context_and_input(params["input"], codex=True)
             self.steer_ids.add(request_id)  # burn before preparation/partial write
+            self.side_effects = True
             kind = "turn/steer"
         elif method == "CancelExecution":
             # Parent must hold Core cancellation fence for the ORIGINAL binding
@@ -585,6 +615,7 @@ class Channel:
             self.model_observed = False
             self.side_effects = False
             self.capacity = False
+            self.unavailable_turn = None
             self.withheld = False
             self.activity = False
             self.rollout_position = rollout_position(self.rollout_path)
@@ -740,11 +771,25 @@ class Channel:
             self.side_effects = True  # A sub-agent thread of this turn acted.
             return
         if method == "error":
-            if params.get("willRetry") is False and capacity_error(params.get("error")):
-                self.capacity = True
+            error = params.get("error")
+            if params.get("willRetry") is False:
+                if capacity_error(error):
+                    self.capacity = True
+                if (thread == self.native and identifier(params.get("turnId"))
+                        and unavailable_model_error(error, self.requested_model)):
+                    self.unavailable_turn = params["turnId"]
             return
         if side_effect(method, params):
             self.side_effects = True
+
+    def model_rejection(self, items=()):
+        clean = {"class": "model_unavailable"}
+        if (not items and not self.side_effects and not self.model_rerouted and not self.activity
+                and not self.cancelled and reported_model(self.requested_model)):
+            # Use only the admitted request's model. Its presence is evidence
+            # that this attempt did no work, not a string copied from an error.
+            clean["model"] = self.requested_model
+        return clean
 
     def provider(self, frame):
         require(isinstance(frame, dict), Failure.PROVIDER_OUTER)
@@ -867,6 +912,9 @@ class Channel:
                         error = turn.get("error")
                         if policy_error(error):
                             clean["turn"]["error"] = {"class": "policy"}
+                        elif (self.unavailable_turn == turn_id
+                              or unavailable_model_error(error, self.requested_model)):
+                            clean["turn"]["error"] = self.model_rejection(turn.get("items", ()))
                         elif self.capacity or capacity_error(error):
                             clean["turn"]["error"] = {"class": "capacity"}
                     clean["turn"]["sideEffects"] = self.side_effects
@@ -899,6 +947,16 @@ class Channel:
             self.pending = None
             return {"id": outer, "result": {"owned_handle": self.handle, "frame": {
                 "id": inner, "error": {"code": code if type(code) is int else 0}}}}
+        if (kind == "turn/start" and set(frame) == {"id", "error"}
+                and unavailable_model_error(frame["error"], self.requested_model)):
+            require(type(frame["id"]) is type(inner) and frame["id"] == inner,
+                    Failure.RESPONSE_CORRELATION)
+            require(self.turn is None and not self.terminal, Failure.TURN_SCHEMA)
+            self.pending = None
+            self.terminal = True
+            return {"id": outer, "result": {"owned_handle": self.handle, "frame": {
+                "id": inner, "error": {"code": 0, "message": "Model unavailable",
+                                       **self.model_rejection()}}}}
         exact(frame, ("id", "result"))
         require(type(frame["id"]) is type(inner) and frame["id"] == inner,
                 Failure.RESPONSE_CORRELATION)

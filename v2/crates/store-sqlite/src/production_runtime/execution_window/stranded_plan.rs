@@ -143,6 +143,7 @@ pub(super) async fn plan_in(
             binding_generation: r.get("binding_generation"),
             acceptable,
             worker: r.get::<&str, _>("role") == "worker",
+            fast: r.get::<&str, _>("role") == "fast",
         });
     }
     // Failed or abandoned Workers clear their own effects at commit (the
@@ -204,6 +205,15 @@ pub(super) async fn plan_in(
             (outcome, t.get::<String, _>("event_id"))
         }
     };
+    let rejected_model_with_only_fast_proposals = !abandon.is_empty()
+        && abandon.iter().all(|proposal| proposal.fast && !proposal.acceptable)
+        && outcome == Outcome::Failed
+        && sqlx::query_scalar::<_, i64>("SELECT count(*) FROM production_failure_classes WHERE event_id=? AND run_id=? AND class='model_unavailable'")
+            .bind(&terminal_event)
+            .bind(&prior_run)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)? == 1;
     // Already recorded provenance (graceful teardown that lost its window
     // retirement) must name exactly this run; anything else is not ours.
     let provenance: Vec<String> = sqlx::query_scalar("SELECT prior_run_id FROM production_retirement_provenance WHERE context_id=? AND incarnation_id=? AND supervisor_generation=?")
@@ -244,6 +254,7 @@ pub(super) async fn plan_in(
             prior_session: prior.get("session_id"),
             provenance_exists: !provenance.is_empty(),
             abandon,
+            rejected_model_with_only_fast_proposals,
             fail,
             release,
             requeue,

@@ -100,7 +100,12 @@ def admit(worker, data, merge_burst=True):
         if data.get("continued"):
             try:
                 request["expected_provider_generation"] = continuation_guard.generation(data)
-                request["continuation_source_run_id"] = data["continuation_guard"]["source_run_id"]
+                from . import model_recovery
+                if model_recovery.is_retry(data):
+                    if not model_recovery.retry_settings_match(worker, data):
+                        raise Refused("model_retry_settings_changed")
+                else:
+                    request["continuation_source_run_id"] = data["continuation_guard"]["source_run_id"]
             except ValueError as error:
                 raise Refused(str(error)) from None
             status, intake = worker.client.request("POST", "/messages", body=request, allowed=(200, 202, 409))
