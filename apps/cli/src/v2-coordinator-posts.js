@@ -4,7 +4,7 @@ export function coordinatorPosts(session, target) {
   const id = target.conversationId;
   let previous = new Set();
   let initialized = false;
-  return async (emit, history = 0) => {
+  return async (emit, history = 0, pendingSequence = 0) => {
     const response = await session.call("GET", `/api/v2/conversations/${id}/posts?limit=100`);
     const page = response.json;
     if (response.status !== 200 || page?.conversation_id !== id || !Array.isArray(page.posts)) {
@@ -18,12 +18,17 @@ export function coordinatorPosts(session, target) {
     }
     const unseen = posts.filter((post) => post.author === "coordinator" &&
       typeof post.text === "string" && !previous.has(post.id));
-    const visible = initialized ? unseen : history > 0 ? unseen.slice(-history) : [];
+    // A coordinator can attach after the terminal opens. A fast reply to the
+    // input that switched us to posts is live even with --history 0.
+    const firstLive = !initialized && pendingSequence > 0;
+    const visible = initialized ? unseen : firstLive
+      ? unseen.filter((post) => post.after_sequence >= pendingSequence)
+      : history > 0 ? unseen.slice(-history) : [];
     for (const post of visible) {
       const label = post.label || "Coordinator";
       const model = post.model ? ` · ${post.model}` : "";
       const progress = post.request_key?.startsWith("codex-coordinator-status-");
-      emit(`\n-- ${label}${model}${initialized ? "" : " (earlier)"}\n${post.text.trimEnd()}\n\n`,
+      emit(`\n-- ${label}${model}${initialized || firstLive ? "" : " (earlier)"}\n${post.text.trimEnd()}\n\n`,
         { final_answer: !progress && !label.endsWith(" · Answer part"), after_sequence: post.after_sequence });
     }
     previous = new Set(posts.map((post) => post.id));

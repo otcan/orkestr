@@ -281,6 +281,7 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
   }
   let followCoordinator = Boolean(agent.coordinator);
   let pendingSequence = 0;
+  let firstPending = 0;
   if (followCoordinator) await posts(emit, history);
   let closed = false;
   let leaving = false;
@@ -325,6 +326,7 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
           awaiting = true;
           followCoordinator = Boolean(result.coordinator);
           pendingSequence = result.sequence || 0;
+          if (!firstPending) firstPending = pendingSequence;
         }
         emit(`${result.notice}\n`);
       }).catch((error) => emit(`Not sent: ${error?.message || error}\n`)).finally(() => {
@@ -347,7 +349,7 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
         await posts((text, post) => {
           emit(text);
           if (post?.final_answer && post.after_sequence >= pendingSequence) awaiting = false;
-        }, history).catch(() => emit("Coordinator posts unavailable. Retrying.\n"));
+        }, history, firstPending).catch(() => emit("Coordinator posts unavailable. Retrying.\n"));
       } else cursor = await streamUpdates(session, target, cursor, (text, update) => {
         emit(text);
         if (update.final_answer) awaiting = false;

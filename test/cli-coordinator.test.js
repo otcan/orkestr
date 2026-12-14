@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -327,4 +327,64 @@ test("native V2 attach resumes only the matching active coordinator and restores
   assert.equal(ok.code, 0, ok.stderr);
   assert.deepEqual(f.calls.filter(([cmd]) => cmd === "codex"), [["codex", "resume", codexSession]]);
   assert.equal(f.behavior.service, "active");
+});
+
+test("watch follows only new public events, across partial writes, without taking the worker lock", async (t) => {
+  const f = await fixture(t);
+  const day = path.join(f.codexHome, "sessions", "2026", "01", "01");
+  await fs.mkdir(day, { recursive: true });
+  const file = path.join(day, "rollout-example-" + codexSession + ".jsonl");
+  const frame = (type, payload) => JSON.stringify({ type, payload }) + "\n";
+  const event = (type, message, phase) => frame("event_msg", { type, message, phase });
+  await fs.writeFile(file, event("agent_message", "history") + "incomplete");
+  let tick = 0;
+  const result = await f.run(["coordinator", "watch"], { sleepImpl: async () => {
+    if (++tick === 1) {
+      assert.equal(spawnSync("flock", ["-xn", path.join(f.stateDir, "worker.lock"), "true"]).status, 0);
+      await fs.appendFile(file, "\n" + event("task_started") + event("user_message", "hidden envelope")
+        + event("agent_message", "Checking", "commentary")
+        + frame("response_item", { type: "function_call", name: "test_tool", arguments: "private" })
+        + frame("response_item", { type: "function_call_output", output: "private" })
+        + event("agent_message", "Done\x1b", "final_answer").trimEnd());
+    } else if (tick === 2) await fs.appendFile(file, "\n" + event("task_complete"));
+    else f.signals.emit("SIGINT");
+  } });
+  assert.equal(result.code, 130, result.stderr);
+  assert.match(result.stdout, /Turn started\nIncoming message\nUpdate · Checking\nTool · test_tool\nAnswer · Done\nTurn finished\n$/);
+  assert.doesNotMatch(result.stdout, /private|hidden|incomplete|history/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.behavior.service, "active");
+});
+
+test("a real child hangup restores service with the in-session input intact exactly once", { timeout: 10000 }, async (t) => {
+  const f = await fixture(t);
+  let starts = 0;
+  const dbPath = path.join(f.stateDir, "coordinator.sqlite3");
+  f.behavior.run = (command, args, options, child) => {
+    if (command === "sudo" && args[2] === "start") {
+      starts++;
+      assert.equal(spawnSync("flock", ["-xn", path.join(f.stateDir, "worker.lock"), "true"]).status, 0);
+      return false;
+    }
+    if (command !== "codex") return false;
+    assert.equal(f.behavior.service, "inactive");
+    assert.equal(options.env.ORKESTR_POST_DRY_RUN, "1");
+    assert.deepEqual(args, ["resume", codexSession]);
+    const terminal = spawn(process.execPath, ["-e", `
+      const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+      db.exec("INSERT INTO inbox VALUES (1, 'during-attach', 1, 0)");
+      db.close();
+      process.kill(process.pid, "SIGHUP");
+    `, dbPath], { ...options, env: {} });
+    terminal.once("error", (e) => child.emit("error", e));
+    terminal.once("exit", (code, signal) => child.emit("exit", code, signal));
+    return true;
+  };
+  const result = await f.run(["attach", "--coordinator", "codex"]);
+  assert.equal(result.code, 129, result.stderr);
+  assert.equal(starts, 1);
+  assert.equal(f.behavior.service, "active");
+  assert.equal(f.db.prepare("SELECT value FROM meta WHERE name = 'session'").get().value, codexSession);
+  assert.deepEqual(f.db.prepare("SELECT key FROM inbox WHERE done=0").all().map(row => row.key), ["during-attach"]);
+  assert.deepEqual(await f.audit(), [["park", "stopped"], ["release", "restarted"], ["attach", "interrupted"]]);
 });

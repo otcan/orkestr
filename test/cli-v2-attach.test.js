@@ -365,3 +365,38 @@ test("numbered --chat receives coordinator replies once and never opens a Deep w
   assert.equal(calls.filter(({ key }) => key.endsWith("/messages")).length, 1);
   assert.ok(calls.every(({ key }) => !/\/(window|updates|delivered)\b/.test(key)));
 });
+
+test("--history 0 still prints an immediate live answer when a coordinator attaches mid-chat", { timeout: 5000 }, async () => {
+  const { env } = await fixture();
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  const stdout = capture();
+  const stderr = capture();
+  const calls = [];
+  let reads = 0;
+  const page = { json: { conversation_id: conversationId, updates: [] } };
+  const entry = { conversation_id: conversationId, author: "coordinator", created_ms: 42 };
+  const routes = baseV2Routes({
+    [`GET ${conv}/updates?before_sequence=${Number.MAX_SAFE_INTEGER}&limit=1`]: page,
+    [`GET ${conv}/updates?after_sequence=0&limit=100`]: page,
+    [`POST ${conv}/messages`]: { status: 202, json: {
+      message_id: threadId, event_id: routeId, sequence: 10, disposition: "coordinator_attached",
+    } },
+    [`GET ${conv}/posts?limit=100`]: () => {
+      if (++reads === 2) setImmediate(() => stdin.end());
+      return { json: { conversation_id: conversationId, posts: [
+        { ...entry, id: "p1", after_sequence: 9, text: "Previous answer" },
+        { ...entry, id: "p2", after_sequence: 10, text: "Immediate answer" },
+      ] } };
+    },
+  });
+  stdin.write("First question\n");
+  const code = await runCli(["attach", "--conversation", conversationId, "--chat", "--history", "0"], {
+    env, stdin, stdout, stderr, sleepImpl: () => new Promise((resolve) => setImmediate(resolve)),
+    v2RequestImpl: v2Server(routes, calls),
+  });
+  assert.equal(code, 0, stderr.text());
+  assert.equal(stdout.text().split("Immediate answer").length - 1, 1, stdout.text());
+  assert.doesNotMatch(stdout.text(), /Previous answer|earlier|Left before/);
+  assert.ok(calls.every(({ key }) => !key.endsWith("/window")));
+});

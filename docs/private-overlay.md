@@ -69,6 +69,10 @@ that user's `.codex`). The commands use the configured Claude job's
   The terminal respects the message receipt and never opens a second window
   for an input Core assigned to the coordinator. Terminal inputs do not
   provide ledger approval evidence.
+- `orkestr coordinator watch` follows new Codex messages, tool names and turn
+  outcomes in the saved session. It leaves the worker running. Incoming
+  envelopes, tool arguments, results and model reasoning stay hidden.
+  Press Ctrl-C to stop watching, then reopen after a session change.
 - `orkestr coordinator status --json` reads the attachment and the worker
   database. The last reply is the most recent completed Codex outbox reply
   with receipts, even when Claude is selected.

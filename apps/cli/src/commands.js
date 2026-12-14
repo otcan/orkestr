@@ -2379,6 +2379,7 @@ Common thread commands:
   orkestr attach --conversation <v2-conversation-id> [--print] [--read-only] [--chat] [--history n] [--json]
   orkestr attach --coordinator claude|codex [--read-only]
   orkestr coordinator status [--json]
+  orkestr coordinator watch
   orkestr coordinator switch codex|claude [--yes] [--dry-run]
   orkestr send <thread-name-or-id> "<message>" [--reply-whatsapp|--no-reply-whatsapp] [--idempotency-key <key>] [--json]
   orkestr switch <thread-name-or-id> [codex|claude] [--model m] [--effort e] [--now] [--reason text] [--json]

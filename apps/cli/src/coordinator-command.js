@@ -1,3 +1,4 @@
+import { watchCoordinator } from "./coordinator-watch.js";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -221,6 +222,11 @@ async function switchCoordinator(config, ctx, provider, { yes, dryRun }) {
 
 export async function coordinatorCommand(argv, ctx) {
   const [action, ...args] = argv;
+  if (action === "watch" && !args.length) {
+    const config = coordinatorConfig(ctx);
+    return withCoordinatorSignals(ctx, (control) => withAudit(config, ctx, (audit) =>
+      audit("watch", "codex", () => watchCoordinator(config, ctx, control))));
+  }
   if (action === "status" && (args.length === 0 || (args.length === 1 && args[0] === "--json"))) {
     return coordinatorStatus(coordinatorConfig(ctx), args, ctx);
   }
@@ -229,5 +235,5 @@ export async function coordinatorCommand(argv, ctx) {
     && flags.every((flag) => flag === "--yes" || flag === "--dry-run") && new Set(flags).size === flags.length) {
     return switchCoordinator(coordinatorConfig(ctx), ctx, provider, { yes: flags.includes("--yes"), dryRun: flags.includes("--dry-run") });
   }
-  throw new Error("Usage: orkestr coordinator status [--json] | switch codex|claude [--yes] [--dry-run]");
+  throw new Error("Usage: orkestr coordinator status [--json] | watch | switch codex|claude [--yes] [--dry-run]");
 }
