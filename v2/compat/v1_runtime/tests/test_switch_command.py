@@ -27,6 +27,7 @@ class FakeSwitcher(Switcher):
         super().__init__(tool="/nonexistent", records="/nonexistent")
         self.chats, self._history, self.calls = chats, list(history), []
         self.refuse = None
+        self.apply_result = None
 
     def call(self, args, kind):
         self.calls.append(list(args))
@@ -44,14 +45,21 @@ class FakeSwitcher(Switcher):
                               "applied: revert of R1: 1 restored, 0 skipped\nrecord: /r/R2.json\n"), ""
         layer, to = args[args.index("--layer") + 1], args[args.index("--to") + 1]
         provider = args[args.index("--provider") + 1] if "--provider" in args else None
-        plan = "plan: %s -> %s for 1 conversation(s)%s\n  Chat   codex:gpt-a/medium -> %s:%s/medium\n" % (
-            layer, to, " (PROVIDER SWITCH to %s)" % provider if provider else "", provider or "codex", to)
+        current = self.chats[0]
+        effort = args[args.index("--effort") + 1] if "--effort" in args else "default"
+        effort = current["effort"] if effort == "default" else effort
+        before = "{provider}:{model}/{effort}".format(**current)
+        plan = "plan: %s -> %s for 1 conversation(s)%s\n  Chat   %s -> %s:%s/%s\n" % (
+            layer, to, " (PROVIDER SWITCH to %s)" % provider if provider else "",
+            before, provider or current["provider"], to, effort)
         if provider:
             plan += "WARNING: provider switch to %s: ...\n" % provider
             if "--yes" not in args and "--dry-run" not in args:
                 return 2, "", "refused: provider switch needs --yes"
         if "--dry-run" in args:
             return 0, plan + "dry run: nothing changed\n", ""
+        if self.apply_result is not None:
+            return self.apply_result
         return 0, plan + "applied: %s -> %s, scope %s: 1 changed, 0 skipped\nrecord: /r/R9.json\n" % (
             layer, to, args[args.index("--scope") + 1]), ""
 
@@ -105,8 +113,51 @@ class SwitchCommandTests(Harness):
         expected = parse("/switch deep gpt-b high all from gpt-a")
         for text in ("/switch gpt-b high all from gpt-a", "/switch model gpt-b high all from gpt-a"):
             self.assertEqual(parse(text), expected)
-        self.answer("/switch gpt-b high")
-        self.assertEqual(self.applied()[0][:4], ["--layer", "deep", "--to", "gpt-b"])
+
+    def test_unqualified_switch_applies_and_reports_model_and_effort(self):
+        self.tool.chats[0]["effort"] = "xhigh"
+        reply = self.answer("/switch gpt-b high")
+        dry, apply = self.tool.calls[1:]
+        args = ["--layer", "deep", "--to", "gpt-b", "--effort", "high", "--scope", self.conversation]
+        self.assertEqual(dry, args + ["--dry-run"])
+        self.assertEqual(apply[:len(args)], args)
+        self.assertNotIn("--dry-run", apply)
+        self.assertIn("Chat: codex:gpt-a/xhigh → codex:gpt-b/high", reply)
+        self.assertIn("1 changed, 0 skipped", reply)
+
+    def test_reply_uses_the_apply_result_when_only_the_model_changes(self):
+        self.tool.chats[0]["effort"] = "xhigh"
+        self.tool.apply_result = (0, "plan: chat model -> gpt-b for 1 conversation(s)\n"
+                                  "  Chat   codex:gpt-a/xhigh -> codex:gpt-b/xhigh\n"
+                                  "applied: deep -> gpt-b: 1 changed, 0 skipped\n", "")
+        reply = self.answer("/switch gpt-b high")
+        self.assertIn("codex:gpt-a/xhigh → codex:gpt-b/xhigh", reply)
+        self.assertNotIn("→ codex:gpt-b/high", reply)
+        self.assertIn("effort high was ignored", reply)
+        self.assertIn("the tool gave no reason", reply)
+        self.assertIn(switch_command.HELP, reply)
+
+    def test_default_effort_is_reported_as_ignored(self):
+        reply = self.answer("/switch gpt-b default")
+        self.assertIn("codex:gpt-a/medium → codex:gpt-b/medium", reply)
+        self.assertIn("Effort 'default' was ignored because the switch tool treats it as an omitted effort", reply)
+        self.assertIn(switch_command.HELP, reply)
+
+    def test_effort_only_wrong_tokens_and_slash_form_show_supported_syntax(self):
+        for text, reason in (
+            ("/switch high", "Ignored effort 'high' because a model name is required first. Nothing changed."),
+            ("/switch gpt-b sideways", "I did not understand 'sideways'."),
+            ("/switch gpt-b all high", "I did not understand 'high'."),
+            ("/model gpt-b all", "I did not understand 'all' for /model."),
+            ("/switch gpt-b/high", "Did you mean `/switch gpt-b high`?"),
+        ):
+            with self.subTest(text=text):
+                reply = self.answer(text)
+                self.assertIn(reason, reply)
+                for form in ("/switch <model> [effort]", "/switch deep <model> [effort]", "/model <name> [effort]",
+                             "/switch status", "/switch back", "/switch yes", "/switch help"):
+                    self.assertIn(form, reply)
+        self.assertEqual(self.tool.calls, [])
 
     def test_retired_fast_commands_do_not_even_read_tool_status(self):
         for text in ("/switch fast gpt-b", "/switch fast claude", "/switch fast codex"):
@@ -191,7 +242,7 @@ class SwitchCommandTests(Harness):
         self.assertEqual(apply[:8], dry[:8])
         self.assertIn("--reason", apply)
         self.assertNotIn("--dry-run", apply)
-        self.assertIn("Chat: codex:gpt-a/medium → codex:gpt-b/medium", text)
+        self.assertIn("Chat: codex:gpt-a/medium → codex:gpt-b/high", text)
         self.assertIn("/switch back to undo.", text)
 
     def test_agent_all_and_from_forms(self):

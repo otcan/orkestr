@@ -22,7 +22,7 @@ import time
 import uuid
 
 from .participants import split_header
-from .switch_tool import Switcher, first_line, log, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
+from .switch_tool import Switcher, first_line, log, plan_details, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
 
 COMMAND = re.compile(r"^/(?:status$|help$|(?:switch|model)(?:\s|$))", re.I)
 # Starts with a letter or digit: a value can never be read as an option (`--yes`, `-x`).
@@ -40,18 +40,21 @@ PENDING_KEY = "switch_pending"
 NAMESPACE = uuid.UUID("2a7c4e91-5b3d-4f08-9e6a-c1d2b3a4f5e6")
 FOOTER = "\n\n⚙️ WhatsApp command · no model turn"
 PLAN_LIMIT = 6
-HELP = ("Model switch (owner only, handled without a model turn):\n"
-        "/model: show this chat's agent model and effort\n"
-        "/model <name> [effort]: set this chat's agent model\n"
-        "/switch status: this chat's agent model, plus all chats\n"
-        "/switch <model> [effort]: this chat's agent\n"
+HELP = ("Model switch (owner only, handled without a model turn)\n"
+        "/model · show this chat's agent model and effort\n"
+        "/model <name> [effort] · set this chat's agent model and optional effort\n"
+        "/switch status · this chat's agent model, plus all chats\n"
+        "/switch <model> [effort] · set this chat's agent model and optional effort\n"
+        "/switch deep <model> [effort] · alias for /switch <model> [effort]\n"
         "  add `all` for every Codex chat, `from <old>` to change only chats on <old>\n"
-        "  `default` as model or effort clears the override\n"
-        "/switch claude | /switch codex: this chat to that provider's default model (asks /switch yes)\n"
-        "/switch <codex model> for claude: move the Claude chats to Codex (asks /switch yes)\n"
-        "/switch back: undo the latest switch of this chat; /switch back all: the latest fallback switch\n"
-        "/switch yes: confirm a provider switch within 2 minutes\n"
-        "Example: /switch gpt-6.1-sol high")
+        "  `default` as model clears the model override\n"
+        "/switch claude | /switch codex · switch to that provider's default model (asks /switch yes)\n"
+        "/switch <codex model> for claude · move the Claude chats to Codex (asks /switch yes)\n"
+        "/switch back · undo the latest switch of this chat\n"
+        "/switch back all · undo the latest fallback switch\n"
+        "/switch yes · confirm a provider switch within 2 minutes\n"
+        "/switch help · show these forms\n"
+        "Try /switch gpt-6.1-sol high")
 WHATSAPP_HELP = ("*Orkestr help*\n\n"
                  "Send an ordinary message to talk to this chat.\n\n"
                  "/status · current thread result, wait and next step (owner only)\n\n"
@@ -88,37 +91,45 @@ def parse(text):
     """Parse one adapter model command."""
     parts = text.split()
     words = parts[1:]
-    if parts and parts[0].lower() == "/model":
-        if not words:
-            return {"op": "status", "chat_only": True}
-        if (len(words) > 2 or not model_ok(words[0]) or
-                (len(words) == 2 and words[1].lower() not in (*EFFORTS, "default"))):
-            raise Invalid("Use /model [name] [effort] for this chat, or /switch help.")
+    chat_only = bool(parts and parts[0].lower() == "/model")
+    if chat_only and not words:
+        return {"op": "status", "chat_only": True}
     if any(denied(w) for w in words):
         raise Invalid("Fable models are not allowed.")
     low = [w.lower() for w in words]
-    if not words or low == ["help"]:
-        return {"op": "help"}
-    if low == ["status"]:
-        return {"op": "status"}
-    if low == ["yes"]:
-        return {"op": "yes"}
-    if low in (["back"], ["back", "all"]):
-        return {"op": "back", "all": len(low) == 2}
-    if low[0] == "fast":
-        raise Invalid(RETIRED_FAST)
-    # Keep Deep as a compatibility alias for the primary agent/tool layer.
-    if low[0] in ("deep", "model", "provider"):
-        provider_form = low[0] == "provider"
-        words, low = words[1:], low[1:]
-        if provider_form and low not in (["codex"], ["claude"]):
-            raise Invalid("Use /switch provider codex|claude.")
-    if low in (["claude"], ["codex"]):
-        return {"op": "provider", "layer": "deep", "provider": low[0]}
-    if not words or not model_ok(words[0]):
-        raise Invalid("Give a model name, for example /switch gpt-6.1-sol.")
-    out = {"op": "set", "layer": "deep", "model": words[0], "effort": None, "scope": "chat", "from": None}
-    i = 1
+    if not chat_only:
+        if not words or low == ["help"]:
+            return {"op": "help"}
+        if low in (["status"], ["yes"]):
+            return {"op": low[0]}
+        if low in (["back"], ["back", "all"]):
+            return {"op": "back", "all": len(low) == 2}
+        if low[0] == "fast":
+            raise Invalid(RETIRED_FAST)
+        # Deep and model are compatibility aliases for the primary agent.
+        if low[0] in ("deep", "model", "provider"):
+            provider_form = low[0] == "provider"
+            words, low = words[1:], low[1:]
+            if provider_form and low not in (["codex"], ["claude"]):
+                raise Invalid("Use /switch provider codex|claude.")
+        if low in (["claude"], ["codex"]):
+            return {"op": "provider", "layer": "deep", "provider": low[0]}
+    if not words:
+        raise Invalid("Give a model name.")
+    if low[0] in EFFORTS:
+        raise Invalid("Ignored effort %r because a model name is required first. Nothing changed." % words[0])
+    model = words[0]
+    if not model_ok(model):
+        name, _, effort = model.partition("/")
+        if model_ok(name) and name.lower() not in EFFORTS and effort.lower() in EFFORTS:
+            prefix = " ".join(parts[:len(parts) - len(words)])
+            raise Invalid("Did you mean `%s %s %s`?" % (prefix, name, effort))
+        raise Invalid("Invalid model name %r." % model)
+    effort = low[1] if len(low) > 1 and low[1] in (*EFFORTS, "default") else None
+    i = 2 if effort else 1
+    if chat_only and i < len(words):
+        raise Invalid("I did not understand %r for /model." % words[i])
+    out = {"op": "set", "layer": "deep", "model": model, "effort": effort, "scope": "chat", "from": None}
     while i < len(words):
         w = low[i]
         if w == "all" and out["scope"] == "chat":
@@ -129,8 +140,6 @@ def parse(text):
         elif w == "from" and i + 1 < len(words) and out["from"] is None and model_ok(words[i + 1]):
             out["from"] = words[i + 1]
             i += 1
-        elif (w in EFFORTS or w == "default") and out["effort"] is None and i == 1:
-            out["effort"] = w
         else:
             raise Invalid("I did not understand %r." % words[i])
         i += 1
@@ -265,8 +274,19 @@ def undo_hint(args):
     return "/switch back to undo."
 
 
-def applied_text(args, out, plan):
-    lines = plan[1]
+def effort_notice(effort, ignored):
+    if effort == "default":
+        return "Effort 'default' was ignored because the switch tool treats it as an omitted effort."
+    return bullet(ignored)
+
+
+def applied_text(args, out, effort):
+    # Apply recomputes the plan, so its rows can differ from the dry run.
+    header, lines, ignored = plan_details(out, effort)
+    if planned_count(header) == 0:
+        text = "Nothing changed. The tool found no changes to apply."
+        notice = effort_notice(effort, ignored)
+        return text + ("\n" + notice + "\n\n" + HELP if notice else "")
     out_lines = (out or "").splitlines()
     summary = next((l[len("applied: "):] for l in out_lines if l.startswith("applied: ")), "")
     counts = re.search(r"(\d+) (?:changed|restored), (\d+) skipped", summary)
@@ -276,13 +296,22 @@ def applied_text(args, out, plan):
         text = "✅ Switched back"
     else:
         where = {"codex": "all Codex chats", "claude": "the Claude chats"}.get(scope, "this chat")
-        text = "✅ Agent switched for %s" % where
+        text = ("Agent switch for %s" if counts and counts[1] == "0" else "✅ Agent switched for %s") % where
     if counts:
         text += " (%s changed, %s skipped)" % counts.groups()
-    text += ":\n" + bullet(lines) if lines else "."
+    text += "." if not lines or skipped else ":\n" + bullet(lines)
     if skipped:
-        text += "\nNot changed: " + "; ".join(skipped[:4])
-    return text + "\n" + ("/switch back to undo." if "--revert" in args else undo_hint(args))
+        if lines:
+            text += "\nApply plan\n" + bullet(lines)
+        text += "\nSkipped\n" + bullet(skipped)
+    if not counts or counts[1] != "0":
+        text += "\n" + ("/switch back to undo." if "--revert" in args else undo_hint(args))
+    notice = effort_notice(effort, ignored)
+    if effort and not notice and (not lines or any(": server stored " in line for line in skipped)):
+        notice = "The tool did not report whether effort %s was applied. Check /switch status." % effort
+    if notice:
+        text += "\n" + notice + "\n\n" + HELP
+    return text
 
 
 def execute(switcher, conversation, args, confirmed=False):
@@ -293,25 +322,34 @@ def execute(switcher, conversation, args, confirmed=False):
     code, out, err = switcher.call(args + ["--dry-run"] + (["--yes"] if confirmed else []), "dry")
     log(conversation, args + ["--dry-run"], code)
     if code != 0:
-        return "❌ /switch refused: %s" % reason(err, code), None
-    plan = plan_lines(out)
-    if plan[0] is None and "--revert" in args:
+        text = "❌ /switch refused: %s. Nothing was applied." % reason(err, code).rstrip(".")
+        return text + ("\n\n" + HELP if code == 2 else ""), None
+    effort = args[args.index("--effort") + 1] if "--effort" in args else None
+    header, lines, ignored = plan_details(out, effort)
+    if header is None and "--revert" in args:
         # "nothing to revert ..." or "... superseded ...": the tool says why.
         return "Nothing to switch back: %s" % (first_line(out) or "no switch in effect."), None
-    if planned_count(plan[0]) == 0:
+    if planned_count(header) == 0:
+        if effort:
+            text = "Nothing changed. The tool planned no update for the requested model and effort %s." % effort
+            notice = effort_notice(effort, ignored)
+            return text + ("\n" + notice if notice else "") + "\n\n" + HELP, None
         return "Nothing to change: already on that setting.", None
-    if not confirmed and ("--provider" in args or "PROVIDER SWITCH" in (plan[0] or "") or "WARNING" in out):
+    if not confirmed and ("--provider" in args or "PROVIDER SWITCH" in (header or "") or "WARNING" in out):
         provider = args[args.index("--provider") + 1] if "--provider" in args else "the previous provider"
         text = ("⚠️ Provider switch to %s:\n%s\nEach chat finishes its current turn, then continues on %s "
                 "with a one-time handoff. Reply /switch yes within 2 minutes to apply."
-                % (provider, bullet(plan[1]), provider))
+                % (provider, bullet(lines), provider))
+        notice = effort_notice(effort, ignored)
+        if notice:
+            text += "\n" + notice + "\n\n" + HELP
         return text, {"args": args, "expires_at": time.time() + CONFIRM_S, "conversation": conversation}
     full = args + reason_args + (["--yes"] if confirmed else [])
     code, out, err = switcher.call(full, "apply")
     log(conversation, full, code, "applied" if code in (0, 1) else "failed")
     if code not in (0, 1):
         return "❌ /switch did not apply: %s" % reason(err, code), None
-    return applied_text(args, out, plan), None
+    return applied_text(args, out, effort), None
 
 
 def answer(switcher, ledger, data, now=None):

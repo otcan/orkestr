@@ -94,7 +94,12 @@ def reason(err, code):
 
 def plan_lines(out):
     """(header, [change lines]) from the tool's plan output."""
-    header, lines = None, []
+    return plan_details(out)[:2]
+
+
+def plan_details(out, effort=None):
+    """Parse the tool's plan, including any departure from an explicit effort."""
+    header, lines, ignored = None, [], []
     for raw in (out or "").splitlines():
         if raw.startswith("plan:") and header is None:
             header = raw[5:].strip()
@@ -102,8 +107,14 @@ def plan_lines(out):
             # "  <name padded to 40> <before> -> <after>[  [note]]"; values have no spaces.
             match = PLAN_ROW.match(raw)
             if match:
-                lines.append("%s: %s → %s%s" % (match[1].strip(), match[2], match[3], match[4].rstrip()))
-    return header, lines
+                name, before, after, note = match.groups()
+                name = name.strip()
+                lines.append("%s: %s → %s%s" % (name, before, after, note.rstrip()))
+                actual = after.rpartition("/")[2]
+                if effort and effort != "default" and actual != effort:
+                    why = note.strip() if note.lstrip().startswith("[effort ") else "(the tool gave no reason)"
+                    ignored.append("%s: effort %s was ignored. The tool reported %s %s." % (name, effort, actual, why))
+    return header, lines, ignored
 
 
 def planned_count(header):
