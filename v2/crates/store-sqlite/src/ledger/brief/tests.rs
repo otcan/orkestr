@@ -285,3 +285,31 @@ async fn newer_vendor_wait_does_not_hide_another_tasks_repair_or_override_an_own
     assert!(snapshot().await.owner_action.is_some());
     lab.finish().await;
 }
+
+#[tokio::test]
+async fn issues_include_a_blocking_dependency_but_not_an_ordinary_schedule() {
+    let lab = Lab::named("dependency-attention").await;
+    let snapshot = || async {
+        lab.store()
+            .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+            .await
+            .unwrap()
+            .brief
+            .unwrap()
+    };
+    let scheduled = lab.task("scheduled").await;
+    lab.agent("scheduled-check", wait(scheduled, lab_now() + 3_600_000))
+        .await
+        .unwrap();
+    let before = snapshot().await;
+    assert!(!before.attention);
+    assert_eq!(before.work[0].state, ThreadWorkState::Waiting);
+    let blocked = lab.task("blocked").await;
+    lab.agent("missing-data", record(blocked, "missing-input", None))
+        .await
+        .unwrap();
+    let after = snapshot().await;
+    assert_eq!(after.work[0].state, ThreadWorkState::Blocked);
+    assert!(after.attention);
+    lab.finish().await;
+}

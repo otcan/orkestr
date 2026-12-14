@@ -134,6 +134,12 @@ pub(super) async fn read(
         view.attention = true;
     }
     view.work = super::thread_work::read(c, owner, here, now, goals).await?;
+    // A scheduled review on the focused task must not hide a different
+    // blocked outcome from the issues list. Keep the focus fields together.
+    view.attention |= view
+        .work
+        .iter()
+        .any(|row| row.state == ThreadWorkState::Blocked);
     Ok(view)
 }
 
