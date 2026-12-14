@@ -464,3 +464,52 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
     check_pin("no-pin-directory").await;
     case.finish().await;
 }
+
+#[tokio::test]
+async fn terminal_routes_to_live_coordinator_without_granting_ledger_provenance() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, _) = pin(&case, session);
+    let now = seconds();
+    beat(&case, session, now, now + 120);
+    let cli = |text| request(&format!("cli-attach-{}", Uuid::new_v4()), text);
+    let input = cli("check my progress");
+    let first = post(&case, &store, case.browser(), case.home(), input.clone()).await;
+    assert_eq!(
+        first.receipt.disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    assert_eq!(
+        disposition(&store, &first.receipt).await,
+        ("retired".into(), Some("coordinator_attached".into()))
+    );
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT owner_input_source FROM message_request_sources WHERE message_id=?",
+    )
+    .bind(first.receipt.message_id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert!(source.is_none());
+    for (credential, other) in [
+        (case.token(), cli("generic API")),
+        (
+            case.browser(),
+            request("cli-attach-not-a-uuid", "generic API"),
+        ),
+        (
+            case.browser(),
+            cli("[Operator note (not typed by Example)]\n\nExample"),
+        ),
+    ] {
+        let saved = post(&case, &store, credential, case.home(), other).await;
+        assert!(saved.receipt.disposition.is_none());
+    }
+    beat(&case, session, now - 90, now - 20);
+    let replay = post(&case, &store, case.browser(), case.home(), input).await;
+    assert_eq!(replay.receipt.message_id, first.receipt.message_id);
+    assert_eq!(replay.receipt.disposition, first.receipt.disposition);
+    let fallback = post(&case, &store, case.browser(), case.home(), cli("new work")).await;
+    assert!(fallback.receipt.disposition.is_none());
+    case.finish().await;
+}

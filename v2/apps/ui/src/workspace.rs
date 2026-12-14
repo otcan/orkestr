@@ -231,7 +231,7 @@ pub fn Workspace(
     let list_shown = !collapsed();
     let activity = header
         .as_ref()
-        .and_then(|e| orkestr_v2_ui::sidebar::activity_label(&e.activity));
+        .and_then(orkestr_v2_ui::sidebar::entry_activity);
     // The heading's model line is read again after chat settings close.
     let models_key = format!(
         "{}-{}-{}",

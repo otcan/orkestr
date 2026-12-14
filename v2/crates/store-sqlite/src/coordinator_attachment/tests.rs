@@ -58,6 +58,36 @@ async fn coordinator_validates_heartbeat_file_next_to_a_custom_pin() {
         pin_uid == 0,
         "normal configuration requires a root-owned pin"
     );
+    let observed = case
+        .store()
+        .clone()
+        .with_coordinator_fixture(config.clone(), pin_uid);
+    assert_eq!(observed.working_coordinator().await, None);
+    for (hint, age, bound, expected) in [
+        (json!(true), 0u64, true, true),
+        (json!(false), 0, true, false),
+        (json!("true"), 0, true, false),
+        (json!(true), 65, true, false),
+        (json!(true), 0, false, false),
+    ] {
+        let sid = if bound { session } else { Uuid::new_v4() };
+        fs::write(
+            &heartbeat,
+            json!({"session":sid,"refreshed_at":now-age,"live_until":now+120,"working":hint})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            observed.working_coordinator().await,
+            expected.then(|| case.home().clone())
+        );
+        assert_eq!(attachment().is_some(), bound);
+    }
+    fs::write(
+        &heartbeat,
+        json!({"session":session,"refreshed_at":now,"live_until":now+120}).to_string(),
+    )
+    .unwrap();
     for mode in [0o660, 0o642] {
         fs::set_permissions(&config, fs::Permissions::from_mode(mode)).unwrap();
         assert!(attachment().is_none(), "unsafe pin mode {mode:o}");

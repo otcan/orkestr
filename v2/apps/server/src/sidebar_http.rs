@@ -583,6 +583,16 @@ pub(crate) async fn read(
         now_ms(),
     );
     apply_visibility(&mut page, &list.hidden, query.include_hidden);
+    if let Some(id) = state.store.working_coordinator().await {
+        if let Some(entry) = page
+            .entries
+            .iter_mut()
+            .find(|row| !row.hidden && !row.read_only && row.conversation_id.as_ref() == Some(&id))
+        {
+            entry.coordinator = true;
+            entry.activity.deep = true;
+        }
+    }
     if query.include_goals && headers.contains_key(header::COOKIE) {
         let visible = page
             .entries
