@@ -365,12 +365,13 @@ function footerMessageType(deliveryType = "", message = {}) {
 
 // Only the coordinator post's own label carries the observed turn state.
 // Its standalone delivery must remain final for acknowledgements and retries.
+// Keep words for screen readers. A finished turn makes no claim about task success.
 const coordinatorStates = new Map([
-  ["Coordinator · Working", "Working"],
-  ["Coordinator · Starting", "Starting"],
-  ["Coordinator · Interrupted", "Interrupted"],
-  ["Coordinator · Answer part", "Answer part"],
-  ["Coordinator · Finished", "Finished"],
+  ["Coordinator · Working", { label: "🟢 Working", type: "update" }],
+  ["Coordinator · Starting", { label: "🟠 Starting", type: "update" }],
+  ["Coordinator · Interrupted", { label: "🔴 Interrupted", type: "update" }],
+  ["Coordinator · Answer part", { label: "🟢 Answer part", type: "update" }],
+  ["Coordinator · Finished", { label: "🔵 Finished", type: "final" }],
 ]);
 
 function coordinatorPostActivity(message, messages) {
@@ -393,10 +394,10 @@ export function whatsappDebugFooter({ message = {}, thread = {}, messages = [], 
   const mode = codexModeDebugValue(message, thread);
   const runtimeSurface = runtimeSurfaceDebugValue(thread);
   const activity = coordinatorPostActivity(message, messages);
-  const type = activity && activity !== "Finished" ? "update" : footerMessageType(deliveryType, message);
+  const type = activity?.type ?? footerMessageType(deliveryType, message);
   const identity = remoteRuntimeReply(message, env) ? [
     singleAgentFooter(message),
-    ...(activity ? [activity] : []),
+    ...(activity ? [activity.label] : []),
     `msg:*${type}*`,
   ] : [
     `dbg: ${agent}/${modelDebugLabel(message, thread, env)}`,
