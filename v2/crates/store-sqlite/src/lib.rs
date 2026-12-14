@@ -55,6 +55,7 @@ mod open_error;
 pub mod operator_alerts;
 pub use message_revisions::MessageRevisionError;
 pub mod browser_devices;
+pub mod model_rejection_rollback;
 pub mod owner_password;
 mod paths;
 mod pool;
