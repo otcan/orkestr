@@ -30,7 +30,7 @@ export function coordinatorConfig(ctx) {
     || !jobIdPattern.test(claudeJobId || "") || !sessionIdPattern.test(claudeSessionId || "")) {
     throw new Error("Invalid coordinator.json paths or Claude identifiers");
   }
-  return { username, workerDir, stateDir, claudeJobId, claudeSessionId, attachmentFile, claudeConfigDir, codexHome };
+  return { conversationId: config.conversationId, username, workerDir, stateDir, claudeJobId, claudeSessionId, attachmentFile, claudeConfigDir, codexHome };
 }
 
 const latestReplySql = `(

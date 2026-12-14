@@ -8,6 +8,8 @@
 // web composer admits it, and the conversation's run updates stream back.
 // The V2 adapter mirrors such owner messages and their answers to the bound
 // WhatsApp group, exactly as for a message typed in the V2 web app.
+import { coordinatorPosts } from "./v2-coordinator-posts.js";
+import { attachCoordinator } from "./coordinator-command.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -74,7 +76,7 @@ function conversationPath(target, suffix = "") {
 
 // The chat's current agent (settings) and work phase. Read-only.
 export async function describeV2Agent(session, target) {
-  const settings = await session.call("GET", conversationPath(target, "/settings"));
+  const settings = await session.call("GET", conversationPath(target, "/settings?include_default_model=true&include_coordinator=true"));
   if (settings.status === 404) throw v2AttachError("v2_attach_conversation_not_found", `V2 has no conversation ${target.conversationId}`);
   if (settings.status !== 200 || settings.json?.conversation_id !== target.conversationId) {
     throw v2AttachError("v2_attach_settings_unavailable", `V2 settings answered HTTP ${settings.status}`);
@@ -82,8 +84,9 @@ export async function describeV2Agent(session, target) {
   const execution = await session.call("GET", conversationPath(target, "/execution")).catch(() => null);
   const status = execution?.status === 200 ? execution.json || {} : {};
   return {
+    coordinator: clean(settings.json.coordinator_attached),
     provider: clean(settings.json.provider),
-    model: clean(settings.json.model),
+    model: clean(settings.json.model || settings.json.default_model),
     reasoningEffort: clean(settings.json.reasoning_effort),
     phase: clean(status.phase) || "idle",
     resolvedModel: clean(status.models?.actual_model || status.models?.resolved_model),
@@ -142,6 +145,9 @@ export async function sendOwnerMessage(session, target, text, { sleep, notify = 
     }
   }
   let request = null;
+  if (receipt.disposition === "coordinator_attached") {
+    return { ok: true, coordinator: true, sequence: receipt.sequence, messageId: receipt.message_id, notice: "Sent to the coordinator." };
+  }
   let conflicts = 0;
   let transient = 0;
   let waiting = false;
@@ -242,20 +248,22 @@ export async function streamUpdates(session, target, cursor, emit, label) {
 export async function runV2Chat(target, session, agent, ctx, { readOnly = false, intervalMs = 0, timeoutMs = 0, history = 1 } = {}) {
   const sleep = sleepFor(ctx);
   const stdout = ctx.stdout;
-  const label = [agent.provider, agent.model].filter(Boolean).join("/") || "agent";
+  const label = agent.coordinator || [agent.provider, agent.model].filter(Boolean).join("/") || "agent";
   const pollMs = Math.max(500, intervalMs || 2000);
   const deadline = timeoutMs ? Date.now() + timeoutMs : 0;
   const summary = v2TargetSummary(target, agent);
   stdout.write([
     `Orkestr V2 chat ${summary.name ? `"${summary.name}" ` : ""}(conversation ${target.conversationId})`,
-    `Agent: ${label}${agent.reasoningEffort ? ` (effort ${agent.reasoningEffort})` : ""}, currently ${agent.phase}.`,
+    agent.coordinator ? `Attached: ${label}` : `Agent: ${label}${agent.reasoningEffort ? ` (effort ${agent.reasoningEffort})` : ""}, currently ${agent.phase}.`,
     readOnly
       ? "Read-only: watching run updates; nothing you type is sent. Ctrl-C leaves."
+      : agent.coordinator ? "Owner chat with the coordinator. /exit or Ctrl-D leaves."
       : "Owner chat through V2 (not the native session): each line is an owner message, run by the chat's V2 agent; the WhatsApp group sees it too. /status shows the work phase; /exit or Ctrl-D leaves.",
     `Web: ${summary.web}`,
     "",
   ].join("\n"));
-  const newest = await readUpdates(session, target, `before_sequence=${newestSequence}&limit=${Math.min(updatesPage, Math.max(1, history || 1))}`);
+  const posts = coordinatorPosts(session, target);
+  const newest = agent.coordinator ? { updates: [] } : await readUpdates(session, target, `before_sequence=${newestSequence}&limit=${Math.min(updatesPage, Math.max(1, history || 1))}`);
   let cursor = newest.updates.reduce((max, update) => Math.max(max, update.sequence), 0);
   let rl = null;
   const emit = (text) => {
@@ -271,6 +279,9 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
   if (history > 0) {
     for (const update of newest.updates) stdout.write(formatUpdate(update, await payloadText(session, target, update), `${label} (earlier)`));
   }
+  let followCoordinator = Boolean(agent.coordinator);
+  let pendingSequence = 0;
+  if (followCoordinator) await posts(emit, history);
   let closed = false;
   let leaving = false;
   let abandoned = false;
@@ -284,6 +295,10 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
   let awaiting = false;
   let lastPhase = agent.phase;
   const phaseLine = async (always = false) => {
+    if (followCoordinator) {
+      if (always) emit(awaiting ? "Waiting for a coordinator reply.\n" : "Watching coordinator replies.\n");
+      return;
+    }
     const execution = await session.call("GET", conversationPath(target, "/execution")).catch(() => null);
     const phase = execution?.status === 200 ? clean(execution.json?.phase) || "idle" : "unknown";
     if (always || phase !== lastPhase) emit(`... ${label}: ${phase}\n`);
@@ -306,7 +321,11 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
         if (text === "/status") return phaseLine(true);
         sending = true;
         const result = await sendOwnerMessage(session, target, text, { sleep, notify: (notice) => emit(`${notice}\n`), cancelled: () => abandoned });
-        if (result.ok) awaiting = true;
+        if (result.ok) {
+          awaiting = true;
+          followCoordinator = Boolean(result.coordinator);
+          pendingSequence = result.sequence || 0;
+        }
         emit(`${result.notice}\n`);
       }).catch((error) => emit(`Not sent: ${error?.message || error}\n`)).finally(() => {
         sending = false;
@@ -324,7 +343,12 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
   try {
     let polls = 0;
     while (!closed) {
-      cursor = await streamUpdates(session, target, cursor, (text, update) => {
+      if (followCoordinator) {
+        await posts((text, post) => {
+          emit(text);
+          if (post?.final_answer && post.after_sequence >= pendingSequence) awaiting = false;
+        }, history).catch(() => emit("Coordinator posts unavailable. Retrying.\n"));
+      } else cursor = await streamUpdates(session, target, cursor, (text, update) => {
         emit(text);
         if (update.final_answer) awaiting = false;
       }, label).catch((error) => {
@@ -340,7 +364,7 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
     if (!abandoned) await pending;
     if (awaiting) {
       // The answer still arrives in the chat (web app and WhatsApp group).
-      stdout.write("Left while the agent is still working; its answer will appear in the chat.\n");
+      stdout.write("Left before a reply was observed. Check the chat for the answer.\n");
     }
   } finally {
     process.off("SIGINT", onSigint);
@@ -367,6 +391,16 @@ export async function runV2Attach(target, ctx, { printOnly = false, json = false
   const session = createV2OwnerSession(target.config, login, { request: ctx.v2RequestImpl });
   try {
     const agent = await describeV2Agent(session, target);
+    if (nativeMode && agent.coordinator) {
+      if (takeover || interrupt) throw new Error("Coordinator attach does not allow takeover or interrupt.");
+      return await attachCoordinator(["--coordinator", "codex"], ctx, target.conversationId);
+    }
+    if ((json || printOnly) && agent.coordinator) {
+      const summary = { ...v2TargetSummary(target, agent), coordinator: agent.coordinator, attachKind: "coordinator" };
+      ctx.stdout.write(json ? JSON.stringify({ ok: true, ...summary }) + "\n"
+        : `coordinator conversation=${target.conversationId} label=${JSON.stringify(agent.coordinator)}\n`);
+      return 0;
+    }
     const health = (json || printOnly || nativeMode) ? await session.call("GET", "/api/v2/health").catch(() => null) : null;
     const sourceCommit = health?.json?.build?.source_commit || "";
     const holdSupported = Array.isArray(health?.json?.features) && health.json.features.includes(NATIVE_FEATURE);

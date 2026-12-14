@@ -45,6 +45,7 @@ the installed worker and its handoff scripts. The example uses fictitious values
 
 ```json
 {
+  "conversationId": "33333333-3333-4333-8333-333333333333",
   "workerDir": "/path/to/installed-worker",
   "stateDir": "/path/to/worker-state",
   "claudeJobId": "example-job",
@@ -60,6 +61,14 @@ Optional absolute paths include `attachmentFile` (defaults to
 that user's `.codex`). The commands use the configured Claude job's
 `jobs/<job-id>/tmp` directory for the two handoff cursors.
 
+- `orkestr attach <number>` resolves the current V2 conversation before
+  choosing a session. For an attached Codex coordinator the overlay
+  `conversationId` must match that exact conversation. The saved session and
+  live attachment must also agree. Pending work blocks interactive handoff.
+  Use `--chat` to leave the worker running and read coordinator posts directly.
+  The terminal respects the message receipt and never opens a second window
+  for an input Core assigned to the coordinator. Terminal inputs do not
+  provide ledger approval evidence.
 - `orkestr coordinator status --json` reads the attachment and the worker
   database. The last reply is the most recent completed Codex outbox reply
   with receipts, even when Claude is selected.

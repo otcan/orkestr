@@ -296,3 +296,35 @@ test("rollback checks for unsent replies and a stopped legacy watcher before lau
   assert.deepEqual(f.calls, [[path.join(f.workerDir, "rollback-to-claude.sh"), "--claude-drained"]]);
   assert.deepEqual(await f.audit(), [["switch", "failed"], ["switch", "failed"], ["switch", "succeeded"]]);
 });
+
+test("native V2 attach resumes only the matching active coordinator and restores its service", async (t) => {
+  const f = await fixture(t);
+  const root = path.dirname(f.stateDir);
+  const config = path.join(root, "coordinator.json");
+  const conversationId = "22222222-3333-4111-8111-111111111111";
+  const adapter = path.join(root, "adapter.json");
+  const login = path.join(root, "owner.json");
+  await fs.writeFile(adapter, JSON.stringify({ origin: "https://example.test", loopback_url: "http://127.0.0.1:19822" }));
+  await fs.writeFile(login, JSON.stringify({ username: "test", password: "example" }));
+  const args = ["attach", "--conversation", conversationId];
+  const options = {
+    env: { ORKESTR_OVERLAY_DIR: root, ORKESTR_V2_ADAPTER_CONFIG: adapter, ORKESTR_V2_OWNER_CREDENTIALS: login },
+    stdin: { isTTY: true },
+    v2RequestImpl: async ({ method, url }) => {
+      if (method === "POST") return { status: 200, headers: { "set-cookie": ["orkestr_v2=test; Path=/api/v2; HttpOnly"] },
+        text: JSON.stringify({ csrf_token: "fixture" }) };
+      if (method === "DELETE") return { status: 204, headers: {}, text: "" };
+      assert.match(url, /\/(settings|execution)\b/);
+      return { status: 200, headers: {}, text: JSON.stringify({ conversation_id: conversationId,
+        provider: "codex", coordinator_attached: "Coordinator" }) };
+    },
+  };
+  const mismatch = await f.run(args, options);
+  assert.match(mismatch.stderr, /matching coordinator conversation/);
+  assert.equal(f.calls.length, 0);
+  await fs.writeFile(config, JSON.stringify({ ...JSON.parse(await fs.readFile(config, "utf8")), conversationId }));
+  const ok = await f.run(args, options);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.deepEqual(f.calls.filter(([cmd]) => cmd === "codex"), [["codex", "resume", codexSession]]);
+  assert.equal(f.behavior.service, "active");
+});

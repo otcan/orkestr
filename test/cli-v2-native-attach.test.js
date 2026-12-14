@@ -53,7 +53,7 @@ function v2Server(calls, extra = {}) {
   const routes = {
     "POST /api/v2/browser/session": { json: { csrf_token: "csrf-1" }, headers: { "set-cookie": ["orkestr_v2=s1; Path=/api/v2"] } },
     "DELETE /api/v2/browser/session": { status: 204 },
-    [`GET ${conv}/settings`]: { json: { conversation_id: conversationId, provider: "claude", model: "opus", reasoning_effort: "high" } },
+    [`GET ${conv}/settings?include_default_model=true&include_coordinator=true`]: { json: { conversation_id: conversationId, provider: "claude", model: "opus", reasoning_effort: "high" } },
     [`GET ${conv}/execution`]: { json: { conversation_id: conversationId, phase: "idle" } },
     "GET /api/v2/health": { json: { features: ["native_attach_hold_v1"], build: { source_commit: "0123456789abcdef" } } },
     ...extra,

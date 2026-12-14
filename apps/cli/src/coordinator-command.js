@@ -108,7 +108,7 @@ async function attachCodex(config, ctx, audit, control, worker, locks) {
   }
 }
 
-export async function attachCoordinator(argv, ctx) {
+export async function attachCoordinator(argv, ctx, conversationId = null) {
   const flags = [...argv];
   const at = flags.indexOf("--coordinator");
   const [, provider] = flags.splice(at, 2);
@@ -116,6 +116,9 @@ export async function attachCoordinator(argv, ctx) {
     throw new Error("Usage: orkestr attach --coordinator claude|codex [--read-only]");
   }
   const config = coordinatorConfig(ctx);
+  if (conversationId && config.conversationId !== conversationId) {
+    throw new Error("No matching coordinator conversation in the host overlay. Use --chat.");
+  }
   return withCoordinatorSignals(ctx, (control) => withAudit(config, ctx, (audit) => audit("attach", provider, async () => {
     if (flags.includes("--read-only")) {
       const session = provider === "claude" ? config.claudeSessionId : readCoordinatorWorker(config, ctx).session;
@@ -128,6 +131,12 @@ export async function attachCoordinator(argv, ctx) {
       try {
         const worker = readCoordinatorWorker(config, ctx);
         requireDrained(worker);
+        if (conversationId) {
+          const attached = readCoordinatorAttachment(config, worker, (ctx.coordinatorNow || Date.now)());
+          if (!worker.active || worker.draining || !attached?.live || attached.provider !== "codex") {
+            throw new Error("The matching Codex coordinator is no longer active. Use --chat.");
+          }
+        }
         if (provider === "claude") {
           return await control.run(claudeBinary(ctx), ["attach", config.claudeJobId], {
             env: claudeEnvironment(config, ctx), interactive: true, stdio: ["inherit", "inherit", "inherit", ...locks],

@@ -2089,15 +2089,15 @@ async function attach(argv, ctx) {
   const chosen = targetArg ? null : await chooseThread(ctx);
   const target = targetArg || threadName(chosen);
   const thread = await attachThread(chosen?.id || target, ctx);
-  // A thread whose thinking layer is a running Claude Code background
-  // session opens that session (`claude attach`), never a second process.
-  const job = thread ? await findClaudeJobForThread(thread, ctx) : null;
-  if (job) return runClaudeJobAttach(job, thread, ctx, { printOnly, json, takeover, spawnInherited });
   // A chat V2 serves is never attached to its old V1 terminal: input there
   // starts no V2 run and carries no owner proof.
   if (thread && v2DelegationOf(thread, ctx.env)) {
     return runV2Attach(resolveV2Target({ thread, env: ctx.env, readFile: ctx.readFileImpl }), ctx, v2Options);
   }
+  // A thread whose thinking layer is a running Claude Code background
+  // session opens that session (`claude attach`), never a second process.
+  const job = thread ? await findClaudeJobForThread(thread, ctx) : null;
+  if (job) return runClaudeJobAttach(job, thread, ctx, { printOnly, json, takeover, spawnInherited });
   const body = {};
   if (readOnly) body.readOnly = true;
   if (takeover) body.takeover = true;
