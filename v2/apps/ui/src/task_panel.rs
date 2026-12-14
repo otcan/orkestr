@@ -50,6 +50,7 @@ pub fn TaskRows(
     tasks: Vec<Task>,
     onopen: EventHandler<Task>,
     #[props(default)] plan_now_ms: Option<i64>,
+    #[props(default)] wait_context: Option<orkestr_v2_contracts::ConversationId>,
     #[props(default)] show_work: Option<TaskCenterConversation>,
 ) -> Element {
     rsx! {
@@ -65,6 +66,9 @@ pub fn TaskRows(
                         strong { class: "owner-task-ref", "{task.t_ref}" }
                         span { class: "owner-task-title", "{task.title}" }
                         StatusPill { status: task.status }
+                    }
+                    if let Some(current) = &wait_context {
+                        crate::work_wait::TaskWait { task: task.clone(), current: current.clone() }
                     }
                     if let Some(now_ms) = plan_now_ms {
                         ObservedPlan { task_id: task.task_id, revision: task.revision, now_ms }

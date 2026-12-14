@@ -11,6 +11,10 @@ export async function goalBar({ page, state, origin, phone }) {
   });
   const conversation = { id: A, title: 'Assistant' };
   const goals = [goal(1, 'Publish reliable sample coverage'), goal(2, 'Maintain an independent catalog')];
+  goals[0].work_fields = { wait: { kind: 'conditions', conditions: [{
+    actor: { kind: 'agent', conversation_id: A },
+    reason: 'The sample format changed', condition: 'The revised sample passes validation',
+  }] } };
   state.taskCenter = { rows: [], threads: [{ conversation, enrolled: true, goals_enabled: false, goals }] };
   state.liveChannel = createLive();
   const bar = '.chat-goal-bar';
@@ -37,6 +41,7 @@ export async function goalBar({ page, state, origin, phone }) {
   await text(bar, 'Goal 1');
   await text(bar, goals[0].title);
   await text(bar, '+1 goal');
+  await text(bar + ' .chat-goal-wait', 'The sample format changed');
   assert.equal(await page.$eval(`${bar} [data-task-slot]`, node => node.textContent), '');
   const composerVisible = async width => {
     await page.waitForFunction(() => {
@@ -54,10 +59,13 @@ export async function goalBar({ page, state, origin, phone }) {
     for (const width of [320, 390]) {
       await page.setViewport({ width, height: width === 320 ? 720 : 844, isMobile: true, hasTouch: true });
       await page.waitForSelector(panel, { hidden: true });
+      await page.waitForSelector(bar + ' .chat-goal-wait', { visible: true });
       await composerVisible(width);
       await page.waitForSelector('[aria-label="Expand goals"]', { visible: true });
       await page.click('[aria-label="Expand goals"]');
       await page.waitForSelector(panel, { visible: true });
+      await page.waitForSelector(bar + ' .chat-goal-wait', { hidden: true });
+      await text(panel + ' .recorded-work-wait', 'The sample format changed');
       await composerVisible(width);
       await page.click('[aria-label="Collapse goals"]');
     }
@@ -70,6 +78,9 @@ export async function goalBar({ page, state, origin, phone }) {
   await text(panel, 'Goal 1 · main');
   await text(panel, 'Goal 2');
   await text(panel, 'Done when');
+  await text(panel, 'Who acts next');
+  await text(panel, 'This thread');
+  await text(panel, 'The revised sample passes validation');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   const opener = `${bar} .task-center-goal-editor button[aria-haspopup=dialog]`;

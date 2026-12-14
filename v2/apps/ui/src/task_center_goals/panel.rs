@@ -15,6 +15,7 @@ pub(super) fn GoalPanel(
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
     let continuous_goal = goal.clone();
+    let waits = crate::work_wait::goal_wait(&goal).to_vec();
     let state = goal.state;
     let review = GoalReview {
         goal_id: goal.id,
@@ -59,6 +60,7 @@ pub(super) fn GoalPanel(
                     if reported_owner.is_some() {
                         Field { label: "Reported owner", value: reported_owner }
                     }
+                    crate::work_wait::WaitFields { waits, current: conversation.clone() }
                     Field { label: "Next check", value: next_check }
                     Field { label: "Verified progress", value: verified }
                     if completion.is_some() {

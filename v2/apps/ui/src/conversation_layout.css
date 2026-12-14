@@ -186,10 +186,24 @@
 }
 .chat-goal-bar-label, .chat-goal-group-heading { color: var(--info-text); font-weight: 700; }
 .chat-goal-bar-title { min-width: 0; flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-goal-wait {
+ order: 1;
+ flex: 1 0 100%;
+ min-width: 0;
+ font-size: .9rem;
+ display: -webkit-box;
+ -webkit-box-orient: vertical;
+ -webkit-line-clamp: 2;
+ overflow: hidden;
+}
+.chat-goal-wait strong { color: var(--info-text); }
 .chat-goal-bar .task-center-goal-editor { width: auto; }
 .chat-goal-bar [data-task-slot]:empty, .chat-goal-panel [data-task-slot]:empty { display: none; }
 @container conversation-pane (max-width: 809px) {
  .chat-goal-bar-title { flex-basis: 8rem; }
+ /* The expanded panel includes the reason, actor and resume condition.
+    Reserve the compact summary for the collapsed state on phones. */
+ .chat-goal-bar:has(.chat-goal-collapse[aria-expanded=true]) .chat-goal-wait { display: none; }
 }
 .chat-goal-panel {
  grid-area: goal-strip;

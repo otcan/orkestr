@@ -8,6 +8,7 @@ use crate::{
     task_controller::{Dialog, ThreadTaskState},
     task_panel::{NewTaskButton, OpenTaskCount, TaskReadError, TaskRows},
     transport,
+    work_wait::{self, WaitFields},
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{ledger::GoalPage, ConversationId, SidebarGoalPreview};
@@ -98,6 +99,15 @@ pub fn ChatGoals(conversation: String) -> Element {
         .or_else(|| preview.as_ref().and_then(|row| row.title.as_deref()));
     let list = goals.map(|page| page.goals.clone()).unwrap_or_default();
     let pane_expanded = expanded();
+    let task_read_ok = tasks.read_error.read().is_none();
+    let wait = main.and_then(|goal| {
+        let linked = snapshot
+            .as_ref()
+            .filter(|_| task_read_ok)
+            .map(|s| s.for_goal(&goal.id.to_string()))
+            .unwrap_or_default();
+        work_wait::summary(goal, linked)
+    });
     rsx! {
         section { class: "chat-goal-bar", "aria-label": "Thread goals",
             if let Some(title) = title {
@@ -108,6 +118,11 @@ pub fn ChatGoals(conversation: String) -> Element {
                 }
             } else {
                 span { class: "ledger-meta", "No goal yet" }
+            }
+            if let Some((scope, reason)) = wait {
+                div { class: "chat-goal-wait", title: "{reason}",
+                    strong { "{scope} · " } "{reason}"
+                }
             }
             span { "data-task-slot": "thread-open-task-count",
                 if let Some(snapshot) = snapshot.as_ref() {
@@ -174,6 +189,11 @@ pub fn ChatGoals(conversation: String) -> Element {
                         GoalChips { status: goal.state.status, owner_authored: goal.state.owner_authored,
                             decision: goal.pending_decision.clone() }
                     }
+                    if !work_wait::goal_wait(&goal).is_empty() {
+                        dl { class: "task-center-fields",
+                            WaitFields { waits: work_wait::goal_wait(&goal).to_vec(), current: conversation_id.clone() }
+                        }
+                    }
                     if index == 0 {
                         dl { class: "task-center-fields",
                             Field { label: "Done when", value: goal.state.objective.clone() }
@@ -187,7 +207,8 @@ pub fn ChatGoals(conversation: String) -> Element {
                     div { "data-task-slot": "thread-goal-tasks",
                         if let Some(snapshot) = snapshot.as_ref() {
                             TaskRows { tasks: snapshot.for_goal(&goal.id.to_string()).to_vec(),
-                                plan_now_ms: (tasks.clock)(), onopen: open_task }
+                                plan_now_ms: (tasks.clock)(), onopen: open_task,
+                                wait_context: task_read_ok.then(|| conversation_id.clone()) }
                         }
                     }
                 }
@@ -197,7 +218,8 @@ pub fn ChatGoals(conversation: String) -> Element {
                 div { "data-task-slot": "thread-unlinked-tasks",
                     if let Some(snapshot) = snapshot.as_ref() {
                         TaskRows { tasks: snapshot.no_goal.clone(),
-                            plan_now_ms: (tasks.clock)(), onopen: open_task }
+                            plan_now_ms: (tasks.clock)(), onopen: open_task,
+                                wait_context: task_read_ok.then(|| conversation_id.clone()) }
                     }
                 }
             }
