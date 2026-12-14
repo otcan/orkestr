@@ -35,6 +35,7 @@ async fn populated_31_upgrade_preserves_legacy_output_without_inventing_native_c
         production_checkpoint: None,
         deep_burst_quiet_ms: 0,
         agent_timer_daily: Default::default(),
+        goal_completion_pilot: None,
         coordinator_config: None,
         changes: Default::default(),
     };

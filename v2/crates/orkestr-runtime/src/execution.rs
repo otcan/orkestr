@@ -5,6 +5,7 @@ mod capacity;
 mod claude_lifecycle;
 mod claude_pump;
 mod claude_session;
+mod current_work;
 mod desk_result;
 mod fence;
 pub mod house_rules;
@@ -20,6 +21,7 @@ mod reuse;
 mod session;
 mod steering;
 mod window_deadline;
+mod work_context;
 mod workspace_pump;
 mod workspace_result;
 pub use claude_pump::{ClaudePump, StoppingClaude};
@@ -102,6 +104,7 @@ pub(crate) fn turn_text(
     text: &str,
     ledger_enrolled: bool,
     goals_enabled: bool,
+    goal_notice: bool,
 ) -> String {
     match role {
         orkestr_v2_contracts::runtime::Role::Fast => format!("{FAST_TURN_NOTE}\n\n{text}"),
@@ -111,6 +114,7 @@ pub(crate) fn turn_text(
             text,
             ledger_enrolled,
             goals_enabled,
+            goal_notice,
         ),
         orkestr_v2_contracts::runtime::Role::Worker => text.to_owned(),
     }
@@ -118,7 +122,7 @@ pub(crate) fn turn_text(
 
 /// The provider input of a consumed dispatch: `turn_text`, and for a Deep turn
 /// inside a window its work deadline as the last line (ORK-860).
-pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> String {
+fn dispatch_turn_input(capability: &ConsumedProviderDispatch) -> work_context::ProviderInput {
     let binding = &capability.provider().binding;
     let text = turn_text(
         binding.role,
@@ -126,11 +130,19 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
         capability.text(),
         capability.ledger_enrolled(),
         capability.goals_enabled(),
+        capability.goal_notice(),
     );
-    match (binding.role, capability.work_deadline_ms()) {
+    let mut input = work_context::render(
+        capability.work_context(),
+        binding.role,
+        capability.text(),
+        text,
+        house_rules::configured(),
+    );
+    input.text = match (binding.role, capability.work_deadline_ms()) {
         (orkestr_v2_contracts::runtime::Role::Deep, Some((deadline, dispatched))) => {
             window_deadline::with_line(
-                text,
+                input.text,
                 window_deadline::Deadline {
                     current_ms: deadline,
                     ceiling_ms: capability.extension_ceiling_ms(),
@@ -139,17 +151,18 @@ pub(crate) fn dispatch_turn_text(capability: &ConsumedProviderDispatch) -> Strin
                 house_rules::PROVIDER_INPUT_MAX,
             )
         }
-        _ => text,
-    }
+        _ => input.text,
+    };
+    input
 }
 
 fn turn_frame(capability: &ConsumedProviderDispatch, request_id: u64) -> serde_json::Value {
     let provider = capability.provider();
-    let text = dispatch_turn_text(capability);
+    let input = dispatch_turn_input(capability);
     let mut frame = json!({"id":request_id,"method":"turn/start","params":{
         "threadId":provider.binding.native_session_id,
         "clientUserMessageId":capability.message_id().to_string(),
-        "input":[{"type":"text","text":text,"text_elements":[]}]}});
+        "input":input.codex()}});
     // Owner conversation settings (V1 `turnStartParams`): per-turn overrides,
     // so a change applies from the next turn and never to a running one.
     if let Some((model, effort)) = capability.launch().and_then(|l| l.codex_overrides()) {
@@ -249,12 +262,15 @@ mod fast_contract_tests {
         assert!(FAST_TURN_NOTE.starts_with('[') && FAST_TURN_NOTE.ends_with(']'));
         assert!(FAST_TURN_NOTE.len() + 2 <= orkestr_v2_store_sqlite::FAST_NOTE_RESERVE);
         let input = "x".repeat(orkestr_v2_store_sqlite::FAST_INPUT_BUDGET);
-        let fast = turn_text(Role::Fast, C, &input, false, false);
+        let fast = turn_text(Role::Fast, C, &input, false, false, false);
         assert!(fast.len() <= 32_768);
         let prefix = format!("{FAST_TURN_NOTE}\n\n");
         assert_eq!(fast.strip_prefix(&prefix), Some(input.as_str()));
-        assert_eq!(turn_text(Role::Deep, C, &input, false, false), input);
-        assert_eq!(turn_text(Role::Worker, C, &input, false, false), input);
+        assert_eq!(turn_text(Role::Deep, C, &input, false, false, false), input);
+        assert_eq!(
+            turn_text(Role::Worker, C, &input, false, false, false),
+            input
+        );
     }
 
     #[test]
@@ -263,8 +279,8 @@ mod fast_contract_tests {
 [WhatsApp attachments imported into this conversation's attachment store, manifest 00000000-0000-4000-8000-000000000001:\n\
 - image.jpg (image/jpeg, 1024 bytes, reference 00000000-0000-4000-8000-000000000002, local file /synthetic/media/0000.jpg)\n\
 Open the local file to see an attachment (for an image use your image viewing tool).]";
-        let deep = turn_text(Role::Deep, C, input, false, false);
-        let fast = turn_text(Role::Fast, C, input, false, false);
+        let deep = turn_text(Role::Deep, C, input, false, false, false);
+        let fast = turn_text(Role::Fast, C, input, false, false, false);
         assert_eq!(deep, input);
         assert_eq!(fast, format!("{FAST_TURN_NOTE}\n\n{input}"));
         // The whole input, including every attachment reference, follows the
@@ -274,6 +290,9 @@ Open the local file to see an attachment (for an image use your image viewing to
             deep
         );
         assert!(fast.contains("local file /synthetic/media/0000.jpg"));
-        assert_eq!(turn_text(Role::Worker, C, input, false, false), input);
+        assert_eq!(
+            turn_text(Role::Worker, C, input, false, false, false),
+            input
+        );
     }
 }

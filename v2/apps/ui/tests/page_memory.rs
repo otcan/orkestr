@@ -76,6 +76,31 @@ fn unedited_restored_send_clears_after_admission() {
 }
 
 #[test]
+fn reload_preserves_a_quote_selected_before_typing() {
+    use orkestr_v2_ui::chat_timeline::{quote, QuoteAuthor};
+    let (mut drafts, saved, intents) = page();
+    let target = quote(OTHER, QuoteAuthor::Assistant, "Stored original");
+    drafts.insert(
+        ID.into(),
+        Draft {
+            quote: Some(target.clone()),
+            ..Default::default()
+        },
+    );
+    let raw = encode(&drafts, &saved, &intents).unwrap();
+    let (mut reloaded, mut saved, mut intents) = page();
+    assert_eq!(
+        restore(&raw, &mut reloaded, &mut saved, &mut intents),
+        (1, 0, 0)
+    );
+    let draft = reloaded.get_mut(ID).unwrap();
+    assert!(draft.text.is_empty());
+    assert_eq!(draft.quote.as_ref(), Some(&target));
+    draft.quote = None;
+    assert!(encode(&reloaded, &saved, &intents).is_none());
+}
+
+#[test]
 fn newer_page_memory_wins_and_nothing_to_keep_encodes_none() {
     let (mut drafts, saved, intents) = page();
     assert!(encode(&drafts, &saved, &intents).is_none());

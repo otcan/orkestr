@@ -1,9 +1,18 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
-    ledger::{Evidence, LedgerGoal, LedgerRequestId, LedgerTaskId},
+    ledger::{
+        AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
+        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, UnassignedWork,
+        WorkDependencies, WorkFields,
+    },
     ConversationId,
 };
 use serde::{Deserialize, Serialize};
+
+mod signals;
+mod task_links;
+pub use signals::*;
+pub use task_links::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +50,47 @@ pub struct TaskCenterConversation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskGoalContext {
+    pub title: String,
+    pub objective: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkTurnRepairReason {
+    MissingDisposition,
+    InterruptedWithoutDisposition,
+}
+
+/// A terminal turn left the associated work for the thread agent to reconcile.
+/// This is separate from the observed provider-run state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTurnRepair {
+    pub reason: WorkTurnRepairReason,
+    pub run_id: uuid::Uuid,
+    pub event_sequence: i64,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRuntimeObservation {
+    Running,
+    Queued,
+    AwaitingAcceptance,
+    Idle,
+}
+
+/// A durable continuation owned by the thread agent. The checkpoint receipt
+/// records the reported work and exact next action, not external verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalTaskWork {
+    pub run_id: uuid::Uuid,
+    pub checkpoint_event_sequence: i64,
+    pub next_action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRow {
     pub conversation: TaskCenterConversation,
     pub task_id: LedgerTaskId,
@@ -52,6 +102,14 @@ pub struct TaskRow {
     pub current_task: Option<String>,
     /// Reason for the derived state, when Core has a recorded signal.
     pub status: Option<String>,
+    /// Observed execution of the latest linked run, separate from responsibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<String>,
+    /// Currently starting or running execution explicitly linked to this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_run_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_disposition: Option<TaskDispositionView>,
     pub waiting_for: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,
@@ -61,6 +119,32 @@ pub struct TaskRow {
     pub next_check_ms: Option<i64>,
     pub evidence: Option<Vec<Evidence>>,
     pub completion_criteria: Option<String>,
+    #[serde(default)]
+    pub t_ref: String,
+    #[serde(default)]
+    pub goal_id: Option<LedgerGoalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_context: Option<TaskGoalContext>,
+    #[serde(default)]
+    pub linked_message_ids: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub linked_messages_truncated: bool,
+    #[serde(default)]
+    pub owner_status: OwnerTaskStatus,
+    #[serde(default)]
+    pub due_ms: Option<i64>,
+    #[serde(default)]
+    pub work_fields: WorkFields,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_turn_repair: Option<WorkTurnRepair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_work: Option<InternalTaskWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_runtime: Option<TaskRuntimeObservation>,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +155,8 @@ pub struct TaskCenterProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<crate::ledger::ThreadBrief>,
     pub conversation: TaskCenterConversation,
     pub counters: Counters,
     pub objective: Option<String>,
@@ -83,6 +169,16 @@ pub struct ThreadSummary {
     pub goals_enabled: bool,
     #[serde(default)]
     pub goals: Vec<LedgerGoal>,
+    #[serde(default)]
+    pub dependencies: WorkDependencies,
+    #[serde(default)]
+    pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default)]
+    pub next_check: AdvisoryCheck,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned_work: Option<UnassignedWork>,
+    #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
+    pub signals: SignalPreview,
 }
 
 /// Query for `GET /api/v2/task-center/tasks`.
@@ -103,19 +199,123 @@ pub struct TaskListPage {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalThreadFilter {
+    #[default]
+    All,
+    WithGoals,
+    DecisionNeeded,
+    NoGoalYet,
+}
+
 /// Query for `GET /api/v2/task-center/threads`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadListQuery {
+    pub without_goals: Option<bool>,
+    pub goals: Option<GoalThreadFilter>,
+    pub search: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Facet totals for visible threads matching the search, before applying the goal filter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalThreadCounts {
+    pub all: u64,
+    pub with_goals: u64,
+    pub decision_needed: u64,
+    pub no_goal_yet: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadListPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_counts: Option<GoalThreadCounts>,
+    pub rows: Vec<ThreadSummary>,
+    pub next_cursor: Option<String>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+/// Query for `GET /api/v2/task-center/goals/all`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalListQuery {
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadListPage {
-    pub rows: Vec<ThreadSummary>,
+pub struct GoalRow {
+    pub conversation: TaskCenterConversation,
+    pub enrolled: bool,
+    pub goal: LedgerGoal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalListPage {
+    pub rows: Vec<GoalRow>,
     pub next_cursor: Option<String>,
+    /// All goals in visible threads, including history from opted-out threads.
     pub total: u64,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryEntry {
+    pub sequence: i64,
+    pub revision: i64,
+    pub event: String,
+    pub actor: crate::ledger::LedgerActor,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalHistoryPage {
+    pub events: Vec<GoalHistoryEntry>,
+    pub next_before: Option<i64>,
+}
+
+/// Owner browser write to the goal collection or a single goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalWrite {
+    pub command_id: String,
+    pub expected_revision: Option<i64>,
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub tell_thread: bool,
+    pub title: String,
+    pub objective: String,
+    pub status: crate::ledger::GoalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+
+impl GoalWrite {
+    pub fn into_command(
+        self,
+        target: crate::ledger::GoalSetTarget,
+    ) -> crate::ledger::LedgerCommandEnvelope {
+        crate::ledger::LedgerCommandEnvelope {
+            command_id: self.command_id,
+            command: crate::ledger::LedgerCommand::GoalSet(crate::ledger::GoalSet {
+                target,
+                position: self.position,
+                tell_thread: self.tell_thread,
+                fields: GoalFields {
+                    title: self.title,
+                    objective: self.objective,
+                    status: self.status,
+                    progress: self.progress,
+                    next_step: self.next_step,
+                },
+            }),
+        }
+    }
 }
 
 /// Response for `GET /api/v2/task-center/counters`.

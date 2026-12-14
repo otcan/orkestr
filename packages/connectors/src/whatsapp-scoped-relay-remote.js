@@ -248,6 +248,9 @@ export async function recordScopedRelayRemoteDelivery({ thread, messageId, body 
   const requestIds = receiptIds(body.requestIds);
   const providerIds = receiptIds(body.connectorMessageIds || []);
   const footerIds = body.footerMessageIds === undefined ? undefined : receiptIds(body.footerMessageIds);
+  if (message.remoteWorkDeadline !== undefined && (!providerIds.length || !Number.isFinite(Date.parse(body.deliveredAt)))) {
+    throw statusError("scoped_relay_delivery_invalid", 400);
+  }
   if (!requestIds.length || footerIds?.some(id => !providerIds.includes(id))) {
     throw statusError("scoped_relay_delivery_invalid", 400);
   }

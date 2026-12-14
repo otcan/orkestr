@@ -9,8 +9,9 @@
 //! - `GET /api/v2/ledger/tasks/{id}`: one task with requests, responses,
 //!   continuations, runs and recent events.
 //! - `GET /api/v2/ledger/events?after=&limit=`: events after a sequence.
-//! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`,
-//!   `task.control`, `task.complete`. 201 with the receipt, 200 for a replay.
+//! - `POST /api/v2/ledger/commands`: `request.respond`, `request.cancel`, `request.link_task`,
+//!   `task.control`, `task.complete`, and `goal.set` (browser session only).
+//!   201 with the receipt, 200 for a replay.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/enrollment`: pilot enrollment.
 //! - `GET|PUT /api/v2/conversations/{id}/ledger/system-limits`: the system
 //!   continuation limits (defaults or the owner's override; `PUT` only with
@@ -43,6 +44,10 @@ use orkestr_v2_store_sqlite::{ledger::LedgerTaskFilter, ResourceError};
 mod coordinator;
 #[path = "operator_alerts_http.rs"]
 mod operator_alerts;
+#[path = "ledger_request_http.rs"]
+mod request_context;
+#[path = "ledger_task_http.rs"]
+mod task_registration;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -72,10 +77,20 @@ pub(crate) fn router() -> Router<AppState> {
             post(agent_command),
         )
         .route(
+            "/api/v2/conversations/{id}/ledger/whatsapp-status",
+            get(whatsapp_status),
+        )
+        .route(
             "/api/v2/conversations/{id}/ledger/whatsapp-footer",
             post(whatsapp_footer).layer(DefaultBodyLimit::max(512 * 1024)),
         )
+        .route(
+            "/api/v2/conversations/{id}/ledger/whatsapp-activity",
+            get(whatsapp_activity),
+        )
         .merge(coordinator::router())
+        .merge(task_registration::router())
+        .merge(request_context::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }
@@ -395,7 +410,33 @@ async fn agent_command(
 #[path = "ledger_http_tests.rs"]
 mod tests;
 
-/// Read-only footer rendering, called with the adapter's authenticated session.
+/// Scoped status rendering for the authenticated adapter.
+async fn whatsapp_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let text = state
+        .store
+        .ledger_whatsapp_status(
+            &credential,
+            &owner,
+            &crate::conversation_resources_http::conversation(&id)?,
+        )
+        .await
+        .map_err(|error| match error {
+            ResourceError::Unauthorized => Error(
+                StatusCode::FORBIDDEN,
+                "adapter_required",
+                "Adapter session required",
+            ),
+            other => failure(other),
+        })?;
+    Ok(Json(serde_json::json!({"text":text})).into_response())
+}
+
+/// Read-only footer rendering for the authenticated adapter.
 async fn whatsapp_footer(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -428,4 +469,27 @@ async fn whatsapp_footer(
             }
         })?;
     Ok(Json(serde_json::json!({"footer": footer})).into_response())
+}
+
+/// Scoped state only. The transport, never this read, owns notifications.
+async fn whatsapp_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let conversation = crate::conversation_resources_http::conversation(&id)?;
+    let rows = state
+        .store
+        .ledger_whatsapp_activity(&credential, &owner, &conversation)
+        .await
+        .map_err(|error| match error {
+            ResourceError::Unauthorized => Error(
+                StatusCode::FORBIDDEN,
+                "adapter_required",
+                "Adapter session required",
+            ),
+            other => failure(other),
+        })?;
+    Ok(Json(serde_json::json!({"conversation_id":conversation,"rows":rows})).into_response())
 }

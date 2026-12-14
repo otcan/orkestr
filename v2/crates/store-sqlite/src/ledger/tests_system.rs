@@ -77,6 +77,9 @@ async fn a_due_wait_is_admitted_once_as_a_labelled_system_input() {
     assert_eq!(crate::intake::message_origin(&key), "ledger");
     assert_eq!(authors, 0, "never an owner-authored input");
     assert!(body.starts_with("[Automatic continuation by the system, not an owner message] T-1"));
+    assert!(body.contains("Reassess the recorded condition before taking any action."));
+    assert!(body.contains("Do not replay an earlier attempt because this check fired."));
+    assert!(body.contains("record who can resolve it"));
     assert!(
         body.contains("approves nothing")
             && body.contains(

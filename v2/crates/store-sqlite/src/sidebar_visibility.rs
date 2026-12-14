@@ -1,4 +1,4 @@
-//! Durable native chat visibility shared by the sidebar and owner alerts.
+//! Durable native chat visibility shared by the sidebar, Needs You and Task Center.
 
 /// Parameter ?1 is the owner. The linked V1 thread follows the same precedence
 /// as the sidebar: recorded lineage, the first imported source, then provision.

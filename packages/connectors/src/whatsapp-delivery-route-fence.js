@@ -7,6 +7,7 @@ export function createDeliveryRouteFence({dbPath, db: supplied, now = Date.now})
   const db = supplied || new DatabaseSync(dbPath);
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS delivery_route(id INTEGER PRIMARY KEY CHECK(id=1),route TEXT NOT NULL,epoch INTEGER NOT NULL,since TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS delivery_confirmation(id TEXT PRIMARY KEY, confirmed_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS delivery_attempt(id TEXT PRIMARY KEY,hash TEXT NOT NULL,route TEXT NOT NULL,epoch INTEGER NOT NULL,state TEXT NOT NULL,provider_id TEXT);`);
   const current = () => db.prepare('SELECT * FROM delivery_route WHERE id=1').get();
   const blocked = () => Boolean(db.prepare("SELECT 1 FROM delivery_attempt WHERE state IN ('sending','uncertain') LIMIT 1").get());
@@ -49,8 +50,20 @@ export function createDeliveryRouteFence({dbPath, db: supplied, now = Date.now})
     },
     sent(id, providerId) {
       if (!providerId) fail('receipt_required');
-      const changed=db.prepare("UPDATE delivery_attempt SET state='sent',provider_id=? WHERE id=? AND state='sending'").run(providerId,id);
-      if (!changed.changes) fail('reservation_required');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const changed=db.prepare("UPDATE delivery_attempt SET state='sent',provider_id=? WHERE id=? AND state='sending'").run(providerId,id);
+        if (!changed.changes) fail('reservation_required');
+        db.prepare("INSERT INTO delivery_confirmation VALUES(?,?)").run(id,new Date(now()).toISOString());
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+    confirmation({id,hash}) {
+      const row = db.prepare('SELECT a.hash,a.state,a.provider_id,c.confirmed_at FROM delivery_attempt a LEFT JOIN delivery_confirmation c USING(id) WHERE a.id=?').get(id);
+      if (!row) return null;
+      if (row.hash !== hash) fail('payload_conflict');
+      if (row.state !== 'sent' || !row.provider_id || !row.confirmed_at) fail('attempt_unresolved');
+      return {providerId:row.provider_id, deliveredAt:row.confirmed_at};
     },
     unknown({id,hash,route}) {
       db.exec('BEGIN IMMEDIATE');

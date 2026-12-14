@@ -178,6 +178,76 @@ async fn owner_reply(lab: &Lab, key: &str, text: &str, items: &[(i64, i64)], quo
 }
 
 #[tokio::test]
+async fn request_link_refuses_an_old_whatsapp_footer_and_accepts_the_new_revision() {
+    let lab = Lab::new().await;
+    let task = lab.task("synthetic-footer-task").await;
+    let draft = approval("synthetic-footer-approval", None, 'a');
+    let opened = lab.open("open-footer-request", draft.clone()).await;
+    let source = format!("{} {}", opened.short_ref, draft.question);
+    lab.case
+        .finish_turn_with_parts(&lab.c, "publish-footer-request", &[&source])
+        .await;
+    let snapshot = lab
+        .store()
+        .ledger_needs_you(lab.case.browser(), lab.case.owner())
+        .await
+        .unwrap();
+    let old_message = lab
+        .message("before-link", "R-1 approve", Some(InputAuthor::Owner))
+        .await;
+    let linked = lab
+        .owner(
+            "attach-footer-request",
+            LedgerCommand::RequestLinkTask(RequestLinkTask {
+                request_id: opened.id,
+                expected_request_revision: opened.revision,
+                task_id: task,
+                expected_task_revision: lab.detail(task).await.task.revision,
+                expected_action_digest: draft.action.map(|action| action.digest),
+                source: snapshot.items[0].question_anchor.clone(),
+            }),
+        )
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let old_footer = owner_reply(
+        &lab,
+        "old-footer-after-link",
+        "1 yes",
+        &[(1, opened.revision)],
+        true,
+    )
+    .await;
+    assert_eq!(pass(lab.store()).await, 2);
+    assert_eq!(responses(&lab, old_footer).await, 0);
+    let detail = lab.detail(task).await;
+    assert_eq!(detail.requests[0].state, RequestState::Open);
+    assert_eq!(detail.responses.len(), 1);
+    assert_eq!(detail.responses[0].source_message_id, Some(old_message));
+    assert_eq!(detail.responses[0].validation, ResponseValidation::Stale);
+    assert!(detail.continuations.is_empty());
+
+    let current = owner_reply(
+        &lab,
+        "current-footer-after-link",
+        "1 yes",
+        &[(1, linked.revision)],
+        true,
+    )
+    .await;
+    assert_eq!(pass(lab.store()).await, 1);
+    let detail = lab.detail(task).await;
+    let answer = detail.requests[0].answer.as_ref().unwrap();
+    assert_eq!(answer.source_message_id, Some(current));
+    assert_eq!(answer.request_revision, linked.revision);
+    assert_eq!(detail.continuations.len(), 1);
+    assert_eq!(detail.continuations[0].task_id, Some(task));
+    assert_eq!(detail.continuations[0].message_id, Some(current));
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn numbered_and_quoted_forms_record_only_one_owner_response() {
     let lab = Lab::new().await;
     let task = lab.task("draft").await;

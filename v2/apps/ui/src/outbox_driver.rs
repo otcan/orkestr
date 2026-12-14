@@ -192,8 +192,12 @@ async fn native_step(item: &Item, id: &str, csrf: &str) -> Result<Outcome, Expir
             "client_message_id": item.key, "text": item.text, "author": "owner",
             "owner_input_source": "web_composer"
         });
-        if let Some(reply_to) = &item.reply_to {
-            body["reply_to"] = json!(reply_to);
+        if let Some(message_id) = item
+            .reply_to
+            .as_ref()
+            .and_then(|quote| quote.message_id.as_ref())
+        {
+            body["reply_to"] = json!({"message_id": message_id});
         }
         let path = format!("/api/v2/conversations/{id}/messages");
         return match transport::request::<Receipt>("POST", &path, body, csrf, "").await {

@@ -31,15 +31,24 @@ pub fn Workspace(
     let open_metrics = use_context::<crate::host_metrics_panel::OpenHostMetrics>().0;
     let mut seen_metrics = use_signal(|| *open_metrics.peek());
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
+    let mut question_focus = use_signal(|| match &initial {
+        Some(Route::ConversationQuestion { id, anchor }) => Some((id.clone(), anchor.clone())),
+        _ => None,
+    });
+    let input_focus = use_signal(|| match &initial {
+        Some(Route::ConversationInput { id, anchor }) => Some((id.clone(), *anchor)),
+        _ => None,
+    });
     let mut title = use_signal(|| "Assistant".to_string());
     let mut ledger_route = use_signal(|| {
         initial
             .clone()
             .filter(Route::is_task_center)
-            .unwrap_or(Route::Ledger)
+            .unwrap_or(Route::LedgerOverview)
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
+        Some(Route::ConversationInput { .. }) => Tab::History,
         Some(Route::Host { .. }) => Tab::Host,
         Some(Route::VirtualDesks) => Tab::VirtualDesks,
         Some(Route::OrkestrSettings) => Tab::OrkestrSettings,
@@ -127,10 +136,15 @@ pub fn Workspace(
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
     use_page_request(global_views.ledger, move || {
-        ledger_route.set(Route::Ledger);
+        ledger_route.set(Route::LedgerOverview);
         open_page(Tab::Ledger);
     });
     let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
+    crate::task_center_controller::provide_task_center(ledger, csrf.clone(), onexpired);
+    crate::task_controller::provide_task_access(csrf.clone(), session_scope, onexpired, ledger);
+    let goal_previews = use_signal(std::collections::BTreeMap::new);
+    use_context_provider(|| crate::chat_goals::SidebarGoals(goal_previews));
+
     let mut jump_to = ledger.jump_to;
     use_effect(move || {
         let Some(target) = jump_to() else { return };
@@ -156,6 +170,8 @@ pub fn Workspace(
             rows_seen,
             execution,
             reload,
+            question_focus,
+            input_focus,
         },
     );
     let mut link_notice = use_signal(String::new);
@@ -199,16 +215,23 @@ pub fn Workspace(
         }
         crate::conversation_location::replace(Some(&current.peek()));
     });
-    let selected = match linked() {
-        Some(entry) => entry.key,
-        None => format!("v2:{}", current()),
-    };
+    let sidebar_selection = use_memo(move || {
+        let id = current();
+        let linked = linked();
+        let bookmark = input_focus();
+        crate::conversation_sidebar::SidebarSelection::for_view(
+            &id,
+            linked.as_ref(),
+            tab(),
+            bookmark.as_ref().map(|(source, _)| source.as_str()),
+        )
+    });
     let header = live();
     let global = linked().is_none() && tab().is_global();
     let list_shown = !collapsed();
     let activity = header
         .as_ref()
-        .and_then(|e| orkestr_v2_ui::sidebar::activity_label(&e.activity));
+        .and_then(orkestr_v2_ui::sidebar::entry_activity);
     // The heading's model line is read again after chat settings close.
     let models_key = format!(
         "{}-{}-{}",
@@ -219,7 +242,7 @@ pub fn Workspace(
     rsx! {
         div { class: "workspace", "data-sidebar-open": "{sidebar}", "data-sidebar-collapsed": "{collapsed}",
             crate::conversation_sidebar::ConversationSidebar {
-                selected: selected.clone(), global_view: global, csrf: csrf.clone(), session_scope, onexpired,
+                selection: sidebar_selection, global_view: global, csrf: csrf.clone(), session_scope, onexpired,
                 onloaded: move |rows: Vec<SidebarEntry>| {
                     rows_seen.set(rows.clone());
                     let pending = wanted.peek().clone();
@@ -278,7 +301,7 @@ pub fn Workspace(
                     if global {
                         // An owner-wide view: named as such, with no conversation tabs.
                         div { class: "heading-title",
-                            h2 { if tab() == Tab::Ledger { "Task Center" } else { "{tab().label()}" } }
+                            h2 { "{tab().label()}" }
                             p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
                         }
                         button { class: "back-to-chat", r#type: "button", title: "Back to {title}",
@@ -308,6 +331,7 @@ pub fn Workspace(
                             }
                             if linked().is_none() {
                                 crate::ledger_strip::NeedsYouPill { thread: current(), onopen: move |_| {
+                                    question_focus.set(None);
                                     if !tab().shows_chat() {
                                         execution.write().select(&current(), "");
                                     }
@@ -335,7 +359,8 @@ pub fn Workspace(
                 } else if tab().shows_chat() {
                     SelectedConversation {
                         key: "{current()}-{session_scope.read().generation()}-{reload}",
-                        id: current(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
+                        id: current(), thread_name: title(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
+                        question_anchor: question_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor)),
                         onfiles: move |open: bool| tab.set(if open { Tab::Files } else { Tab::Chat }),
                         onexpired
                     }
@@ -344,7 +369,14 @@ pub fn Workspace(
                         if tab() == Tab::Work {
                             crate::work_view::WorkView { key: "{current()}-{session_scope.read().generation()}", id: current(), csrf, session_scope, execution, held_inputs, onexpired }
                         } else if tab() == Tab::History {
-                            crate::history::History { key: "{current()}", id: current(), csrf, session_scope, onexpired }
+                            {
+                                let anchor = input_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor));
+                                let key = anchor.map_or_else(
+                                    || Route::Conversation { id: current(), tab: Tab::History }.hash(),
+                                    |anchor| Route::ConversationInput { id: current(), anchor }.hash(),
+                                );
+                                rsx! { crate::history::History { key: "{key}", id: current(), csrf, session_scope, onexpired, anchor } }
+                            }
                         } else if tab() == Tab::Projects {
                             crate::projects_view::Projects { key: "{session_scope.read().generation()}", csrf, session_scope, onexpired,
                                 onopen: move |(id, name): (String, String)| {

@@ -246,6 +246,9 @@ impl Store {
             sqlx::query("UPDATE session_bindings SET state='ready',generation=generation+1 WHERE id=? AND generation=? AND state='busy'")
                 .bind(provider.run.session_id.to_string()).bind(provider.binding.generation as i64)
                 .execute(&mut *tx).await.map_err(db)?;
+            crate::ledger::work_turn::record(&mut tx, &run.to_string(), true)
+                .await
+                .map_err(db)?;
         }
         let revision: i64 =
             sqlx::query_scalar("SELECT revision FROM execution_revisions WHERE conversation_id=?")

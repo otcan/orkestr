@@ -8,7 +8,7 @@ use super::command::Ctx;
 use super::rows::{load_request, load_task, ref_of_request};
 use super::*;
 
-fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
+pub(super) fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
     request.task_id == command.task_id
         && request.kind == command.request_kind
         && request.question == command.question
@@ -44,6 +44,11 @@ pub(super) async fn open_with_delivery(
     command: &RequestOpen,
     delivery: RequestDelivery,
 ) -> Result<LedgerReceipt> {
+    if super::request_adoption::reserved_key(&command.request_key) {
+        return Err(ResourceError::Conflict(
+            "ledger_question_source_key_reserved",
+        ));
+    }
     let (conversation, run, coordinator) = match ctx.caller {
         Caller::Agent {
             conversation,
@@ -86,25 +91,30 @@ pub(super) async fn open_with_delivery(
     };
     let id = match existing {
         None => {
+            if super::staged_question::reserved(c, &ctx.owner, &conversation, &command.request_key)
+                .await?
+                .is_some()
+            {
+                return Err(ResourceError::Conflict(
+                    "ledger_question_publication_pending",
+                ));
+            }
             let id = Uuid::new_v4();
             let number = next_number(c, true, &ctx.owner).await?;
-            sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms,asked_by_coordinator) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)")
-                .bind(id.to_string()).bind(&ctx.owner).bind(&conversation).bind(command.task_id.map(|t| t.to_string()))
-                .bind(number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
-                .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
-                .bind(command.blocking).bind(action_digest).bind(action_summary).bind(delivery.as_str())
-                .bind(&run).bind(command.expires_ms).bind(ctx.now).bind(ctx.now).bind(coordinator.then_some(true))
-                .execute(&mut *c).await.map_err(unavailable)?;
-            ctx.log()
-                .append(
-                    c,
-                    &conversation,
-                    "request",
-                    &id.to_string(),
-                    1,
-                    "request.opened",
-                )
-                .await?;
+            insert_new(
+                c,
+                ctx,
+                command,
+                &NewRequest {
+                    id: LedgerRequestId(id),
+                    number,
+                    conversation: &conversation,
+                    run: run.as_deref(),
+                    coordinator,
+                    delivery,
+                },
+            )
+            .await?;
             receipt.applied = true;
             id
         }
@@ -150,6 +160,170 @@ pub(super) async fn open_with_delivery(
     let request = load_request(c, &ctx.owner, id).await?;
     receipt.request = Some(ref_of_request(&request));
     Ok(receipt)
+}
+
+struct NewRequest<'a> {
+    id: LedgerRequestId,
+    number: i64,
+    conversation: &'a str,
+    run: Option<&'a str>,
+    coordinator: bool,
+    delivery: RequestDelivery,
+}
+
+async fn insert_new(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    command: &RequestOpen,
+    row: &NewRequest<'_>,
+) -> Result<()> {
+    let (action_digest, action_summary) = match &command.action {
+        Some(action) => (Some(&action.digest), Some(&action.summary)),
+        None => (None, None),
+    };
+    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,options,recommended,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,expires_ms,created_ms,updated_ms,asked_by_coordinator) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)")
+                .bind(row.id.to_string()).bind(&ctx.owner).bind(row.conversation).bind(command.task_id.map(|t| t.to_string()))
+                .bind(row.number).bind(&command.request_key).bind(command.request_kind.as_str()).bind(&command.question)
+                .bind(&command.context).bind(options_json(command)?).bind(&command.recommended).bind(&command.after_answer)
+                .bind(command.blocking).bind(action_digest).bind(action_summary).bind(row.delivery.as_str())
+                .bind(row.run).bind(command.expires_ms).bind(ctx.now).bind(ctx.now).bind(row.coordinator.then_some(true))
+                .execute(&mut *c).await.map_err(unavailable)?;
+    ctx.log()
+        .append(
+            c,
+            row.conversation,
+            "request",
+            &row.id.to_string(),
+            1,
+            "request.opened",
+        )
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn publish_staged(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    conversation: &str,
+    question: &StagedQuestion,
+) -> Result<()> {
+    let run = question.run_id.to_string();
+    insert_new(
+        c,
+        ctx,
+        &question.draft,
+        &NewRequest {
+            id: question.id,
+            number: question.number,
+            conversation,
+            run: Some(&run),
+            coordinator: false,
+            delivery: RequestDelivery::InReply,
+        },
+    )
+    .await
+}
+
+pub(super) async fn insert_adopted(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    draft: &RequestOpen,
+    conversation: &str,
+    run: &str,
+) -> Result<LedgerRequestId> {
+    let id = LedgerRequestId(Uuid::new_v4());
+    let number = next_number(c, true, &ctx.owner).await?;
+    insert_new(
+        c,
+        ctx,
+        draft,
+        &NewRequest {
+            id,
+            number,
+            conversation,
+            run: Some(run),
+            coordinator: false,
+            delivery: RequestDelivery::WebOnly,
+        },
+    )
+    .await?;
+    Ok(id)
+}
+
+/// Verify the immutable source for this revision, with legacy reply fallback.
+pub(super) async fn source_matches(
+    c: &mut Conn,
+    owner: &str,
+    request: &LedgerRequest,
+    expected: Option<&QuestionAnchor>,
+) -> Result<bool> {
+    let source = super::request_source::source(c, request, owner).await?;
+    if let Some(source) = source.as_ref() {
+        // A later adoption can point to an older run. The canonical source,
+        // owner/conversation scope and current revision are authoritative.
+        let Some(text) = super::request_source::text(
+            c,
+            owner,
+            &request.conversation_id.to_string(),
+            &source.reference,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        if crate::digest(&text) != source.text_sha256
+            || !(text.contains(&request.question)
+                || opening_question(&text, &request.short_ref, &request.question))
+        {
+            return Ok(false);
+        }
+        return match source.reference.kind {
+            RequestSourceKind::Result => {
+                let anchor = super::request_source::question_anchor(
+                    c,
+                    owner,
+                    request.conversation_id,
+                    source,
+                )
+                .await?;
+                Ok(expected.is_some()
+                    && anchor.as_ref() == expected
+                    && (!request.requires_historical_question_anchor()
+                        || anchor.as_ref().is_some_and(|anchor| {
+                            anchor.matches_historical_request(request, &text)
+                        })))
+            }
+            RequestSourceKind::Post | RequestSourceKind::Update => {
+                Ok(!request.requires_historical_question_anchor() && expected.is_none())
+            }
+        };
+    }
+    if request.delivery == RequestDelivery::WebOnly
+        && !request.requires_historical_question_anchor()
+    {
+        return Ok(expected.is_none());
+    }
+    let (RequestDelivery::InReply | RequestDelivery::WebOnly, Some(run), Some(expected)) =
+        (request.delivery, request.opened_run_id, expected)
+    else {
+        return Ok(false);
+    };
+    let sources = crate::production_runtime::accepted_question_sources(c, owner, &[run])
+        .await
+        .map_err(unavailable)?;
+    Ok(sources
+        .get(&run)
+        .is_some_and(|(conversation, anchor, text)| {
+            *conversation == request.conversation_id
+                && anchor == expected
+                && match request.delivery {
+                    RequestDelivery::InReply => {
+                        opening_question(text, &request.short_ref, &request.question)
+                    }
+                    RequestDelivery::WebOnly => anchor.matches_historical_request(request, text),
+                    _ => false,
+                }
+        }))
 }
 
 pub(super) async fn cancel(

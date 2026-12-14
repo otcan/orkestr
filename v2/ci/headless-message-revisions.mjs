@@ -58,7 +58,9 @@ export async function messageRevisions({ page, state, origin, conversation, retu
   state.revisionHistory = {};
   state.messages[conversation] = [
     { message_id: OWN, sequence: 1, actor_kind: 'owner', text: 'Synthetic text with a typo', revisions: { can_revise: true } },
-    { message_id: OTHER, sequence: 2, actor_kind: 'owner', text: 'Synthetic member message' },
+    { message_id: OTHER, sequence: 2, actor_kind: 'member',
+      text: `[Replying to your message: "Synthetic text with a typo"] [quoted message id: ${OWN}]\n\nSynthetic member message`,
+      reply_to: { message_id: OWN, author: 'owner', text: 'Synthetic text with a typo' } },
     { message_id: REFUSED, sequence: 3, actor_kind: 'owner', text: 'Synthetic refused message', revisions: { can_revise: true } },
   ];
   const open = async () => {
@@ -79,6 +81,8 @@ export async function messageRevisions({ page, state, origin, conversation, retu
     await page.waitForFunction(id => !document.querySelector(`article[data-message-id="${id}"] .message-menu-list`), {}, OWN);
     await focusIn(OWN, '.message-menu-toggle');
     assert.deepEqual(await menu(page, OTHER), ['Reply', 'Copy text'], 'a member message offers neither edit nor delete');
+    const quote = `article[data-message-id="${OTHER}"] .transcript-quote`;
+    assert.ok(await page.$(`${quote} .quote-jump`), 'the loaded original can be opened');
     await screenshot(label, 'message-menu');
     await closeMenu(page, OTHER);
 
@@ -118,6 +122,8 @@ export async function messageRevisions({ page, state, origin, conversation, retu
     assert.equal(removed.buttons.includes('Edit'), false);
     assert.equal(removed.buttons.includes('Reply'), false);
     assert.deepEqual(await menu(page, OWN), ['History'], 'a removed message only offers its history');
+    assert.equal(await page.$eval(quote, block => block.textContent.trim()), 'Message not available');
+    assert.equal(await page.$(`${quote} .quote-jump`), null, 'the removed text has no jump target');
     await closeMenu(page, OWN);
     await screenshot(label, 'message-deleted');
 

@@ -346,6 +346,8 @@ Illustrative request:
 
 The source reference is resolved and checked against the authenticated intake record. It is not proof of identity by itself. A browser request uses the existing owner session and CSRF conventions. Connector and agent calls use the existing scoped capability model.
 
+The owner may use `request.link_task` to repair an unlinked, open request using the current request and destination task revisions, the exact action digest for an approval, and the verified original question for a request delivered in a reply. The command advances the request revision and leaves its identity, question, action and original source intact. The receipt returns the revised request. A later response must target that revision because it now continues the linked task. Linking alone records no answer and schedules no continuation.
+
 Illustrative committed receipt:
 
 ```json
@@ -462,6 +464,8 @@ The V2 store and the existing connector journal may live in separate processes a
 At the start of a run, the agent receives a compact snapshot of its tasks, applicable requests, newly satisfied dependencies and relevant checkpoint. Before ending the run, it records a meaningful disposition: progress with a next step, completed outcome with evidence, an explicit dependency, a valid pause, or a request for direction.
 
 The runtime checks whether that disposition is present. If an agent exits without one, surface reconciliation needed; do not fabricate completion. Older agents can use a compatibility extraction step, but inferred states are marked unverified until the owning agent or a trusted validator reconciles them.
+
+Ordinary chat and provider outcomes carry no trusted classification of mutation intent. A primary agent can explicitly declare unresolved task association with `work.unassigned` for its original verified owner input. Core binds one immutable command receipt to that input and the authenticated run. The scoped current-work snapshot shows unresolved declarations. The owner's Task Center By thread card shows the latest declaration, its reconciliation action and a bookmark to the original input in the thread's History tab. An exact task association, verified owner undo or source revision removes the declaration from current readback. The receipt is informational and confers no execution authority.
 
 Agents can supply information and evidence for another task within existing permissions. They cannot convert their own messages into Can's approval. Preserve owner, group participant, connected assistant, worker and automation identities through every relay.
 
@@ -698,6 +702,12 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
 
+#### Goal completion pilot
+
+The pilot is off by default. After owner approval for one dedicated conversation, the release operator may set `goal_completion_pilot_conversation` to its canonical UUID in the private `ORKESTR_V2_TIMER_CONFIG` JSON. Core requires its normal native execution configuration, the authenticated durable timer supervisor, and the conversation's existing Tasks enrollment and Goals opt-in. An absent or invalid optional selector leaves the pilot off. Remove the field and restart through the normal release procedure to stop new scheduling and defer any unadmitted pilot continuation. Remove it before starting a server revision older than the pilot.
+
+The ordinary completion command and timer sweep share one continuation decision. The sweep examines up to eight missed completion receipts per timer pass, from the last 24 hours and from succeeded canonical Deep runs. The receipt must prove an exact committed task completion in that conversation under the original run. A unique active, owner-created successor with an unchanged owner goal link and recorded dependency is required. Core rechecks waits, approval blockers and the owner Stop boundary, and admits via the usual continuation and rate-limit gates. The pilot neither creates successor tasks nor infers completion from successful provider execution.
+
 ## 16. Task Center P0 read projection
 
 The Task Center exposes three read-only routes to the interactive owner browser
@@ -775,11 +785,48 @@ the opt-in and retains goals, proposals and audit events. An open decision card
 remains answerable while goals are off. Re-enrolling leaves goals off until the
 owner opts in again. The owner-only `GET` at the same path returns the complete bounded
 list and its exact total. By thread includes the same goals and shows linked
-task pauses. The existing Task Center watch includes the goal audit sequence.
+task pauses. The Goals tab at `#ledger/goals` shows one card per visible thread and lists
+each thread's goals in priority order. Goal 1 is its main goal. New goals
+append, including goals created by the agent. Older goals keep their previous
+stable order until a new position is recorded in the existing JSON state.
+The tab supports title and thread-name search, and filters for threads with
+goals, decisions, or no goals yet. The earlier bounded flat read at
+`GET /api/v2/task-center/goals/all` remains available to owner browsers.
 
-During an opted-in Deep turn, use `ledger.py snapshot` to get goal IDs and
-the authenticated run ID. Before the final reply, use `goal-update GOAL_ID`
-with only changed facts. A first update also needs a title. Explicit lists
+On enrolled threads an interactive owner can set, add or edit a goal while
+agent goal updates are off. Create with
+`POST /api/v2/task-center/goals?conversation=<uuid>` and edit with
+`PUT /api/v2/task-center/goals/<goal_id>`. Send `command_id`, `title`,
+`objective` (the done condition), `status` (active, paused or done), and
+optionally `progress`, `next_step`, `position` and `tell_thread`. The
+browser displays progress and next step as thread-maintained fields. Edits
+require `expected_revision` and preserve progress and next step when omitted.
+Browser sessions can also submit the same `goal.set` command to
+`POST /api/v2/ledger/commands`. Agent, coordinator, WhatsApp and service
+sessions cannot submit that command. Position 1 makes the selected goal
+main and shifts its peers. Owner changes record `goal.set` and affected
+peers record `goal.reordered` with a new revision and update attributed to
+the owner. Lower-priority peers outside the move keep their current revision. Goal history is on the editor and available
+at `GET /api/v2/task-center/goals/<goal_id>/history`.
+
+An Owner-set badge reflects durable authorship. Subsequent agent observations
+can update progress, blockers, next step and evidence. The owner retains
+control of title, status, done condition and order. A proposal can change the
+objective with owner approval. Editing the title or done condition cancels a
+pending proposal based on the previous scope. **Tell the thread now** records
+a marker on the saved revision. The next eligible Deep turn with goals enabled asks the agent to re-read its
+ledger snapshot inside the goal note. The request stays pending while goals are
+off. Clearing the delivery marker has no effect on goal history or revision. Saving the marker leaves run admission and
+message delivery to their existing entry points.
+
+During an opted-in Deep turn, maintain the big-picture goal for the outcome
+the thread exists to achieve over the coming months. Use a title that
+describes that outcome. Use the existing Goal 1, with its owner-set done
+condition. A milestone or a fix belongs in next step.
+Use progress for where things stand today and `goal-update --next-step` for
+the current concrete milestone. Before the final reply, use `ledger.py snapshot`
+to get goal IDs and the authenticated run ID, then record only changed facts
+with `goal-update GOAL_ID`. A first update also needs a title. Explicit lists
 replace their prior values. An unchanged update, including an as-of-only
 refresh, returns a quiet receipt. Changed facts default to Core's clock and
 can include an explicit observation time. Goal writes reuse the agent grant
@@ -788,8 +835,9 @@ command. Save the command ID for retries.
 
 Use `goal-propose GOAL_ID --objective … --next-recommendation …` to request
 a change of objective or to propose a new direction under the same objective.
-One pending choice per goal appears in Needs you and
-in its By thread detail panel. Only an interactive owner's revision-checked
+The runtime note asks agents to reserve proposals for changes to the objective.
+An open choice appears in Needs you, in the Goals row and in its By thread
+detail panel. Only an interactive owner's revision-checked
 `request.respond` can apply the objective. Approval and decline are
 recorded in the existing request and response ledger without scheduling a
 continuation. Approval of a goal is a scope record. Any external action
@@ -807,8 +855,9 @@ run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
-verify the pinned migration and schema, then run `ROLLBACK_0115_CHECK`
-and, only if it returns zero, `ROLLBACK_0115_DDL` in the same
+apply the guarded 0121 and 0120 down-steps in that order if installed. Verify the pinned
+migration and schema, then run `ROLLBACK_0115_CHECK` and, only if it
+returns zero, `ROLLBACK_0115_DDL` in the same
 `BEGIN IMMEDIATE` transaction. Once goals have been used, use compatible
 forward recovery or an authorized checkpoint.
 
@@ -882,7 +931,7 @@ A coordinator service can open a thread-scoped choice or information card in
 its enrolled conversation. It uses a password-verified service credential
 issued with `purpose: "coordinator"` and one `conversation_scope` UUID through
 `POST /api/v2/browser/service-credentials`. Choose the conversation in private
-deployment configuration. This credential is a bearer for the two coordinator
+deployment configuration. This credential is a bearer for the scoped coordinator
 routes. The server checks its purpose, conversation, expiration, revocation
 and enrollment on each call. It cannot exchange into a service browser session.
 
@@ -927,3 +976,287 @@ markers, and the post flag. A reviewed reverse migration must check for zero
 rows with these fields set and drop the coordinator rate index and columns in
 the same immediate transaction. Use a migration-aware release to preserve any
 recorded coordinator cards, credentials or opted-in posts.
+
+### Delegated setup of a standing task
+
+The host CLI uses the same protected client for
+`POST /api/v2/conversations/{id}/ledger/iteration-setup`. The client fixes the
+target conversation. An operator cannot supply a different conversation,
+an owner identity or a custom limit. Keep the plan and responses private.
+
+Issuance requires an authenticated owner session and password verification
+through the existing service credential route. Supply the exact plan in the
+optional `iteration_plan` field when creating a coordinator credential for
+the target conversation. Core checks eligibility and records an immutable
+`iteration.grant` receipt for that credential and plan in the same transaction.
+The credential listing flags this grant with `iteration_setup`. Ordinary
+coordinator credentials remain limited to cards. The server command runs
+under the scoped service identity after provisioning. No browser session
+is passed to the command. A Stop after issuance invalidates the plan.
+Use a separate protected `client.json` and `credential.json` in
+`/etc/orkestr-services/ledger-iteration-setup/` with the same custody and
+peer checks as the card client. There is no fallback to the card credential.
+Revoke the dedicated credential when finished.
+
+1. Run `orkestr-ledger-coordinator iteration-setup dry-run` with a single
+   JSON object on stdin. The four required strings are `goal`, `objective`,
+   `task` and `done_when`. The target must be visible and enrolled with
+   explicit zero continuation limits, Goals disabled, no prior goals and
+   no unfinished tasks, outstanding requests or scheduled/admitted continuations.
+   Core returns the exact instruction binding the plan, credential, conversation,
+   enrollment time, limits timestamp and most recent Stop. Preview writes nothing.
+2. Apply only if the owner gave that exact instruction directly in this
+   conversation via the web composer or authenticated WhatsApp intake.
+   Core requires the unchanged original within 15 minutes. A reply,
+   retry, relay, generic confirmation, intervening owner message or Stop
+   cannot authorize setup. The instruction is specific to one plan.
+3. Run `orkestr-ledger-coordinator iteration-setup apply --owner-message UUID`
+   with the same plan on stdin. Under the writer lock Core rechecks scope and
+   authority, enables Goals, sets conversation limits of three per hour,
+   three per day and three consecutive hops, creates one active goal and one
+   linked active task and limits that goal to three lifetime automatic wakes.
+   It records the owner source and separate coordinator event. A failed
+   step rolls back the transaction. This command never starts a run.
+4. Use `orkestr-ledger-coordinator iteration-setup read --owner-message UUID`
+   after any ambiguous response. Compare the original receipt with current
+   settings, task eligibility, hold and wake count. Repeating the same apply
+   returns its receipt without restoring settings or resetting the budget.
+   A changed plan under the same message conflicts. Use normal owner controls
+   for any subsequent changes. Verify actual execution separately.
+
+### Optional Task Center fields
+
+`work.fields.update`, `work.evidence.record` and `work.progress.record`
+use the existing owner and agent ledger command routes. Each takes a
+`subject` such as `{"kind":"task","id":"<task UUID>"}` and an
+`expected_revision`. The receipt's `work` object gives the resulting
+revision and, when applicable, the evidence ID. A fields patch omits keys to
+keep them and uses `{"kind":"unknown"}` to clear them. Task-to-goal links
+refer to existing goals in the same conversation with goals enabled.
+Agents can name only their own conversation as the responsible party or
+condition actor. Owners can name any existing conversation they own.
+`work-fields --condition` replaces the entire condition list with the
+supplied condition. An advisory date and its
+IANA timezone have no effect on existing task waits or execution.
+
+Evidence references carry a source identifier, source time, reason and
+verification. Internal source references must belong to the subject's
+conversation for both owner and agent submissions. Each subject can hold
+up to 500 evidence rows. Repeating an evidence kind, source ID and
+verification with `work.evidence.record` returns the existing evidence ID
+and leaves the revision unchanged. Agent submissions are reported. The
+owner browser may attest to verified evidence with an exact persisted
+receipt from the subject's conversation. Use a `ledger_event` receipt
+with the relevant ledger event sequence or a `goal_event` receipt with
+the goal event sequence. Verified checkpoint marks require the subject's
+latest checkpoint receipt. Verified deliverables use a completion receipt.
+Verified request and dependency evidence requires the satisfaction event
+for that exact blocker. If the command also created a continuation, use
+the satisfaction event's own sequence. Pull request references are
+external assertions recorded in the subject's scope. Core does not fetch
+external references.
+A thread-ask edge requires an exact owner-scoped ask ID or returned message
+receipt and appears as inferred for review.
+
+The owner browser can read a subject with
+`GET /api/v2/task-center/work?task=<uuid>` or `?goal=<uuid>`. The work
+detail includes bounded evidence and dependency lists. Dependency traversal
+follows waiting task-outcome edges and reports a lower bound when the graph
+exceeds its node budget. Thread summaries include direct dependencies,
+the latest verified progress mark and the earliest open subject's recorded
+advisory date. Explicit no-check and no-blocker assertions are projected
+separately from unknowns.
+
+Migration `0120_task_center_fields.sql` is provisional. For its reviewed
+inverse, verify the pinned migration version and SQLx checksum, confirm the
+expected schema, and run `ROLLBACK_0120_CHECK` inside the same
+`BEGIN IMMEDIATE` transaction. Run `ROLLBACK_0120_DDL` and commit only
+when the guard returns zero. The guard counts new rows and immutable command
+receipts, including no-op receipts. Roll back 0120 before checking or running
+the 0115 down-step. Use forward recovery or an authorized
+checkpoint if the migration has been used.
+
+### Task Center neglect signals
+
+The owner browser can read `GET /api/v2/task-center/signals` with optional
+`conversation`, `limit` and `cursor` query parameters. The default page
+contains 50 signals, with a maximum of 200 and a 3 MiB row budget. The
+total includes raised and suppressed signals in the same SQLite snapshot.
+The cursor is scoped to the owner, conversation filter and signal
+revision. Time-driven changes, including suppression expiring during
+pagination, can return 409 even when no records were written. Restart
+from the first page after a 409. A conversation filter returns 404
+when that conversation is ineligible.
+
+Task and thread summaries include an exact count and up to four raised
+signals when applicable. Each page evaluates signal queries as a batch
+over its eligible conversations. The existing Task Center watch
+refreshes the summaries when raised signals change. Its counters read
+can reuse the raised-signal digest for up to 10 seconds for the same
+owner, accepted cuts and store change revision. Signal rows carry scope,
+reason, rationale, typed evidence pointers and a suggested next action
+in text.
+The key combines owner, scope, signal kind and source generation. Repeated
+reads produce the same key. Recovery removes the row from the live
+projection. The projection creates no requests, messages, tasks or
+continuations.
+
+| Signal | Evidence used for the projection |
+| --- | --- |
+| `agent_finished_objective_open` | A Core-accepted linked Deep result with an open task or owner-approved goal and no accounted next step. |
+| `owner_request_without_card` | An explicit owner condition with a verified P1.1 evidence reference and no exact matching request or recorded answer. |
+| `waiting_on_agent` | An open M2 agent dependency or an exact thread ask without an outcome. A reply can add evidence to an M2 dependency while the required condition remains outstanding. |
+| `external_response_overdue` | An external fact with an elapsed advisory date in its IANA zone, or an overdue M2 timed wait. Core checks timer pause and exact pending claims where the task and due time correlate. |
+| `running_without_verified_progress` | A linked Deep run with a current lease, no recent verified progress mark and two separated lease observations beyond the workload threshold. Core checks accepted results and live workers. |
+| `no_active_task_objective_open` | An owner-approved open goal without a task, live run, runnable input, active continuation or live timer occurrence. |
+| `execution_failed` | A run failure or lapse, failed window opening, withdrawn intent or held continuation. Release-cut retry refusals have distinct evidence from recorded replacement intents and run failures. |
+| `state_unverifiable` | A missing or conflicting receipt, unmatched run, unverified objective or older archive with a coverage gap. |
+
+The scope must be enrolled, visible and unrestricted. Task and objective
+pauses, a valid intentional wait, runnable input, active continuations and
+release cuts suppress applicable signals. Intentional Stops, retired
+inputs and superseded attempts are excluded from failure detection.
+Unlinked Worker failures clear when a later Worker, their own parent,
+or a newer Deep run in the conversation has an acceptance receipt
+dated at or after the failure. They expire after 24 hours. An unreadable
+signal candidate reports `state_unverifiable` for a valid scope or is
+omitted when its scope or row cannot be decoded. Existing M1 and M2
+notices retain their current lifecycle.
+
+Thresholds are Core constants in `ledger/task_center/signals.rs`. Starting
+runs get 30 minutes. Running Deep work gets 2 hours for Codex and 3 hours for
+Claude. Two lease observations must be separated by at least 2 minutes
+after the threshold. Renewals are evidence of repeated observation.
+Verified progress comes from the existing P1.1 marks. A timed wait gets
+15 minutes of grace after its due time. Finished results get the same
+grace after acceptance, or after linking to the task if the link comes
+later. Owner conditions get 15 minutes after the latest work fields
+update or the recording of verified evidence, whichever is later.
+Advisory dates are inclusive through the end of the recorded local day. Objective gaps wait 30 minutes after
+enrollment and approval. The archive coverage check uses a 7-day age
+threshold. Guarded release Stops use the runtime's existing 6-hour slack
+and the server's accepted-cut state.
+
+### Continuous goals
+
+In Task Center, a browser-authenticated owner can opt an active goal into
+continuous work by selecting one active, owner-linked standing task and setting
+a lifetime follow-up limit. A limit of zero disables it. Only admitted wakes
+spend the limit, including planning recovery and cancelled or abandoned runs.
+Editing the policy never restores spent wakes. Existing supervisor limits,
+conversation grants, owner Stop, current revisions and blocking work still apply.
+
+A primary Deep turn can record one iteration per goal. For a reported result,
+first run `task-checkpoint` with the result and a next step. Then use
+`work-progress task` with `--progress-kind checkpoint`, `--evidence-kind receipt`
+and the applied checkpoint receipt’s `event_sequence` as `--source-id`. Obtain
+`work.evidence_id` and the task revision from the progress receipt. A verified
+existing progress mark for the same task and turn may also be used. Core checks
+provenance. The interpretation of the result remains the agent’s report.
+
+Use `goal-iteration-result` with that evidence ID and the task, goal and policy
+revisions from the scoped ledger. Follow it with `goal-iteration-decide` using the
+same goal and evidence IDs. Choose a bounded action with its rationale and up to
+two rejected alternatives, a specific wait with its actor and trigger, an existing
+blocking request, a stop with its reason, or completion already verified by the
+canonical goal rules. A wait must name a live task dependency or use a structured
+wait already recorded on that task. A same-turn staged blocking request can be
+linked before publication. A decision grants no new authority and cannot mark
+a goal complete. Run `goal-iteration-decide --help` for JSON examples.
+
+Core commits the result and pending decision together. It commits a continuation
+and its decision together, then rechecks admission in the ordinary supervisor.
+If the result turn ends without deciding, that supervisor can admit one planning
+turn to decide on the recorded result. It never schedules a replay of the scored
+step. Core revalidates the exact queued input again when opening a window or
+creating a Deep run. A later ordinary wait supersedes the older automatic
+action. Temporary blocks defer recovery; a terminal follow-up with no recorded
+result is visible without replaying it. The scoped ledger and Task Center
+show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
+request lifecycle remains in effect.
+
+Migration `0127` has a guarded inverse for an unused installation. It refuses
+when a policy, iteration or its command receipt exists. Once used, recovery
+must preserve those records and any admitted work.
+
+### Thread overview
+
+The Task Center landing route is `#ledger/overview`. It groups visible
+threads by attention, then opens the original conversation. The All threads
+filter includes unmonitored rows and marks missing status as unavailable.
+The chat summary and owner WhatsApp `/status` use the same read model.
+The adapter GET `/api/v2/conversations/{id}/ledger/whatsapp-status`
+requires the existing service session, visible conversation and enabled
+enrollment. The adapter checks the current binding and originating owner.
+Decision text and the post-answer action stay in the authenticated web UI.
+This command never admits a model turn, answers a request or schedules work.
+
+The summary prioritizes open blocking requests, excludes optional objective
+proposals, and keeps reported activity separate from verified results. It
+flags a past check in its recorded time zone. A week without verified
+progress is a review signal only. An old next step on completed work can
+trigger a check when no goal or task remains. It never authorizes replay.
+Thread summaries do not replace per-goal work, role checks or action receipts.
+
+Each thread shows up to five distinct task outcomes. Decisions come first,
+then blockers, active runs, waits and verified completions. A blue dot
+requires a task-linked running execution with a matching unexpired lease.
+A green dot requires a completion with evidence and either owner confirmation
+or a verified deliverable at the completion time. Other recent completions
+say “Verification pending”. Both drop out two hours after completion,
+regardless of later edits. The browser hides expired rows on its clock tick.
+WhatsApp replies keep the snapshot at export time, including on retries.
+
+The adapter receives the same work rows as display text. A coordinator
+activity post can carry this text without requesting approval controls.
+The existing footer setting and enrollment gates apply. Numbered questions
+and their revision bindings remain separate. Only the original conversation
+can supply the rows. Opening the overview or seeing a reply never changes
+the task state.
+
+### Background work updates in WhatsApp
+
+A verified owner-only binding with heartbeats enabled reads its own
+`GET /api/v2/conversations/{id}/ledger/whatsapp-activity` snapshot about
+once a minute, including while idle. The endpoint requires adapter
+credentials, ledger enrollment, footer permission and thread visibility.
+Older servers omit the feature. An unreadable snapshot is never evidence
+that work ended. No question text or answer authority travels with a status.
+
+The task identity separates similarly named tasks. The observer uses the
+same lease, dependency and completion checks as the thread overview. A
+live task can produce a start and then an update every five minutes.
+Only a new verified progress mark supplies a new result. A recorded wait,
+blocker or completion produces a change notice. The first snapshot skips
+historical waits and results. A disappeared lease cannot turn a task green.
+The snapshot covers up to 32 priority rows and groups up to five changes
+per message. A short job that starts and ends between reads can have only
+its result observed. External processes without a linked execution or
+explicit evidence remain outside this projection.
+
+The binding commits its cursor and its status export together. A delayed or
+uncertain acknowledgement cannot launch work or produce a second pending
+status. Unsent stale entries are retired and late delivery reports retain
+their original keys. To stop proactive updates use the existing heartbeat
+or footer setting. No deployment needs a new timer or a new chat.
+
+Work notices require the paired relay. Stage the scoped work-admission
+handler and mirror metadata first, then the part-aware relay and adapter.
+Keep ORKESTR_V2_WORK_RELAY_V1 unset until all three match and the
+owner-only synthetic admission, withdrawal and receipt checks pass.
+Set it to 1 only on that adapter after qualification. Disable the writer
+first on rollback and settle or revoke pending notices before reverting
+either consumer. Every unsent part checks the stored deadline, current
+binding, footer policy, exact export and current scoped evidence. A failed
+admission cannot send. An uncertain delivery fences its transition without
+monopolizing the status slot beyond its lifetime. Only confirmed delivery
+starts the five-minute reminder interval.
+
+Coordinator background posts carry a time-bound operation key with the
+reserved codex-coordinator-background- prefix, an epoch second and a
+32-digit hexadecimal suffix. The adapter routes these updates through
+the same work admission path even when no tasks exist. Enable the
+publisher last. Stop it and drain pending notices before reverting the
+adapter. Keep the delivery fence and its confirmation timestamps across
+upgrades. A recorded transport send is reconciled before considering a
+prepared part for suppression, including after the work deadline.

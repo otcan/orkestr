@@ -62,19 +62,142 @@ pub const ROLLBACK_0114_DDL: &str = "DROP TABLE ledger_enrollment_batches;
 DROP TABLE ledger_enrollment_policy;
 DELETE FROM _sqlx_migrations WHERE version=114;";
 
+/// Run the 0121 and 0120 down-steps first. Their tables reference goals.
 /// Test within the same BEGIN IMMEDIATE transaction as the 0115 down-step.
 pub const ROLLBACK_0115_CHECK: &str = "SELECT
- (SELECT count(*) FROM ledger_goal_settings)
+ (SELECT count(*) FROM _sqlx_migrations WHERE version IN (121,120))
+ +(SELECT count(*) FROM ledger_goal_settings)
  +(SELECT count(*) FROM ledger_goals)
  +(SELECT count(*) FROM ledger_goal_proposals)
  +(SELECT count(*) FROM ledger_goal_events)
- +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN ('goal.update','goal.propose','goal.event'))";
+ +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN ('goal.update','goal.propose','goal.event','goal.set'))";
 /// Refuse the DDL-only down-step unless the check returned zero.
 pub const ROLLBACK_0115_DDL: &str = "DROP TABLE ledger_goal_events;
 DROP TABLE ledger_goal_proposals;
 DROP TABLE ledger_goals;
 DROP TABLE ledger_goal_settings;
 DELETE FROM _sqlx_migrations WHERE version=115;";
+
+/// Check the pinned version, checksum and expected schema inside the same
+/// BEGIN IMMEDIATE transaction before running this zero-loss guard.
+/// Apply this down-step before checking or running the 0115 down-step.
+pub const ROLLBACK_0120_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_work_fields)
+ +(SELECT count(*) FROM ledger_evidence_refs)
+ +(SELECT count(*) FROM ledger_progress_marks)
+ +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN
+   ('work.fields.update','work.evidence.record','work.progress.record'))";
+/// Refuse the DDL-only down-step unless the guard returned zero.
+pub const ROLLBACK_0120_DDL: &str = "DROP TABLE ledger_progress_marks;
+DROP TABLE ledger_evidence_refs;
+DROP TABLE ledger_work_fields;
+DROP INDEX ledger_goals_by_owner_id;
+DELETE FROM _sqlx_migrations WHERE version=120;";
+
+#[cfg(test)]
+pub(crate) async fn downgrade_task_center_fields(tx: &mut super::Conn) {
+    use sha2::{Digest, Sha384};
+
+    let checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=120 AND success=1")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        checksum,
+        Sha384::digest(include_bytes!(
+            "../../migrations/0120_task_center_fields.sql"
+        ))
+        .to_vec()
+    );
+    let schema: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE
+          (type='table' AND name IN ('ledger_work_fields','ledger_evidence_refs','ledger_progress_marks'))
+          OR (type='index' AND name='ledger_goals_by_owner_id')",
+    ).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(
+        schema, 4,
+        "historical fixture must match the reviewed inverse"
+    );
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0120_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must not erase Task Center fields"
+    );
+    sqlx::raw_sql(ROLLBACK_0120_DDL).execute(tx).await.unwrap();
+}
+
+/// Run this guard with the inverse in one BEGIN IMMEDIATE transaction.
+/// Preserve used cursors and completion fences until explicitly reconciled.
+pub const ROLLBACK_0125_CHECK: &str = "SELECT (SELECT count(*) FROM ledger_goal_recovery_cursors)+(SELECT count(*) FROM ledger_goal_completion_fences)";
+pub const ROLLBACK_0125_DDL: &str = "DROP TABLE ledger_goal_recovery_cursors;
+DROP TABLE ledger_goal_completion_fences;
+DELETE FROM _sqlx_migrations WHERE version=125;";
+
+#[cfg(test)]
+pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_run_plans(c).await;
+    downgrade_continuous_goals(c).await;
+    crate::steering_rollback::downgrade_steering_context_limit(c).await;
+    use sha2::{Digest, Sha384};
+    let checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=125 AND success=1")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+    assert_eq!(
+        checksum,
+        Sha384::digest(include_bytes!(
+            "../../migrations/0125_goal_completion_recovery.sql"
+        ))
+        .to_vec()
+    );
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0125_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must preserve recovery cursors and Stop fences"
+    );
+    sqlx::raw_sql(ROLLBACK_0125_DDL).execute(c).await.unwrap();
+}
+
+/// Continuous goal policies and decisions are owner work. Check the pinned
+/// migration and verify this returns zero inside the inverse transaction.
+pub const ROLLBACK_0127_SHA384: &str = "d122dd00b4b6be3ad8234dafbe127443e1dd49f6dfb93543d1c307d292a606f3d812d9e03f82dd0c62acda9be9f0e7d2";
+pub const ROLLBACK_0127_CHECK: &str = "SELECT
+ (SELECT count(*) FROM ledger_continuous_goals)
+ +(SELECT count(*) FROM ledger_goal_iterations)
+ +(SELECT count(*) FROM ledger_command_receipts WHERE kind IN
+ ('goal.continuous_policy','goal.iteration_result','goal.iteration_decide'))";
+pub const ROLLBACK_0127_DDL: &str = "DROP TABLE ledger_goal_iterations;
+DROP TABLE ledger_continuous_goals;
+DELETE FROM _sqlx_migrations WHERE version=127;";
+
+#[cfg(test)]
+async fn downgrade_continuous_goals(c: &mut sqlx::SqliteConnection) {
+    use sha2::{Digest, Sha384};
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    ).fetch_one(&mut *c).await.unwrap();
+    assert_eq!(version, 127, "undo later migrations first");
+    let expected = Sha384::digest(include_bytes!("../../migrations/0127_continuous_goals.sql"));
+    assert_eq!(format!("{expected:x}"), ROLLBACK_0127_SHA384);
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let used: i64 = sqlx::query_scalar(ROLLBACK_0127_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        used, 0,
+        "historical fixture must preserve continuous goal records"
+    );
+    sqlx::raw_sql(ROLLBACK_0127_DDL).execute(c).await.unwrap();
+}
 
 /// Count disposable snapshots before the inverse, in the same transaction.
 pub const ROLLBACK_0128_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
@@ -83,3 +206,23 @@ pub const ROLLBACK_0128_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
 pub const ROLLBACK_0128_DDL: &str = "DELETE FROM ledger_run_plans;
 DROP TABLE ledger_run_plans;
 DELETE FROM _sqlx_migrations WHERE version=128;";
+
+#[cfg(test)]
+async fn downgrade_run_plans(c: &mut sqlx::SqliteConnection) {
+    use sha2::{Digest, Sha384};
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(version, 128, "undo later migrations first");
+    let expected = Sha384::digest(include_bytes!("../../migrations/0128_ledger_run_plans.sql"));
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase run plans");
+    sqlx::raw_sql(ROLLBACK_0128_DDL).execute(c).await.unwrap();
+}

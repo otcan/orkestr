@@ -190,7 +190,7 @@ test("a V2 timer row gives its reply one local parent that is mirrored and ackno
 });
 
 test("a V2 conversation post row keeps its known author on the local parent", async t => {
-  for (const [postAuthor, expected] of [["operator", "operator"], ["coordinator", "coordinator"], ["someone-else", undefined]]) {
+  for (const [postAuthor, expected] of [["operator", "operator"], ["coordinator", "coordinator"], ["agent", "agent"], ["someone-else", undefined]]) {
     const f = await fixture(t, [timerRow({ text: "Operator", timerSourceId: "post", postAuthor })]);
     await f.deliver();
     const parent = (await listThreadMessages("example-thread", f.env)).find((row) => row.role === "user");

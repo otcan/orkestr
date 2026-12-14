@@ -4,6 +4,12 @@ mod binding;
 mod coordinator;
 #[path = "ledger_goals_http_tests.rs"]
 mod goals;
+#[path = "ledger_owner_goals_http_tests.rs"]
+mod owner_goals;
+#[path = "ledger_request_http_tests.rs"]
+mod request_sources;
+#[path = "ledger_task_http_tests.rs"]
+mod task_registration;
 
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;
@@ -142,6 +148,34 @@ async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
         send(&case.state, "GET", path, &[&cookie], "").await.1,
         snapshot
     );
+
+    let visibility = browser(&case);
+    let headers: Vec<&str> = visibility.iter().map(String::as_str).collect();
+    for (hidden, expected) in [(true, 0), (false, LEDGER_PAGE_MAX + 1)] {
+        let body = json!({"key": format!("v2:{conversation}"), "hidden": hidden});
+        let (status, reply) = send(
+            &case.state,
+            "PUT",
+            "/api/v2/sidebar/visibility",
+            &headers,
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply}");
+        let (status, visible) = send(&case.state, "GET", path, &[&cookie], "").await;
+        assert_eq!(status, 200, "{visible}");
+        assert_eq!(visible["total"], expected);
+        assert_eq!(visible["truncated"], !hidden);
+        assert_eq!(
+            shown_ids(&visible).len(),
+            if hidden { 0 } else { LEDGER_PAGE_MAX as usize }
+        );
+        if hidden {
+            assert_eq!(visible["by_conversation"], json!({}));
+        } else {
+            assert_eq!(visible, snapshot);
+        }
+    }
 
     let answer = respond("answer", &ids[0], 1, "Use the address on file.");
     assert_eq!(
@@ -431,6 +465,28 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
     )
     .await;
     assert_eq!(status, 201, "{task}");
+    let posts = case.path("/posts");
+    let status_post = json!({"request_key":"status-reply","author":"coordinator","label":"Coordinator · Finished","text":"Here is the report."});
+    assert_eq!(
+        owner_post(&case, &posts, &status_post.to_string()).await.0,
+        201
+    );
+    let (_, pending) = send(
+        &case.state,
+        "GET",
+        &case.path("/posts?pending=true"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    let post = &pending["posts"][0];
+    assert!(post["thread_work"]
+        .as_str()
+        .unwrap()
+        .contains("Proposal cover page"));
+    assert!(post.get("needs_you_footer").is_none());
+    let (_, history) = send(&case.state, "GET", &posts, &[&case.auth()], "").await;
+    assert!(history["posts"][0].get("thread_work").is_none());
     let (status, request) = send(
         &case.state,
         "POST",
@@ -454,4 +510,48 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
         value["footer"]["text"],
         "—\n*Needs you here (1)*\n1 · Which legal address goes on the cover page? Reply 1 + answer"
     );
+}
+
+#[tokio::test]
+async fn whatsapp_status_reads_only_enrolled_adapter_conversation() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-status");
+    let read = || async { send(&case.state, "GET", &path, &[&case.auth()], "").await };
+    assert_eq!(read().await, (200, json!({"text":null})));
+    enroll(&case).await;
+    let (status, value) = read().await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["text"], "No active work");
+    assert_ne!(send(&case.state, "GET", &path, &[], "").await.0, 200);
+}
+
+#[tokio::test]
+async fn whatsapp_activity_requires_adapter_and_enrollment() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-activity");
+    let read = || async { send(&case.state, "GET", &path, &[&case.auth()], "").await };
+    assert_eq!(
+        send(&case.state, "GET", &path, &[&browser(&case)[0]], "")
+            .await
+            .0,
+        403
+    );
+    let (status, response) = read().await;
+    assert_eq!(status, 200);
+    assert!(response["rows"].is_null());
+    enroll(&case).await;
+    let grant = grant_header(&case).await;
+    let (status, task) = send(
+        &case.state,
+        "POST",
+        &case.path("/ledger/commands"),
+        &[&grant],
+        &task_create("work-notice"),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, response) = read().await;
+    assert_eq!(status, 200);
+    assert_eq!(response["rows"][0]["task"], task["task"]["id"]);
+    assert_eq!(response["rows"][0]["title"], "Proposal cover page");
 }

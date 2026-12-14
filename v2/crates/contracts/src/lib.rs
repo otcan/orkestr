@@ -164,7 +164,32 @@ pub struct ReplyTo {
 }
 impl ReplyTo {
     pub const TEXT_MAX: usize = 500;
+    pub const SNIPPET_MAX: usize = 80;
     const FIELD_MAX: usize = 300;
+
+    /// The one-line excerpt interpolated into a textual reply header.
+    /// Keep the header's quote and bracket delimiters outside the excerpt.
+    pub fn header_snippet(&self) -> String {
+        let collapsed = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = collapsed.chars();
+        let mut snippet: String = chars
+            .by_ref()
+            .take(Self::SNIPPET_MAX)
+            .map(|ch| match ch {
+                '"' => '\'',
+                '[' => '(',
+                ']' => ')',
+                _ => ch,
+            })
+            .collect();
+        if chars.next().is_some() {
+            snippet.pop();
+            snippet.truncate(snippet.trim_end().len());
+            snippet.push('…');
+        }
+        snippet
+    }
+
     /// Bounded and non-empty: an empty or oversized quote is refused, not trimmed silently.
     pub fn valid(&self) -> bool {
         let field = |v: &Option<String>| {

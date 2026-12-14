@@ -13,6 +13,8 @@ pub struct LedgerCommandEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum LedgerCommand {
+    #[serde(rename = "turn.disposition")]
+    TurnDisposition(TurnDispositionRecord),
     #[serde(rename = "task.create")]
     TaskCreate(TaskCreate),
     #[serde(rename = "task.checkpoint")]
@@ -23,8 +25,21 @@ pub enum LedgerCommand {
     TaskControl(TaskControlCommand),
     #[serde(rename = "request.open")]
     RequestOpen(RequestOpen),
+    #[serde(rename = "request.publish")]
+    RequestPublish(RequestPublish),
+    #[serde(rename = "request.attach_source")]
+    RequestAttachSource(RequestAttachSource),
+    /// Agent-only information request, published with its accepted thread reply.
+    #[serde(rename = "request.stage")]
+    RequestStage(RequestOpen),
+    /// Agent-only recovery of a previously published information question.
+    #[serde(rename = "request.adopt_question")]
+    RequestAdoptQuestion(RequestAdoptQuestion),
     #[serde(rename = "request.cancel")]
     RequestCancel(RequestCancel),
+    /// Owner browser only: link one unlinked request and advance its revision.
+    #[serde(rename = "request.link_task")]
+    RequestLinkTask(RequestLinkTask),
     #[serde(rename = "request.respond")]
     RequestRespond(RequestRespond),
     /// Agent only: bind the owner's own message to a request. The server
@@ -41,42 +56,110 @@ pub enum LedgerCommand {
     /// Agent only: a recorded dependency is met (with evidence and reason).
     #[serde(rename = "dependency.satisfy")]
     DependencySatisfy(DependencySatisfy),
+    #[serde(rename = "task.owner_create")]
+    TaskOwnerCreate(TaskOwnerCreate),
+    #[serde(rename = "task.owner_edit")]
+    TaskOwnerEdit(TaskOwnerEdit),
+    #[serde(rename = "task.set_goal")]
+    TaskSetGoal(TaskSetGoal),
+    #[serde(rename = "task.link_message")]
+    TaskLinkMessage(TaskMessageLink),
+    #[serde(rename = "task.unlink_message")]
+    TaskUnlinkMessage(TaskMessageLink),
+    #[serde(rename = "task.not_a_task")]
+    TaskNotATask(TaskNotATask),
+    #[serde(rename = "goal.continuous_policy")]
+    ContinuousGoalPolicy(ContinuousGoalPolicy),
+    #[serde(rename = "goal.iteration_result")]
+    ContinuousGoalResult(ContinuousGoalResult),
+    #[serde(rename = "goal.iteration_decide")]
+    ContinuousGoalDecide(ContinuousGoalDecide),
+    #[serde(rename = "goal.set")]
+    GoalSet(GoalSet),
     #[serde(rename = "goal.update")]
     GoalUpdate(GoalUpdate),
     #[serde(rename = "goal.propose")]
     GoalPropose(GoalPropose),
     #[serde(rename = "goal.event")]
     GoalEvent(GoalEvent),
+    #[serde(rename = "work.fields.update")]
+    WorkFieldsUpdate(WorkFieldsUpdate),
+    #[serde(rename = "work.evidence.record")]
+    WorkEvidenceRecord(WorkEvidenceRecord),
+    #[serde(rename = "work.progress.record")]
+    WorkProgressRecord(WorkProgressRecord),
+    #[serde(rename = "work.unassigned")]
+    WorkUnassigned(WorkUnassigned),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::TurnDisposition(_) => "turn.disposition",
             Self::TaskCreate(_) => "task.create",
             Self::TaskCheckpoint(_) => "task.checkpoint",
             Self::TaskComplete(_) => "task.complete",
             Self::TaskControl(_) => "task.control",
             Self::RequestOpen(_) => "request.open",
+            Self::RequestPublish(_) => "request.publish",
+            Self::RequestAttachSource(_) => "request.attach_source",
+            Self::RequestStage(_) => "request.stage",
+            Self::RequestAdoptQuestion(_) => "request.adopt_question",
             Self::RequestCancel(_) => "request.cancel",
+            Self::RequestLinkTask(_) => "request.link_task",
             Self::RequestRespond(_) => "request.respond",
             Self::RequestBindMessage(_) => "request.bind_message",
             Self::TaskWait(_) => "task.wait",
             Self::DependencyRecord(_) => "dependency.record",
             Self::DependencySatisfy(_) => "dependency.satisfy",
+            Self::TaskOwnerCreate(_) => "task.owner_create",
+            Self::TaskOwnerEdit(_) => "task.owner_edit",
+            Self::TaskSetGoal(_) => "task.set_goal",
+            Self::TaskLinkMessage(_) => "task.link_message",
+            Self::TaskUnlinkMessage(_) => "task.unlink_message",
+            Self::TaskNotATask(_) => "task.not_a_task",
+            Self::ContinuousGoalPolicy(_) => "goal.continuous_policy",
+            Self::ContinuousGoalResult(_) => "goal.iteration_result",
+            Self::ContinuousGoalDecide(_) => "goal.iteration_decide",
+            Self::GoalSet(_) => "goal.set",
             Self::GoalUpdate(_) => "goal.update",
             Self::GoalPropose(_) => "goal.propose",
             Self::GoalEvent(_) => "goal.event",
+            Self::WorkProgressRecord(_) => "work.progress.record",
+            Self::WorkEvidenceRecord(_) => "work.evidence.record",
+            Self::WorkFieldsUpdate(_) => "work.fields.update",
+            Self::WorkUnassigned(_) => "work.unassigned",
         }
     }
     /// Shape validation only; state rules are the store's.
     pub fn is_valid(&self) -> bool {
         match self {
+            Self::TurnDisposition(c) => c.is_valid(),
             Self::TaskCreate(c) => c.is_valid(),
             Self::TaskCheckpoint(c) => c.is_valid(),
             Self::TaskComplete(c) => c.is_valid(),
             Self::TaskControl(c) => c.is_valid(),
             Self::RequestOpen(c) => c.is_valid(),
+            Self::RequestPublish(c) => c.is_valid(),
+            Self::RequestAttachSource(c) => c.is_valid(),
+            Self::RequestStage(c) => {
+                c.is_valid()
+                    && c.task_id.is_some()
+                    && c.blocking
+                    && matches!(
+                        c.request_kind,
+                        RequestKind::Information | RequestKind::Choice
+                    )
+                    && c.context.is_some()
+                    && !c.question.contains(['\r', '\n'])
+            }
+            Self::RequestAdoptQuestion(c) => c.is_valid(),
             Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
-            Self::RequestRespond(c) => c.expected_request_revision > 0 && c.response.is_valid(),
+            Self::RequestLinkTask(c) => c.is_valid(),
+            Self::RequestRespond(c) => {
+                c.expected_request_revision > 0
+                    && c.response.is_valid()
+                    && c.source.as_ref().is_none_or(valid_question_anchor)
+            }
             Self::RequestBindMessage(c) => {
                 c.expected_request_revision > 0
                     && c.response.is_valid()
@@ -85,20 +168,64 @@ impl LedgerCommand {
             Self::TaskWait(c) => c.is_valid(),
             Self::DependencyRecord(c) => c.is_valid(),
             Self::DependencySatisfy(c) => c.is_valid(),
+            Self::TaskOwnerCreate(c) => c.is_valid(),
+            Self::TaskOwnerEdit(c) => c.is_valid(),
+            Self::TaskSetGoal(c) => c.is_valid(),
+            Self::TaskLinkMessage(c) => c.is_valid(),
+            Self::TaskUnlinkMessage(c) => c.is_valid(),
+            Self::TaskNotATask(c) => c.is_valid(),
+            Self::ContinuousGoalPolicy(c) => c.is_valid(),
+            Self::ContinuousGoalResult(c) => c.is_valid(),
+            Self::ContinuousGoalDecide(c) => c.is_valid(),
+            Self::GoalSet(c) => c.is_valid(),
             Self::GoalUpdate(c) => c.is_valid(),
             Self::GoalPropose(c) => c.is_valid(),
             Self::GoalEvent(c) => c.is_valid(),
+            Self::WorkProgressRecord(c) => c.is_valid(),
+            Self::WorkEvidenceRecord(c) => c.is_valid(),
+            Self::WorkFieldsUpdate(c) => c.is_valid(),
+            Self::WorkUnassigned(c) => c.is_valid(),
         }
     }
 }
 impl LedgerCommandEnvelope {
     pub fn is_valid(&self) -> bool {
-        valid_ledger_key(&self.command_id) && self.command.is_valid()
+        valid_ledger_key(&self.command_id)
+            && self.command.is_valid()
+            && match &self.command {
+                LedgerCommand::WorkUnassigned(command) => self.command_id == command.command_id(),
+                _ => !self.command_id.starts_with(UNASSIGNED_KEY_PREFIX),
+            }
     }
 }
 
 fn line(value: &str) -> bool {
     valid_ledger_text(value, LEDGER_LINE_MAX)
+}
+
+const UNASSIGNED_KEY_PREFIX: &str = "unassigned-work:";
+
+/// A report from the current primary agent that substantial work on the
+/// original owner input still lacks a task association. This grants no authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkUnassigned {
+    pub run_id: uuid::Uuid,
+    pub source_message_id: uuid::Uuid,
+    pub next_action: String,
+}
+
+impl WorkUnassigned {
+    pub fn command_id(&self) -> String {
+        format!("{UNASSIGNED_KEY_PREFIX}{}", self.source_message_id)
+    }
+
+    fn is_valid(&self) -> bool {
+        !self.run_id.is_nil()
+            && !self.source_message_id.is_nil()
+            && valid_ledger_text(&self.next_action, 200)
+            && !self.next_action.contains(['\n', '\r'])
+    }
 }
 
 /// Create a task in the caller's conversation. The same `task_key` in the
@@ -124,6 +251,8 @@ pub struct TaskCreate {
     /// `planned` or `active` (default `active`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<TaskLifecycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<TaskAutoRegistration>,
 }
 impl TaskCreate {
     pub fn is_valid(&self) -> bool {
@@ -132,6 +261,10 @@ impl TaskCreate {
             && valid_ledger_text(&self.outcome, LEDGER_TEXT_MAX)
             && valid_ledger_text(&self.acceptance, LEDGER_TEXT_MAX)
             && self.priority.is_none_or(|p| p <= LEDGER_PRIORITY_MAX)
+            && self
+                .registration
+                .as_ref()
+                .is_none_or(TaskAutoRegistration::is_valid)
             && self.deadline_ms.is_none_or(|d| d > 0)
             && self.deadline_timezone.as_deref().is_none_or(|z| {
                 (1..=64).contains(&z.len()) && z.bytes().all(|b| b.is_ascii_graphic())
@@ -328,6 +461,66 @@ pub struct RequestCancel {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestLinkTask {
+    pub request_id: LedgerRequestId,
+    pub expected_request_revision: i64,
+    pub task_id: LedgerTaskId,
+    pub expected_task_revision: i64,
+    /// Required for an approval, absent for other request kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_action_digest: Option<String>,
+    /// Required for a canonical accepted result or a legacy in-reply request.
+    /// Absent for a verified canonical post/update or legacy web-only request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<QuestionAnchor>,
+}
+
+impl RequestLinkTask {
+    fn is_valid(&self) -> bool {
+        !self.request_id.0.is_nil()
+            && !self.task_id.0.is_nil()
+            && self.expected_request_revision > 0
+            && self.expected_task_revision > 0
+            && self
+                .expected_action_digest
+                .as_deref()
+                .is_none_or(valid_ledger_digest)
+            && self.source.as_ref().is_none_or(valid_question_anchor)
+    }
+}
+
+fn valid_question_anchor(source: &QuestionAnchor) -> bool {
+    !source.completion_event_id.0.is_nil() && source.acceptance_sequence > 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestAdoptQuestion {
+    pub source: QuestionAnchor,
+    pub task_id: LedgerTaskId,
+    pub expected_task_revision: i64,
+    pub goal_id: LedgerGoalId,
+    pub expected_goal_revision: i64,
+    pub question: String,
+    pub context: String,
+    pub after_answer: String,
+}
+
+impl RequestAdoptQuestion {
+    fn is_valid(&self) -> bool {
+        valid_question_anchor(&self.source)
+            && !self.task_id.0.is_nil()
+            && !self.goal_id.0.is_nil()
+            && self.expected_task_revision > 0
+            && self.expected_goal_revision > 0
+            && valid_ledger_text(&self.question, LEDGER_TEXT_MAX)
+            && valid_ledger_text(&self.context, LEDGER_TEXT_MAX)
+            && line(&self.after_answer)
+    }
+}
+
 /// The owner's answer to one revision of a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -335,6 +528,9 @@ pub struct RequestRespond {
     pub request_id: LedgerRequestId,
     pub expected_request_revision: i64,
     pub response: ResponseValue,
+    /// The original accepted reply for a form opened at that reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<QuestionAnchor>,
 }
 
 /// The agent's reading of an owner message as the answer to one request
@@ -403,6 +599,8 @@ impl ResponseValue {
 /// Durable result of one command; replayed verbatim for a repeated command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_disposition: Option<LedgerTurnDisposition>,
     pub command_id: String,
     pub kind: String,
     /// A state change was applied by this command.
@@ -411,10 +609,21 @@ pub struct LedgerReceipt {
     pub duplicate: bool,
     /// Ledger event sequence after the command (snapshot point).
     pub event_sequence: i64,
+    /// Exact event for a goal command that changed goal state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_event_sequence: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_question: Option<Box<StagedQuestion>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned_work: Option<UnassignedWork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,10 +634,13 @@ pub struct LedgerReceipt {
     /// Short refs (`R-n`) of open blocking requests still gating the task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining_blockers: Vec<String>,
-    /// Stable machine code explaining a non-applied outcome, e.g.
-    /// `request_already_answered`, `request_revised`, `task_cancelled`.
+    /// Stable machine code explaining the outcome, e.g.
+    /// `request_revised`, `task_cancelled`, `waiting_on_dependency`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Server-rendered confirmation for an automatic registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_confirmation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +658,17 @@ pub struct RequestRef {
     pub short_ref: String,
     pub revision: i64,
     pub state: RequestState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedQuestion {
+    pub id: LedgerRequestId,
+    pub number: i64,
+    pub run_id: uuid::Uuid,
+    pub goal_id: LedgerGoalId,
+    pub goal_revision: i64,
+    pub task_revision: i64,
+    pub draft: RequestOpen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

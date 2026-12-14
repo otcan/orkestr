@@ -1,11 +1,27 @@
-use orkestr_v2_contracts::HostMetricsRange;
-use orkestr_v2_ui::route::{Route, Tab};
+use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
+use orkestr_v2_ui::route::{InputBookmark, Route, Tab};
 
 const ID: &str = "969f5efc-a8f6-4112-a84c-6224d4c38174";
 
 #[test]
 fn every_view_round_trips_through_its_fragment() {
     let routes = [
+        Route::ConversationInput {
+            id: ID.into(),
+            anchor: InputBookmark {
+                message: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                sequence: 57,
+            },
+        },
+        Route::ConversationQuestion {
+            id: ID.into(),
+            anchor: QuestionAnchor {
+                completion_event_id: EventId(
+                    "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                ),
+                acceptance_sequence: 57,
+            },
+        },
         Route::Conversation {
             id: ID.into(),
             tab: Tab::Chat,
@@ -21,6 +37,10 @@ fn every_view_round_trips_through_its_fragment() {
         Route::Conversation {
             id: ID.into(),
             tab: Tab::Files,
+        },
+        Route::ConversationRequest {
+            id: ID.into(),
+            request: "00000000-0000-4000-8000-000000000001".into(),
         },
         Route::VirtualDesks,
         Route::OrkestrSettings,
@@ -81,6 +101,56 @@ fn every_view_round_trips_through_its_fragment() {
 }
 
 #[test]
+fn input_bookmark_identity_includes_its_exact_sequence() {
+    let message = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    let first = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 57,
+        },
+    };
+    let changed = Route::ConversationInput {
+        id: ID.into(),
+        anchor: InputBookmark {
+            message,
+            sequence: 58,
+        },
+    };
+    assert_ne!(first.hash(), changed.hash());
+    for query in [
+        format!("input={message}"),
+        "input=00000000-0000-0000-0000-000000000000&at=57".to_owned(),
+        format!("input={message}&at=9223372036854775808"),
+        format!("input={message}&at=57&approve=true"),
+    ] {
+        assert_eq!(
+            Route::parse(&format!("#conversation/{ID}/history?{query}")),
+            None
+        );
+    }
+}
+
+#[test]
+fn malformed_question_anchor_opens_only_the_conversation() {
+    let expected = Route::Conversation {
+        id: ID.into(),
+        tab: Tab::Chat,
+    };
+    for query in [
+        "question=missing&at=3",
+        "question=00000000-0000-0000-0000-000000000000&at=3",
+        "question=00000000-0000-4000-8000-000000000001&at=0",
+        "question=00000000-0000-4000-8000-000000000001&at=9223372036854775808",
+    ] {
+        assert_eq!(
+            Route::parse(&format!("#conversation/{ID}?{query}")),
+            Some(expected.clone())
+        );
+    }
+}
+
+#[test]
 fn unknown_or_hostile_fragments_are_ignored() {
     for hash in [
         "",
@@ -90,6 +160,11 @@ fn unknown_or_hostile_fragments_are_ignored() {
         &format!("#conversation/{ID}/host"),
         &format!("#conversation/{ID}/orkestr-settings"),
         &format!("#conversation/{ID}/nope"),
+        &format!("#conversation/{ID}/request/00000000-0000-0000-0000-000000000000"),
+        &format!("#conversation/{ID}/request/not-a-uuid"),
+        &format!("#conversation/{ID}/request/{ID}?"),
+        &format!("#conversation/{ID}/request/{ID}?approve=true"),
+        &format!("#conversation/{ID}/request/{ID}?answer=yes"),
         "#settings/other",
         "/settings",
         "#v1/../x",
@@ -199,18 +274,25 @@ fn the_reload_pointer_accepts_every_conversation_destination() {
     // a tab missing from its pattern would fall back to Chat (ORK-786).
     let pattern = include_str!("../src/selected_conversation.mjs")
         .lines()
-        .next()
-        .expect("pattern line")
-        .to_owned();
+        .find(|line| line.starts_with("const pattern ="))
+        .expect("reload pattern declaration");
+    // The tab alternative can be followed by another route alternative, so
+    // read its own group instead of assuming it closes the outer pattern.
+    let tabs: Vec<_> = pattern
+        .split("/(?:")
+        .nth(1)
+        .and_then(|tabs| tabs.split_once(')'))
+        .expect("conversation tab alternative")
+        .0
+        .split('|')
+        .collect();
     // Conversation destinations, plus old `#conversation/<id>/virtual-desks` links.
     for tab in Tab::ALL
         .into_iter()
         .filter(|t| !t.is_global() || *t == Tab::VirtualDesks)
     {
         assert!(
-            pattern.contains(&format!("|{}|", tab.slug()))
-                || pattern.contains(&format!("(?:{}|", tab.slug()))
-                || pattern.contains(&format!("|{}))", tab.slug())),
+            tabs.contains(&tab.slug()),
             "{} missing from the reload pattern",
             tab.slug()
         );
@@ -302,7 +384,7 @@ fn apps_are_a_global_page_reached_from_the_header() {
 
 #[test]
 fn the_ledger_is_a_global_page_reached_from_the_header() {
-    // ORK-889: "Needs you" at `#ledger`, never inside a conversation's scope.
+    // Task Center keeps the owner-wide `#ledger` route.
     assert_eq!(Route::parse("#ledger"), Some(Route::Ledger));
     assert_eq!(Route::Ledger.hash(), "#ledger");
     assert_eq!(Route::parse("#ledger/alerts"), Some(Route::LedgerAlerts));
@@ -310,12 +392,13 @@ fn the_ledger_is_a_global_page_reached_from_the_header() {
     assert!(Route::LedgerAlerts.is_task_center());
     assert!(Tab::GLOBAL.contains(&Tab::Ledger));
     assert!(Tab::Ledger.is_global() && !Tab::Ledger.in_more());
-    assert_eq!(Tab::Ledger.label(), "Needs you");
+    assert_eq!(Tab::Ledger.label(), "Task Center");
     assert_eq!(Tab::Ledger.slug(), "ledger");
-    assert_eq!(Tab::from_label("Needs you"), Some(Tab::Ledger));
+    assert_eq!(Tab::from_label("Task Center"), Some(Tab::Ledger));
     for hash in [
         format!("#conversation/{ID}/ledger"),
         format!("#conversation/{ID}/ledger/alerts"),
+        format!("#conversation/{ID}/ledger/goals"),
         "#ledger/x".to_owned(),
         "#ledgerx".to_owned(),
     ] {

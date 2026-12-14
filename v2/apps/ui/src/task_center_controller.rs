@@ -13,6 +13,7 @@ use std::{future::Future, hash::Hash};
 pub struct TaskCenterAccess {
     pub ledger: LedgerState,
     pub revision: Signal<u64>,
+    pub csrf: Signal<String>,
     pub onexpired: EventHandler<()>,
 }
 
@@ -44,13 +45,31 @@ pub struct TaskCenterTotals {
     pub retry: Callback<()>,
 }
 
-pub fn use_task_center(ledger: LedgerState, onexpired: EventHandler<()>) -> TaskCenterTotals {
-    let mut revision = use_signal(|| 0_u64);
-    let access = use_context_provider(|| TaskCenterAccess {
+pub fn use_task_center_csrf(csrf: String) -> Signal<String> {
+    let mut current = use_signal(|| csrf.clone());
+    use_effect(use_reactive((&csrf,), move |(csrf,)| {
+        if *current.peek() != csrf {
+            current.set(csrf);
+        }
+    }));
+    current
+}
+
+pub fn provide_task_center(ledger: LedgerState, csrf: String, onexpired: EventHandler<()>) {
+    let revision = use_signal(|| 0_u64);
+    let csrf = use_task_center_csrf(csrf);
+    use_context_provider(|| TaskCenterAccess {
+        csrf,
         ledger,
         revision,
         onexpired,
     });
+}
+
+pub fn use_task_center() -> TaskCenterTotals {
+    let access = use_context::<TaskCenterAccess>();
+    let ledger = access.ledger;
+    let mut revision = access.revision;
     let mut snapshot = use_signal(|| None::<TaskCenterSnapshot>);
     let mut error = use_signal(|| None::<String>);
     let mut retry = use_signal(|| 0_u64);
@@ -94,7 +113,10 @@ pub fn use_task_center(ledger: LedgerState, onexpired: EventHandler<()>) -> Task
             }
             match result {
                 Ok(value) => {
-                    let updated = snapshot.peek().as_ref().is_some_and(|previous| {
+                    // Task pages load independently and may predate even the
+                    // first counters response. Invalidate them on that first
+                    // successful observation as well as later revision changes.
+                    let updated = snapshot.peek().as_ref().is_none_or(|previous| {
                         previous.snapshot_revision != value.snapshot_revision
                     });
                     let recovered = error.peek().is_some();

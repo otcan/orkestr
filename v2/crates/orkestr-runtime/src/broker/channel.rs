@@ -311,7 +311,7 @@ impl BrokerChannel {
             json!({"id":id,"method":method,"params":{"owned_handle":self.handle,"frame":frame}})
                 .to_string()
                 .into_bytes();
-        if bytes.len() > 65536 {
+        if !crate::containment::input_frame_fits(&bytes) {
             self.poisoned = true;
             return Err(Blocker::Protocol);
         }

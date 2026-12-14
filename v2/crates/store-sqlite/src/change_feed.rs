@@ -9,6 +9,7 @@
 //! any page shows, so they never count. The hooks run inside SQLite on the
 //! connection's worker thread: they only touch atomics and watch channels,
 //! never the connection, and cannot panic.
+use crate::ledger::RaisedSignalCache;
 use orkestr_v2_contracts::ConversationId;
 use std::{
     collections::HashMap,
@@ -44,6 +45,7 @@ pub struct ChangeFeed {
 
 struct FeedState {
     revision: watch::Sender<u64>,
+    raised_signals: RaisedSignalCache,
     inbox: Mutex<HashMap<ConversationId, watch::Sender<()>>>,
     acceptance: watch::Sender<()>,
     born: Instant,
@@ -69,6 +71,7 @@ impl Default for ChangeFeed {
         Self {
             state: Arc::new(FeedState {
                 revision: watch::channel(0).0,
+                raised_signals: RaisedSignalCache::default(),
                 inbox: Mutex::default(),
                 acceptance: watch::channel(()).0,
                 born: Instant::now(),
@@ -133,6 +136,10 @@ impl ChangeFeed {
     pub(crate) fn cut_released(&self, event: &str) -> Option<CutReleaseMark> {
         self.state.cut_released.lock().ok()?.get(event).copied()
     }
+    pub(crate) fn raised_signals(&self) -> &RaisedSignalCache {
+        &self.state.raised_signals
+    }
+
     /// The current revision (monotonic, wraps only after 2^64 commits).
     pub fn revision(&self) -> u64 {
         *self.state.revision.borrow()

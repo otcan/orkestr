@@ -155,3 +155,45 @@ class CoordinatorTransportTests(unittest.TestCase):
                 self.client.request("GET", "coordinator-answers")
         connection, = self.connections
         self.assertTrue(connection.closed)
+
+
+class IterationSetupTests(unittest.TestCase):
+    def test_scoped_actions_and_no_conversation_override(self):
+        message = "00000000-0000-4000-8000-000000000003"
+        plan = dict(goal="Evaluate", objective="Decide", task="Compare", done_when="Sample recorded")
+        for mode in ("dry-run", "apply", "read"):
+            argv = ["coordinator", "iteration-setup", mode]
+            expected = {"operation": mode.replace("-", "_")}
+            if mode != "dry-run":
+                argv.extend(["--owner-message", message])
+                expected["owner_message_id"] = message
+            if mode != "read":
+                expected["plan"] = plan
+            with self.subTest(mode=mode), patch.object(coordinator, "CoordinatorClient") as client, \
+                    patch("sys.argv", argv), patch("sys.stdin") as stream, patch("builtins.print"):
+                stream.read.return_value = json.dumps(plan)
+                client.return_value.request.return_value = {"receipt": None}
+                self.assertEqual(coordinator.main(), 0)
+                client.assert_called_once_with(iteration=True)
+                client.return_value.request.assert_called_once_with("POST", "iteration-setup", expected)
+                if mode == "read":
+                    stream.read.assert_not_called()
+
+    def test_setup_refuses_card_credential_and_never_falls_back(self):
+        config = {"credentials_path": coordinator.CREDENTIAL}
+        with patch.object(coordinator.os, "geteuid", return_value=0), \
+                patch.object(coordinator, "read_config", return_value=config) as read, \
+                self.assertRaisesRegex(coordinator.service_client.ServiceError, "credential_path_refused"):
+            coordinator.CoordinatorClient(iteration=True)
+        read.assert_called_once_with(coordinator.ITERATION_CONFIG)
+
+    def test_bad_plan_fails_before_client(self):
+        import io
+        plan = '{"goal":"A","task":"B","objective":"C","done_when":"D"}'
+        for raw in [plan[:-1] + ',"goal":"E"}', plan[:-1] + ',"conversation_id":"other"}',
+                    plan.ljust(16385), '{}', 'not json']:
+            with patch.object(coordinator, "CoordinatorClient") as client, \
+                    patch("sys.argv", ["coordinator", "iteration-setup", "dry-run"]), \
+                    patch("sys.stdin", io.StringIO(raw)), patch("builtins.print"):
+                self.assertEqual(coordinator.main(), 1)
+                client.assert_not_called()

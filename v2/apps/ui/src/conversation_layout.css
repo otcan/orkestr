@@ -11,28 +11,35 @@
  grid-template-columns: minmax(0, 1fr) auto;
  /* The composer takes what it needs up to about half the pane, then scrolls. */
  --composer-max-height: 52%;
- grid-template-rows: minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
- grid-template-areas: "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
+ grid-template-rows: minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+ grid-template-areas: "transcript drawer" "connection drawer" "composer drawer";
 }
 .conversation-pane.native-conversation:has(> .ledger-strip) {
- grid-template-rows: auto minmax(0, 1fr) auto auto fit-content(var(--composer-max-height));
- grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "jump drawer" "composer drawer";
+ grid-template-rows: auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+ grid-template-areas: "needs-you drawer" "transcript drawer" "connection drawer" "composer drawer";
 }
-.native-conversation > .ledger-strip { grid-area: needs-you; }
+.native-conversation > .ledger-strip { grid-area: needs-you; min-height: 0; }
 .native-conversation > .conversation-scroll { grid-area: transcript; padding: 1.25rem max(1.1rem, calc((100% - var(--conversation-column)) / 2)); }
 /* Both scroll areas reserve their scrollbar on both edges, so the column
    lines up whether or not either one scrolls. */
 .native-conversation > .conversation-scroll, .native-conversation > .composer-dock { scrollbar-gutter: stable both-edges; }
 .native-conversation > .connection-bar { grid-area: connection; }
-.native-conversation > .jump-latest-anchor { grid-area: jump; }
-.native-conversation .jump-latest { right: max(1rem, calc((100% - var(--conversation-column)) / 2)); }
 /* Bubbles keep a comfortable line length inside the column. */
 .native-conversation .user-message, .native-conversation .archived-user { max-width: min(82%, 44rem); }
 .native-conversation .assistant-message, .native-conversation .archived-message, .native-conversation .assistant-proposal { max-width: min(96%, 56rem); }
 @container conversation-pane (min-width: 1400px) {
- .native-conversation > .conversation-scroll, .native-conversation > .composer-dock, .native-conversation > .jump-latest-anchor { --conversation-column: 64rem; }
+ .native-conversation > .conversation-scroll, .native-conversation > .composer-dock { --conversation-column: 64rem; }
 }
 .native-conversation > .composer-dock { grid-area: composer; max-height: none; min-height: 0; padding: .6rem max(1.1rem, calc((100% - var(--conversation-column)) / 2)) max(.7rem, env(safe-area-inset-bottom)); }
+
+/* Keep Jump to latest beside the run state so it cannot cover transcript controls. */
+.native-conversation .composer-toolbar {
+ display: grid;
+ grid-template-columns: minmax(0, 1fr) auto;
+ align-items: start;
+}
+.native-conversation .jump-latest-anchor { display: contents; }
+.native-conversation .jump-latest { position: static; min-height: 44px; margin-inline-start: .5rem; }
 
 /* Composer actions: Attach and Paste text, then the folder chip (its state,
    and Connect in one click; a connected folder links to Files, ORK-809). */
@@ -87,7 +94,16 @@
 /* It floats at the bubble's bottom left, so it shares the line of the time. */
 .message-menu { position: relative; float: left; display: flex; margin: .15rem .4rem 0 -.35rem; }
 .message-menu ~ * { clear: left; }
-.message-menu .reply-action { display: none; }
+.message-menu .reply-action { display: inline-block; margin: 0; min-height: 1.9rem; }
+@media (max-width: 600px), (hover: none) {
+  li[data-replyable=true] .message-menu .reply-action { min-height: 2.75rem; min-width: 2.75rem; opacity: 1; }
+  .native-conversation .composer-quote-cancel { min-height: 2.75rem; min-width: 2.75rem; }
+}
+.chat-messages li[data-replyable=true]:focus { outline: 2px solid currentColor; outline-offset: 3px; }
+.transcript-quote:has(.quote-jump) { padding: 0; }
+.quote-jump { display: block; width: 100%; padding: .3rem .6rem; text-align: start; color: inherit; background: transparent; border: 0; }
+.quote-jump .quote-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.quote-jump:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .message-menu-toggle { min-height: 1.9rem; min-width: 2.2rem; padding: 0 .55rem; border: 0; border-radius: .9rem; background: transparent; color: inherit; font-size: 1.05rem; line-height: 1; opacity: .75; }
 .message-menu-toggle:hover:not(:disabled), .message-menu-toggle:focus-visible, .message-menu-toggle[aria-expanded=true] { opacity: 1; background: rgba(127,127,127,.18); }
 .message-menu-list { position: absolute; z-index: 6; top: calc(100% + .2rem); left: 0; display: flex; flex-direction: column; min-width: 10rem; padding: .3rem; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow); }
@@ -130,7 +146,6 @@
  .native-conversation .assistant-message, .native-conversation .archived-message, .native-conversation .assistant-proposal { max-width: 96%; }
  .native-conversation > .conversation-scroll { padding: .9rem .7rem; }
  .native-conversation > .composer-dock { padding-inline: .6rem; }
- .native-conversation .jump-latest { right: .8rem; }
 }
 @media (max-width: 52rem), (pointer: coarse) {
  .conversation-pane.native-conversation { --composer-max-height: 56%; }
@@ -138,4 +153,85 @@
  .message-menu-toggle { min-width: 44px; }
  .composer-context { justify-content: flex-start; margin-left: 0; }
  .composer-context .local-folder-chip-note { margin-left: 0; text-align: left; }
+}
+
+.conversation-pane.native-conversation:has(> .chat-goal-bar) {
+ grid-template-rows: auto auto auto minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+ grid-template-areas: "goal-bar drawer" "goal-strip drawer" "needs-you drawer" "transcript drawer"
+                      "connection drawer" "composer drawer";
+}
+/* A request's read acknowledgement lives in the transcript. Even with other
+   cards open and a long answer draft, both scroll areas must remain usable. */
+.conversation-pane.native-conversation:has(.request-thread-context) {
+ --composer-max-height: 44%;
+}
+.conversation-pane.native-conversation:has(.request-thread-context):has(> .ledger-strip) {
+ grid-template-rows: fit-content(24%) minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+}
+.conversation-pane.native-conversation:has(.request-thread-context):has(> .chat-goal-bar) {
+ grid-template-rows: auto fit-content(16%) fit-content(16%) minmax(0, 1fr) auto fit-content(var(--composer-max-height));
+}
+.chat-goal-bar {
+ grid-area: goal-bar;
+ display: flex;
+ flex-wrap: wrap;
+ gap: .4rem .65rem;
+ align-items: center;
+ min-block-size: 2.8rem;
+ min-width: 0;
+ padding: .45rem .7rem;
+ background: var(--info-soft);
+ border-bottom: 1px solid var(--border);
+ overflow-wrap: anywhere;
+}
+.chat-goal-bar-label, .chat-goal-group-heading { color: var(--info-text); font-weight: 700; }
+.chat-goal-bar-title { min-width: 0; flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-goal-wait {
+ order: 1;
+ flex: 1 0 100%;
+ min-width: 0;
+ font-size: .9rem;
+ display: -webkit-box;
+ -webkit-box-orient: vertical;
+ -webkit-line-clamp: 2;
+ overflow: hidden;
+}
+.chat-goal-wait strong { color: var(--info-text); }
+.chat-goal-bar .task-center-goal-editor { width: auto; }
+.chat-goal-bar [data-task-slot]:empty, .chat-goal-panel [data-task-slot]:empty { display: none; }
+@container conversation-pane (max-width: 809px) {
+ .chat-goal-bar-title { flex-basis: 8rem; }
+ /* The expanded panel includes the reason, actor and resume condition.
+    Reserve the compact summary for the collapsed state on phones. */
+ .chat-goal-bar:has(.chat-goal-collapse[aria-expanded=true]) .chat-goal-wait { display: none; }
+}
+.chat-goal-panel {
+ grid-area: goal-strip;
+ display: grid;
+ align-content: start;
+ gap: .65rem;
+ min-width: 0;
+ min-height: 0;
+ max-height: min(24dvh, 12rem);
+ overflow: auto;
+ padding: .6rem .7rem;
+ background: var(--surface);
+ overflow-wrap: anywhere;
+}
+.chat-goal-panel[data-expanded=false], .chat-goal-panel .chat-goal-no-goal { display: none; }
+.chat-goal-panel h3, .chat-goal-panel h4 { margin: 0; }
+.chat-goal-panel header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.chat-goal { display: grid; gap: .3rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+.chat-goal-panel .task-center-fields { display: grid; }
+@container conversation-pane (min-width: 810px) {
+ .chat-goal-panel, .chat-goal-panel[data-expanded=false] {
+    grid-area: drawer;
+    display: grid;
+    width: clamp(320px, 32cqi, 360px);
+    max-height: none;
+    border-left: 1px solid var(--border);
+    padding: .9rem;
+ }
+ .chat-goal-panel .chat-goal-no-goal { display: grid; }
+ .chat-goal-collapse { display: none; }
 }

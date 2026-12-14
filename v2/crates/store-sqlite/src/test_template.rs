@@ -53,18 +53,11 @@ pub(crate) fn real_migrations() -> RealMigrations {
     RealMigrations(())
 }
 
-/// Drop the scheduling indexes before any historical fixture rolls back alerts.
+/// Restore schema 117 before any historical fixture rolls back alerts.
 pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
-    use crate::ledger::{ROLLBACK_0128_CHECK, ROLLBACK_0128_DDL};
-    let rows: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
-        .fetch_one(&mut **tx)
-        .await
-        .unwrap();
-    assert_eq!(rows, 0, "historical fixture must not erase run plans");
-    sqlx::raw_sql(ROLLBACK_0128_DDL)
-        .execute(&mut **tx)
-        .await
-        .unwrap();
+    // This starts with the latest migrations, beginning with run plans.
+    crate::ledger::downgrade_task_links(tx).await;
+    crate::ledger::downgrade_task_center_fields(tx).await;
     for (version, ddl) in [
         (119_i64, "DROP INDEX restricted_approvals_pending_scan;"),
         (

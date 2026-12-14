@@ -85,6 +85,18 @@ export function createTimerNotificationProofStore({path, db: supplied, readOnly 
       if (!['sent','uncertain','revoked'].includes(state)) throw new Error('timer_notification_invalid_state');
       db.prepare('UPDATE timer_notification_proofs SET state=? WHERE id=?').run(state,id);
     },
+    confirmWork(id, ids, deliveredAt) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        this.receipt(id, ids);
+        db.prepare("INSERT OR IGNORE INTO timer_notification_meta VALUES(?,?)").run('work:'+id, deliveredAt);
+        this.mark(id, 'sent');
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+    workSentAt(id) {
+      return db.prepare('SELECT value FROM timer_notification_meta WHERE key=?').get('work:'+id)?.value;
+    },
     receipt(id, ids) { db.prepare('INSERT OR REPLACE INTO timer_notification_receipts VALUES(?,?)').run(id,JSON.stringify((ids||[]).map(String))); },
     receipts(ids) { return [...new Set(ids.flatMap(id=>JSON.parse(db.prepare('SELECT provider_ids FROM timer_notification_receipts WHERE id=?').get(id)?.provider_ids||'[]')))]; },
     authorize({scope,id,to,text,parentId}) {

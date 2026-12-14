@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { A, B } from './headless-workspace-mock.mjs';
 import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 import { request } from './headless-needs-you.mjs';
-import { taskCenterGoals } from './headless-task-center-goals.mjs';
+import { goalBar } from './headless-thread-goals.mjs';
+import { goalAuthoring } from './headless-task-center-goal-authoring.mjs';
+import { allGoals, jobsDecisionCards, taskCenterGoals } from './headless-task-center-goals.mjs';
+import { answerLayout, visibleClick } from './headless-request-answer-layout.mjs';
+import { unassignedInput } from './headless-unassigned-input.mjs';
 
 const WATCH = '/api/v2/ledger/needs-you';
 const COUNTERS = '/api/v2/task-center/counters';
@@ -36,7 +40,20 @@ export async function taskCenter({ page, state, origin, phone }) {
       row(2, assistant, 'working', 'First working task', { next_action: 'Prepare a sample' }),
       row(3, research, 'working', 'Second working task'),
       row(4, assistant, 'working', 'Third working task'),
-      row(5, assistant, 'waiting', 'Waiting for an input', { waiting_for: 'A sample receipt', responsible: 'Example agent' }),
+      row(5, assistant, 'waiting', 'Waiting for an input', {
+        status: 'External receipt pending', waiting_for: 'A sample receipt',
+        next_action: 'Recheck the receipt',
+        goal_id: id(3100), goal_context: { title: 'Validate the sample', objective: 'Publish an approved receipt' },
+        work_fields: {
+          responsible: { kind: 'agent', conversation_id: A },
+          next_check: { kind: 'date', date: '2026-12-14', timezone: 'Europe/Berlin' },
+          wait: { kind: 'conditions', conditions: [
+            { condition: 'Sample received', reason: 'Confirm the digest', actor: { kind: 'external', label: 'Sample vendor' } },
+          ] },
+        },
+        last_progress_ms: Date.now() - 300000,
+        evidence: [{ kind: 'artifact', reference: 'sample-receipt.json', validation: 'Digest verified' }],
+      }),
       row(6, assistant, 'unknown', null),
       row(7, assistant, 'needs_you', 'Name a sample', { request_ids: [ask.request.id] }),
     ],
@@ -55,7 +72,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   const text = (selector, value) => page.waitForFunction(
     (target, expected) => document.querySelector(target)?.textContent.includes(expected),
     { timeout: 10000 }, selector, value);
-  const card = '.task-center-row [data-request="R-11"]';
+  const card = '.request-thread-context [data-request="R-11"]';
   const counter = status => `.task-center-counter-grid a[href*="status=${status}"]`;
   const visibleRows = count => page.waitForFunction(n => document.querySelectorAll('.task-center-row').length === n, {}, count);
   const view = hash => page.waitForFunction(h => location.hash === h, {}, hash);
@@ -79,7 +96,8 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text(`${counter('working')} small`, 'tasks');
   await text('.global-needs-you .ledger-count', '3');
   await text('.ledger-thread [data-request="R-12"]', 'Which sample');
-  await text('.ledger-thread [data-request="R-11"] .ledger-context', 'The sample checks passed');
+  assert.equal(await page.$('.ledger-thread .ledger-actions'), null);
+  await text('.ledger-thread [data-request="R-11"] .ledger-open-request', 'Open in thread');
   await page.waitForSelector('.task-center-views a[href="#ledger"][aria-current="page"]');
 
   await page.focus(counter('working'));
@@ -93,12 +111,25 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(state.taskCenterQueries.at(-1).cursor, 'page+2&fixture');
   assert.deepEqual(await page.$$eval('.task-center-row', nodes => nodes.map(n => n.dataset.state)),
     ['working', 'working', 'working']);
+  await text(`[data-task="${id(2002)}"] .ledger-open-thread`, 'Assistant');
+  await text(`[data-task="${id(2003)}"] .ledger-open-thread`, 'Research notes');
+  await text(`[data-task="${id(2003)}"]`, 'No linked goal');
   await noOverflow();
 
   await page.select('.task-center-filters label:first-child select', 'waiting');
   await view('#ledger/all?status=waiting');
   await visibleRows(1);
   await text('.task-center-row', 'A sample receipt');
+  await text('.task-center-row', 'External receipt pending');
+  await text('.task-center-row', 'Agent in Assistant');
+  await text(`[data-task="${id(2005)}"][data-goal="${id(3100)}"]`, 'Validate the sample');
+  await text('.task-center-row', 'Publish an approved receipt');
+  await text('.task-center-row', '2026-12-14 (Europe/Berlin)');
+  await text('.task-center-row', 'Sample received · Confirm the digest · Sample vendor');
+  await text('.task-center-row', 'Recheck the receipt');
+  await text('.task-center-row', 'Last recorded activity');
+  await page.click('.task-center-row-evidence summary');
+  await text('.task-center-row-evidence[open]', 'sample-receipt.json · Digest verified');
   await page.waitForSelector(`.task-center-row a[href="#conversation/${A}"]`);
   await page.select('.task-center-filters label:nth-child(2) select', B);
   await view(`#ledger/all?status=waiting&conversation=${B}`);
@@ -128,7 +159,11 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.select('.task-center-filters label:nth-child(2) select', '');
   await view('#ledger/all?status=unknown');
   await text('.task-center-row .task-center-unknown', 'unknown');
-  assert.equal(await page.$$eval('.task-center-fields .task-center-unknown', fields => fields.length), 4);
+  const unknownFields = await page.$$eval('.task-center-fields .task-center-unknown', fields =>
+    fields.map(field => field.parentElement.querySelector('dt')?.textContent));
+  assert.deepEqual(unknownFields, [
+    'Latest linked run', 'Waiting for', 'Responsible', 'Next action', 'Last recorded activity',
+  ], 'missing runtime and work facts each retain an explicit unknown field');
   await noOverflow();
   if (phone) {
     await page.setViewport({ width: 320, height: 720, isMobile: true, hasTouch: true });
@@ -143,10 +178,9 @@ export async function taskCenter({ page, state, origin, phone }) {
 
   await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForSelector(`${card} textarea`);
+  await page.waitForSelector('.task-center-row [data-request="R-11"] .ledger-open-request');
   await view('#ledger/all');
-  await text(card, 'The sample checks passed');
-  await page.type(`${card} textarea`, 'Sample review answer');
+  assert.equal(await page.$('.task-center-row textarea'), null);
   await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
     globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);
   const readCount = () => state.requests.filter(call => call === `GET ${COUNTERS}` || call === 'GET /api/v2/task-center/tasks').length;
@@ -163,44 +197,112 @@ export async function taskCenter({ page, state, origin, phone }) {
   state.taskCenterSequence += 1;
   assert.ok(pushChanged(state, COUNTERS) > 0);
   await page.waitForSelector(counter('unknown'), { hidden: true });
+  await page.click('.task-center-row [data-request="R-11"] .ledger-open-request');
+  await page.waitForSelector(`${card} .request-answer-start`);
+  assert.equal(await page.$('.request-thread-context textarea'), null, 'request context has no second composer');
+  assert.equal((await page.$$('.message-composer textarea')).length, 1);
+  assert.equal(await page.$('.ledger-strip .ledger-cards'), null,
+    'opening an exact request collapses the duplicated cards, without persisting Hide');
+  await text(card, 'The sample checks passed');
+  assert.equal(await page.$('.composer-answer-mode'), null, 'opening a request remains discussion');
+  const postsBeforeMode = state.ledgerPosts.length;
+  await page.click(`${card} .request-answer-start`);
+  await text('.composer-answer-mode', 'Answering R-11');
+  await page.type('#composer', 'Sample review answer');
+  await page.click('.composer-discuss');
+  assert.equal(await page.$('.composer-answer-mode'), null);
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  assert.equal(state.ledgerPosts.length, postsBeforeMode, 'switching answer intent is read-only');
+  await page.click(`${card} .request-answer-start`);
+  await page.click('.ledger-pill');
+  await page.waitForSelector('.ledger-strip .ledger-cards');
+  await text(card, 'Review the synthetic result?');
+  await text('.composer-answer-mode', 'Answering R-11');
+  await page.focus('#composer');
+  assert.equal(await page.$eval('#composer', node => document.activeElement === node), true);
   review.request.revision = 2;
   review.request.question = 'Review the revised synthetic result?';
   assert.ok(pushChanged(state, WATCH) > 0);
   await text(card, 'This request changed');
-  assert.equal(await page.$eval(`${card} textarea`, node => node.value), 'Sample review answer');
-  assert.equal(await page.$eval(`${card} textarea`, node => document.activeElement === node), true);
-  assert.equal(await page.$eval(`${card} [type=submit]`, node => node.disabled), true);
-  await page.click(`${card} .ledger-error button`);
-  await page.click(`${card} [type=submit]`);
-  await text('.ledger-page .ledger-receipts', 'The answer is saved. The task is paused.');
+  await text('.composer-answer-mode', 'This request changed');
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  const focusAfterRefresh = await page.$eval('#composer', node => ({
+    retained: document.activeElement === node,
+    target: document.activeElement?.id || document.activeElement?.tagName,
+  }));
+  assert.equal(focusAfterRefresh.retained, true,
+    `passive request refresh must preserve composer focus; active: ${focusAfterRefresh.target}`);
+  assert.equal(await page.$eval('.message-composer [type=submit]', node => node.disabled), true);
+  await answerLayout(page);
+  await visibleClick(page, `${card} .ledger-error button`);
+  await page.waitForFunction(target => !document.querySelector(target), {}, `${card} .ledger-error button`);
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample review answer');
+  await page.waitForFunction(() => document.activeElement === document.getElementById('composer'));
+  assert.equal(state.ledgerPosts.length, postsBeforeMode, 'reading a new revision never sends an answer');
+  await page.waitForSelector('.message-composer [type=submit]:not(:disabled)');
+  await visibleClick(page, '.message-composer [type=submit]');
+  await text('.ledger-receipts', 'The answer is saved. The task is paused.');
   assert.equal(state.ledgerPosts.at(-1).command.kind, 'request.respond');
   assert.equal(state.ledgerPosts.at(-1).command.expected_request_revision, 2);
+  await text('.request-recorded-answer', 'Sample review answer');
+  assert.equal(await page.$('.composer-answer-mode'), null);
   await text('.global-needs-you .ledger-count', '2');
 
   // A synthetic WhatsApp answer wins the race after the browser owner begins typing.
-  await page.select('.task-center-filters label:first-child select', 'needs_you');
-  const ordinary = '.task-center-row [data-request="R-10"]';
-  await page.waitForSelector(`${ordinary} textarea`);
-  await page.type(`${ordinary} textarea`, 'Sample title');
+  await page.goto(`${origin}/#ledger/all?status=needs_you`, {waitUntil:'domcontentloaded'});
+  await page.waitForSelector('.task-center-row [data-request="R-10"] .ledger-open-request');
+  await page.click('.task-center-row [data-request="R-10"] .ledger-open-request');
+  const ordinary = '.request-thread-context [data-request="R-10"]';
+  await page.waitForSelector(`${ordinary} .request-answer-start`);
+  await page.click(`${ordinary} .request-answer-start`);
+  await page.type('#composer', 'Sample title');
+  await page.evaluate(hash => { location.hash = hash; }, `#conversation/${B}`);
+  await text('.conversation-heading h2', 'Research notes');
+  assert.equal(await page.$('.composer-answer-mode'), null, 'answer mode clears on thread change');
+  await page.evaluate(hash => { location.hash = hash; }, `#conversation/${A}/request/${ask.request.id}`);
+  await page.waitForSelector(`${ordinary} .request-answer-start`);
+  assert.equal(await page.$('.composer-answer-mode'), null, 'returning does not re-arm an answer');
+  assert.equal(await page.$eval('#composer', node => node.value), 'Sample title');
+  await page.click(`${ordinary} .request-answer-start`);
   state.taskCenter.whatsappAnswers = { [ask.request.id]: 'Sample title' };
+  (state.ledgerHistory ??= {})[ask.request.id] = {...ask, request: {...ask.request, state: 'satisfied'}};
   state.ledgerItems = state.ledgerItems.filter(item => item.request.id !== ask.request.id);
-  await page.click(`${ordinary} [type=submit]`);
-  await text('.ledger-page .ledger-receipts', 'Already recorded; nothing new was started.');
+  await page.click('.message-composer [type=submit]');
+  await text('.ledger-receipts', 'Already recorded; nothing new was started.');
   await text('.global-needs-you .ledger-count', '1');
 
-  state.ledgerItems = [];
-  state.taskCenter.rows = [];
-  state.taskCenter.threads = [];
-  state.taskCenterSequence += 1;
+  // Task pages can arrive before the first counters snapshot. Hold every
+  // counters read so live recovery cannot accidentally establish a baseline.
+  let releaseCounters;
+  state.taskCenterCountersBarrier = new Promise(resolve => { releaseCounters = resolve; });
+  try {
+    await page.goto(`${origin}/#ledger/all`, {waitUntil:'domcontentloaded'});
+    await text('[aria-label="All tasks"]', '7 matching tasks');
+    await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) && globalThis.orkestrLive?.current(counters), {timeout:10000}, WATCH, COUNTERS);
+    const taskReads = () => state.requests.filter(call => call === 'GET /api/v2/task-center/tasks').length;
+    const beforeFirstCounters = taskReads();
+    state.ledgerItems = [];
+    state.taskCenter.rows = [];
+    state.taskCenter.threads = [];
+    state.taskCenterSequence += 1;
+    releaseCounters();
+    await text('.task-center-counters', '0 total tasks');
+    await text('[aria-label="All tasks"]', 'No tasks match these filters.');
+    assert.ok(taskReads() > beforeFirstCounters,
+      'the first counters snapshot must reread older task pages without another event');
+  } finally {
+    releaseCounters();
+    delete state.taskCenterCountersBarrier;
+  }
   assert.ok(pushChanged(state, WATCH) > 0);
   assert.ok(pushChanged(state, COUNTERS) > 0);
-  await text('[aria-label="All tasks"]', 'No tasks match these filters.');
   await page.click('.task-center-views a[href="#ledger"]');
   await text('[aria-label="Open requests"]', 'Nothing needs you right now.');
   await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('[aria-label="By thread"]', 'No threads to show.');
   await view('#ledger/threads');
+  await page.waitForSelector('.task-center-views a[href="#ledger/goals"]', { visible: true });
 
   const coverage = '[aria-label="Task Center coverage"]';
   const coverageTab = '.task-center-views a[href="#ledger/coverage"]';
@@ -222,4 +324,9 @@ export async function taskCenter({ page, state, origin, phone }) {
   await page.click('.task-center-views a[href="#ledger/threads"]');
   await text('[aria-label="By thread"]', 'No threads to show.');
   await taskCenterGoals({ page, state, origin, phone });
+  await allGoals({ page, state, origin, phone });
+  await jobsDecisionCards({ page, state, origin });
+  await goalAuthoring({ page, state, origin, phone });
+  await goalBar({ page, state, origin, phone });
+  await unassignedInput({ page, state, origin });
 }

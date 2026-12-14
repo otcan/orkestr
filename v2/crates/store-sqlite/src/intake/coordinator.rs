@@ -34,17 +34,24 @@ pub(super) async fn disposition(
         return Ok(None);
     }
 
+    // A terminal message is routed only. Its request key never promotes a
+    // browser session into a web-composer or WhatsApp ledger author.
+    let terminal = input
+        .client_message_id
+        .strip_prefix("cli-attach-")
+        .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok_and(|id| id.to_string() == s));
     // Both markers were set by authenticated intake. The WhatsApp service
     // also relays some legacy notes with owner authorship and a reserved header.
     let source: Option<String> = sqlx::query_scalar(
-        "SELECT s.owner_input_source FROM message_request_sources s
+        "SELECT coalesce(s.owner_input_source,'terminal') FROM message_request_sources s
          JOIN message_authors a ON a.message_id=s.message_id AND a.author='owner'
          WHERE s.message_id=? AND s.owner_id=? AND (
-           (s.owner_input_source='web_composer' AND s.session_kind='browser' AND s.service_credential_id IS NULL)
+           ((s.owner_input_source='web_composer' OR (s.owner_input_source IS NULL AND ?)) AND s.session_kind='browser' AND s.service_credential_id IS NULL)
            OR (s.owner_input_source='whatsapp_adapter' AND s.session_kind='service_browser' AND s.service_credential_id IS NOT NULL))",
     )
     .bind(message.to_string())
     .bind(owner.to_string())
+    .bind(terminal)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;

@@ -2,7 +2,8 @@ use crate::accepted_payloads_view::Reader;
 use crate::accepted_results_bridge::start;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
-    AcceptedResult, AcceptedResults, ConversationPost, ExecutionStatus, RunUpdate,
+    ledger::QuestionAnchor, AcceptedResult, AcceptedResults, ConversationPost, ExecutionStatus,
+    RunUpdate,
 };
 use orkestr_v2_ui::chat_timeline::{self, Input, Row};
 use orkestr_v2_ui::{
@@ -47,12 +48,14 @@ pub fn AcceptedReplies(
     /// panel's "In this chat", ORK-809).
     #[props(default)]
     files: Option<Signal<Vec<orkestr_v2_ui::chat_files::ChatFile>>>,
+    #[props(default)] question_anchor: Option<QuestionAnchor>,
     session_scope: Signal<SessionScope>,
     onexpired: EventHandler<()>,
 ) -> Element {
     let owner = session_scope.read().generation();
     let mut mounted = use_signal(|| true);
     let mut channel = use_signal(|| None::<document::Eval>);
+    let mut question_channel = use_signal(|| None::<document::Eval>);
     let mut after = use_signal(|| 0_i64);
     let mut reload = use_signal(|| 0_u64);
     let mut page = use_signal(|| None::<AcceptedResults>);
@@ -70,8 +73,6 @@ pub fn AcceptedReplies(
     let loaded = use_signal(|| 0_u64);
     let failed = use_signal(BTreeSet::<String>::new);
     let mut reading = use_signal(Vec::<AcceptedResult>::new);
-    // The shown updates as rows of the same text reader.
-    let mut update_rows = use_signal(Vec::<AcceptedResult>::new);
     let payload_channel = use_signal(|| None::<document::Eval>);
     let reader = Reader {
         generation: owner,
@@ -87,6 +88,9 @@ pub fn AcceptedReplies(
     use_drop(move || {
         mounted.set(false);
         if let Some(eval) = channel.read().as_ref() {
+            let _ = eval.send(json!({"stop":true}));
+        }
+        if let Some(eval) = question_channel.read().as_ref() {
             let _ = eval.send(json!({"stop":true}));
         }
         reader.stop();
@@ -209,25 +213,49 @@ pub fn AcceptedReplies(
                 }
             }
             busy.set(false);
-            // Texts read before show at once; only new answers start a read.
-            let shown: Vec<AcceptedResult> = if inline {
-                let mut rows: Vec<AcceptedResult> = collected.peek().values().cloned().collect();
-                rows.extend(update_rows.peek().iter().cloned());
-                rows
-            } else {
-                page.peek()
-                    .as_ref()
-                    .map(|p| p.results.clone())
-                    .unwrap_or_default()
-            };
-            let todo = reader.plan(&id, &shown);
-            if adds_work(&reading.peek(), &todo) {
-                reading.set(todo);
-            }
         }
     });
+    // A card can refer to an answer older than the inline history limit.
+    // Fetch its one bounded page without moving the live transcript cursor.
+    let focus_id = id.clone();
+    let question = use_resource(use_reactive((&question_anchor,), move |(target,)| {
+        let id = focus_id.clone();
+        async move {
+            if let Some(old) = question_channel.peek().as_ref() {
+                let _ = old.send(json!({"stop":true}));
+            }
+            let target = target?;
+            let cursor = target.acceptance_sequence - 1;
+            let eval = start(json!({"conversation":id,"after":cursor.to_string()}), false);
+            question_channel.set(Some(eval));
+            let result = eval.join::<Value>().await;
+            if !mounted() || !session_scope.read().is_current(owner) {
+                return None;
+            }
+            question_channel.set(None);
+            let row = match result {
+                Ok(value) if value["status"] == 200 => {
+                    serde_json::from_str::<AcceptedResults>(value["text"].as_str().unwrap_or(""))
+                        .ok()
+                        .filter(|page| valid_page(page, &id, cursor))
+                        .and_then(|page| {
+                            page.results.into_iter().find(|row| {
+                                row.acceptance_sequence == target.acceptance_sequence
+                                    && row.completion_event_id == target.completion_event_id
+                            })
+                        })
+                }
+                Ok(value) if matches!(value["status"].as_u64(), Some(401 | 403)) => {
+                    onexpired.call(());
+                    None
+                }
+                _ => None,
+            };
+            Some((target, row))
+        }
+    }));
     let next = page.read().as_ref().and_then(|p| p.next_after_sequence);
-    let results = if inline {
+    let mut results: Vec<AcceptedResult> = if inline {
         collected.read().values().cloned().collect()
     } else {
         page.read()
@@ -235,6 +263,17 @@ pub fn AcceptedReplies(
             .map(|p| p.results.clone())
             .unwrap_or_default()
     };
+    let question = question()
+        .flatten()
+        .filter(|(target, _)| Some(target) == question_anchor.as_ref());
+    if let Some((_, Some(row))) = &question {
+        if !results
+            .iter()
+            .any(|current| current.acceptance_sequence == row.acceptance_sequence)
+        {
+            results.push(row.clone());
+        }
+    }
     let _ = loaded();
     let answers = crate::accepted_payloads_view::answers(owner, &id, &results, &failed.read());
     // Updates from the oldest input on screen (an older one belongs to a turn
@@ -243,15 +282,11 @@ pub fn AcceptedReplies(
     let shown_updates = run_updates::shown(&updates, &results, from);
     let reader_rows: Vec<AcceptedResult> =
         shown_updates.iter().map(run_updates::reader_row).collect();
+    let mut payload_rows = results.clone();
+    payload_rows.extend(reader_rows.iter().cloned());
     let plan_id = id.clone();
-    use_effect(use_reactive((&reader_rows,), move |(rows,)| {
-        if *update_rows.peek() == rows {
-            return;
-        }
-        update_rows.set(rows.clone());
-        let mut all: Vec<AcceptedResult> = collected.peek().values().cloned().collect();
-        all.extend(rows);
-        let todo = reader.plan(&plan_id, &all);
+    use_effect(use_reactive((&payload_rows,), move |(rows,)| {
+        let todo = reader.plan(&plan_id, &rows);
         if adds_work(&reading.peek(), &todo) {
             reading.set(todo);
         }
@@ -259,6 +294,30 @@ pub fn AcceptedReplies(
     let update_answers =
         crate::accepted_payloads_view::answers(owner, &id, &reader_rows, &failed.read());
     let rows = chat_timeline::ordered_with_updates(&messages, &results, &posts, &shown_updates);
+    let loaded_targets = rows.as_ref().map_or_else(
+        |_| BTreeMap::new(),
+        |rows| {
+            crate::reply_quote_view::loaded_targets(rows, &silent.read(), &answers, &update_answers)
+        },
+    );
+    let focused = question_anchor.as_ref().and_then(|target| {
+        let id = target.completion_event_id.to_string();
+        loaded_targets.contains_key(&id).then_some(id)
+    });
+    use_effect(use_reactive((&focused,), move |(target,)| {
+        if let Some(target) = target {
+            crate::reply_quote_view::focus(&target);
+        }
+    }));
+    let question_unavailable = focused.is_none()
+        && question.as_ref().is_some_and(|(target, row)| {
+            row.as_ref()
+                .is_none_or(|row| row.payload_removed || row.payload_id.is_none())
+                || matches!(
+                    answers.get(&target.acceptance_sequence),
+                    Some(Answer::Failed | Answer::Read(_))
+                )
+        });
     // Every file of the shown messages: the owner's attachments and the
     // files of each answer whose text the chat has read.
     let shown_files = match (&rows, files.is_some()) {
@@ -320,21 +379,57 @@ pub fn AcceptedReplies(
         .and_then(|status| orkestr_v2_ui::live_answer::working_line(status.phase));
     let times_now = times.read();
     let input_csrf = live.as_ref().map(|context| context.csrf.clone());
+    let task_state =
+        try_use_context::<crate::task_controller::ThreadTaskState>().filter(|_| inline);
+    let task_entries: Vec<_> = task_state
+        .and_then(|_| rows.as_ref().ok())
+        .into_iter()
+        .flatten()
+        .filter(|row| !row.is_silenced(&silent.read()))
+        .filter_map(|row| {
+            let text = match row {
+                Row::Reply(reply) => answers.get(&reply.acceptance_sequence),
+                Row::Update(update) => update_answers.get(&update.sequence),
+                _ => None,
+            };
+            crate::task_chips::timeline_entry(row, text, &times_now).map(|entry| (row.key(), entry))
+        })
+        .collect();
+    let task_lookup = crate::task_chips::use_message_tasks(
+        id.clone(),
+        task_state,
+        &task_entries
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect::<Vec<_>>(),
+    );
+    let task_entries: BTreeMap<_, _> = task_entries.into_iter().collect();
     rsx! { section { class: if inline { "chat-transcript" } else { "accepted-history" }, "aria-label":"Accepted replies",
         if !inline { h2 { "Accepted replies" } }
+        if question_unavailable { p { role: "status", "The original question is unavailable in this thread." } }
         if let Ok(rows) = rows {
             if inline && !opening && rows.is_empty() && !busy() { p { class: "empty-conversation", "Start a conversation. Your messages and accepted replies will appear here." } }
             ol { class: if inline { "chat-messages" } else { "messages" },
-                for row in rows.into_iter().filter(|row| !row.is_silenced(&silent.read()) && !row.is_silent_notice()) {
-                    li { key: "{row.key()}", class: match &row { _ if row.is_notice() => "revision-notice-row", Row::Input(_) => "user-message", Row::Reply(_) => "assistant-message", Row::Post(_) => "assistant-message post-message", Row::Update(_) => "assistant-message update-message" }, "data-replyable": "{inline && row.is_replyable()}",
+                for (row, anchor, can_reply) in rows.into_iter()
+                    .filter(|row| !row.is_silenced(&silent.read()) && !row.is_silent_notice())
+                    .map(|row| {
+                        let quote_id = row.quote_id();
+                        let can_reply = inline && loaded_targets.contains_key(&quote_id);
+                        let anchor = can_reply.then(|| crate::reply_quote_view::anchor(&quote_id));
+                        (row, anchor, can_reply)
+                    })
+                {
+                    li { key: "{row.key()}", class: match &row { _ if row.is_notice() => "revision-notice-row", Row::Input(_) => "user-message", Row::Reply(_) => "assistant-message", Row::Post(_) => "assistant-message post-message", Row::Update(_) => "assistant-message update-message" },
+                        id: anchor, tabindex: can_reply.then_some("-1"), "data-replyable": "{can_reply}",
                         match &row {
                             Row::Input(input) => rsx! { crate::chat_input_view::ChatInput {
-                                input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired
+                                input: input.clone(), id: id.clone(), inline, csrf: input_csrf.clone(), session_scope, onexpired,
+                                quote_target: input.reply_to.as_ref().and_then(|quote| chat_timeline::loaded_quote_target(quote, &loaded_targets)).map(str::to_owned)
                             } },
-                            Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired,
+                            Row::Reply(reply) => rsx! { AcceptedReply { conversation:id.clone(), row:reply.clone(), session_scope, onexpired, can_reply, focus: question_anchor.clone(),
                                 answer: answers.get(&reply.acceptance_sequence).cloned().unwrap_or(Answer::Loading) } },
-                            Row::Post(post) => rsx! { crate::conversation_posts_view::PostBubble { post: post.clone() } },
-                            Row::Update(update) => rsx! { crate::run_updates_view::UpdateBubble { conversation: id.clone(), update: update.clone(),
+                            Row::Post(post) => rsx! { crate::conversation_posts_view::PostBubble { conversation: id.clone(), post: post.clone(), can_reply, onexpired } },
+                            Row::Update(update) => rsx! { crate::run_updates_view::UpdateBubble { conversation: id.clone(), update: update.clone(), can_reply,
                                 answer: update_answers.get(&update.sequence).cloned().unwrap_or(Answer::Loading), onexpired } },
                         }
                         if let Row::Post(post) = &row {
@@ -344,12 +439,15 @@ pub fn AcceptedReplies(
                         } else if let (false, Some(time)) = (row.is_notice(), times_now.get(&row.sequence())) {
                             crate::message_time_view::MessageTime { at_ms: time.at_ms, now_ms: now(), receipts: time.receipts.clone() }
                         }
+                        if let (Some(state), Some(entry)) = (task_state, task_entries.get(&row.key())) {
+                            crate::task_chips::MessageTaskActions { conversation: id.clone(), entry: entry.clone(), state, lookup: task_lookup }
+                        }
                     }
                 }
             }
         } else { p { role: "alert", "Conversation order could not be verified. Reload history." } }
         if inline {
-            crate::outbox_view::OutboxBubbles { target: orkestr_v2_ui::outbox::Target::Native(id.clone()), shown: messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>() }
+            crate::outbox_view::OutboxBubbles { target: orkestr_v2_ui::outbox::Target::Native(id.clone()), shown: messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), quote_targets: loaded_targets.clone() }
             // Every update is its own message above; while the run still
             // works, this line says more is coming.
             if let Some(state) = working {
@@ -377,6 +475,8 @@ pub fn KindLabel(kind: MessageKind) -> Element {
 fn AcceptedReply(
     conversation: String,
     row: AcceptedResult,
+    can_reply: bool,
+    focus: Option<QuestionAnchor>,
     /// What the chat has read for this reply (ORK-797). Text once read stays.
     answer: Answer,
     session_scope: Signal<SessionScope>,
@@ -438,9 +538,14 @@ fn AcceptedReply(
                         }
                     }
                     crate::message_actions_view::MessageMenu { message_id: row.completion_event_id.to_string(),
-                        copy: Some(display),
-                        reply: Some(crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text }),
+                        copy: Some(display.clone()),
+                        reply: can_reply.then(|| crate::message_actions_view::ReplyTarget { draft_key: reply_conversation.clone(), composer: "composer".into(), author: chat_timeline::QuoteAuthor::Assistant, text: display }),
                         onexpired }
+                    if let Some(anchor) = focus.as_ref().filter(|target| can_reply
+                        && target.completion_event_id == row.completion_event_id
+                        && target.acceptance_sequence == row.acceptance_sequence) {
+                        crate::ledger_card::SourceRequestLinks { conversation: reply_conversation.clone(), anchor: anchor.clone() }
+                    }
                 }
             }
         }

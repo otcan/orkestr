@@ -71,10 +71,10 @@ pub(crate) fn line(deadline: Deadline, now_ms: i64) -> Option<String> {
 
 /// Room kept free in the text for a capacity retry's own note (`capacity.rs`
 /// prepends it to this same input), so the line never pushes a retry over.
-const RETRY_RESERVE: usize = 1024;
+pub(super) const RETRY_RESERVE: usize = 1024;
 /// Largest JSON-escaped input this line may join: the 64 KiB broker frame
 /// keeps at least 16 KiB for its envelope (`containment/framing.rs`).
-const ESCAPED_MAX: usize = 48 * 1024;
+pub(super) const ESCAPED_MAX: usize = 48 * 1024;
 
 /// `text` with the deadline line appended, only when the result still fits
 /// `max` bytes plus a retry's note, and its escaped form stays well inside the

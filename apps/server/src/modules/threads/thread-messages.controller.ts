@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { syncRemoteWhatsAppThreadMessages } from "../../../../../packages/connectors/src/whatsapp-remote-runtime.js";
+import { admitWorkNotice, syncRemoteWhatsAppThreadMessages } from "../../../../../packages/connectors/src/whatsapp-remote-runtime.js";
 import { scopedRelayRemoteReplyFiles } from "../../../../../packages/connectors/src/whatsapp-scoped-relay-remote-files.js";
 import { createReadStream } from "node:fs";
 import path from "node:path";
@@ -61,6 +61,16 @@ export class ThreadMessagesController {
     const options = threadMessagePageOptions(request, query || {});
     return await storedThreadMessagePage(thread, query, null, options) ||
       threadMessagePage(thread, await listThreadMessages(thread.id), query, null, options);
+  }
+
+  @Post(":threadId/messages/:messageId/scoped-work-admission")
+  @HttpCode(200)
+  async workAdmission(@Req() request: any, @Param("threadId") threadId: string, @Param("messageId") messageId: string) {
+    const thread = await getThreadForPrincipal(threadId, requestPrincipal(request));
+    if (!thread) throw httpError("thread_not_found", 404);
+    const message = await getThreadMessage(thread.id, messageId);
+    if (!message) throw httpError("message_not_found", 404);
+    return { ok: true, allowed: await admitWorkNotice(thread, message), messageId, threadId };
   }
 
   // The scoped group relay reports a confirmed provider send of a mirrored

@@ -54,7 +54,6 @@ async fn exact_machine_credential_and_revocation_reopen() {
     );
     let (_, actual) = authority::credential(&state, &headers)
         .await
-        .ok()
         .expect("valid machine credential");
     assert_eq!(actual, token);
     state.store.revoke_session(&token).await.unwrap();
@@ -74,7 +73,6 @@ async fn exact_browser_namespace_and_ambiguous_headers_refuse() {
     );
     let (_, actual) = authority::credential(&state, &headers)
         .await
-        .ok()
         .expect("valid browser credential");
     assert_eq!(actual, format!("browser:{token}"));
     headers.insert(

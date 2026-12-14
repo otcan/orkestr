@@ -32,6 +32,7 @@ pub(super) fn create(key: &str) -> TaskCreate {
         deadline_timezone: None,
         parent_task_id: None,
         lifecycle: None,
+        registration: None,
     }
 }
 
@@ -75,6 +76,7 @@ pub(super) fn respond(
         request_id: request,
         expected_request_revision: revision,
         response: value,
+        source: None,
     })
 }
 

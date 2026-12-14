@@ -1,7 +1,7 @@
 //! Task Ledger page logic (ORK-889): receipts, counts and command bodies.
 use orkestr_v2_contracts::ledger::{
     ApprovalDecision, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
-    NeedsYouSnapshot, TaskControlOp,
+    NeedsYouSnapshot, QuestionAnchor, RequestDelivery, RequestState, TaskControlOp,
 };
 use orkestr_v2_ui::ledger::*;
 use serde_json::{json, Value};
@@ -45,8 +45,14 @@ fn card(task: Option<&str>) -> NeedsYouRequest {
         task_title: item.task_title,
         task_short_ref: item.task_short_ref,
         conversation_title: item.conversation_title,
+        goal_review: None,
+        source: None,
+        question_anchor: None,
     }
 }
+
+#[path = "ledger/anchored_reviews.rs"]
+mod anchored_reviews;
 
 fn task(id: &str, conversation: &str) -> LedgerTask {
     serde_json::from_value(json!({
@@ -93,6 +99,13 @@ fn receipts_use_the_contract_wording() {
     assert_eq!(
         receipt_text(&with_response("accepted", blockers)),
         "Recorded. This still waits for R-8, R-9."
+    );
+    assert_eq!(
+        receipt_text(&with_response(
+            "accepted",
+            json!({"note": "waiting_for_advisory_check"})
+        )),
+        "The answer is saved. The task is still waiting for its recorded review date."
     );
     let paused = json!({"continuation": {"id": R1, "state": "held", "hold": "paused"}});
     assert_eq!(
@@ -273,6 +286,7 @@ fn needs_you_groups_only_unresolved_requests_and_orders_by_creation() {
         ],
         by_conversation: [(C1.into(), 2), (c2.into(), 1)].into(),
         total: 3,
+        optional_goal_reviews: 0,
         truncated: false,
         snapshot_sequence: 0,
     });
@@ -307,6 +321,7 @@ fn omitted_cards_still_contribute_to_global_and_thread_counts() {
         items: vec![card(None)],
         by_conversation: [(C1.into(), 2), (c2.into(), 200)].into(),
         total: 202,
+        optional_goal_reviews: 0,
         truncated: true,
         snapshot_sequence: 1,
     });
@@ -335,7 +350,7 @@ fn hide_key_falls_back_to_a_generic_viewer_and_stays_thread_scoped() {
 fn respond_commands_carry_the_seen_revision_and_exact_digest() {
     let r = request(Some(T1), "approval");
     let response = approval_response(&r, ApprovalDecision::Approve, " ok ").expect("action");
-    let body = envelope("web-abc", respond_command(&r, response));
+    let body = envelope("web-abc", respond_command(&r, response.clone(), None));
     assert_eq!(body["command_id"], "web-abc");
     assert_eq!(body["command"]["kind"], "request.respond");
     assert_eq!(body["command"]["request_id"], R1);
@@ -344,8 +359,16 @@ fn respond_commands_carry_the_seen_revision_and_exact_digest() {
     assert_eq!(body["command"]["response"]["decision"], "approve");
     assert_eq!(body["command"]["response"]["action_digest"], DIGEST);
     assert_eq!(body["command"]["response"]["note"], "ok");
+    assert!(body["command"].get("source").is_none());
+    let source = QuestionAnchor {
+        completion_event_id: orkestr_v2_contracts::EventId(R1.parse().unwrap()),
+        acceptance_sequence: 22,
+    };
+    let anchored = command_value(&respond_command(&r, response, Some(source.clone())));
+    assert_eq!(anchored["source"], serde_json::to_value(source).unwrap());
+    assert_eq!(anchored["response"], body["command"]["response"]);
     let decline = approval_response(&r, ApprovalDecision::Decline, "").expect("action");
-    let body = envelope("web-abc", respond_command(&r, decline));
+    let body = envelope("web-abc", respond_command(&r, decline, None));
     assert_eq!(body["command"]["response"]["decision"], "decline");
     assert!(body["command"]["response"].get("note").is_none());
     assert!(
@@ -360,18 +383,21 @@ fn text_and_choice_answers_are_validated() {
     let r = request(None, "information");
     let body = envelope(
         "web-1",
-        respond_command(&r, text_response(" Yes ").expect("text")),
+        respond_command(&r, text_response(" Yes ").expect("text"), None),
     );
     assert_eq!(
         body["command"]["response"],
         json!({"kind": "text", "text": "Yes"})
     );
-    let choice = envelope("web-1", respond_command(&r, choice_response("a", "")));
+    let choice = envelope("web-1", respond_command(&r, choice_response("a", ""), None));
     assert_eq!(
         choice["command"]["response"],
         json!({"kind": "choice", "option": "a"})
     );
-    let noted = envelope("web-1", respond_command(&r, choice_response("a", " why ")));
+    let noted = envelope(
+        "web-1",
+        respond_command(&r, choice_response("a", " why "), None),
+    );
     assert_eq!(noted["command"]["response"]["note"], "why");
 }
 
@@ -403,8 +429,16 @@ fn control_commands_and_buttons() {
 #[test]
 fn a_retry_keeps_its_command_id_and_a_new_command_gets_a_new_one() {
     let r = request(None, "information");
-    let first = command_value(&respond_command(&r, text_response("a").expect("text")));
-    let other = command_value(&respond_command(&r, text_response("b").expect("text")));
+    let first = command_value(&respond_command(
+        &r,
+        text_response("a").expect("text"),
+        None,
+    ));
+    let other = command_value(&respond_command(
+        &r,
+        text_response("b").expect("text"),
+        None,
+    ));
     let id = reuse_or_new(None, &first, "uuid-1");
     assert_eq!(id, "web-uuid-1");
     let kept = (first.clone(), id.clone());

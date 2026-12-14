@@ -12,20 +12,41 @@
 //! reusing it with another payload is `ledger_command_conflict`. The actor is
 //! established by authentication (owner session, agent grant, verified owner
 //! message), never by a field of the command.
+mod task_owner;
+pub use task_owner::*;
+mod brief;
 mod command;
+mod continuous;
 mod coordinator;
+mod current_work;
+mod decision;
+mod disposition;
 mod goal;
+mod orientation;
 mod plan;
+#[macro_use]
 mod state;
 mod view;
 mod wait;
+mod work;
+mod work_dependencies;
+mod work_evidence;
+pub use brief::*;
 pub use command::*;
+pub use continuous::*;
 pub use coordinator::*;
+pub use current_work::*;
+pub use decision::*;
+pub use disposition::*;
 pub use goal::*;
+pub use orientation::*;
 pub use plan::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;
+pub use work::*;
+pub use work_dependencies::*;
+pub use work_evidence::*;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -104,6 +125,42 @@ pub fn parse_request_ref(value: &str) -> Option<i64> {
         .then(|| rest.parse().ok())
         .flatten()
         .filter(|n| *n > 0)
+}
+
+/// Whether the exact question was presented in the reply's opening block.
+pub fn opening_question(text: &str, reference: &str, question: &str) -> bool {
+    // Prepared questions go in the first contiguous plain block, immediately
+    // after any required task registration line. Earlier markup could turn
+    // an otherwise exact line into a code block or quoted excerpt.
+    let mut lines = text
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .peekable();
+    if lines.peek().is_some_and(|line| registration_line(line)) {
+        lines.next();
+    }
+    lines
+        .map_while(|line| {
+            let (label, question) = line.split_once(' ')?;
+            (parse_request_ref(label).is_some() && !contains_literal_line_break(question))
+                .then_some((label, question))
+        })
+        .any(|(label, line)| {
+            label == reference && line.split_whitespace().eq(question.split_whitespace())
+        })
+}
+
+fn registration_line(line: &str) -> bool {
+    line.strip_prefix("Task T-")
+        .and_then(|line| line.split_once(" registered: "))
+        .is_some_and(|(number, tail)| {
+            number.parse::<u64>().is_ok_and(|number| number > 0)
+                && !contains_literal_line_break(tail)
+        })
+}
+
+fn contains_literal_line_break(line: &str) -> bool {
+    line.contains("\\n") || line.contains("\\r")
 }
 
 #[cfg(test)]

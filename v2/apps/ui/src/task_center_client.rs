@@ -38,13 +38,30 @@ impl TaskCenterRead for BrowserTaskCenter {
     }
 
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
-        let path = page_path(
+        use orkestr_v2_contracts::task_center::GoalThreadFilter;
+        let mut filters = Vec::new();
+        if query.without_goals == Some(true) {
+            filters.push("without_goals=true".into());
+        }
+        if let Some(goals) = query.goals {
+            let mode = match goals {
+                GoalThreadFilter::All => "all",
+                GoalThreadFilter::WithGoals => "with_goals",
+                GoalThreadFilter::DecisionNeeded => "decision_needed",
+                GoalThreadFilter::NoGoalYet => "no_goal_yet",
+            };
+            filters.push(format!("goals={mode}"));
+        }
+        if let Some(search) = query.search {
+            filters.push(format!("search={}", escaped(&search)));
+        }
+        get(&page_path(
             "threads",
-            String::new(),
+            filters.join("&"),
             query.cursor.as_deref(),
             query.limit,
-        );
-        get(&path).await
+        ))
+        .await
     }
 }
 
@@ -52,7 +69,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
     transport::request("GET", path, Value::Null, "", "").await
 }
 
-fn escaped(value: &str) -> String {
+pub(crate) fn escaped(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -95,6 +112,7 @@ pub async fn tasks(
         })
         .await?;
     Ok(Page {
+        goal_counts: None,
         rows: page.rows,
         next_cursor: page.next_cursor,
         total: page.total,
@@ -104,15 +122,11 @@ pub async fn tasks(
 
 pub async fn threads(
     client: &impl TaskCenterRead,
-    cursor: Option<String>,
+    query: ThreadListQuery,
 ) -> Result<Page<orkestr_v2_contracts::task_center::ThreadSummary>, Failure> {
-    let page = client
-        .threads(ThreadListQuery {
-            cursor,
-            limit: Some(50),
-        })
-        .await?;
+    let page = client.threads(query).await?;
     Ok(Page {
+        goal_counts: page.goal_counts,
         rows: page.rows,
         next_cursor: page.next_cursor,
         total: page.total,
@@ -158,6 +172,7 @@ mod tests {
         async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
             assert!(query.cursor.is_none());
             Ok(ThreadListPage {
+                goal_counts: None,
                 rows: vec![],
                 next_cursor: None,
                 total: 0,

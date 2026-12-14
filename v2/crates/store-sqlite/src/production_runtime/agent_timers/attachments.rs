@@ -114,6 +114,30 @@ async fn turn_owner(
     Ok(owner)
 }
 
+/// Server-side scope of automatic ledger orientation for a verified native run.
+pub(crate) async fn agent_has_ledger_read(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+) -> R<bool> {
+    let owner_key = owner.to_string();
+    let conversation_key = conversation.to_string();
+    if unavailable_conversation(tx, owner, &conversation_key).await?
+        || !crate::ledger::enrolled(tx, &owner_key, &conversation_key).await?
+    {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timer_grants
+         WHERE owner_id=? AND conversation_id=? AND grant_hash IS NOT NULL)",
+    )
+    .bind(owner_key)
+    .bind(conversation_key)
+    .fetch_one(tx)
+    .await
+    .map_err(unavailable)
+}
+
 /// The turn a conversation's agent grant proves, inside the caller's
 /// transaction: the grant's owner, the conversation's running Deep run and
 /// the input message that run was admitted for.

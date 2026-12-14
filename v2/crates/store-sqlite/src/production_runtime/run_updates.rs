@@ -17,6 +17,22 @@ enum Cursor {
     Before(i64),
 }
 
+/// Interim chat updates use the payload ID of the Deep progress event.
+pub(crate) async fn update_quote(
+    tx: &mut sqlx::SqliteConnection,
+    owner: &orkestr_v2_contracts::OwnerId,
+    conversation: &ConversationId,
+    id: &str,
+) -> sqlx::Result<Option<Option<String>>> {
+    let sql = format!("SELECT p.text FROM ({UPDATES} AND p.id=?) update_row JOIN production_payloads p ON p.id=update_row.payload_id");
+    sqlx::query_scalar(&sql)
+        .bind(owner.to_string())
+        .bind(conversation.to_string())
+        .bind(id)
+        .fetch_optional(tx)
+        .await
+}
+
 impl Store {
     /// The oldest `limit` updates after `after_sequence`, oldest first.
     pub async fn run_updates_authenticated(

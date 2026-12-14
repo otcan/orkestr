@@ -128,6 +128,13 @@ pub(super) async fn consider(
         Err(ResourceError::Conflict(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
+    // The adapter's task command route consumes these sources. The binder
+    // can reach the message first, including when it quotes a request.
+    if input.as_ref().is_some_and(|input| {
+        super::whatsapp_binding::task_command(binding_text::body(&input.text)).is_some()
+    }) {
+        return Ok(false);
+    }
     let link = decide(tx, candidate, input.as_ref(), accepted).await?;
     sqlx::query("INSERT INTO ledger_message_links(owner_id,message_id,conversation_id,binding,request_id,response_id,considered_ms) VALUES(?,?,?,?,?,?,?)")
         .bind(owner).bind(message.to_string()).bind(conversation).bind(link.binding.as_str())
@@ -165,6 +172,37 @@ async fn decide(
     let Some(input) = input else {
         return Ok(Link::unbound(MessageBinding::None, None));
     };
+    if input.channel == LedgerChannel::Web {
+        let Some((number, revision, operation, words)) = super::binding_web::form(&input.text)
+        else {
+            return Ok(Link::unbound(MessageBinding::None, None));
+        };
+        let Some((request_id, seen_revision)) =
+            resolve(tx, owner, conversation, number, accepted, accepted).await?
+        else {
+            return Ok(Link::unbound(MessageBinding::None, None));
+        };
+        let request = load_request(tx, owner, request_id).await?;
+        if seen_revision != revision || request.revision != revision {
+            return Ok(Link::unbound(MessageBinding::Ambiguous, Some(request_id)));
+        }
+        let Some(value) = super::binding_web::value(&request, operation, words) else {
+            return Ok(Link::unbound(MessageBinding::Ambiguous, Some(request_id)));
+        };
+        return apply_channel(
+            tx,
+            candidate,
+            Named {
+                number,
+                request: request_id,
+                revision,
+                quoted: false,
+            },
+            value,
+            LedgerChannel::Web,
+        )
+        .await;
+    }
     if let Some(ReplyContext::Whatsapp { whatsapp, .. }) = &input.context {
         return numbered(tx, candidate, input, accepted, whatsapp).await;
     }
@@ -236,7 +274,28 @@ async fn decide(
         RequestKind::Approval => None,
         RequestKind::Choice => chosen(after_leading_ref(body, named.number), &request.options)
             .map(|option| ResponseValue::Choice { option, note: None }),
-        _ => owner_words(&input.text, Some(named.number)).map(|text| ResponseValue::Text { text }),
+        _ => {
+            if super::request_source::source(tx, &request, owner)
+                .await?
+                .is_some()
+            {
+                // Thread-native questions distinguish a discussion from an
+                // explicit answer. Naming/quoting a request alone is context.
+                super::binding_web::form(body)
+                    .filter(|(number, revision, _, _)| {
+                        *number == named.number && *revision == named.revision
+                    })
+                    .and_then(|(_, _, operation, words)| {
+                        super::binding_web::value(&request, operation, words)
+                    })
+                    .or_else(|| {
+                        super::binding_web::explicit_text(after_leading_ref(body, named.number))
+                    })
+            } else {
+                owner_words(&input.text, Some(named.number))
+                    .map(|text| ResponseValue::Text { text })
+            }
+        }
     };
     let Some(value) = value else {
         return Ok(Link::unbound(
@@ -287,7 +346,16 @@ async fn numbered(
     {
         return Ok(Link::unbound(MessageBinding::None, None));
     }
-    let Some(value) = value(&request, answer) else {
+    let value = if request.kind == RequestKind::Information
+        && super::request_source::source(tx, &request, &candidate.owner)
+            .await?
+            .is_some()
+    {
+        super::binding_web::explicit_text(answer)
+    } else {
+        value(&request, answer)
+    };
+    let Some(value) = value else {
         return Ok(Link::unbound(MessageBinding::Ambiguous, Some(id)));
     };
     if !super::whatsapp_turn::fits(
@@ -313,6 +381,16 @@ async fn apply(
     named: Named,
     value: ResponseValue,
 ) -> Result<Link> {
+    apply_channel(tx, candidate, named, value, LedgerChannel::Whatsapp).await
+}
+
+async fn apply_channel(
+    tx: &mut Transaction<'_, Sqlite>,
+    candidate: &Candidate,
+    named: Named,
+    value: ResponseValue,
+    channel: LedgerChannel,
+) -> Result<Link> {
     let binding = if named.quoted {
         MessageBinding::ReplyQuote
     } else {
@@ -320,7 +398,7 @@ async fn apply(
     };
     let caller = Caller::Owner {
         owner: OwnerId(Uuid::parse_str(&candidate.owner).map_err(unavailable)?),
-        channel: LedgerChannel::Whatsapp,
+        channel,
         source_message: Some(candidate.message),
         binding: Some(binding),
     };
@@ -330,6 +408,7 @@ async fn apply(
             request_id: LedgerRequestId(named.request),
             expected_request_revision: named.revision,
             response: value,
+            source: None,
         }),
     };
     let mut savepoint = Connection::begin(&mut **tx).await.map_err(unavailable)?;

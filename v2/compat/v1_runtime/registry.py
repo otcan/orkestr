@@ -221,6 +221,12 @@ class Registry:
         if polls is not None:
             polls.watch = getattr(self, "watch", None)
         binding.worker.progress_updates = binding.config["progress_updates"]
+        # Proactive task titles and verified results stay in verified owner-only chats.
+        binding.worker.work_notices = (os.environ.get("ORKESTR_V2_WORK_RELAY_V1") == "1"
+                                       and getattr(binding, "state", None) == "enabled"
+                                       and binding.config["progress_updates"] is True
+                                       and not scrubs_paths(binding.config))
+        binding.ledger.work_notices = binding.worker.work_notices and binding.config.get("deep_heartbeat", True)
         binding.worker.deep_heartbeat = binding.config.get("deep_heartbeat", True) is not False
         binding.worker.owner_label = binding.config.get("owner_label")
         binding.worker.deep_updates = deep_updates_enabled(binding.config)

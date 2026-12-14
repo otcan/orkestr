@@ -10,7 +10,7 @@ import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
 assert.ok(process.env.UI_BUNDLE_DIR, 'UI_BUNDLE_DIR is required');
-const SIDEBAR = '/api/v2/sidebar?include_hidden=true';
+const SIDEBAR = '/api/v2/sidebar?include_hidden=true&include_goals=true';
 // Short but ordered: stall 1.5 s < sidebar legacy 4 s < fallback 6 s.
 const TUNING = { stallMs: 1500, helloMs: 1500, fallbackMs: 6000, backoffScale: 0.2, graceMs: 2000 };
 const state = createState();

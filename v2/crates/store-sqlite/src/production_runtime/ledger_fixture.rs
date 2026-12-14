@@ -3,7 +3,7 @@
 //! built with the same fixtures the agent-timer and thread-ask tests use.
 use super::observation_tests::input;
 use super::tests::{setup, Case};
-use super::thread_asks::tests::{conversation, finish, grant, next_turn};
+use super::thread_asks::tests::{conversation, finish, finish_parts, grant, next_turn};
 use crate::Store;
 use orkestr_v2_application::runtime::{
     NativeSessionConfirmation, ProviderAdmission, ProviderEvent, RuntimeStore,
@@ -92,13 +92,73 @@ impl LedgerCase {
             true,
         )
         .await;
+        self.run_queued_turn(c, key).await;
+    }
+    /// Start a turn from an already-admitted input without creating owner input.
+    pub(crate) async fn run_queued_turn(&self, c: &ConversationId, key: &str) {
         let turn = next_turn(&self.case, c, key).await;
         self.turns.lock().unwrap().insert(c.clone(), turn);
     }
+    /// Attempt real provider admission of the next queued input, then let
+    /// the runtime settle the refused claim through the normal path.
+    pub(crate) async fn assert_queued_turn_fenced(&self, c: &ConversationId, message: Uuid) {
+        let deep = self
+            .case
+            .handle
+            .ensure_role_bindings(&self.case.owner, c)
+            .await
+            .unwrap()
+            .deep;
+        let claim = self
+            .case
+            .handle
+            .claim_next(
+                &self.case.owner,
+                c,
+                &deep.session_id,
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claim.message_id.0, message);
+        assert!(matches!(
+            self.case
+                .handle
+                .admit_run(
+                    &claim,
+                    &deep.session_id,
+                    deep.generation,
+                    "fenced-continuous"
+                )
+                .await,
+            Err(orkestr_v2_application::runtime::RuntimeStoreError::Fenced)
+        ));
+        assert!(self
+            .case
+            .handle
+            .retire_superseded_source_claim(&claim)
+            .await
+            .unwrap());
+    }
+
+    pub(crate) async fn observe_turn_started(&self, c: &ConversationId) {
+        let turn = self.turns.lock().unwrap().get(c).unwrap().clone();
+        self.case
+            .handle
+            .append_provider_event(
+                &self.case.owner,
+                &turn,
+                &input(&turn, 1, ProviderEvent::Started),
+            )
+            .await
+            .unwrap();
+    }
+
     pub(super) async fn propose_turn(&self, c: &ConversationId) {
+        self.observe_turn_started(c).await;
         let turn = self.turns.lock().unwrap().get(c).unwrap().clone();
         for (sequence, event) in [
-            (1, ProviderEvent::Started),
             (2, ProviderEvent::Progress("Synthetic final".into())),
             (3, ProviderEvent::CompletedProposal { synthetic: false }),
         ] {
@@ -157,8 +217,16 @@ impl LedgerCase {
     /// Finish the running turn of `c` (accepted, its run succeeded) without
     /// starting another one.
     pub(crate) async fn finish_turn(&self, c: &ConversationId, key: &str) {
+        self.finish_turn_with_parts(c, key, &["done"]).await;
+    }
+    pub(crate) async fn finish_turn_with_parts(
+        &self,
+        c: &ConversationId,
+        key: &str,
+        parts: &[&str],
+    ) {
         let turn = self.turns.lock().unwrap().remove(c).expect("running turn");
-        finish(&self.case, c, &turn, "done", &format!("{key}-finished")).await;
+        finish_parts(&self.case, c, &turn, parts, &format!("{key}-finished")).await;
     }
     /// The running Deep turn of `c`: its run id and its input message.
     pub(crate) async fn running_run(&self, c: &ConversationId) -> (Uuid, Uuid) {

@@ -159,8 +159,8 @@ pub struct AppState {
     bootstrap_token: Arc<String>,
     origin: Arc<String>,
     authority: Arc<String>,
-    /// Authentication attempt limits per client (owner sign-in, service sessions).
-    auth_limits: Arc<auth_limits::AuthLimits>,
+    /// Independent setup, password and service authentication budgets.
+    auth_limits: auth_limits::AuthBudgets,
     resources: resource_health::ResourceSampler,
     provider_quota: Option<Arc<provider_quota_http::Source>>,
     provider_sign_in: Option<Arc<dyn provider_sign_in_http::Port>>,
@@ -495,7 +495,7 @@ impl AppState {
             bootstrap_token: Arc::new(bootstrap_token),
             origin: Arc::new(origin),
             authority: Arc::new(authority),
-            auth_limits: Arc::default(),
+            auth_limits: auth_limits::AuthBudgets::configured(|name| std::env::var(name).ok()),
             resources: resource_health::ResourceSampler::new(),
             provider_quota: None,
             provider_sign_in: None,
@@ -527,6 +527,7 @@ impl AppState {
         })
     }
 }
+#[derive(Debug)]
 pub struct Error(StatusCode, &'static str, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -786,7 +787,7 @@ pub fn router_with_google_catalog(
     catalog: google_registry_metadata::RegistryCatalog,
 ) -> Router {
     Router::new()
-        .route("/api/v2/health",get(|State(state): State<AppState>| async move { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":native_attach_http::features(&state,&["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","app_links_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1","live_channel_v1","browser_devices_v1","task_ledger_v1","ledger_needs_you_v2","whatsapp_needs_you_v1"]),"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
+        .route("/api/v2/health",get(|State(state): State<AppState>| async move { Json(serde_json::json!({"status":"ok","product":"orkestr-v2","contract_version":0,"fixture_mode":false,"features":native_attach_http::features(&state,&["message_author","message_revisions_v1","message_retries_v1","thread_asks","agent_timers","source_receipts_v1","root_intake_v1","fast_run_receipts_v1","provider_quotas_v1","provider_sign_in_v1","local_files_v1","local_file_writes_waiting_v1","vault_v1","held_input_lookup_v1","credentials_v1","sites_v1","app_links_v1","history_before_v1","request_metrics_v1","workspace_files_v1","run_updates_v1","live_channel_v1","browser_devices_v1","task_ledger_v1","ledger_needs_you_v2","whatsapp_needs_you_v1","whatsapp_activity_v1"]),"build":build_identity::identity(),"deployment":deployment_identity::identity()})) }))
         .route("/api/v2/setup",get(auth::setup_status).post(auth::setup))
         .route("/api/v2/session",post(auth::session))
         .route("/api/v2/machine/session",post(auth::session))

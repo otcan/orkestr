@@ -3,18 +3,15 @@
 
 Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
-task-complete, request-open, request-cancel, bind, pause, resume, cancel, wait,
-dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event, instructions (see `ledger.py SUBCOMMAND
+task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
+dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
+goal-iteration-result, goal-iteration-decide, work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
 
-The command id defaults to a hash of the subcommand and its arguments, so a
-retried call is recorded once. Goal commands default to a fresh id.
-Each goal-update without --command-id is a fresh command. An update with
-unchanged facts is a no-op.
-After a failure or a lost response, rerun the
-SAME command with --command-id ID (the id printed first).
+Command IDs hash the subcommand and arguments; goal commands use a fresh id.
+After a lost response rerun the SAME command with its printed --command-id.
 
 Exit status: 0 applied (also when the task is held) or already recorded;
 2 not applied (stale, conflict or rejected in the receipt); 1 error (bad
@@ -43,6 +40,8 @@ def load_sibling(name):
 
 WAITS = load_sibling('ledger_waits')
 GOALS = load_sibling('ledger_goals')
+WORK = load_sibling('ledger_work')
+DISPOSITION = load_sibling('ledger_disposition')
 
 GRANT_HEADER = 'X-Orkestr-Agent-Timer-Grant'
 ERROR_EXIT, NOT_APPLIED_EXIT = 1, 2
@@ -53,7 +52,7 @@ REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
 OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
-AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS
+AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS
 
 
 def agent_instructions(args):
@@ -83,7 +82,9 @@ HINTS = {
     'ledger_request_task_changed': 'The request belongs to a different task than before.',
     'ledger_conversation_unavailable': 'This conversation is not available to the ledger.',
     **WAITS.HINTS,
+    **DISPOSITION.HINTS,
     **GOALS.HINTS,
+    **WORK.HINTS,
 }
 
 
@@ -162,6 +163,8 @@ def parse_option(spec):
 
 
 def default_command_id(action, command):
+    if command['kind'] == 'work.unassigned':
+        return f'unassigned-work:{command["source_message_id"]}'
     body = json.dumps([action, command], sort_keys=True, separators=(',', ':'))
     return 'agent-' + hashlib.sha256(body.encode()).hexdigest()[:40]
 
@@ -206,6 +209,10 @@ class Client:
 def build_command(args):
     """The command object for a mutating subcommand."""
     action = args.action
+    if action == DISPOSITION.ACTION:
+        return DISPOSITION.build(args, LedgerError)
+    if action in WORK.ACTIONS:
+        return WORK.build(args, uuid_arg, instant_ms, LedgerError)
     if action in GOALS.ACTIONS:
         return GOALS.build(args, uuid_arg)
     if action in WAITS.ACTIONS:
@@ -223,6 +230,7 @@ def build_command(args):
             command.update(deadline_ms=instant_ms(args.deadline), deadline_timezone=args.timezone)
         if args.planned:
             command['lifecycle'] = 'planned'
+        command.update(WAITS.registration(args, uuid_arg, LedgerError))
         return command
     if action == 'task-checkpoint':
         command = {'kind': 'task.checkpoint', 'task_id': uuid_arg(args.task_id, 'invalid_task_id'),
@@ -233,30 +241,13 @@ def build_command(args):
     if action == 'task-complete':
         return {'kind': 'task.complete', 'task_id': uuid_arg(args.task_id, 'invalid_task_id'), **revision,
                 'summary': args.summary, 'evidence': [parse_evidence(spec) for spec in args.evidence]}
-    if action == 'request-open':
-        body = {'request_key': args.key}
-        if args.task:
-            body['task_id'] = uuid_arg(args.task, 'invalid_task_id')
-        body.update({REQUEST_KIND_FIELD: args.kind, 'question': args.question, 'after_answer': args.after_answer})
-        for field in ('context', 'recommended'):
-            if getattr(args, field) is not None:
-                body[field] = getattr(args, field)
-        if args.option:
-            body['options'] = [parse_option(spec) for spec in args.option]
-        if args.non_blocking:
-            body['blocking'] = False
-        if (args.action_digest is None) != (args.action_summary is None):
-            raise LedgerError(0, 'action_needs_digest_and_summary')
-        if args.action_digest is not None:
-            if not is_digest(args.action_digest):
-                raise LedgerError(0, 'invalid_digest')
-            body['action'] = {'digest': args.action_digest, 'summary': args.action_summary}
-        if args.expires is not None:
-            body['expires_ms'] = instant_ms(args.expires)
-        return {'kind': 'request.open', **body}
+    if action in WAITS.REQUEST_ACTIONS:
+        return WAITS.request_command(args, uuid_arg, instant_ms, parse_option, is_digest, LedgerError)
     if action == 'request-cancel':
         return {'kind': 'request.cancel', 'request_id': uuid_arg(args.request_id, 'invalid_request_id'),
                 **({} if args.reason is None else {'reason': args.reason})}
+    if action == 'request-adopt-question':
+        return WAITS.adoption_command(args, uuid_arg)
     if action == 'bind':
         if args.choice is not None:
             response = {'kind': 'choice', 'option': args.choice}
@@ -291,7 +282,8 @@ def receipt_lines(receipt):
     blockers = receipt.get('remaining_blockers') or []
     replay = ['This is the earlier result of the same command; run snapshot for the current state.'] \
         if receipt.get('duplicate') else []
-    if note == 'unchanged' or validation == 'duplicate':
+    if note in ('unchanged', 'already_staged', 'continuous_result_already_recorded',
+                'continuous_decision_already_recorded') or validation == 'duplicate':
         return ['Already recorded; nothing new was started.'], True
     if validation == 'conflict':
         return replay + ['This request was already answered differently; the answer is kept but not applied.'], False
@@ -330,6 +322,12 @@ def summary_lines(args, receipt):
     if args.action == 'request-open' and req and effective:
         lines.append(f'Include {req["short_ref"]} and the question in your reply: it is the only delivery '
                      'to the owner on WhatsApp.')
+    if args.action in ('request-publish', 'request-attach-source') and receipt.get('note'):
+        lines.append(receipt['note'])
+    if args.action == 'request-adopt-question' and req and effective:
+        lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
+    if receipt.get('unassigned_work') and effective:
+        lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective
 
 
@@ -337,6 +335,7 @@ def snapshot_text(snap):
     out = [] if snap.get('enrolled') else ['This conversation is not enrolled in the task ledger.']
     tasks, requests = snap.get('tasks') or [], snap.get('requests') or []
     out.append(f'Tasks: {len(tasks)}  Requests: {len(requests)}  (ledger sequence {snap.get("snapshot_sequence")})')
+    out += WAITS.input_lines(snap)
     for t in tasks:
         out.append(f'{t["short_ref"]} [{t["display"]}] {t["title"]}  (id {t["id"]}, key {t["task_key"]}, '
                    f'revision {t["revision"]}, priority {t["priority"]}, open requests {t["open_requests"]})')
@@ -356,7 +355,7 @@ def snapshot_text(snap):
         ans = r.get('answer')
         if ans:
             out.append(f'    answer ({ans["validation"]}): {json.dumps(ans["value"], sort_keys=True)}')
-    return out + GOALS.snapshot_lines(snap)
+    return out + GOALS.snapshot_lines(snap) + DISPOSITION.snapshot_lines(snap)
 
 
 class UsageParser(argparse.ArgumentParser):
@@ -390,6 +389,7 @@ def parser():
     p.add_argument('--deadline', help='ISO 8601 with an offset; needs --timezone')
     p.add_argument('--timezone', help='IANA zone of the deadline')
     p.add_argument('--planned', action='store_true', help='create the task as planned, not active')
+    WAITS.add_registration(p)
 
     p = mutation('task-checkpoint')
     p.add_argument('task_id')
@@ -405,19 +405,7 @@ def parser():
                         '; the reference may contain colons, the validation text may not')
     p.add_argument('--expected-revision', type=int)
 
-    p = mutation('request-open')
-    p.add_argument('--key', required=True, help='stable request key; reusing it revises the same request')
-    p.add_argument('--task', metavar='TASK_ID')
-    p.add_argument('--kind', required=True, choices=REQUEST_KINDS)
-    p.add_argument('--question', required=True)
-    p.add_argument('--context')
-    p.add_argument('--option', action='append', default=[], metavar='KEY=LABEL', help='choice options (2-8)')
-    p.add_argument('--recommended')
-    p.add_argument('--after-answer', required=True, help='what you will do after the answer')
-    p.add_argument('--non-blocking', action='store_true')
-    p.add_argument('--action-digest', help='sha256 of the exact action (approval only)')
-    p.add_argument('--action-summary')
-    p.add_argument('--expires', help='ISO 8601 with an offset')
+    WAITS.add_request_parsers(mutation, REQUEST_KINDS)
 
     p = mutation('request-cancel')
     p.add_argument('request_id')
@@ -442,6 +430,8 @@ def parser():
         p.add_argument('--expected-revision', type=int)
     WAITS.add_parsers(mutation)
     GOALS.add_parsers(mutation)
+    WORK.add_parsers(mutation)
+    DISPOSITION.add_parser(mutation)
     return root
 
 
@@ -473,7 +463,8 @@ def main(argv=None):
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
             return 0
         command = build_command(args)
-        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if args.action in GOALS.ACTIONS
+        fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'
+        command_id = args.command_id or (f"{args.action}-{uuid.uuid4()}" if fresh_id
                                          else default_command_id(args.action, command))
         print(json.dumps({'command_id': command_id}), file=sys.stderr)
         receipt = client.command(command_id, command)

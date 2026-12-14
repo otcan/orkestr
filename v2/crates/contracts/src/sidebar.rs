@@ -178,6 +178,13 @@ pub enum SidebarV1Status {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarGoalPreview {
+    pub title: Option<String>,
+    pub total: usize,
+    pub enrolled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidebarPage {
     pub schema_version: u32,
@@ -190,6 +197,8 @@ pub struct SidebarPage {
     /// asked for them (`?include_hidden=true`), then listed with `hidden`.
     #[serde(default)]
     pub hidden_count: u32,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub main_goals: std::collections::BTreeMap<String, SidebarGoalPreview>,
 }
 impl SidebarPage {
     pub fn is_valid(&self) -> bool {
@@ -198,6 +207,7 @@ impl SidebarPage {
             && self.observed_at_ms > 0
             && self.entries.len() <= SIDEBAR_MAX_ENTRIES
             && self.hidden_count as usize <= SIDEBAR_MAX_ENTRIES
+            && self.main_goals.len() <= self.entries.len()
             && self.entries.iter().filter(|e| e.hidden).count() <= self.hidden_count as usize
             && self
                 .entries
@@ -475,6 +485,7 @@ mod tests {
             entries: vec![entry],
             truncated: false,
             hidden_count: 0,
+            main_goals: Default::default(),
         };
         assert!(!page.is_valid(), "a listed hidden entry is counted");
         page.hidden_count = 1;
@@ -593,6 +604,7 @@ mod tests {
             entries: vec![v1("a"), v1("a")],
             truncated: false,
             hidden_count: 0,
+            main_goals: Default::default(),
         };
         assert!(!page.is_valid());
         let lineage = ConversationLineage {

@@ -15,7 +15,7 @@ export async function proxyFixture(apiOrigin,snapshots){
     bootstrap.set(plan.release_id,asset(await readFile(join(directory,'index.html')),'text/html; charset=utf-8'));
     for(const [name,pin]of Object.entries(manifest.assets))assets.set(plan.asset_prefix+name,asset(await readFile(join(directory,'_ui',plan.release_id,name)),pin.content_type));
   }
-  const state={active:snapshots[0].plan.release_id,requests:[],responses:[],mainHold:null,chunkHold:null};
+  const state={active:snapshots[0].plan.release_id,requests:[],responses:[],mainHold:null,chunkHold:null,buildProbe:null};
   const server=createServer(async(req,res)=>{
     const path=new URL(req.url,'http://example.test').pathname;
     state.requests.push({path,method:req.method,cookie:req.headers.cookie,csrf:req.headers['x-orkestr-csrf']});
@@ -32,6 +32,10 @@ export async function proxyFixture(apiOrigin,snapshots){
       remote.on('error',()=>{res.writeHead(502);res.end();});req.pipe(remote);return;
     }
     if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{allow:'GET, HEAD'});res.end();return;}
+    if(path==='/'&&req.method==='GET'&&req.headers.accept==='text/html'&&state.buildProbe){
+      res.writeHead(state.buildProbe.status,{'content-type':'text/html','x-orkestr-ui-build':state.buildProbe.build});
+      res.end();return;
+    }
     if(/[%\\]/.test(path)||path.split('/').some(part=>part==='.'||part==='..')){res.writeHead(404);res.end();return;}
     const item=['/','/index.html'].includes(path)?bootstrap.get(state.active):assets.get(path);
     if(!item){res.writeHead(404);res.end();return;}

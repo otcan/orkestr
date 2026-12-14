@@ -1,4 +1,5 @@
 //! Authoritative v2 SQLite adapter. FULL synchronous WAL commits precede receipts.
+use open_error::{OpenError, OpenResult};
 use orkestr_v2_application::{Result, StoreError};
 use orkestr_v2_contracts::*;
 use sha2::{Digest, Sha256};
@@ -50,6 +51,7 @@ mod intake;
 pub mod ledger;
 mod message_retries;
 mod message_revisions;
+mod open_error;
 pub mod operator_alerts;
 pub use message_revisions::MessageRevisionError;
 pub mod browser_devices;
@@ -61,6 +63,7 @@ mod production_runtime;
 pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
+pub mod steering_rollback;
 pub use production_runtime::MetadataFenceDiagnostics;
 pub use production_runtime::{
     CutCandidate, CutPassRule, CutReleasePass, ReleasedHold, CUT_RELEASE_SLACK_MS,
@@ -85,7 +88,7 @@ mod source_intake;
 mod source_receipts;
 #[cfg(test)]
 mod sqlite_security_tests;
-mod store_diagnostics;
+pub mod store_diagnostics;
 #[cfg(test)]
 mod test_template;
 pub use production_runtime::{
@@ -149,6 +152,8 @@ pub struct Store {
     deep_burst_quiet_ms: i64,
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
+    /// One explicitly configured conversation for the completion pilot.
+    goal_completion_pilot: Option<std::sync::Arc<orkestr_v2_contracts::ConversationId>>,
     /// Commit revision for the browser live channel (hooks on every pooled
     /// connection; shared by every handle of the same pool).
     changes: ChangeFeed,
@@ -167,15 +172,15 @@ pub(crate) fn migration_options(options: SqliteConnectOptions) -> SqliteConnectO
     options.pragma("temp_store", "memory")
 }
 /// Apply pending migrations on one dedicated connection, closed afterwards.
-async fn migrate_without_temp_files(options: SqliteConnectOptions) -> Result<()> {
+async fn migrate_without_temp_files(options: SqliteConnectOptions) -> OpenResult<()> {
     use sqlx::Connection;
     let mut connection = sqlx::SqliteConnection::connect_with(&migration_options(options))
         .await
-        .map_err(db)?;
+        .map_err(OpenError::db)?;
     let migrated = sqlx::migrate!("./migrations").run(&mut connection).await;
     let closed = connection.close().await;
-    migrated.map_err(db)?;
-    closed.map_err(db)
+    migrated.map_err(OpenError::db)?;
+    closed.map_err(OpenError::db)
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
@@ -184,10 +189,41 @@ fn parse(s: String) -> Result<Uuid> {
     Uuid::parse_str(&s).map_err(db)
 }
 impl Store {
+    /// Open or initialize Core, allowing up to four attempts for contention
+    /// or pool acquisition timeouts. The 15-second window governs new attempts;
+    /// an in-progress migration keeps its ordinary SQLite timeouts.
     pub async fn open(path: &Path) -> Result<Self> {
-        paths::validate(path)?;
-        let created = preflight::prepare(path).await?;
-        Self::connect_validated(path, created, true).await
+        Self::open_with_attempt_hook(path, || {}).await
+    }
+
+    async fn open_with_attempt_hook(path: &Path, mut on_attempt: impl FnMut()) -> Result<Self> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut delays = [2, 4, 8].into_iter();
+        let mut created = false;
+        loop {
+            on_attempt();
+            let result = async {
+                paths::validate(path)?;
+                if !created {
+                    created = preflight::prepare(path).await?;
+                }
+                // Retry initialization of the file we created, including when
+                // the previous attempt stopped before its first migration.
+                Self::connect_validated(path, created, true).await
+            }
+            .await;
+            let Err(OpenError::Transient) = result else {
+                return result.map_err(OpenError::into_store_error);
+            };
+            let Some(delay) = delays.next() else {
+                return Err(StoreError::Unavailable);
+            };
+            let next_attempt = tokio::time::Instant::now() + Duration::from_secs(delay);
+            if next_attempt >= deadline {
+                return Err(StoreError::Unavailable);
+            }
+            tokio::time::sleep_until(next_attempt).await;
+        }
     }
     /// After `open` failed: `Some((recorded, known))` when the database records
     /// more schema migrations than this version knows, so it was written by a
@@ -199,10 +235,14 @@ impl Store {
     /// The caller controls the stopped namespace and excludes other writers.
     pub async fn open_current(path: &Path) -> Result<Self> {
         paths::validate(path)?;
-        preflight::current(path).await?;
-        Self::connect_validated(path, false, false).await
+        preflight::current(path)
+            .await
+            .map_err(OpenError::into_store_error)?;
+        Self::connect_validated(path, false, false)
+            .await
+            .map_err(OpenError::into_store_error)
     }
-    async fn connect_validated(path: &Path, created: bool, migrate: bool) -> Result<Self> {
+    async fn connect_validated(path: &Path, created: bool, migrate: bool) -> OpenResult<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -218,9 +258,12 @@ impl Store {
         let pool = pool::options(&changes)
             .connect_with(options.clone())
             .await
-            .map_err(db)?;
+            .map_err(OpenError::db)?;
         if migrate {
-            migrate_without_temp_files(options).await?;
+            if let Err(error) = migrate_without_temp_files(options).await {
+                pool.close().await;
+                return Err(error);
+            }
         }
         Ok(Self {
             pool,
@@ -234,8 +277,21 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: 0,
             agent_timer_daily: Default::default(),
+            goal_completion_pilot: None,
             changes,
         })
+    }
+
+    /// Pin goal completion to one conversation in the trusted server bootstrap.
+    /// A plain Store remains off. Scheduling and admission verify the
+    /// conversation's owner opt-in and existing runtime authority separately.
+    pub fn with_goal_completion_pilot(
+        mut self,
+        conversation: orkestr_v2_contracts::ConversationId,
+    ) -> Self {
+        self.goal_completion_pilot =
+            (!conversation.0.is_nil()).then(|| std::sync::Arc::new(conversation));
+        self
     }
     /// Set the Deep burst quiet window (ms, clamped to
     /// `0..=MAX_DEEP_BURST_QUIET_MS`; 0 turns burst waiting off). The server
@@ -257,7 +313,19 @@ impl Store {
         self
     }
     pub async fn close(&self) {
-        self.pool.close().await;
+        // SQLx 0.8.6 can finish its permit wait before a checked-out
+        // connection closes, or leave a late return in the idle queue. Its
+        // actual connection count must reach zero before a stopped-namespace
+        // reopen can inspect the database and sidecars safely.
+        loop {
+            self.pool.close().await;
+            if self.pool.size() == 0 {
+                return;
+            }
+            // The pool is closed to new work. Wait without spinning while
+            // existing borrowers finish, then drain any late idle return.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
     /// Commit notifications for the browser live channel.
     pub fn changes(&self) -> &ChangeFeed {

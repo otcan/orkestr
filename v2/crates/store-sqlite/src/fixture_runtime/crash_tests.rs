@@ -75,7 +75,9 @@ async fn crash(f: &Fixture, name: &str, secret: Option<&str>) {
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if marker.exists() {
+        // The child creates the marker before writing the checkpoint name.
+        // Kill it only once the intended stage is observable in full.
+        if std::fs::read_to_string(&marker).is_ok_and(|checkpoint| checkpoint == name) {
             break;
         }
         assert!(
@@ -88,7 +90,6 @@ async fn crash(f: &Fixture, name: &str, secret: Option<&str>) {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), name);
     child.0.kill().unwrap();
     child.0.wait().unwrap();
     std::fs::remove_file(marker).unwrap();

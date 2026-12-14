@@ -102,6 +102,7 @@ pub fn use_run_updates(
 pub fn UpdateBubble(
     conversation: String,
     update: RunUpdate,
+    can_reply: bool,
     /// The text read for it (ORK-797 reader, shared with accepted answers).
     answer: Answer,
     onexpired: EventHandler<()>,
@@ -125,11 +126,14 @@ pub fn UpdateBubble(
             div { class: "update-output", crate::rich_text_view::RichText { text: orkestr_v2_ui::message_file_refs::display_text(&text) } }
         }
         if let Some(text) = text {
+            { let display = orkestr_v2_ui::message_file_refs::display_text(&text);
+            rsx! {
             crate::message_actions_view::MessageMenu { message_id: update.payload_id.to_string(),
-                copy: Some(orkestr_v2_ui::message_file_refs::display_text(&text)),
-                reply: Some(crate::message_actions_view::ReplyTarget { draft_key: conversation.clone(), composer: "composer".into(),
-                    author: orkestr_v2_ui::chat_timeline::QuoteAuthor::Assistant, text }),
+                copy: Some(display.clone()),
+                reply: can_reply.then(|| crate::message_actions_view::ReplyTarget { draft_key: conversation.clone(), composer: "composer".into(),
+                    author: orkestr_v2_ui::chat_timeline::QuoteAuthor::Assistant, text: display }),
                 onexpired }
+            } }
         }
     } }
 }

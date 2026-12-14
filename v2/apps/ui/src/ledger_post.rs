@@ -47,3 +47,9 @@ pub async fn send(
 
 /// One send from a card or the task detail: `(key, label, command)`.
 pub type Send = (String, String, LedgerCommand);
+
+/// A one-shot receipt observer, owned by the workspace send rather than the
+/// composer's component lifetime. Callers must still fence owner generations.
+pub type AnswerCompletion = Box<dyn FnOnce(bool)>;
+pub type AnswerSend = (String, Send, AnswerCompletion);
+pub type ObservedSend = (Option<String>, Send, Option<AnswerCompletion>);

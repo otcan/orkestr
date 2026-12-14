@@ -3,8 +3,9 @@ use super::*;
 use crate::window_runtime::manager_client::{ManagedProof, ManagerError};
 use crate::window_runtime::manager_stall::{across_stall, RETRY_PAUSE, STALL_GRACE};
 use orkestr_v2_store_sqlite::{
-    ConsumedManagedOperation, ConsumedProviderDispatch, ManagedOperationConsumption,
-    ManagedOperationParent, ManagedOperationSetup,
+    store_diagnostics::Operation as StoreOperation, ConsumedManagedOperation,
+    ConsumedProviderDispatch, ManagedOperationConsumption, ManagedOperationParent,
+    ManagedOperationSetup,
 };
 use std::time::Instant;
 #[path = "managed_close.rs"]
@@ -91,9 +92,11 @@ impl ConfiguredExecution {
             .map_err(|_| "managed setup unavailable")?
             .clone()
             .ok_or("managed setup missing")?;
-        let parent = self
-            .store
-            .authorize_managed_operation_parent(&self.token, consumed, &setup)
+        let parent = StoreOperation::ManagedRunOpen
+            .scope(
+                self.store
+                    .authorize_managed_operation_parent(&self.token, consumed, &setup),
+            )
             .await
             .map_err(|_| "managed parent refused")?;
         let context = self.window.clone().ok_or("managed window missing")?;
@@ -165,9 +168,11 @@ impl ManagedTools {
         if self.operation.is_some() {
             let deadline = self.control_deadline()?;
             let operation = self.operation.as_mut().ok_or("managed operation lost")?;
-            let renewal = self
-                .store
-                .renew_managed_operation(&self.credential, operation, authority)
+            let renewal = StoreOperation::ManagedRenewal
+                .scope(
+                    self.store
+                        .renew_managed_operation(&self.credential, operation, authority),
+                )
                 .await
                 .map_err(|_| "managed scope renewal refused")?;
             let started = Instant::now();

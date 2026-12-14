@@ -23,7 +23,7 @@ impl OwnedChild {
                 || scope.owner() != previous.owner()
                 || scope.session() != previous.session()
                 || scope.run() == previous.run()
-                || frame.len() > self.process.max_frame
+                || !super::input_frame_fits_with_limit(&frame, self.process.max_frame)
             {
                 return Err(Error::WrongScope);
             }

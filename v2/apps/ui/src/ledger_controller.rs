@@ -1,9 +1,9 @@
 //! The workspace owns the ledger snapshot and command state across navigation.
-use crate::ledger_post::{self, Pending, Send};
+use crate::ledger_post::{self, AnswerSend, ObservedSend, Pending, Send};
 use crate::transport::{self, Failure};
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::NeedsYouSnapshot;
-use orkestr_v2_ui::{ledger, session_scope::SessionScope};
+use orkestr_v2_contracts::ledger::{NeedsYouSnapshot, ResponseValidation};
+use orkestr_v2_ui::{ledger, session_scope::SessionScope, thread_answer::ThreadAnswer};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -41,7 +41,10 @@ pub struct LedgerState {
     pub retry_alerts: Callback<()>,
     pub busy: Signal<BTreeSet<String>>,
     pub send: Callback<(Option<String>, Send)>,
+    pub send_answer: Callback<AnswerSend>,
     pub jump_to: Signal<Option<String>>,
+    pub thread_request: Signal<Option<(String, String)>>,
+    pub thread_answer: Signal<Option<ThreadAnswer>>,
     feedback: Signal<Vec<Feedback>>,
 }
 
@@ -71,6 +74,14 @@ pub fn use_ledger(
     let mut feedback = use_signal(Vec::<Feedback>::new);
     let mut refresh = use_signal(|| 0_u64);
     let jump_to = use_signal(|| None::<String>);
+    let initial = use_context::<crate::InitialRoute>().0.peek().clone();
+    let thread_request = use_signal(|| match initial {
+        Some(orkestr_v2_ui::route::Route::ConversationRequest { id, request }) => {
+            Some((id, request))
+        }
+        _ => None,
+    });
+    let thread_answer = use_signal(|| None::<ThreadAnswer>);
     let pending: Pending = use_signal(Default::default);
     let generation = scope.peek().generation();
     let mut waiting = use_signal(|| None::<document::Eval>);
@@ -143,8 +154,8 @@ pub fn use_ledger(
         }
     });
 
-    let send = use_callback(
-        move |(thread, (key, label, command)): (Option<String>, Send)| {
+    let dispatch = use_callback(
+        move |(thread, (key, label, command), completed): ObservedSend| {
             if !scope.peek().is_current(generation) || busy.peek().contains(&key) {
                 return;
             }
@@ -156,6 +167,14 @@ pub fn use_ledger(
                 if !scope.peek().is_current(generation) {
                     return;
                 }
+                let accepted = result.as_ref().is_ok_and(|receipt| {
+                    receipt.response.as_ref().is_some_and(|response| {
+                        matches!(
+                            response.validation,
+                            ResponseValidation::Accepted | ResponseValidation::Duplicate
+                        )
+                    })
+                });
                 let (text, error) = match result {
                     Ok(receipt) => (
                         format!("{label}: {}", ledger::receipt_text(&receipt)),
@@ -179,9 +198,16 @@ pub fn use_ledger(
                 list.truncate(5);
                 busy.write().remove(&key);
                 refresh += 1;
+                if let Some(completed) = completed {
+                    completed(accepted);
+                }
             });
         },
     );
+    let send = use_callback(move |(thread, payload)| dispatch.call((thread, payload, None)));
+    let send_answer = use_callback(move |(thread, payload, completed)| {
+        dispatch.call((Some(thread), payload, Some(completed)));
+    });
 
     use_context_provider(|| LedgerState {
         requests,
@@ -191,7 +217,10 @@ pub fn use_ledger(
         retry_alerts,
         busy,
         send,
+        send_answer,
         jump_to,
+        thread_request,
+        thread_answer,
         feedback,
     })
 }

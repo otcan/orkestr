@@ -1,9 +1,15 @@
+#[path = "tests_goals/owner.rs"]
+mod owner;
+
 use super::{tests_fixture::*, *};
 use orkestr_v2_contracts::task_center::ThreadListQuery;
 use serde_json::{json, Value};
 
 #[path = "tests_goals/review.rs"]
 mod review;
+
+#[path = "tests_goals/links.rs"]
+mod links;
 
 fn command(value: Value) -> LedgerCommand {
     serde_json::from_value(value).unwrap()
@@ -261,6 +267,78 @@ fn choose(option: &str) -> ResponseValue {
 }
 
 #[tokio::test]
+async fn jobs_inbox_keeps_the_unlinked_approval_separate_from_optional_goal_review() {
+    let lab = Lab::named("Jobs").await;
+    enabled(&lab, true).await.unwrap();
+    let goal_id = LedgerGoalId(Uuid::new_v4());
+    lab.agent("jobs-goal", update(goal_id, json!({
+                "title": "Qualified freelance leads and recruiter replies are ready for review",
+        "status": "active",
+                "progress": "Listing B has a conversation-only DPIA question.",
+    }))).await.unwrap();
+    let review = lab
+        .agent(
+            "jobs-objective",
+            proposal(goal_id, "Each candidate accepts a verified engagement."),
+        )
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let mut send = approval("recruiter-reply", None, 'e');
+    send.question = "Send the revised recruiter reply shown below?".into();
+    let send = lab
+        .agent("recruiter-reply", LedgerCommand::RequestOpen(send))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let snapshot = lab
+        .store()
+        .ledger_needs_you(lab.case.browser(), lab.case.owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            snapshot.total,
+            snapshot.optional_goal_reviews,
+            snapshot.items.len()
+        ),
+        (2, 1, 2)
+    );
+    let review_card = snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == review.id)
+        .unwrap();
+    assert!(review_card.is_optional_goal_review());
+    assert_eq!(
+        review_card.goal_review,
+        Some(GoalReview {
+            goal_id,
+            current_objective: None
+        })
+    );
+    assert_eq!(review_card.request.delivery, RequestDelivery::WebOnly);
+    let send_card = snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == send.id)
+        .unwrap();
+    assert!(!send_card.is_optional_goal_review());
+    assert_eq!(send_card.request.revision, send.revision);
+    assert_eq!(send_card.request.state, send.state);
+    assert_eq!(
+        send_card.request.action.as_ref().unwrap().digest,
+        "e".repeat(64)
+    );
+    assert!(send_card.request.blocking && send_card.request.task_id.is_none());
+    assert!(page(&lab).await.goals[0].state.linked_task_ids.is_empty());
+    assert_no_work(&lab).await;
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction() {
     let lab = Lab::named("Synthetic-Customer-Radar").await;
     enabled(&lab, true).await.unwrap();
@@ -274,9 +352,19 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         update(
             goal_id,
             json!({
-                "title":"Sample radar coverage","status":"paused","linked_task_ids":[task]
+                "title":"Sample radar coverage","status":"paused"
             }),
         ),
+    )
+    .await
+    .unwrap();
+    lab.owner(
+        "assign-radar-task",
+        LedgerCommand::TaskSetGoal(TaskSetGoal {
+            task_id: task,
+            goal_id: Some(goal_id),
+            expected_revision: lab.detail(task).await.task.revision,
+        }),
     )
     .await
     .unwrap();
@@ -321,12 +409,19 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         .unwrap();
     assert_eq!(counter.counters.needs_you, 1);
     assert_eq!(counter.counters.total, 1);
-    assert!(lab
+    // The paused task is visible. Its optional web-only proposal must
+    // supply neither a WhatsApp question nor a numbered answer binding.
+    let footer = lab
         .store()
         .ledger_whatsapp_footer(lab.case.adapter(), lab.case.owner(), &lab.c, "Sample")
         .await
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert!(footer.text.is_empty() && footer.items.is_empty());
+    assert_eq!(
+        footer.work.as_deref(),
+        Some("—\n*This thread*\n🟡 Waiting · Task radar-sample · Paused")
+    );
     let mut forged = ask(&pending.request_key, None);
     forged.question = "Replace the unchanged scope".into();
     assert!(matches!(
@@ -420,6 +515,14 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "The 0121 and 0120 inverses must run before the 0115 inverse"
+    );
     crate::test_template::downgrade_read_indexes(&mut tx).await;
     crate::operator_alerts::rollback::downgrade(&mut tx).await;
     let count: i64 = sqlx::query_scalar(ROLLBACK_0115_CHECK)
@@ -440,7 +543,10 @@ async fn goals_down_step_refuses_used_state_and_reapplies_from_empty() {
         .fetch_one(&lab.store().pool)
         .await
         .unwrap();
-    assert_eq!(count, 2, "Keep setting audit even after disabling");
+    assert_eq!(
+        count, 4,
+        "The installed 0121 and 0120 and both goal settings audit rows prevent rollback"
+    );
     lab.finish().await;
 }
 

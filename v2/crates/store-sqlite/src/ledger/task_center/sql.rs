@@ -1,14 +1,60 @@
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 
 /// All owner-global reads begin with the very same native sidebar exclusion.
-pub(super) fn visible(select: &str) -> String {
+pub(in crate::ledger) fn visible(select: &str) -> String {
+    visible_where(select, "")
+}
+
+fn visible_where(select: &str, filter: &str) -> String {
     format!(
         "{UNLISTED_CONVERSATIONS},
          visible AS (
             SELECT d.conversation_id,d.name,d.row_sequence FROM conversation_directory d
             WHERE d.owner_id=?1 AND d.conversation_id NOT IN (SELECT id FROM unlisted)
+            {filter}
          )
          {select}"
+    )
+}
+
+pub(super) fn goal_less_threads(select: &str) -> String {
+    let enrolled = goal_enrollment("d");
+    visible_where(
+        select,
+        &format!(
+            "AND {enrolled} AND NOT EXISTS(SELECT 1 FROM ledger_goals g
+            WHERE g.owner_id=d.owner_id AND g.conversation_id=d.conversation_id)"
+        ),
+    )
+}
+
+pub(super) fn goal_threads(select: &str) -> String {
+    visible(&format!(
+        ", goal_threads AS MATERIALIZED (
+            SELECT v.*, EXISTS(
+                SELECT 1 FROM ledger_goals g
+                WHERE g.owner_id=?1 AND g.conversation_id=v.conversation_id
+            ) AS has_goal, EXISTS(
+                SELECT 1 FROM ledger_goals g JOIN ledger_goal_proposals p ON p.goal_id=g.id
+                JOIN ledger_requests r ON r.id=p.request_id
+                WHERE g.owner_id=?1 AND g.conversation_id=v.conversation_id
+                AND r.owner_id=g.owner_id AND r.conversation_id=g.conversation_id
+                AND r.state='open' AND (r.expires_ms IS NULL OR r.expires_ms>?3)
+            ) AS needs_decision
+            FROM visible v
+            WHERE ?2='' OR instr(lower(v.name),lower(?2))>0 OR EXISTS(
+                SELECT 1 FROM ledger_goals g WHERE g.owner_id=?1
+                AND g.conversation_id=v.conversation_id
+                AND instr(lower(json_extract(g.state,'$.title')),lower(?2))>0)
+         ) {select}"
+    ))
+}
+
+pub(in crate::ledger) fn goal_enrollment(row: &str) -> String {
+    let participating = super::super::enrollment::PARTICIPATING;
+    format!(
+        "EXISTS(SELECT 1 FROM ledger_enrollments n WHERE n.owner_id={row}.owner_id
+         AND n.conversation_id={row}.conversation_id AND {participating})"
     )
 }
 
@@ -33,9 +79,11 @@ fn task_columns() -> String {
               AND r.kind='review' AND NOT {HAS_RESULT}) AS review_without_result,
           EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='response_received'
               AND {UNEXPIRED}) AS validating_answer,
-          EXISTS(SELECT 1 FROM ledger_task_runs l
+          (SELECT p.id FROM ledger_task_runs l
               JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.state IN ('starting','running')) AS running,
+              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.conversation_id=t.conversation_id
+              AND p.state IN ('starting','running')
+              ORDER BY l.linked_ms DESC,l.rowid DESC LIMIT 1) AS active_run_id,
           (SELECT p.state FROM ledger_task_runs l
               LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
               WHERE l.task_id=t.id AND l.owner_id=t.owner_id
@@ -49,8 +97,26 @@ fn task_columns() -> String {
           (SELECT s.deferral FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
               WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
               ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
-          EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-              AND w.state='waiting') AS dependency")
+          (EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
+              AND w.state='waiting') OR EXISTS(SELECT 1 FROM ledger_work_fields f
+                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND json_extract(f.fields,'$.wait.kind')='conditions'
+                  AND json_array_length(f.fields,'$.wait.conditions')>0)) AS dependency,
+          (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
+              WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
+                  SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j
+                  WHERE json_extract(j.value,'$.task_id')=t.id
+                    AND json_extract(j.value,'$.expected_revision')=t.revision LIMIT 1)
+              ELSE NULL END
+           FROM ledger_turn_affected_tasks a JOIN ledger_turn_dispositions d ON d.run_id=a.run_id
+           WHERE a.task_id=t.id AND d.owner_id=t.owner_id
+           ORDER BY d.created_ms DESC,d.rowid DESC LIMIT 1) AS work_disposition")
+}
+
+pub(super) fn task_by_id() -> String {
+    format!(
+        "SELECT {} FROM ledger_tasks t WHERE t.owner_id=?1 AND t.id=?3",
+        task_columns()
+    )
 }
 
 /// The conversation has already passed the directory visibility check in this read.
@@ -157,16 +223,40 @@ pub(super) fn task_details() -> String {
         AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2")
 }
 
-pub(super) const DIRECTORY: &str = "SELECT v.conversation_id,v.name,v.row_sequence,
+fn directory_rows(source: &str, position: &str) -> String {
+    let unassigned = super::super::unassigned_work::projection_sql("v.conversation_id", "1");
+    format!("SELECT v.conversation_id,v.name,{position} AS row_sequence,
         n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0 AS enrolled,
         coalesce(p.source, CASE WHEN n.conversation_id IS NOT NULL THEN 'manual' END) AS enrollment_source,
         CASE WHEN r.enabled=1 THEN 'restricted' WHEN p.opted_out=1 THEN 'opted out' END AS excluded_reason,
-        p.revision AS policy_revision
-     FROM visible v
+        p.revision AS policy_revision,
+        CASE WHEN n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0
+          AND coalesce(r.enabled,0)=0 THEN ({unassigned}) END AS unassigned_work
+     FROM {source} v
      LEFT JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
      LEFT JOIN ledger_enrollment_policy p ON p.owner_id=?1 AND p.conversation_id=v.conversation_id
-     LEFT JOIN restricted_threads r ON r.owner_id=?1 AND r.conversation_id=v.conversation_id
-     WHERE v.row_sequence>?2 ORDER BY v.row_sequence LIMIT ?3";
+     LEFT JOIN restricted_threads r ON r.owner_id=?1 AND r.conversation_id=v.conversation_id")
+}
+
+pub(super) fn directory() -> String {
+    let rows = directory_rows("visible", "v.row_sequence");
+    format!("{rows} WHERE v.row_sequence>?2 ORDER BY v.row_sequence LIMIT ?3")
+}
+
+pub(super) fn goal_directory() -> String {
+    // Urgent threads occupy the nonpositive keys, in directory order.
+    let rows = directory_rows("ranked", "v.sort_key");
+    goal_threads(&format!(
+        ", ranked AS (
+            SELECT *, CASE WHEN needs_decision THEN row_sequence-9223372036854775807
+                           ELSE row_sequence END AS sort_key FROM goal_threads
+        ) {rows} WHERE CASE ?4 WHEN 'with_goals' THEN v.has_goal
+                    WHEN 'decision_needed' THEN v.needs_decision
+                    WHEN 'no_goal_yet' THEN NOT v.has_goal ELSE 1 END
+          AND (?5 IS NULL OR v.sort_key>?5)
+         ORDER BY v.sort_key LIMIT ?6"
+    ))
+}
 
 pub(super) fn blockers() -> String {
     format!(

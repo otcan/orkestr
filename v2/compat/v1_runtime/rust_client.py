@@ -488,7 +488,7 @@ class RustClient:
                 "route_refused")
         path = urlsplit(suffix)
         require(not path.scheme and not path.netloc, "route_refused")
-        read = {"": ("after", "limit"), "/window": (), "/execution": ("run_id",),
+        read = {"/ledger/whatsapp-activity": (), "/ledger/whatsapp-status": (), "": ("after", "limit"), "/window": (), "/execution": ("run_id",),
                 "/fast/execution": ("run_id",), "/accepted-results": ("after_sequence", "limit"),
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
                 "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": (),

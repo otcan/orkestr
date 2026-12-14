@@ -1,4 +1,5 @@
 //! Optional immutable static snapshot; never reads request-selected filesystem paths.
+mod build_id;
 mod cache;
 #[cfg(test)]
 mod cache_http_tests;
@@ -24,6 +25,7 @@ struct Asset {
     etag: HeaderValue,
     /// gzip representation, compressed once at startup, with its own tag.
     gzip: Option<(Bytes, HeaderValue)>,
+    ui_build: Option<HeaderValue>,
 }
 /// Text and WebAssembly compress well; images and fonts already are.
 fn compressible(content_type: &str) -> bool {
@@ -35,6 +37,11 @@ fn compressible(content_type: &str) -> bool {
 impl Asset {
     fn new(content_type: &'static str, data: Bytes) -> Self {
         let etag = cache::etag(&data);
+        let ui_build = if content_type.starts_with("text/html") {
+            build_id::from_bootstrap(&data)
+        } else {
+            None
+        };
         let gzip = (compressible(content_type) && data.len() >= 1024)
             .then(|| crate::response_shaping::gzip(&data))
             .flatten()
@@ -49,6 +56,7 @@ impl Asset {
             data,
             etag,
             gzip,
+            ui_build,
         }
     }
 }
@@ -178,6 +186,9 @@ fn respond(method: Method, uri: Uri, request_headers: &HeaderMap, assets: &Asset
         data.len().to_string().parse().unwrap(),
     );
     headers.insert(header::ETAG, etag.clone());
+    if let Some(id) = asset.ui_build.as_ref().filter(|_| key == "/index.html") {
+        headers.insert(build_id::HEADER, id.clone());
+    }
     if asset.gzip.is_some() {
         headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     }

@@ -17,6 +17,7 @@ pub(super) struct Directory {
     pub enrollment_source: Option<String>,
     pub excluded_reason: Option<String>,
     pub policy_revision: Option<String>,
+    pub unassigned_work: Option<String>,
 }
 
 impl Directory {
@@ -71,7 +72,7 @@ pub(super) fn count_task(counters: &mut Counters, state: TaskCenterState) {
 
 /// Live counters include projection changes from runtime and expiry as well as
 /// append-only ledger events. List cursors are independent of this revision.
-pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counters, String)> {
+pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counters, Sha256)> {
     let mut hash = Sha256::new();
     hash.update(owner.as_bytes());
     directory(c, owner, &mut hash).await?;
@@ -98,15 +99,24 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
         "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1",
     )
     .bind(owner)
-    .fetch_one(c)
+    .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
     hash.update(last_goal_event.to_le_bytes());
-    Ok((counters, format!("{:x}", hash.finalize())))
+    let last_turn_event: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(sequence),0) FROM ledger_turn_disposition_events WHERE owner_id=?1",
+    )
+    .bind(owner)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    hash.update(last_turn_event.to_le_bytes());
+    super::super::work::hash_ask_receipts(c, owner, &mut hash).await?;
+    Ok((counters, hash))
 }
 
 async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
-    let statement = sql::visible(sql::DIRECTORY);
+    let statement = sql::visible(&sql::directory());
     let mut after = 0;
     loop {
         let rows: Vec<Directory> = sqlx::query_as(&statement)
@@ -126,6 +136,7 @@ async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
                 &row.enrollment_source,
                 &row.excluded_reason,
                 &row.policy_revision,
+                &row.unassigned_work,
             ] {
                 let text = value.as_deref().unwrap_or("");
                 hash.update((text.len() as u64).to_le_bytes());

@@ -69,7 +69,9 @@ pub(in crate::ledger) async fn record_event(
     let mut state = stored.state()?;
     let failure = match cmd.event_kind {
         GoalEventKind::Failed => {
-            if !matches!(state.status, GoalStatus::Paused | GoalStatus::Done) {
+            if !state.owner_authored
+                && !matches!(state.status, GoalStatus::Paused | GoalStatus::Done)
+            {
                 state.status = GoalStatus::Failed;
             }
             Some(GoalFailure {

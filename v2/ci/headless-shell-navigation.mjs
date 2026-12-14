@@ -6,10 +6,13 @@
 // only; no provider.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 import { taskCenter } from './headless-task-center.mjs';
+import { goalEditorOpens } from './headless-task-center-goal-authoring.mjs';
+import { ownerTasks } from './headless-owner-tasks.mjs';
 import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
@@ -82,6 +85,15 @@ const pickMore = async label => {
 };
 
 async function headerAndBadge(label, phone) {
+  const badgeButton = '[aria-label="Build version details"]';
+  const healthRequest = 'GET /api/v2/health';
+  const quietMs = 500;
+  await page.waitForSelector(badgeButton, { visible: true });
+  await page.waitForSelector('.host-metrics-panel[data-state="live"]');
+  // Give startup health probes time to reach the mock. The shell's live traffic can stay open.
+  await delay(quietMs);
+  const settledRequestIndex = state.requests.length;
+  const healthReads = () => state.requests.slice(settledRequestIndex).filter(r => r === healthRequest).length;
   const view = await page.evaluate(() => {
     const h = document.querySelector('.app-heading'), r = h.getBoundingClientRect();
     const badge = h.querySelector(':scope > .build-badge').getBoundingClientRect();
@@ -90,8 +102,8 @@ async function headerAndBadge(label, phone) {
         b.querySelector('.global-needs-you-label')?.textContent ?? b.textContent.trim()),
       inConversationNav: [...document.querySelectorAll('nav[aria-label="Conversation"] button')].map(b => b.textContent.trim()) };
   });
-  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Needs you', 'Settings'], 'global resources live in the header');
-  for (const global of ['Virtual desks', 'Apps', 'Needs you', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
+  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Task Center', 'Settings'], 'global resources live in the header');
+  for (const global of ['Virtual desks', 'Apps', 'Task Center', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
   if (!phone) assert.ok(view.height <= 64, `${label}: one compact header row, got ${view.height}px`);
   const rows = await page.evaluate(() => ['.global-link', '.global-apps', '.global-needs-you', '.global-settings', '.build-badge > button', '.app-heading > .sign-out']
     .map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.top + r.height / 2)]; }));
@@ -100,9 +112,11 @@ async function headerAndBadge(label, phone) {
   assert.ok(view.badgeTop < 60 && view.badgeRight > view.width * 0.55, `${label}: build badge at the top right`);
   assert.doesNotMatch(view.text, /unavailable/i, 'no "unavailable" wording in the header');
   assert.doesNotMatch(view.text, /deployed/i, 'deployment times live in the build panel');
-  assert.equal(count('GET /api/v2/health'), 0, 'the closed build badge reads nothing');
-  await page.click('[aria-label="Build version details"]');
+  await delay(quietMs);
+  assert.equal(healthReads(), 0, 'the closed build badge reads nothing after the shell settles');
+  await page.click(badgeButton);
   await page.waitForFunction(() => document.querySelector('#header-build-details')?.textContent.includes('Server deployed:'), { timeout: 15000 });
+  assert.ok(healthReads() > 0, 'opening the build badge reads server health');
   const panel = await page.$eval('#header-build-details', n => ({ role: n.getAttribute('role'), label: n.getAttribute('aria-label'), text: n.textContent, right: n.getBoundingClientRect().right }));
   assert.equal(panel.role, 'region');
   assert.match(panel.text, /Web version:.*Source:.*Web compiled:.*Web deployed:.*Server version: 9\.8\.7-test.*Server deployed:/s);
@@ -453,6 +467,14 @@ try {
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;
       await needsYouTablet({ page, state, origin });
+    }
+    if (label === '768' || label === 'zoom200') {
+      stage = `${label}:task-center-goal-editor`;
+      await goalEditorOpens({ page, state, origin });
+    }
+    if (['1280', '768', '390', 'zoom200'].includes(label)) {
+      stage = `${label}:owner-tasks`;
+      await ownerTasks({ page, state, origin, phone: label === '390', compact: phone });
     }
     await page.close();
   }

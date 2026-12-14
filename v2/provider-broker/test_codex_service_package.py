@@ -17,6 +17,24 @@ from codex_service.package import PROVIDER_QUOTA_ENV, CODEX_QUOTA_FILE_ENV, DESK
 from codex_service_fixture import ServiceFixture, UID, GID
 
 
+class TrustedProxyEnvironmentTests(unittest.TestCase):
+    def test_trust_is_forwarded_only_from_the_sealed_runtime_option(self):
+        stub = object.__new__(Package)
+        stub.provider_home, stub.data, stub.root = Path("/p"), Path("/d"), Path("/r")
+        stub.runtime = {"port": 19842, "trusted_origin": "https://example.invalid"}
+        stub.live_map = None
+        enable = "ORKESTR_TRUST_PROXY_HEADERS"
+        addresses = "ORKESTR_TRUSTED_PROXY_IPS"
+        with patch.dict(os.environ, {enable: "1", addresses: "192.0.2.10"}):
+            for enabled in (None, False, True):
+                with self.subTest(enabled=enabled):
+                    if enabled is not None:
+                        stub.runtime["trusted_loopback_proxy"] = enabled
+                    environment = stub.environment()
+                    self.assertEqual(environment.get(enable), "1" if enabled else None)
+                    self.assertEqual(environment.get(addresses), "127.0.0.1" if enabled else None)
+
+
 class LiveMapPathTests(unittest.TestCase):
     def test_optional_live_map_is_absolute_and_only_reaches_server_environment(self):
         self.assertEqual(live_map_path("/var/lib/synthetic/map.json"), "/var/lib/synthetic/map.json")

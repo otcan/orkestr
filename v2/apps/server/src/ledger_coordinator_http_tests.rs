@@ -479,3 +479,97 @@ async fn coordinator_post_footer_is_explicit_adapter_delivery_metadata() {
         .all(|post| post.get("needs_you_footer").is_none()));
     case.finish().await;
 }
+
+#[tokio::test]
+async fn iteration_setup_requires_scoped_machine_and_exact_owner_delegation() {
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let token = "1".repeat(64);
+    let ordinary = "2".repeat(64);
+    issue(&case, &ordinary, true).await;
+    let path = case.path("/ledger/iteration-setup");
+    let headers = browser(&case);
+    let owner: Vec<_> = headers.iter().map(String::as_str).collect();
+    let (status, value) = send(
+        &case.state,
+        "PUT",
+        &case.path("/ledger/system-limits"),
+        &owner,
+        r#"{"limits":{"per_hour":0,"per_day":0,"max_hops":0}}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    let mut body = json!({"operation":"dry_run","plan":{
+        "goal":"Compare synthetic fixtures","objective":"Record a justified stop or eligible sample.",
+        "task":"Compare one sample","done_when":"Record evidence per candidate."
+    }});
+    let setup_plan = serde_json::from_value(body["plan"].clone()).unwrap();
+    let service = case
+        .state
+        .store
+        .create_iteration_service_credential(
+            &format!("browser:{}", case.cookie),
+            "synthetic-hash",
+            "test setup",
+            &token,
+            &case.conversation,
+            &setup_plan,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let credentials = case
+        .state
+        .store
+        .service_credentials(&format!("browser:{}", case.cookie))
+        .await
+        .unwrap();
+    assert_eq!(
+        credentials
+            .iter()
+            .filter(|k| k.iteration_setup)
+            .map(|k| &k.id)
+            .collect::<Vec<_>>(),
+        vec![&service]
+    );
+    let cards = auth(&ordinary);
+    let bearer = auth(&token);
+    let generic = case.auth();
+    let payload = body.to_string();
+    let invalid_headers: &[(&[&str], u16)] = &[
+        (&[], 401),
+        (&[&generic], 401),
+        (&[&cards], 401),
+        (&[&bearer, &headers[0]], 403),
+        (&[&bearer, &headers[2]], 403),
+        (&[&bearer, &bearer], 401),
+    ];
+    for (denied, expected) in invalid_headers {
+        assert_eq!(
+            send(&case.state, "POST", &path, denied, &payload).await.0,
+            *expected
+        );
+    }
+    let (status, view) = send(&case.state, "POST", &path, &[&bearer], &payload).await;
+    assert_eq!(status, 200, "{view}");
+    assert!(view["required_instruction"]
+        .as_str()
+        .unwrap()
+        .contains("No launch"));
+    assert!(view["receipt"].is_null());
+    body["operation"] = json!("apply");
+    body["owner_message_id"] = json!(uuid::Uuid::new_v4());
+    let (status, _) = send(&case.state, "POST", &path, &[&bearer], &body.to_string()).await;
+    assert_eq!(status, 409);
+    body["override_limits"] = json!(true);
+    assert_eq!(
+        send(&case.state, "POST", &path, &[&bearer], &body.to_string())
+            .await
+            .0,
+        400
+    );
+    let (_, view) = send(&case.state, "POST", &path, &[&bearer], &payload).await;
+    assert_eq!(view["goals_enabled"], false);
+    assert_eq!(view["limits"]["per_hour"], 0);
+    case.finish().await;
+}

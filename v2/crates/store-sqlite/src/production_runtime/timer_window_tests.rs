@@ -837,6 +837,13 @@ async fn a_retry_window_the_manager_never_admitted_closes_and_stays_released() {
         .request_key
         .clone();
     assert_eq!(key, format!("timer-window:{}:retry1", event.0));
+    let queued = f
+        .store
+        .execution_status(&f.owner, &f.conversation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.phase, orkestr_v2_contracts::ExecutionPhase::Queued);
     let fresh = Store::open(&f.root.join("core.sqlite3")).await.unwrap();
     fresh
         .rebootstrap_execution_window_authenticated(
@@ -917,6 +924,11 @@ async fn a_retry_window_the_manager_never_admitted_closes_and_stays_released() {
         0
     );
     assert_eq!(count(&f, "SELECT count(*) FROM production_runs").await, 0);
+    assert!(restarted
+        .execution_status(&f.owner, &f.conversation)
+        .await
+        .unwrap()
+        .is_none());
     f.store.close().await;
     std::fs::remove_dir_all(f.root).unwrap();
 }
@@ -983,5 +995,26 @@ async fn a_failed_open_requeues_only_timer_occurrences() {
     assert_eq!(
         queue_row(&f).await,
         ("dispatched".into(), Some(first.window_id.to_string()))
+    );
+    let rows = f
+        .store
+        .conversation_statuses_authenticated(
+            browser,
+            &f.owner,
+            std::slice::from_ref(&f.conversation),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(rows[0].execution.as_ref().unwrap().is_none());
+    assert_eq!(
+        rows[0]
+            .queue
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .queued_total,
+        0
     );
 }

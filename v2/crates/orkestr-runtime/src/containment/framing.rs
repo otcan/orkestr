@@ -80,7 +80,7 @@ impl Framing {
         if self.broken {
             return Err(Error::PipeClosed);
         }
-        if frame.len() > self.bounds.max_frame_bytes {
+        if !super::input_frame_fits_with_limit(frame, self.bounds.max_frame_bytes) {
             return Err(Error::FrameTooLarge);
         }
         if frame.is_empty() || frame.iter().any(|byte| matches!(byte, b'\n' | b'\r' | 0)) {

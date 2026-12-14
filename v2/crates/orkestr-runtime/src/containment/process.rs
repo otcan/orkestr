@@ -339,7 +339,7 @@ impl OwnedChild {
         let lineage = dispatch.broker_lineage();
         let (scope, frame) = dispatch.into_submission();
         let result = (|| {
-            if frame.len() > self.process.max_frame {
+            if !super::input_frame_fits_with_limit(&frame, self.process.max_frame) {
                 return Err(Error::FrameTooLarge);
             }
             let canonical = super::broker_frames::turn(&frame, lineage.as_ref(), &self.process)?;

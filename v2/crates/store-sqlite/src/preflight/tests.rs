@@ -43,8 +43,15 @@ async fn raw(path: &Path) -> SqliteConnection {
 }
 async fn refused_unchanged(dir: &Directory) {
     let before = dir.files();
-    assert!(Store::open(&dir.db()).await.is_err());
+    assert!(open_and_expect_one_attempt(&dir.db()).await.is_err());
     assert_eq!(dir.files(), before, "refusal changed database/sidecars");
+}
+
+async fn open_and_expect_one_attempt(path: &Path) -> crate::Result<Store> {
+    let mut attempts = 0;
+    let result = Store::open_with_attempt_hook(path, || attempts += 1).await;
+    assert_eq!(attempts, 1, "a permanent refusal must use one open attempt");
+    result
 }
 
 #[tokio::test]
@@ -252,7 +259,12 @@ async fn current_only_open_never_initializes_and_preserves_current_schema() {
             .unwrap();
     let before_owner = store.credentials("synthetic-owner").await.unwrap();
     store.close().await;
-    let current = Store::open_current(&dir.db()).await.unwrap();
+    // Retain this fixture's first diagnostic even when another parallel test
+    // has recently emitted the same error class. Snapshot work inherits scope.
+    let current = crate::store_diagnostics::Operation::PreflightCurrentOpen
+        .scope(Store::open_current(&dir.db()))
+        .await
+        .unwrap();
     assert_eq!(
         current.credentials("synthetic-owner").await.unwrap(),
         before_owner
@@ -419,5 +431,7 @@ async fn populated_observation_prefix_upgrade_preserves_rows_and_issued_history(
     Store::open(&dir.db()).await.unwrap().close().await;
 }
 
+mod close;
 mod schema36_edges;
+mod startup;
 mod upgrade;

@@ -1,0 +1,22 @@
+.ui-build-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .15rem .5rem;
+  padding: .2rem .65rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: .8rem;
+}
+.ui-build-notice button {
+  min-height: 2rem;
+  padding: .1rem .65rem;
+  font: inherit;
+}
+.ui-build-notice .ui-build-dismiss { min-width: 2rem; }
+@media (max-width: 40rem), (hover: none) {
+  .ui-build-notice button { min-height: 2.75rem; }
+  .ui-build-notice .ui-build-dismiss { min-width: 2.75rem; }
+}

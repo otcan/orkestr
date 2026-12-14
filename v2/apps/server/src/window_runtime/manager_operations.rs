@@ -2,8 +2,9 @@
 use super::*;
 use orkestr_runtime::store_diagnostics::{observe, Operation};
 use orkestr_v2_store_sqlite::{
-    ConsumedManagedOperation, ManagedCallerEvidence, ManagedOperationOutcome,
-    ManagedOperationParent, ManagedOperationRenewal, ManagedOperationRequest, Store,
+    store_diagnostics::Operation as StoreOperation, ConsumedManagedOperation,
+    ManagedCallerEvidence, ManagedOperationOutcome, ManagedOperationParent,
+    ManagedOperationRenewal, ManagedOperationRequest, Store,
 };
 use std::time::Duration;
 
@@ -118,7 +119,8 @@ impl ManagerClient {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let workspace = tokio::time::timeout_at(
             deadline.into(),
-            store.preflight_workspace(&self.owner, &self.conversation),
+            StoreOperation::ManagedRenewal
+                .scope(store.preflight_workspace(&self.owner, &self.conversation)),
         )
         .await
         .map_err(|_| ManagerError::Deadline)?
@@ -133,15 +135,17 @@ impl ManagerClient {
         request["capability"] = renewal.root_request();
         let value = self
             .managed_fenced_exchange(request, deadline, |stream, frame| {
-                store
-                    .with_managed_renewal_fence(credential, renewal, || {
-                        if Instant::now() >= deadline {
-                            return Err(ManagerError::Deadline);
-                        }
-                        self.parent()?;
-                        stream
-                            .try_write(frame)
-                            .map_err(|_| ManagerError::Unavailable)
+                StoreOperation::ManagedRenewal
+                    .sync_scope(|| {
+                        store.with_managed_renewal_fence(credential, renewal, || {
+                            if Instant::now() >= deadline {
+                                return Err(ManagerError::Deadline);
+                            }
+                            self.parent()?;
+                            stream
+                                .try_write(frame)
+                                .map_err(|_| ManagerError::Unavailable)
+                        })
                     })
                     .map_err(|_| ManagerError::Refused)?
             })
@@ -159,7 +163,8 @@ impl ManagerClient {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let workspace = tokio::time::timeout_at(
             deadline.into(),
-            store.preflight_workspace(&self.owner, &self.conversation),
+            StoreOperation::ManagedRunOpen
+                .scope(store.preflight_workspace(&self.owner, &self.conversation)),
         )
         .await
         .map_err(|_| ManagerError::Deadline)?
@@ -181,14 +186,16 @@ impl ManagerClient {
                 observe(
                     Operation::ManagedRunFence,
                     None,
-                    store.with_managed_run_fence(credential, parent, || {
-                        if Instant::now() >= deadline {
-                            return Err(ManagerError::Deadline);
-                        }
-                        self.parent()?;
-                        stream
-                            .try_write(frame)
-                            .map_err(|_| ManagerError::Unavailable)
+                    StoreOperation::ManagedRunOpen.sync_scope(|| {
+                        store.with_managed_run_fence(credential, parent, || {
+                            if Instant::now() >= deadline {
+                                return Err(ManagerError::Deadline);
+                            }
+                            self.parent()?;
+                            stream
+                                .try_write(frame)
+                                .map_err(|_| ManagerError::Unavailable)
+                        })
                     }),
                 )
                 .map_err(|_| ManagerError::Refused)?
@@ -327,7 +334,8 @@ impl ManagerClient {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let workspace = tokio::time::timeout_at(
             deadline.into(),
-            store.preflight_workspace(&self.owner, &self.conversation),
+            StoreOperation::ManagedLaunch
+                .scope(store.preflight_workspace(&self.owner, &self.conversation)),
         )
         .await
         .map_err(|_| ManagerError::Deadline)?
@@ -362,15 +370,17 @@ impl ManagerClient {
                 .writable()
                 .await
                 .map_err(|_| ManagerError::Unavailable)?;
-            let written = store
-                .with_managed_operation_launch_fence(credential, operation, || {
-                    if Instant::now() >= deadline {
-                        return Err(ManagerError::Deadline);
-                    }
-                    self.parent()?;
-                    stream
-                        .try_write(&frame)
-                        .map_err(|_| ManagerError::Unavailable)
+            let written = StoreOperation::ManagedLaunch
+                .sync_scope(|| {
+                    store.with_managed_operation_launch_fence(credential, operation, || {
+                        if Instant::now() >= deadline {
+                            return Err(ManagerError::Deadline);
+                        }
+                        self.parent()?;
+                        stream
+                            .try_write(&frame)
+                            .map_err(|_| ManagerError::Unavailable)
+                    })
                 })
                 .map_err(|_| ManagerError::Refused)??;
             if written != frame.len() {

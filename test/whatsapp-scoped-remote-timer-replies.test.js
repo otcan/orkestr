@@ -37,6 +37,10 @@ function fixture(t, {footer = false} = {}) {
   const api = async (url, options = {}) => {
     if (url === '/api/timers') return {timers: state.timers};
     if (url.startsWith('/api/events')) return {events: state.events};
+    if (url.endsWith('/scoped-work-admission')) {
+      if (state.work === 'unavailable') throw new Error('admission_unavailable');
+      return {ok:true, allowed:state.work, messageId:'answer1', threadId:'thread-1'};
+    }
     if (url.endsWith('/scoped-relay-delivery')) {
       if (state.reportFail) throw new Error('report_unavailable');
       state.reports.push({url, body: options.body});
@@ -317,6 +321,12 @@ test('each V2 pseudo-timer reply kind carries its agent and message type in the 
     ['task progress note', {text: 'Task update', timerId: 'task-update-progress'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*update\*\n/],
     ['web answer', {text: 'Web answer: excerpt', timerId: 'web'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
     ['task answer', {text: 'Task update', timerId: 'task-update'}, agent, /\n\n🤖 codex example-model · Agent · msg:\*final\*\n/],
+    ['coordinator progress', {text: 'Coordinator · Working', timerId: 'post', postAuthor: 'coordinator'},
+      {remoteProvider: 'codex', remoteModel: 'example-model', remoteLayer: 'coordinator', remoteIdentitySource: 'post'},
+      /\n\n🤖 codex example-model · Coordinator · 🔵 Working · msg:\*update\*\n/],
+    ['coordinator completion', {text: 'Coordinator · Finished', timerId: 'post', postAuthor: 'coordinator'},
+      {remoteProvider: 'codex', remoteModel: 'example-model', remoteLayer: 'coordinator', remoteIdentitySource: 'post'},
+      /\n\n🤖 codex example-model · Coordinator · Reply · msg:\*final\*\n/],
     ['coordinator post', {text: 'Coordinator', timerId: 'post', postAuthor: 'coordinator'},
       {remoteProvider: 'claude', remoteModel: 'example-opus', remoteLayer: 'coordinator', remoteIdentitySource: 'post'},
       /\n\n🤖 claude example-opus · Coordinator · msg:\*final\*\n/],
@@ -341,4 +351,88 @@ test('each V2 pseudo-timer reply kind carries its agent and message type in the 
     assert.match(state.sent[0].text, /^Good morning\.\n\ncodex: no data\nclaude: no data\nq:0 · /, name);
     assert.doesNotMatch(state.sent[0].text, /🤖|msg:/, name);
   }
+});
+
+test('work updates require fresh authorization before a prepared part and keep confirmed proof', async t => {
+  for (const mode of ['revoked','expired','delivered']) {
+    const {state, notifier, advance} = fixture(t);
+    state.messages[0].timerId = 'work-status';
+    state.messages[1].remoteWorkDeadline = String(epoch + 12000);
+    state.work = 'unavailable';
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, 0);
+    if (mode === 'expired') advance(3000);
+    state.work = mode !== 'revoked';
+    state.reportFail = mode === 'delivered';
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, mode === 'delivered' ? 1 : 0);
+    advance(3000);
+    state.work = false;
+    state.reportFail = false;
+    await notifier.tick();
+    if (mode === 'delivered') {
+      assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+      assert.equal(state.reports[0].body.deliveredAt, iso(10000));
+    }
+    else assert.equal(state.reports[0].body.outcome, 'suppressed');
+  }
+});
+
+test('work admission recovers a confirmed transport crash before expiry checks', async t => {
+  for (const delay of [100, 4000]) {
+    const {state, notifier, advance, proofs} = fixture(t);
+    state.messages[0].timerId = 'work-status';
+    state.messages[1].remoteWorkDeadline = String(epoch + 12000);
+    state.work = true;
+    const commit = proofs.confirmWork;
+    proofs.confirmWork = () => { throw new Error('simulated exit'); };
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, 1);
+    proofs.confirmWork = commit;
+    advance(delay);
+    state.work = false;
+    await notifier.tick();
+    assert.equal(state.sent.length, 1);
+    assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+    assert.equal(state.reports[0].body.deliveredAt, iso(10000));
+  }
+});
+
+test('work admission recovers a crash between authoritative send and secondary journal', async t => {
+  const {mkdtempSync, rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'work-recovery-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const {state, options, advance, proofs, fence} = fixture(t);
+  const open = () => createScopedGroupTransport({config:options.config, token:'test-only', base:{},
+    dbPath:join(root,'journal'), now: options.now, routeFence:fence, proofStore:proofs});
+  let transport = open();
+  t.after(() => transport.close());
+  let sends = 0;
+  const client = {info:{wid:{_serialized:options.config.ownChatId}},sendMessage:async()=>{
+    sends++; return {id:{_serialized:'provider-proof'}};
+  }};
+  const notifier = createScopedTimerNotifications({...options,
+    send:p=>transport.sendText(client,p.chatId,p.text,'main',p)});
+  t.after(()=>notifier.close());
+  state.messages[0].timerId='work-status';
+  state.messages[1].remoteWorkDeadline=String(epoch+12000);
+  state.work=true;
+  const commit=fence.sent;
+  fence.sent=(...args)=>{commit(...args); throw new Error('simulated termination');};
+  state.reportFail=true;
+  await notifier.tick().catch(()=>{});
+  assert.equal(sends,1);
+  assert.equal(fence.blocked(),false);
+  transport.close();
+  fence.sent=commit;
+  transport=open();
+  assert.equal(transport.blocked(),false);
+  advance(3000);
+  state.reportFail=false;
+  await notifier.tick();
+  assert.equal(sends,1);
+  assert.deepEqual(state.reports[0].body.connectorMessageIds,['provider-proof']);
+  assert.equal(state.reports[0].body.deliveredAt,iso(10000));
 });

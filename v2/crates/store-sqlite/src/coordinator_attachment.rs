@@ -31,6 +31,9 @@ pub(crate) struct Heartbeat {
     session: Uuid,
     refreshed_at: u64,
     live_until: u64,
+    // Optional observation only. A malformed hint must never invalidate a lease.
+    #[serde(default)]
+    working: serde_json::Value,
 }
 
 impl Heartbeat {
@@ -67,6 +70,27 @@ impl Store {
             .map(|(_, label)| label)
     }
 
+    /// One pinned coordinator per installation. The caller intersects this
+    /// observation with its existing authenticated sidebar result.
+    pub async fn working_coordinator(&self) -> Option<ConversationId> {
+        let config = self.coordinator_config.clone()?;
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            tokio::task::spawn_blocking(move || {
+                let (id, heartbeat, _) = read_pinned(&config.path, config.pin_uid)?;
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+                // The producer renews every 30 seconds. Activity expires before
+                // the attachment, even if a provider exits without cleanup.
+                (heartbeat.working.as_bool() == Some(true)
+                    && now.saturating_sub(heartbeat.refreshed_at) < 60)
+                    .then_some(id)
+            }),
+        )
+        .await
+        .ok()?
+        .ok()?
+    }
+
     pub(crate) async fn coordinator_attachment(
         &self,
         conversation: &ConversationId,
@@ -87,19 +111,23 @@ impl Store {
     }
 }
 
-#[cfg(unix)]
 fn read_attachment(
     config: &Path,
     conversation: &ConversationId,
     pin_uid: u32,
 ) -> Option<(Heartbeat, String)> {
+    let (id, heartbeat, label) = read_pinned(config, pin_uid)?;
+    (&id == conversation).then_some((heartbeat, label))
+}
+
+#[cfg(unix)]
+fn read_pinned(config: &Path, pin_uid: u32) -> Option<(ConversationId, Heartbeat, String)> {
     let pin_file = open_regular(config, pin_uid)?;
     let Some(pin) = read_json::<Pin>(pin_file) else {
         crate::store_diagnostics::coordinator_pin_invalid();
         return None;
     };
-    if &pin.conversation_id != conversation
-        || pin.session.is_nil()
+    if pin.session.is_nil()
         || pin.display.trim().is_empty()
         || pin.display.chars().any(char::is_control)
     {
@@ -119,11 +147,11 @@ fn read_attachment(
     if heartbeat.session != pin.session || !heartbeat.is_live() {
         return None;
     }
-    Some((heartbeat, pin.display))
+    Some((pin.conversation_id, heartbeat, pin.display))
 }
 
 #[cfg(not(unix))]
-fn read_attachment(_: &Path, _: &ConversationId, _: u32) -> Option<(Heartbeat, String)> {
+fn read_pinned(_: &Path, _: u32) -> Option<(ConversationId, Heartbeat, String)> {
     None
 }
 

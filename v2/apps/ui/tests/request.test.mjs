@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './goals_request.test.mjs';
 const code = await readFile(new URL('../src/request.js', import.meta.url), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const execute = new AsyncFunction('dioxus', 'fetch', code);
@@ -136,8 +137,6 @@ test('JSON split across UTF-8 chunks decodes correctly',async()=>{
     }));
     assert.deepEqual((await execute({recv:async()=>base},async()=>response)).body,{text:'日本語'});
 });
-
-
 test('canonical snapshot pagination remains a relative API request',async()=>{
     const path = '/api/v2/conversations/00000000-0000-4000-8000-000000000003?after=7&limit=100';
     const result = await execute({recv:async()=>({...base,method:'GET',path,body:null})},async(actual)=>{
@@ -446,16 +445,30 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
     const id = '00000000-0000-4000-8000-000000000001';
     for (const [method, path] of [
         ['GET', '/api/v2/ledger'], ['GET', '/api/v2/ledger/needs-you'],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/${id}`],
         ['GET', '/api/v2/operator-alerts'],
         ['GET', '/api/v2/ledger/tasks'],
         ['GET', '/api/v2/ledger/tasks?closed=false'],
         ['GET', '/api/v2/ledger/tasks?closed=true&limit=50'],
         ['GET', `/api/v2/ledger/tasks?conversation=${id}&closed=false`],
         ['GET', `/api/v2/ledger/tasks/${id}`],
+        ['GET', `/api/v2/ledger/conversations/${id}/tasks?cursor=more%2Btasks`],
+        ['POST', `/api/v2/ledger/conversations/${id}/tasks-for-messages`],
         ['POST', '/api/v2/ledger/commands'],
+        ['GET', '/api/v2/sidebar?include_hidden=true&include_goals=true'],
         ['GET', '/api/v2/task-center/counters'],
         ['GET', `/api/v2/task-center/tasks?status=ready_for_review&conversation=${id}&cursor=opaque%2Bfixture%26more&limit=50`],
         ['GET', '/api/v2/task-center/threads?cursor=more&limit=50'],
+        ['GET', '/api/v2/task-center/threads?goals=with_goals&search=sample%20review&cursor=more%2Bthreads'],
+        ['GET', '/api/v2/task-center/threads?goals=all&search='],
+        ['GET', '/api/v2/task-center/threads?without_goals=true&limit=50'],
+        ['GET', `/api/v2/task-center/goals?conversation=${id}`],
+        ['POST', `/api/v2/task-center/goals?conversation=${id}`],
+        ['PUT', `/api/v2/task-center/goals?conversation=${id}`],
+        ['GET', `/api/v2/conversations/${id}/ledger/system-limits`],
+        ['PUT', `/api/v2/conversations/${id}/ledger/system-limits`],
+        ['PUT', `/api/v2/task-center/goals/${id}`],
+        ['GET', `/api/v2/task-center/goals/${id}/history?before=42`],
         ['POST', '/api/v2/task-center/enrollment-plan'],
         ['GET', `/api/v2/task-center/enrollment-policy?conversation=${id}`],
         ['PUT', `/api/v2/task-center/enrollment-policy?conversation=${id}`],
@@ -470,11 +483,21 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
     }
     for (const [method, path] of [
         ['POST', '/api/v2/ledger'], ['POST', '/api/v2/ledger/needs-you'],
+        ['POST', `/api/v2/conversations/${id}/ledger/requests/${id}`],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/${id}?answer=yes`],
+        ['GET', `/api/v2/conversations/${id}/ledger/requests/../${id}`],
         ['POST', '/api/v2/operator-alerts'], ['GET', '/api/v2/operator-alerts?owner=synthetic'],
         ['PUT', '/api/v2/ledger/commands'],
         ['GET', '/api/v2/ledger/commands'],
         ['DELETE', `/api/v2/ledger/tasks/${id}`],
         ['POST', `/api/v2/ledger/tasks/${id}`],
+        ['POST', `/api/v2/ledger/conversations/${id}/tasks`],
+        ['GET', `/api/v2/ledger/conversations/${id}/tasks-for-messages`],
+        ['PUT', `/api/v2/ledger/conversations/${id}/tasks-for-messages`],
+        ['POST', `/api/v2/ledger/conversations/${id}/tasks-for-messages?cursor=more`],
+        ['GET', `/api/v2/ledger/conversations/%2e%2e/${id}/tasks`],
+        ['POST', `/api/v2/ledger/conversations/${id}/%2e%2e/tasks-for-messages`],
+        ['POST', '/api/v2/sidebar?include_hidden=true&include_goals=true'],
         ['GET', '/api/v2/ledger/'],
         ['GET', '/api/v2/ledger/events?after=0'],
         ['GET', '/api/v2/ledger/tasks?closed=maybe'],
@@ -488,6 +511,18 @@ test('Task Center and the task ledger allow scoped paths and retain mutation CSR
         ['GET', '/api/v2/task-center/unknown-route'],
         ['GET', '/api/v2/task-center/tasks?status=typo&limit=50'],
         ['GET', '/api/v2/task-center/threads?cursor=more&unsupported=1&limit=50'],
+        ['GET', '/api/v2/task-center/threads?goals=unknown'],
+        ['GET', '/api/v2/task-center/threads?goals=all&goals=with_goals'],
+        ['GET', '/api/v2/task-center/threads?search=sample&goals=with_goals'],
+        ['DELETE', `/api/v2/task-center/goals?conversation=${id}`],
+        ['PUT', `/api/v2/task-center/goals?conversation=${id}&all=true`],
+        ['POST', `/api/v2/conversations/${id}/ledger/system-limits`],
+        ['PUT', `/api/v2/conversations/${id}/ledger/system-limits?owner=other`],
+        ['PUT', '/api/v2/conversations/all/ledger/system-limits'],
+        ['DELETE', `/api/v2/task-center/goals/${id}`],
+        ['PUT', `/api/v2/task-center/goals/%2e%2e/${id}`],
+        ['POST', `/api/v2/task-center/goals/${id}/history`],
+        ['GET', `/api/v2/task-center/goals?conversation=${id}&unsupported=1`],
         ['GET', '/api/v2/task-center/tasks/../counters'],
         ['PUT', '/api/v2/task-center/counters'],
         ['PUT', '/api/v2/task-center/tasks'],

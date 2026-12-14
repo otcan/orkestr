@@ -8,6 +8,8 @@ use orkestr_v2_contracts::{
 
 #[path = "tests_task_center/counters.rs"]
 mod counters;
+#[path = "tests_task_center/goals.rs"]
+mod goals;
 
 pub(super) async fn seed_tasks(
     case: &LedgerCase,
@@ -187,6 +189,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
         let n = number as i64 + 1;
         seed_tasks(&case, conversation, n, n).await;
         seed_requests(&case, conversation, n, n).await;
+        goals::seed(&case, conversation).await;
     }
     store
         .set_sidebar_hidden(browser, owner, &SidebarKey::V2(hidden.clone()), true, None)
@@ -215,8 +218,11 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
     .await
     .unwrap();
     for index in 0..55 {
-        case.conversation(&format!("Visible-fixture-{index}")).await;
+        let conversation = case.conversation(&format!("Visible-fixture-{index}")).await;
+        goals::seed(&case, &conversation).await;
     }
+
+    goals::verify_visibility(&case, &visible, [&hidden, &archived, &descendant]).await;
 
     let sidebar = store.sidebar_conversations(browser, owner).await.unwrap();
     let tasks = store
@@ -349,13 +355,21 @@ async fn task_center_review_expiry_and_runtime_changes_share_a_snapshot() {
         .await
         .unwrap();
     let working = summary().await.unwrap();
+    let query = TaskListQuery::default();
+    let task_page = || store.task_center_tasks(browser, owner, &query);
+    let working_row = &task_page().await.unwrap().rows[0];
+    assert_eq!(
+        working_row.active_run_id,
+        Some(lab.case.running_run(&lab.c).await.0)
+    );
     lab.case.finish_turn(&lab.c, "projection-runtime").await;
     let finished = summary().await.unwrap();
     assert_eq!(
-        (finished.counters.completed, finished.counters.unknown),
+        (finished.counters.completed, finished.counters.stalled),
         (0, 1)
     );
     assert_ne!(working.snapshot_revision, finished.snapshot_revision);
+    assert!(task_page().await.unwrap().rows[0].active_run_id.is_none());
     assert_eq!(finished.counters.needs_you, 0);
     assert!(store
         .ledger_enrollment(browser, owner, &lab.c)

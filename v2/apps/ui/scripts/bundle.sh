@@ -42,7 +42,7 @@ pwa_head=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - head)
 pwa_register=$(node "$ui_dir/scripts/pwa_assets.mjs" - - - register)
 cat > "$UI_BUNDLE_DIR/index.html" <<HTML
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>Orkestr</title>$pwa_head</head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="orkestr-ui-build" content="$js_version-$wasm_version"><title>Orkestr</title>$pwa_head</head>
 <body><div id="main"></div><script type="module">import init from './orkestr_v2_ui.js?v=$js_version'; await init({module_or_path: './orkestr_v2_ui_bg.wasm?v=$wasm_version'});</script><script>$pwa_register</script></body></html>
 HTML
 node "$ui_dir/scripts/pwa_assets.mjs" "$UI_BUNDLE_DIR" "$js_version" "$wasm_version"

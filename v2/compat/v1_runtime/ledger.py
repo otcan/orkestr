@@ -479,6 +479,17 @@ class Ledger:
                     "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "post": {"id": post_id, "author": record.get("author")},
                     "phase": "completed", "admitted_at": time.time(), "keys": {}, "reply": reply}
+            # Detached coordinator notifications carry their observation
+            # time in a fixed key. They require the same guarded relay as
+            # task updates, even when the post arrives after a restart.
+            key = record.get("request_key") or ""
+            if record["author"] == "coordinator" and key.startswith("codex-coordinator-background-"):
+                match = re.fullmatch(r"codex-coordinator-background-([0-9]{10})-[a-f0-9]{32}", key)
+                issued = int(match[1]) if match else 0
+                until = issued + 300
+                data["timer"]["source_timer_id"] = "work-status"
+                data["activity_notice"] = dict(thread_work=True, observed={}, states={}, issued=issued, until=until)
+                reply.update(workDeadlineMs=until*1000, activityNotice=True)
             db.execute("INSERT INTO inputs VALUES (?,?,?,?)", (public_id, digest, remote_id, json.dumps(data)))
             self._export(db, data, "final", "final:" + remote_id, reply)
             return reply, False
@@ -961,6 +972,10 @@ class Ledger:
             inputs = db.execute("SELECT data FROM inputs WHERE json_extract(data,'$.settled') IS NULL ORDER BY rowid").fetchall()
             for (raw,) in inputs:
                 data = json.loads(raw)
+                notice = data.get("activity_notice") or {}
+                if notice.get("thread_work") and (
+                        not getattr(self, "work_notices", False) or notice["until"] <= time.time()):
+                    continue  # Binding changed or evidence expired while the relay was away.
                 if data.get("origin") == "timer":
                     # V1 materializes exactly this shape as the reply's local parent.
                     timer = data.get("timer") or {}
@@ -1024,12 +1039,20 @@ class Ledger:
                 raise Conflict("no_reply_transported")
             if outcome == "delivered" and not ack.get("outboxJobId"):
                 raise Conflict("ack_receipt_required")
+            if (data.get("activity_notice") or {}).get("thread_work") and outcome == "delivered":
+                from .activity import delivered_at
+                if delivered_at(json.dumps(ack)) is None:
+                    outcome = "uncertain"
+                    ack = dict(ack, outcome=outcome)
             if current == outcome:
                 return {"duplicate": True, "sequence": seq, "ackedThrough": self._acked_through(db)}
             # Late reports for progress retired by its final are recorded, not refused.
             if current is not None and current not in ("uncertain", "superseded"):
                 raise Conflict("ack_conflict")
             record = dict(ack, ackedAtMs=int(time.time() * 1000))
+            if (data.get("activity_notice") or {}).get("thread_work"):
+                from .work_delivery import receipt
+                receipt(db, data, record)
             if current == "superseded":
                 db.execute("UPDATE exports SET ack=? WHERE seq=?", (json.dumps(record), seq))
                 return {"duplicate": False, "sequence": seq, "settled": False, "ackedThrough": self._acked_through(db)}

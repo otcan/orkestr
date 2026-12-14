@@ -193,6 +193,57 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 }
 
 #[tokio::test]
+async fn coordinator_retires_web_replies_with_the_stored_quote() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, _) = pin(&case, session);
+    let now = seconds();
+    beat(&case, session, now, now + 120);
+    let original = post(
+        &case,
+        &store,
+        case.adapter(),
+        case.home(),
+        request("original", "Original question"),
+    )
+    .await
+    .receipt
+    .message_id
+    .to_string();
+    let mut reply = web_request(&Uuid::new_v4().to_string(), "Browser reply");
+    reply.reply_to = Some(serde_json::from_value(json!({"message_id": original})).unwrap());
+    let admission = post(&case, &store, case.browser(), case.home(), reply.clone()).await;
+    assert_eq!(
+        admission.receipt.disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    assert_eq!(
+        disposition(&store, &admission.receipt).await,
+        ("retired".into(), Some("coordinator_attached".into()))
+    );
+    let page = store
+        .snapshot(case.owner(), case.home(), 0, 100)
+        .await
+        .unwrap();
+    let message = page.messages.last().unwrap();
+    assert_eq!(message.origin.as_deref(), Some("coordinator_attached"));
+    assert_eq!(
+        message.text,
+        format!("[Replying to your message: \"Original question\"] [quoted message id: {original}]\n\nBrowser reply")
+    );
+    let quote = message.reply_to.as_ref().unwrap();
+    assert_eq!(quote.message_id.as_deref(), Some(original.as_str()));
+    assert_eq!(quote.author.as_deref(), Some("owner"));
+    assert_eq!(quote.text, "Original question");
+
+    std::fs::remove_file(heartbeat_path(&case)).unwrap();
+    let replay = post(&case, &store, case.browser(), case.home(), reply).await;
+    assert!(replay.duplicate);
+    assert_eq!(replay.receipt, admission.receipt);
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn coordinator_fails_open_for_overlong_heartbeats() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
@@ -411,5 +462,54 @@ async fn coordinator_fails_open_and_keeps_the_first_intake_decision() {
     std::fs::remove_file(saved_pin).unwrap();
     std::fs::remove_dir(config.parent().unwrap()).unwrap();
     check_pin("no-pin-directory").await;
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn terminal_routes_to_live_coordinator_without_granting_ledger_provenance() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, _) = pin(&case, session);
+    let now = seconds();
+    beat(&case, session, now, now + 120);
+    let cli = |text| request(&format!("cli-attach-{}", Uuid::new_v4()), text);
+    let input = cli("check my progress");
+    let first = post(&case, &store, case.browser(), case.home(), input.clone()).await;
+    assert_eq!(
+        first.receipt.disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    assert_eq!(
+        disposition(&store, &first.receipt).await,
+        ("retired".into(), Some("coordinator_attached".into()))
+    );
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT owner_input_source FROM message_request_sources WHERE message_id=?",
+    )
+    .bind(first.receipt.message_id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert!(source.is_none());
+    for (credential, other) in [
+        (case.token(), cli("generic API")),
+        (
+            case.browser(),
+            request("cli-attach-not-a-uuid", "generic API"),
+        ),
+        (
+            case.browser(),
+            cli("[Operator note (not typed by Example)]\n\nExample"),
+        ),
+    ] {
+        let saved = post(&case, &store, credential, case.home(), other).await;
+        assert!(saved.receipt.disposition.is_none());
+    }
+    beat(&case, session, now - 90, now - 20);
+    let replay = post(&case, &store, case.browser(), case.home(), input).await;
+    assert_eq!(replay.receipt.message_id, first.receipt.message_id);
+    assert_eq!(replay.receipt.disposition, first.receipt.disposition);
+    let fallback = post(&case, &store, case.browser(), case.home(), cli("new work")).await;
+    assert!(fallback.receipt.disposition.is_none());
     case.finish().await;
 }

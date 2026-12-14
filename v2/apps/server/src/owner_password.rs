@@ -32,7 +32,7 @@ pub async fn change(
     peer: auth_limits::Peer,
     headers: HeaderMap,
     Json(body): Json<ChangePassword>,
-) -> Result<impl IntoResponse, Error> {
+) -> Result<impl IntoResponse, auth_limits::AuthError> {
     browser::guard(
         &state,
         &axum::http::Method::POST,
@@ -46,7 +46,8 @@ pub async fn change(
             StatusCode::CONFLICT,
             "automation_credential_migration_required",
             "Automation credentials must be migrated before changing the password",
-        ));
+        )
+        .into());
     }
     let credential = browser::credential(&headers)?;
     if !(12..=1024).contains(&body.new_password.len()) {
@@ -54,7 +55,8 @@ pub async fn change(
             StatusCode::BAD_REQUEST,
             "invalid_input",
             "Password must be 12 to 1024 bytes",
-        ));
+        )
+        .into());
     }
     let (verified, old_hash) = auth::verify_credentials(
         &state,
@@ -66,7 +68,7 @@ pub async fn change(
     )
     .await?;
     if verified != authenticated {
-        return Err(unauthorized());
+        return Err(unauthorized().into());
     }
     let hash = tokio::task::spawn_blocking(move || {
         Argon2::default()
@@ -88,12 +90,15 @@ pub async fn change(
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({"changed":true,"sign_in_required":true})),
         )),
-        PasswordChange::Unauthorized | PasswordChange::CredentialsChanged => Err(unauthorized()),
+        PasswordChange::Unauthorized | PasswordChange::CredentialsChanged => {
+            Err(unauthorized().into())
+        }
         PasswordChange::LegacySessions => Err(Error(
             StatusCode::CONFLICT,
             "legacy_sessions_require_migration",
             "Older sessions must expire and reconnect before changing the password",
-        )),
+        )
+        .into()),
     }
 }
 
@@ -161,7 +166,7 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(missing_csrf.0, StatusCode::FORBIDDEN);
+        assert_eq!(missing_csrf.into_response().status(), StatusCode::FORBIDDEN);
         headers.insert(
             "x-orkestr-csrf",
             projection["csrf_token"].as_str().unwrap().parse().unwrap(),
@@ -175,7 +180,14 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(migration.1, "automation_credential_migration_required");
+        assert!(matches!(
+            migration,
+            auth_limits::AuthError::Request(Error(
+                _,
+                "automation_credential_migration_required",
+                _
+            ))
+        ));
         let state = state.with_password_rotation_ready();
         let wrong = change(
             State(state.clone()),
@@ -186,7 +198,7 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(wrong.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(wrong.into_response().status(), StatusCode::UNAUTHORIZED);
         let mut bearer = HeaderMap::new();
         bearer.insert(
             header::AUTHORIZATION,

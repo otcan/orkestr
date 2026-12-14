@@ -1,7 +1,8 @@
 use super::observation_tests::{consumed, input};
 use super::tests::setup;
 use super::*;
-use orkestr_v2_contracts::{ConversationId, ExecutionAcceptanceRequest};
+use orkestr_v2_contracts::{ConversationId, ExecutionAcceptanceRequest, InputAuthor};
+use std::time::Duration;
 
 #[tokio::test]
 async fn accepted_history_is_scoped_removable_and_survives_reopen() {
@@ -68,6 +69,17 @@ async fn accepted_history_is_scoped_removable_and_survives_reopen() {
     assert_eq!(row.acceptance_event_id, receipt.acceptance_event_id);
     let payload = row.payload_id.as_ref().unwrap();
     assert_eq!(
+        super::accepted_quote(
+            &mut reopened.pool.acquire().await.unwrap(),
+            &f.owner,
+            &f.conversation,
+            &done.event_id.to_string(),
+        )
+        .await
+        .unwrap(),
+        Some(Some("exact accepted output".into()))
+    );
+    assert_eq!(
         reopened
             .provider_payload(&f.owner, &f.conversation, payload)
             .await
@@ -94,6 +106,23 @@ async fn accepted_history_is_scoped_removable_and_survives_reopen() {
         .accepted_results_authenticated(&f.token, &f.conversation, 0, 51)
         .await
         .is_err());
+    let reply = reopened
+        .admit_message_request(
+            &f.token,
+            &f.owner,
+            &f.conversation,
+            serde_json::from_value(serde_json::json!({
+                "client_message_id": "quote-accepted-output",
+                "text": "My follow-up",
+                "author": InputAuthor::Owner,
+                "reply_to": {"message_id": done.event_id, "text": "Untrusted preview"}
+            }))
+            .unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_reply_dispatch(&f, &reply.receipt, &done.event_id).await;
     reopened
         .remove_provider_payload(&f.owner, &f.conversation, payload)
         .await
@@ -104,6 +133,17 @@ async fn accepted_history_is_scoped_removable_and_survives_reopen() {
         .unwrap();
     assert_eq!(removed.results[0].payload_id, row.payload_id);
     assert!(removed.results[0].payload_removed);
+    assert_eq!(
+        super::accepted_quote(
+            &mut reopened.pool.acquire().await.unwrap(),
+            &f.owner,
+            &f.conversation,
+            &done.event_id.to_string(),
+        )
+        .await
+        .unwrap(),
+        Some(None)
+    );
     assert!(reopened
         .provider_payload(&f.owner, &f.conversation, payload)
         .await
@@ -117,6 +157,52 @@ async fn accepted_history_is_scoped_removable_and_survives_reopen() {
             .await,
         Err(RuntimeStoreError::Unauthorized)
     ));
+}
+
+async fn assert_reply_dispatch(
+    f: &super::tests::Case,
+    receipt: &orkestr_v2_contracts::Receipt,
+    target: &orkestr_v2_contracts::EventId,
+) {
+    let binding = f
+        .handle
+        .ensure_role_bindings(&f.owner, &f.conversation)
+        .await
+        .unwrap()
+        .deep;
+    let claim = f
+        .handle
+        .claim_next(
+            &f.owner,
+            &f.conversation,
+            &binding.session_id,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.message_id, receipt.message_id);
+    let run = f
+        .handle
+        .admit_run(&claim, &binding.session_id, binding.generation, "reply-run")
+        .await
+        .unwrap();
+    let DispatchClaimResult::Reserved(reservation) = f
+        .handle
+        .claim_provider_dispatch(&run, "reply-reserve")
+        .await
+        .unwrap()
+    else {
+        panic!("reply should reserve a dispatch")
+    };
+    let ExecutionConsumption::Dispatch(dispatch) =
+        f.handle.consume_execution(&reservation).await.unwrap()
+    else {
+        panic!("reply should reach the agent")
+    };
+    assert!(dispatch.text().ends_with(&format!(
+        "[Replying to Orkestr message: \"exact accepted output\"] [quoted message id: {target}]\n\nMy follow-up"
+    )));
 }
 
 #[tokio::test]

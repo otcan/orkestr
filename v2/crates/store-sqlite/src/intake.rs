@@ -6,6 +6,7 @@ mod coordinator;
 #[cfg(all(test, unix))]
 mod coordinator_tests;
 mod reply_context;
+mod web_quote;
 pub(crate) use attributed::{admit_with_request_source_in, IntakeRoute};
 pub(crate) use reply_context::ReplyContext;
 #[cfg(test)]

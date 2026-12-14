@@ -36,7 +36,7 @@ function batchRows(text, conversations) {
  if (!Array.isArray(rows) || rows.length !== conversations.length || !rows.every((row, i) => row?.id === conversations[i])) return null;
  return rows.map(row => ({id:row.id, execution:batchRead(row.execution), queue:batchRead(row.queue)}));
 }
-export async function conversationStatusRequest({conversations, signal}, fetcher = fetch) {
+export async function conversationStatusRequest({conversations, signal, batchOnly = false}, fetcher = fetch) {
  if (!Array.isArray(conversations) || conversations.length > 50 || new Set(conversations).size !== conversations.length
   || !conversations.every(id => typeof id === 'string' && uuid.test(id))) throw Error('Invalid conversation list');
  // One request for the whole list. A server without the batch endpoint (404)
@@ -52,7 +52,7 @@ export async function conversationStatusRequest({conversations, signal}, fetcher
   if (rows) return rows;
  }
  if (batch.status === 401) return conversations.map(id => ({id, execution:{status:401, text:''}, queue:{status:401, text:''}}));
- if (failed(batch)) return conversations.map(id => ({id, execution:{status:0, text:''}, queue:{status:0, text:''}}));
+ if (batchOnly || failed(batch)) return conversations.map(id => ({id, execution:{status:0, text:''}, queue:{status:0, text:''}}));
  const results = [];
  for (const id of conversations) {
   const execution = await readOne(`/api/v2/conversations/${id}/execution`, signal, fetcher);
@@ -60,4 +60,23 @@ export async function conversationStatusRequest({conversations, signal}, fetcher
   results.push({id, execution, queue});
  }
  return results;
+}
+
+// Keep the first watch independent of the remaining sidebar entries. One
+// overflow round at a time, never a request per thread on older servers.
+export async function sidebarStatusRequest({conversations, signal, overflow}, fetcher = fetch) {
+ if (!overflow) return conversationStatusRequest({conversations, signal}, fetcher);
+ if (!Array.isArray(conversations) || conversations.length > 350 || new Set(conversations).size !== conversations.length
+  || !conversations.every(id => typeof id === 'string' && uuid.test(id))) throw Error('Invalid overflow list');
+ const rows = [];
+ for (let offset = 0; offset < conversations.length; offset += 50) {
+  if (signal?.aborted) throw Error('Cancelled');
+  const batch = await conversationStatusRequest({
+   conversations: conversations.slice(offset, offset + 50), signal, batchOnly: true
+  }, fetcher);
+  if (batch.some(row => row.execution.status === 401 || row.queue.status === 401)) return batch;
+  rows.push(...batch);
+  if (batch.every(row => !row.execution.status && !row.queue.status)) break;
+ }
+ return rows;
 }
