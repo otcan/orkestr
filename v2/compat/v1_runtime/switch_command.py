@@ -22,7 +22,8 @@ import time
 import uuid
 
 from .participants import split_header
-from .switch_tool import Switcher, first_line, log, plan_details, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
+from .switch_tool import (Switcher, applied_details, catalog_refusal, first_line, log,
+                          plan_details, plan_lines, planned_count, reason)  # noqa: F401 (re-exported)
 
 COMMAND = re.compile(r"^/(?:status$|help$|(?:switch|model)(?:\s|$))", re.I)
 # Starts with a letter or digit: a value can never be read as an option (`--yes`, `-x`).
@@ -291,6 +292,9 @@ def applied_text(args, out, effort):
     summary = next((l[len("applied: "):] for l in out_lines if l.startswith("applied: ")), "")
     counts = re.search(r"(\d+) (?:changed|restored), (\d+) skipped", summary)
     skipped = [l.strip()[len("skipped "):] for l in out_lines if l.strip().startswith("skipped ")]
+    applied, applied_ignored = applied_details(out, effort)
+    if applied or skipped:
+        ignored = applied_ignored
     scope = args[args.index("--scope") + 1] if "--scope" in args else None
     if "--revert" in args:
         text = "✅ Switched back"
@@ -299,15 +303,18 @@ def applied_text(args, out, effort):
         text = ("Agent switch for %s" if counts and counts[1] == "0" else "✅ Agent switched for %s") % where
     if counts:
         text += " (%s changed, %s skipped)" % counts.groups()
-    text += "." if not lines or skipped else ":\n" + bullet(lines)
+    shown = applied or (lines if not skipped else [])
+    text += ":\n" + bullet(shown) if shown else "."
     if skipped:
-        if lines:
+        if not applied and lines and counts and counts[1] != "0":
             text += "\nApply plan\n" + bullet(lines)
         text += "\nSkipped\n" + bullet(skipped)
     if not counts or counts[1] != "0":
         text += "\n" + ("/switch back to undo." if "--revert" in args else undo_hint(args))
     notice = effort_notice(effort, ignored)
-    if effort and not notice and (not lines or any(": server stored " in line for line in skipped)):
+    missing_applied_rows = counts and counts[1] != "0" and not shown
+    settings_mismatch = any(": server stored " in line for line in skipped)
+    if effort and not notice and (missing_applied_rows or settings_mismatch):
         notice = "The tool did not report whether effort %s was applied. Check /switch status." % effort
     if notice:
         text += "\n" + notice + "\n\n" + HELP
@@ -322,6 +329,8 @@ def execute(switcher, conversation, args, confirmed=False):
     code, out, err = switcher.call(args + ["--dry-run"] + (["--yes"] if confirmed else []), "dry")
     log(conversation, args + ["--dry-run"], code)
     if code != 0:
+        if refusal := catalog_refusal(err, code):
+            return refusal, None
         text = "❌ /switch refused: %s. Nothing was applied." % reason(err, code).rstrip(".")
         return text + ("\n\n" + HELP if code == 2 else ""), None
     effort = args[args.index("--effort") + 1] if "--effort" in args else None
@@ -348,6 +357,8 @@ def execute(switcher, conversation, args, confirmed=False):
     code, out, err = switcher.call(full, "apply")
     log(conversation, full, code, "applied" if code in (0, 1) else "failed")
     if code not in (0, 1):
+        if refusal := catalog_refusal(err, code):
+            return refusal, None
         return "❌ /switch did not apply: %s" % reason(err, code), None
     return applied_text(args, out, effort), None
 
