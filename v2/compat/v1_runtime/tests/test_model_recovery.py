@@ -175,12 +175,14 @@ class ModelRecoveryTests(unittest.TestCase):
         self.peer.settings["default_model"] = BAD
         self.tool.records = []
         self.peer.closed = True
-        self.enqueue()
+        original = self.enqueue()
         self.advance()
         self.ledger = self.worker.ledger = Ledger(self.path, self.scope)
-        self.enqueue("another")
+        self.assertEqual(self.ledger.input(original["remote_id"])["stalled"]["failed"], recovery.KIND + ":" + BAD)
+        second = self.enqueue("another")
         self.advance()
         self.assertEqual(len(self.alerts()), 1)
+        self.assertNotIn("stalled", self.ledger.input(second["remote_id"]))
         self.assertEqual(self.tool.calls, [])
         self.assertEqual(len(self.posts()), 2)
         with self.ledger.connect() as db:

@@ -44,27 +44,28 @@ def previous_override(records, conversation, settings):
     return {}
 
 
-def alert(worker, data, window, model, cause, now):
-    # The ledger is scoped to one chat. Keep a rolling cooldown across restarts
-    # without sharing alert state with another binding.
-    with worker.ledger.connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("DELETE FROM model_recovery_alerts WHERE at<=?", (now - COOLDOWN_S,))
-        if not db.execute("INSERT OR IGNORE INTO model_recovery_alerts VALUES (?,?)", (model, now)).rowcount:
-            return
+def claim_alert(db, model, now):
+    # The binding ledger scopes this clock to one chat. Commit it with the
+    # terminal health marker so a crash cannot consume the alert on its own.
+    db.execute("DELETE FROM model_recovery_alerts WHERE at<=?", (now - COOLDOWN_S,))
+    return bool(db.execute("INSERT OR IGNORE INTO model_recovery_alerts VALUES (?,?)", (model, now)).rowcount)
+
+
+def log_alert(worker, data, window, model, cause):
     header, _ = split_header(data.get("text") or "")
     chat = header.strip().removeprefix("[WhatsApp: ").removesuffix("]") or worker.ledger.scope.get("remote_thread_id", "")
     print("ALERT orkestr-v2-wa-adapter model_unavailable conversation=%s chat=%s window=%s model=%s cause=%s"
           % (worker.client.conversation, json.dumps(chat[:160]), window, model, cause),
           file=sys.stderr, flush=True)
-    return True
 
 
 def finish(worker, data, window, model, cause):
-    fresh = alert(worker, data, window, model, cause, time.time())
-    worker.ledger.refuse(data, KIND + ":" + model, alert=bool(fresh), level="INFO", notice={
+    reason = KIND + ":" + model
+    message = worker.ledger.refuse(data, reason, alert_model=model, level="INFO", notice={
         "text": "Model %s is not available for chats. Choose another model and send the message again." % model,
     })
+    if message and (data.get("stalled") or {}).get("failed") == reason:
+        log_alert(worker, data, window, model, cause)
     return True
 
 
