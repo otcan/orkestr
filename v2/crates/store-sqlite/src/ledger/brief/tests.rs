@@ -236,3 +236,52 @@ fn internal_wait_is_visible_behind_task_or_goal_external_conditions() {
         assert_eq!(view.next, Some(format!("Resolve {why}")));
     }
 }
+
+#[tokio::test]
+async fn newer_vendor_wait_does_not_hide_another_tasks_repair_or_override_an_owner_decision() {
+    let lab = Lab::named("two-waits").await;
+    let repair = lab.task("repair").await;
+    let supplier = lab.task("supplier").await;
+    for (key, id, actor) in [
+        (
+            "repair-wait",
+            repair,
+            json!({"kind":"agent","conversation_id":lab.c}),
+        ),
+        (
+            "supplier-wait",
+            supplier,
+            json!({"kind":"external","label":"Supplier"}),
+        ),
+    ] {
+        let update = serde_json::from_value(json!({
+            "kind":"work.fields.update", "expected_revision":1,
+            "subject":WorkSubject::Task { id },
+            "wait":{"kind":"conditions","conditions":[{
+                "reason":key, "condition":"The report is available", "actor":actor
+            }]}
+        }))
+        .unwrap();
+        lab.agent(key, update).await.unwrap();
+    }
+    // Force a deterministic tie-breaker even when both commands ran in one millisecond.
+    sqlx::query("UPDATE ledger_tasks SET updated_ms=updated_ms+1 WHERE id=?")
+        .bind(supplier.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let snapshot = || async {
+        lab.store()
+            .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+            .await
+            .unwrap()
+            .brief
+            .unwrap()
+    };
+    let view = snapshot().await;
+    assert!(view.attention);
+    assert_eq!(view.reason.as_deref(), Some("repair-wait"));
+    lab.open("required", ask("decision", Some(supplier))).await;
+    assert!(snapshot().await.owner_action.is_some());
+    lab.finish().await;
+}

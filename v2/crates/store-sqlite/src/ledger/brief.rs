@@ -65,6 +65,8 @@ pub(super) async fn read(
          LEFT JOIN ledger_dependencies d ON d.owner_id=t.owner_id AND d.task_id=t.id AND d.state='waiting'
          WHERE t.owner_id=?1 AND t.conversation_id=?2 AND t.lifecycle IN ('active','planned')
          ORDER BY t.id IS ?3 DESC,t.control='enabled' DESC,
+         EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(w.fields) THEN w.fields END,'$.wait.conditions') AS item
+                WHERE item.type='object' AND json_extract(item.value,'$.actor.kind') IN ('agent','thread')) DESC,
          (d.id IS NOT NULL OR coalesce(json_extract(CASE WHEN json_valid(w.fields) THEN w.fields END,'$.wait.kind')='conditions',0)) DESC,
          (l.goal_id IS NOT NULL) DESC,t.lifecycle='active' DESC,t.updated_ms DESC,t.id,d.id LIMIT 1")
         .bind(owner).bind(here).bind(question.as_ref().and_then(|q|q.2.as_deref())).fetch_optional(&mut *c).await.map_err(unavailable)?;
