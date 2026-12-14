@@ -87,7 +87,7 @@ function baseV2Routes(extra = {}) {
   return {
     "POST /api/v2/browser/session": { json: { csrf_token: "csrf-1" }, headers: { "set-cookie": ["orkestr_v2=session-1; Path=/api/v2; HttpOnly"] } },
     "DELETE /api/v2/browser/session": { status: 204 },
-    [`GET ${conv}/settings`]: { json: { conversation_id: conversationId, provider: "claude", model: "opus", reasoning_effort: "high" } },
+    [`GET ${conv}/settings?include_default_model=true&include_coordinator=true`]: { json: { conversation_id: conversationId, provider: "claude", model: "opus", reasoning_effort: "high" } },
     [`GET ${conv}/execution`]: { json: { conversation_id: conversationId, phase: "running" } },
     ...extra,
   };
@@ -121,7 +121,7 @@ test("attach --print on a V2-served chat names its V2 agent and native session a
   assert.equal(native, 'v2-native provider=claude session=bbbbbbbb-0000-4000-8000-000000000020 binding=aaaaaaaa-0000-4000-8000-000000000010/g17 state=busy latest_run=cccccccc-0000-4000-8000-000000000030(running) in_use="v2-run cccccccc-0000-4000-8000-000000000030 (running); pid 4242 (claude)" user=root cwd=/fixture/workspace command="/fixture/claude --resume bbbbbbbb-0000-4000-8000-000000000020 --dangerously-skip-permissions" native_attach=needs-v2-hold');
   assert.deepEqual(seen, ["GET /api/threads/Crawler%20Engine"]);
   assert.deepEqual(calls.map((call) => call.key), [
-    "POST /api/v2/browser/session", `GET ${conv}/settings`, `GET ${conv}/execution`, "GET /api/v2/health", "DELETE /api/v2/browser/session",
+    "POST /api/v2/browser/session", `GET ${conv}/settings?include_default_model=true&include_coordinator=true`, `GET ${conv}/execution`, "GET /api/v2/health", "DELETE /api/v2/browser/session",
   ]);
   assert.equal(calls[0].headers.origin, origin);
   assert.equal(calls[0].headers.host, "orkestr.example.test");
@@ -317,4 +317,94 @@ test("attach --conversation goes straight to V2 and the owner login only ever go
   assert.match(stdout.text(), new RegExp(`^v2-chat conversation=${conversationId} provider=claude`));
   await fs.writeFile(path.join(dir, "service.json"), JSON.stringify({ origin, loopback_url: "http://10.0.0.5:19822", bindings_dir: dir }));
   assert.throws(() => v2AttachConfig(env), /loopback/);
+});
+
+test("numbered --chat receives coordinator replies once and never opens a Deep window", { timeout: 5000 }, async () => {
+  const { env } = await fixture();
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  const stdout = capture();
+  const stderr = capture();
+  const calls = [];
+  let sent = false;
+  let polls = 0;
+  const earlier = { id: "p1", conversation_id: conversationId, author: "coordinator",
+    created_ms: 100, text: "Earlier result", after_sequence: 4 };
+  const routes = baseV2Routes({
+    [`GET ${conv}/settings?include_default_model=true&include_coordinator=true`]: {
+      json: { conversation_id: conversationId, provider: "codex", coordinator_attached: "Attached coordinator" },
+    },
+    [`POST ${conv}/messages`]: () => {
+      sent = true;
+      return { status: 202, json: { message_id: threadId, event_id: routeId, sequence: 5, disposition: "coordinator_attached" } };
+    },
+    [`GET ${conv}/posts?limit=100`]: () => {
+      const posts = [earlier];
+      if (sent) {
+        posts.push({ ...earlier, id: "p2", author: "operator", text: "Not a reply" },
+          { ...earlier, id: "p3", conversation_id: routeId, text: "Other conversation" },
+          { ...earlier, id: "p4", after_sequence: 5, request_key: "codex-coordinator-status-message-5-hash", text: "Checking" });
+        if (++polls > 1) posts.push({ ...earlier, id: "p5", after_sequence: 5, text: "Verified result" });
+        if (polls === 3) setImmediate(() => stdin.end());
+      }
+      return { json: { conversation_id: conversationId, posts } };
+    },
+  });
+  stdin.write("Status?\n");
+  const code = await runCli(["attach", "1", "--chat"], {
+    env, stdin, stdout, stderr, sleepImpl: () => new Promise((resolve) => setImmediate(resolve)),
+    fetchImpl: v1Fetch({ "GET /api/threads/summary": { threads: [delegatedThread()] },
+      [`GET /api/threads/${threadId}`]: { thread: delegatedThread() } }),
+    v2RequestImpl: v2Server(routes, calls),
+  });
+  assert.equal(code, 0, stderr.text());
+  for (const phrase of ["Earlier result", "Checking", "Verified result", "Sent to the coordinator."]) {
+    assert.equal(stdout.text().split(phrase).length - 1, 1, stdout.text());
+  }
+  assert.doesNotMatch(stdout.text(), /Other conversation|Not a reply|Left before|cancelled/);
+  assert.equal(calls.filter(({ key }) => key.endsWith("/messages")).length, 1);
+  assert.ok(calls.every(({ key }) => !/\/(window|updates|delivered)\b/.test(key)));
+});
+
+test("--history 0 still prints an immediate live answer when a coordinator attaches mid-chat", { timeout: 5000 }, async () => {
+  const { env } = await fixture();
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  const stdout = capture();
+  const stderr = capture();
+  const calls = [];
+  let reads = 0;
+  let sends = 0;
+  const page = { json: { conversation_id: conversationId, updates: [] } };
+  const entry = { conversation_id: conversationId, author: "coordinator", created_ms: 42 };
+  const routes = baseV2Routes({
+    [`GET ${conv}/updates?before_sequence=${Number.MAX_SAFE_INTEGER}&limit=1`]: page,
+    [`GET ${conv}/updates?after_sequence=0&limit=100`]: page,
+    [`GET ${conv}/window`]: { status: 204 },
+    [`POST ${conv}/window`]: ({ body }) => ({ status: 201, json: {
+      request_key: body.request_key, input_message_id: body.input_message_id, status: { conversation_id: conversationId },
+    } }),
+    [`POST ${conv}/messages`]: () => ++sends === 1 ? { status: 202, json: {
+      message_id: windowId, event_id: routeId, sequence: 7,
+    } } : { status: 202, json: {
+      message_id: threadId, event_id: routeId, sequence: 10, disposition: "coordinator_attached",
+    } },
+    [`GET ${conv}/posts?limit=100`]: () => {
+      if (++reads === 2) setImmediate(() => stdin.end());
+      return { json: { conversation_id: conversationId, posts: [
+        { ...entry, id: "p1", after_sequence: 9, text: "Previous answer" },
+        { ...entry, id: "p2", after_sequence: 10, text: "Immediate answer" },
+      ] } };
+    },
+  });
+  stdin.write("First question\nSecond question\n");
+  const code = await runCli(["attach", "--conversation", conversationId, "--chat", "--history", "0"], {
+    env, stdin, stdout, stderr, sleepImpl: () => new Promise((resolve) => setImmediate(resolve)),
+    v2RequestImpl: v2Server(routes, calls),
+  });
+  assert.equal(code, 0, stderr.text());
+  assert.equal(stdout.text().split("Immediate answer").length - 1, 1, stdout.text());
+  assert.doesNotMatch(stdout.text(), /Previous answer|earlier|Left before/);
+  assert.equal(sends, 2);
+  assert.deepEqual(calls.filter(({ key }) => key === `POST ${conv}/window`).map(call => call.body.input_message_id), [windowId]);
 });
