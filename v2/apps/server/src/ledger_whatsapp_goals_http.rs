@@ -1,5 +1,14 @@
 use super::*;
-use orkestr_v2_contracts::ledger::whatsapp_goals::WhatsappGoalCommandEnvelope;
+use orkestr_v2_contracts::ledger::whatsapp_goals::{
+    WhatsappGoalCommandRequest, WhatsappGoals, WhatsappGoalsFooter,
+};
+
+#[derive(serde::Serialize)]
+struct GoalsResponse<'a> {
+    #[serde(flatten)]
+    page: &'a WhatsappGoals,
+    summary: &'a WhatsappGoalsFooter,
+}
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -24,17 +33,21 @@ async fn goals(
         .ledger_whatsapp_goals(&credential, &owner, &conversation(&id)?)
         .await
         .map_err(adapter_failure)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response())
+    let response = GoalsResponse {
+        page: &page,
+        summary: &page.footer,
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)).into_response())
 }
 
 async fn command(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    request: Result<Json<WhatsappGoalCommandEnvelope>, JsonRejection>,
+    request: Result<Json<WhatsappGoalCommandRequest>, JsonRejection>,
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
-    let envelope = body(request)?;
+    let envelope = body(request)?.into();
     let receipt = state
         .store
         .ledger_whatsapp_goal_command(&credential, &owner, &conversation(&id)?, &envelope)

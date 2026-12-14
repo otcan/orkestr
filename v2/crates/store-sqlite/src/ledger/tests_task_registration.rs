@@ -50,8 +50,17 @@ async fn goal(lab: &Lab, conversation: &ConversationId, title: &str) -> LedgerGo
 async fn task_registration_owner_edits_scope_cas_and_grouping() {
     let lab = Lab::new().await;
     let other = lab.case.conversation("Other-task-conversation").await;
-    let goal_id = goal(&lab, &lab.c, "Sample goal").await;
     let empty_goal = goal(&lab, &lab.c, "Empty goal").await;
+    let goal_id = goal(&lab, &lab.c, "Sample goal").await;
+    // Deliberately differ from insertion order, which must not determine G-n.
+    for (id, priority) in [(goal_id, 1), (empty_goal, 2)] {
+        sqlx::query("UPDATE ledger_goals SET state=json_set(state,'$.priority',?) WHERE id=?")
+            .bind(priority)
+            .bind(id.to_string())
+            .execute(&lab.store().pool)
+            .await
+            .unwrap();
+    }
     let wrong_goal = goal(&lab, &other, "Other goal").await;
     let foreign_message = lab
         .case

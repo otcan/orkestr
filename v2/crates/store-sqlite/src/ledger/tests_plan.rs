@@ -126,6 +126,7 @@ async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
+    super::rollback::downgrade_whatsapp_goals(&mut tx).await;
     let used: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
         .fetch_one(&mut *tx)
         .await

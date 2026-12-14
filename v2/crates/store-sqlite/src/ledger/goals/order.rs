@@ -1,7 +1,8 @@
 use super::*;
 
 const PRIORITY: &str = "coalesce(json_extract(g.state,'$.priority'),2147483647)";
-pub(super) const ORDER: &str = "coalesce(json_extract(g.state,'$.priority'),2147483647),g.id";
+pub(in crate::ledger) const ORDER: &str =
+    "coalesce(json_extract(g.state,'$.priority'),2147483647),g.id";
 
 /// The same dense position as the per-thread projection, even for old rows.
 pub(super) fn read_position() -> String {

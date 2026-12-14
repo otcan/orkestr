@@ -1,6 +1,7 @@
 use super::{
     command::Ctx,
-    source::{check_adapter_input, NOT_OWNER},
+    source::{require_adapter_input, NOT_OWNER},
+    task_whatsapp::{adapter_service, open_task_count},
     *,
 };
 use orkestr_v2_contracts::ledger::whatsapp_goals::*;
@@ -12,29 +13,16 @@ impl Store {
         owner: &OwnerId,
         conversation: &ConversationId,
         write: bool,
-    ) -> Result<Transaction<'_, Sqlite>> {
+    ) -> Result<(Transaction<'_, Sqlite>, String)> {
         let mut tx = self
             .ledger_session_scope(credential, owner, write, false)
             .await?;
-        let adapter: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM auth_sessions s JOIN service_credentials k
-               ON k.id=s.service_credential_id AND k.owner_id=s.owner_id
-             WHERE s.token_hash=? AND s.owner_id=? AND s.kind='service_browser'
-               AND k.purpose IS NULL AND k.revoked=0 AND k.expires_at>unixepoch())",
-        )
-        .bind(crate::digest(credential))
-        .bind(owner.to_string())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        if !adapter {
-            return Err(ResourceError::Unauthorized);
-        }
+        let service = adapter_service(&mut tx, credential, owner).await?;
         crate::conversation_resources::owned(&mut tx, owner, conversation).await?;
         if !enrolled(&mut tx, &owner.to_string(), &conversation.to_string()).await? {
             return Err(ResourceError::Conflict("ledger_not_enrolled"));
         }
-        Ok(tx)
+        Ok((tx, service))
     }
 
     pub async fn ledger_whatsapp_goals(
@@ -43,7 +31,7 @@ impl Store {
         owner: &OwnerId,
         conversation: &ConversationId,
     ) -> Result<WhatsappGoals> {
-        let mut tx = self
+        let (mut tx, _) = self
             .whatsapp_goals_scope(credential, owner, conversation, false)
             .await?;
         let owner = owner.to_string();
@@ -77,7 +65,7 @@ impl Store {
             extra_goals: goals.len().saturating_sub(1),
             open_decisions: numbers.len(),
             decision_refs: numbers.into_iter().map(request_ref).collect(),
-            open_tasks: open_tasks(&mut tx, &owner, &conversation),
+            open_tasks: open_task_count(&mut tx, &owner, &conversation).await?,
         };
         tx.commit().await.map_err(unavailable)?;
         Ok(WhatsappGoals {
@@ -97,7 +85,7 @@ impl Store {
         if !envelope.is_valid() {
             return Err(ResourceError::Invalid);
         }
-        let mut tx = self
+        let (mut tx, service) = self
             .whatsapp_goals_scope(credential, owner, conversation, true)
             .await?;
         let caller = Caller::Owner {
@@ -115,7 +103,8 @@ impl Store {
         let conversation = conversation.to_string();
         let message = envelope.source_message_id;
         let found = owner_message(&mut tx, &ctx.owner, &conversation, message).await?;
-        check_adapter_input(&found)?;
+        require_adapter_input(&found)?;
+        found.require_adapter_credential(&service)?;
         if found.accepted_ms.is_none() {
             return Err(NOT_OWNER);
         }
@@ -208,6 +197,7 @@ fn project_goal(n: u32, goal: LedgerGoal) -> WhatsappGoal {
             GoalStatus::Paused | GoalStatus::Failed => WhatsappGoalStatus::Paused,
             GoalStatus::Done => WhatsappGoalStatus::Done,
         },
+        progress_text: goal.state.progress.clone(),
         progress: goal.state.progress,
         next_step: goal.state.next_recommendation,
         decision_needed: decision_ref.is_some(),
@@ -215,9 +205,4 @@ fn project_goal(n: u32, goal: LedgerGoal) -> WhatsappGoal {
         owner_set: goal.state.owner_authored,
         updated_ms: goal.updated_ms,
     }
-}
-
-fn open_tasks(_c: &mut Conn, _owner: &str, _conversation: &str) -> u64 {
-    // TODO(Task Center Tasks): use the Tasks lane's scoped open-task count.
-    0
 }

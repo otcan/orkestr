@@ -16,6 +16,7 @@ pub struct WhatsappGoal {
     pub done_when: Option<String>,
     pub status: WhatsappGoalStatus,
     pub progress: Option<String>,
+    pub progress_text: Option<String>,
     pub next_step: Option<String>,
     pub decision_needed: bool,
     pub decision_ref: Option<String>,
@@ -60,6 +61,54 @@ impl WhatsappGoalCommandEnvelope {
         valid_ledger_key(&self.command_id)
             && !self.source_message_id.is_nil()
             && self.command.is_valid()
+    }
+}
+
+/// Accept the adapter's flat command shape alongside the original envelope.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum WhatsappGoalCommandRequest {
+    Nested(WhatsappGoalCommandEnvelope),
+    Flat(WhatsappGoalFlatCommand),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhatsappGoalFlatCommand {
+    command_id: String,
+    source_message_id: uuid::Uuid,
+    kind: WhatsappGoalCommandKind,
+    goal_n: Option<u32>,
+    goal_id: Option<LedgerGoalId>,
+    #[serde(default)]
+    fields: WhatsappGoalCommandFields,
+    order: Option<Vec<WhatsappGoalSelector>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhatsappGoalCommandFields {
+    title: Option<String>,
+    done_when: Option<String>,
+}
+
+impl From<WhatsappGoalCommandRequest> for WhatsappGoalCommandEnvelope {
+    fn from(request: WhatsappGoalCommandRequest) -> Self {
+        match request {
+            WhatsappGoalCommandRequest::Nested(envelope) => envelope,
+            WhatsappGoalCommandRequest::Flat(flat) => Self {
+                command_id: flat.command_id,
+                source_message_id: flat.source_message_id,
+                command: WhatsappGoalCommand {
+                    kind: flat.kind,
+                    goal_n: flat.goal_n,
+                    goal_id: flat.goal_id,
+                    title: flat.fields.title,
+                    done_when: flat.fields.done_when,
+                    order: flat.order,
+                },
+            },
+        }
     }
 }
 
@@ -141,6 +190,8 @@ pub struct WhatsappGoalReceipt {
     pub kind: String,
     pub applied: bool,
     pub duplicate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
     pub goal: Option<WhatsappGoalHit>,
     pub order: Option<Vec<WhatsappGoalHit>>,
 }

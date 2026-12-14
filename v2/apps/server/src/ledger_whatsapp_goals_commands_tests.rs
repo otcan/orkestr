@@ -233,3 +233,80 @@ async fn whatsapp_goals_commands_resolve_current_positions_and_freeze_receipts()
     }
     case.finish().await;
 }
+
+#[tokio::test]
+async fn whatsapp_goals_accepts_adapter_shape_with_verified_source_and_done_condition() {
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let (_, _, session) = adapter(&case, &case.cookie).await;
+    let (_, _, other_adapter) = adapter(&case, &case.cookie).await;
+    let source = input(
+        &case,
+        &case.path("/messages"),
+        &session,
+        "owner",
+        "/goal add sample",
+    )
+    .await;
+    let mut flat = json!({
+        "command_id":"adapter-add", "source_message_id":Uuid::new_v4(),
+        "kind":"add", "goal_n":null, "fields":{"title":"Sample","done_when":"Public sample"}
+    });
+    assert_error(
+        post(&case, &session, &flat.to_string()).await,
+        409,
+        "ledger_source_not_owner",
+    );
+    flat["source_message_id"] = source.clone();
+    assert_error(
+        post(&case, &other_adapter, &flat.to_string()).await,
+        403,
+        "adapter_required",
+    );
+    let condition = flat["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("done_when")
+        .unwrap();
+    assert_error(
+        post(&case, &session, &flat.to_string()).await,
+        400,
+        "ledger_invalid",
+    );
+    flat["fields"]["done_when"] = condition.clone();
+    let (status, receipt) = post(&case, &session, &flat.to_string()).await;
+    assert_eq!(status, 201, "{receipt}");
+    assert_eq!(receipt["n"], 1);
+    assert_eq!(receipt["n"], receipt["goal"]["n"]);
+    let nested = command(
+        "adapter-add",
+        &source,
+        json!({
+            "kind":"add","title":"Sample","done_when":condition
+        }),
+    );
+    let (status, replay) = post(&case, &session, &nested).await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay["n"], receipt["n"]);
+    assert_eq!(replay["goal"], receipt["goal"]);
+    let source = input(
+        &case,
+        &case.path("/messages"),
+        &session,
+        "owner",
+        "/goal 1 edit updated sample",
+    )
+    .await;
+    let edit = json!({
+        "command_id":"adapter-edit","source_message_id":source,
+        "kind":"edit","goal_n":1,"fields":{"title":"Updated sample"}
+    });
+    let (status, changed) = post(&case, &session, &edit.to_string()).await;
+    assert_eq!(status, 201, "{changed}");
+    assert_eq!(changed["goal"]["title"], "Updated sample");
+    assert_eq!(
+        read(&case, &session).await["goals"][0]["done_when"],
+        condition
+    );
+    case.finish().await;
+}

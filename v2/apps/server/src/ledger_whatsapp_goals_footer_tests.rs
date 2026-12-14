@@ -20,12 +20,14 @@ async fn whatsapp_goals_footer_counts_open_local_requests_and_goal_directions_on
     let (_, _, session) = adapter(&case, &case.cookie).await;
     let blank = read(&case, &session).await;
     assert_eq!(
-        blank,
+        blank["footer"],
         json!({
-            "goals": [], "goals_enabled": false,
-            "footer": {"main_goal":null,"extra_goals":0,"open_decisions":0,"decision_refs":[],"open_tasks":0}
+            "main_goal":null,"extra_goals":0,"open_decisions":0,"decision_refs":[],"open_tasks":0
         })
     );
+    assert_eq!(blank["goals"], json!([]));
+    assert_eq!(blank["goals_enabled"], false);
+    assert_eq!(blank["summary"], blank["footer"]);
 
     let (_, created) = write(
         &case,
@@ -132,14 +134,16 @@ async fn whatsapp_goals_footer_counts_open_local_requests_and_goal_directions_on
     assert_eq!(before["goals"][0]["decision_ref"], *proposal_ref);
     assert_eq!(before["goals"][0]["decision_needed"], true);
     assert_eq!(before["goals"][0]["next_step"], "Check the second source");
+    assert_eq!(before["goals"][0]["progress_text"], "Found one sample");
     assert_eq!(before["goals"][0]["done_when"], "Catalogue lists a sample");
     assert_eq!(
         before["footer"],
         json!({
             "main_goal":{"n":1,"title":"Publish sample evidence","progress_text":"Found one sample"},
-            "extra_goals":0,"open_decisions":2,"decision_refs":[proposal_ref, ordinary_ref],"open_tasks":0
+            "extra_goals":0,"open_decisions":2,"decision_refs":[proposal_ref, ordinary_ref],"open_tasks":1
         })
     );
+    assert_eq!(before["summary"], before["footer"]);
     assert_eq!(read(&case, &session).await, before);
 
     write(
@@ -195,5 +199,88 @@ async fn whatsapp_goals_concurrent_delivery_applies_one_command_for_the_source()
             .len(),
         1
     );
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn whatsapp_goals_footer_matches_open_tasks_and_their_reordered_goal_numbers() {
+    let case = fixture::running(false).await;
+    enroll(&case).await;
+    let other = another_conversation(&case).await;
+    let (_, _, session) = adapter(&case, &case.cookie).await;
+    write(
+        &case,
+        &session,
+        "first",
+        json!({
+            "kind":"add", "title":"First goal", "done_when":"First result published"
+        }),
+    )
+    .await;
+    let (_, second) = write(
+        &case,
+        &session,
+        "second",
+        json!({
+            "kind":"add", "title":"Second goal", "done_when":"Second result published"
+        }),
+    )
+    .await;
+
+    let owner_route = "/api/v2/ledger/commands";
+    for (key, conversation, goal_id, next) in [
+        (
+            "linked",
+            &case.conversation,
+            second["goal"]["id"].clone(),
+            Some("waiting"),
+        ),
+        ("unlinked", &case.conversation, Value::Null, None),
+        ("completed", &case.conversation, Value::Null, Some("done")),
+        ("dropped", &case.conversation, Value::Null, Some("dropped")),
+        ("elsewhere", &other, Value::Null, None),
+    ] {
+        let create = json!({"command_id":key,"command":{
+            "kind":"task.owner_create","conversation_id":conversation,"title":key,
+            "done_when":"Sample recorded","goal_id":goal_id
+        }});
+        let (status, made) = owner_post(&case, owner_route, &create.to_string()).await;
+        assert_eq!(status, 201, "{made}");
+        if let Some(next) = next {
+            let edit = json!({"command_id":format!("{key}-edit"),"command":{
+                "kind":"task.owner_edit","task_id":made["task"]["id"],
+                "expected_revision":made["task"]["revision"],"status":next
+            }});
+            let (status, changed) = owner_post(&case, owner_route, &edit.to_string()).await;
+            assert_eq!(status, 201, "{changed}");
+        }
+    }
+
+    let route = case.path("/ledger/whatsapp/tasks");
+    for expected in [2, 1] {
+        let (status, tasks) = send(&case.state, "GET", &route, &headers(&session), "").await;
+        assert_eq!(status, 200, "{tasks}");
+        assert_eq!(tasks["open_count"], 2);
+        let rows = tasks["tasks"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["title"], "linked");
+        assert_eq!(rows[0]["goal_n"], expected);
+        assert!(rows[1]["goal_n"].is_null());
+        let goals = read(&case, &session).await;
+        assert_eq!(goals["summary"]["open_tasks"], tasks["open_count"]);
+        assert_eq!(
+            goals["goals"][expected as usize - 1]["id"],
+            second["goal"]["id"]
+        );
+        if expected == 2 {
+            write(
+                &case,
+                &session,
+                "move",
+                json!({"kind":"make_main","goal_n":2}),
+            )
+            .await;
+        }
+    }
     case.finish().await;
 }

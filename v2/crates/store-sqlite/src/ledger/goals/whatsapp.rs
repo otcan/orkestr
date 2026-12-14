@@ -72,6 +72,7 @@ pub(in crate::ledger) async fn apply(
         kind: receipt.kind,
         applied: receipt.applied,
         duplicate: false,
+        n: Some(n),
         goal: Some(WhatsappGoalHit {
             n,
             id,
@@ -136,6 +137,7 @@ async fn reorder(
         kind: "goal.reordered".into(),
         applied: original != next,
         duplicate: false,
+        n: None,
         goal: None,
         order: Some(hits),
     })

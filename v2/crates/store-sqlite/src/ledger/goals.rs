@@ -14,6 +14,7 @@ mod whatsapp;
 pub(super) use decisions::{apply_answer, is_goal_request, propose, verify_answer_route};
 pub(super) use observations::record_event;
 pub(crate) use order::take_notice;
+pub(super) use order::ORDER as GOAL_ORDER;
 pub(super) use owner::{authorize_set, set};
 pub(crate) use read::enabled;
 pub(super) use read::{list, write_setting, LINKED_PAUSE};

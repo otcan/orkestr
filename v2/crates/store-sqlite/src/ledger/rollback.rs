@@ -247,7 +247,9 @@ pub(super) async fn downgrade_whatsapp_goals(c: &mut super::Conn) {
     .await
     .unwrap();
     assert_eq!(version, 129, "undo later migrations first");
-    let expected = Sha384::digest(include_bytes!("../../migrations/0129_whatsapp_goal_commands.sql"));
+    let expected = Sha384::digest(include_bytes!(
+        "../../migrations/0129_whatsapp_goal_commands.sql"
+    ));
     assert_eq!(checksum.as_slice(), expected.as_slice());
     let used: i64 = sqlx::query_scalar(ROLLBACK_0129_CHECK)
         .fetch_one(&mut *c)

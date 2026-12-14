@@ -82,6 +82,7 @@ pub(crate) async fn downgrade_to_coordinator(tx: &mut sqlx::Transaction<'_, sqlx
     use crate::ledger::{
         ROLLBACK_0114_CHECK, ROLLBACK_0114_DDL, ROLLBACK_0115_CHECK, ROLLBACK_0115_DDL,
     };
+
     downgrade_read_indexes(tx).await;
     crate::operator_alerts::rollback::downgrade(tx).await;
     for (check, ddl, data) in [
