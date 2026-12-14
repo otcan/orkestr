@@ -190,10 +190,22 @@ fn project(
         .filter(|_| task.is_some())
         .into_iter()
         .chain(active.map(|g| &g.work_fields));
-    let wait = recorded.clone().find_map(|f| match &f.wait {
-        RecordedWait::Conditions { conditions } => conditions.first(),
-        _ => None,
-    });
+    // Keep task-first order for ties, but surface a repair even when an
+    // external condition was recorded first.
+    let wait = recorded
+        .clone()
+        .flat_map(|f| match &f.wait {
+            RecordedWait::Conditions { conditions } => conditions.as_slice(),
+            _ => &[],
+        })
+        .map(|condition| {
+            let internal = matches!(
+                condition.actor,
+                ResponsibleParty::Agent { .. } | ResponsibleParty::Thread { .. }
+            );
+            (condition, internal)
+        })
+        .min_by_key(|(_, internal)| !*internal);
     let mut overdue = task.and_then(|t| t.until_ms).is_some_and(|at| at < now);
     view.check = task.and_then(|t| t.until_ms).and_then(date).or_else(|| {
         recorded.clone().find_map(|f| match &f.next_check {
@@ -222,14 +234,10 @@ fn project(
                 })
                 .map(short)
         });
-    if let Some(wait) = wait {
+    if let Some((wait, internal)) = wait {
         view.reason = Some(short(&wait.reason));
         view.next = Some(short(&wait.condition));
         view.actor = actor(&wait.actor, here).or(view.actor);
-        let internal = matches!(
-            wait.actor,
-            ResponsibleParty::Agent { .. } | ResponsibleParty::Thread { .. }
-        );
         view.attention = internal;
         view.state = if view.attention {
             "Internal blocker"

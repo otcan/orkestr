@@ -171,3 +171,68 @@ async fn stale_next_step_prompts_review_without_replaying_completed_work() {
     );
     lab.finish().await;
 }
+
+#[test]
+fn internal_wait_is_visible_behind_task_or_goal_external_conditions() {
+    let here = ConversationId(Uuid::new_v4());
+    let condition = |actor, reason: &str| RecordedCondition {
+        actor,
+        reason: reason.into(),
+        condition: format!("Resolve {reason}"),
+        evidence_ids: vec![],
+    };
+    let vendor = condition(
+        ResponsibleParty::External {
+            label: "Provider".into(),
+        },
+        "vendor response",
+    );
+    let agent = condition(
+        ResponsibleParty::Agent {
+            conversation_id: here.clone(),
+        },
+        "check account",
+    );
+    let other = condition(
+        ResponsibleParty::Thread {
+            conversation_id: ConversationId(Uuid::new_v4()),
+        },
+        "verify source",
+    );
+    let mut g = goal();
+    let focus = |conditions| Focus {
+        control: "enabled".into(),
+        fields: Some(
+            serde_json::to_string(&WorkFields {
+                wait: RecordedWait::Conditions { conditions },
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    let task = focus(vec![vendor.clone()]);
+    let ordinary = project(&here.to_string(), 0, Some(&g), Some(task), None);
+    assert!(!ordinary.attention);
+    assert_eq!(ordinary.actor.as_deref(), Some("Provider"));
+    g.work_fields.wait = RecordedWait::Conditions {
+        conditions: vec![vendor.clone(), other],
+    };
+    for (conditions, who, why) in [
+        (vec![vendor.clone()], "Another thread", "verify source"),
+        (vec![vendor, agent], "This thread", "check account"),
+    ] {
+        let view = project(
+            &here.to_string(),
+            0,
+            Some(&g),
+            Some(focus(conditions)),
+            None,
+        );
+        assert!(view.attention);
+        assert_eq!(view.state, "Internal blocker");
+        assert_eq!(view.actor.as_deref(), Some(who));
+        assert_eq!(view.reason.as_deref(), Some(why));
+        assert_eq!(view.next, Some(format!("Resolve {why}")));
+    }
+}
