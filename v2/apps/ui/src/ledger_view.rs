@@ -30,10 +30,11 @@ pub fn Ledger(
     let totals = use_task_center();
     rsx! {
         section { class: "ledger-page task-center", "aria-label": "Task Center",
-            if route != Route::LedgerGoals {
+            if !matches!(route, Route::LedgerOverview | Route::LedgerGoals) {
                 CountersBar { route: route.clone(), totals }
             }
             nav { class: "task-center-views", "aria-label": "Task Center views",
+                a { href: Route::LedgerOverview.hash(), "aria-current": if route == Route::LedgerOverview { "page" }, "Overview" }
                 a { href: Route::LedgerGoals.hash(), "aria-current": if route == Route::LedgerGoals { "page" }, "Goals" }
                 a { href: Route::Ledger.hash(), "aria-current": if route == Route::Ledger { "page" }, "Needs you" }
                 a { href: Route::LedgerAlerts.hash(), "aria-current": if route == Route::LedgerAlerts { "page" }, "Alerts" }
@@ -48,6 +49,7 @@ pub fn Ledger(
             }
             match &route {
                 Route::LedgerAll(filters) => rsx! { AllTasks { key: "{filters.query()}", filters: filters.clone() } },
+                Route::LedgerOverview => rsx! { crate::thread_overview::ThreadOverview {} },
                 Route::LedgerThreads => rsx! { ByThread {} },
                 Route::LedgerAlerts => rsx! { Alerts { now_ms: (ledger.clock)() } },
                 Route::LedgerGoals => rsx! {

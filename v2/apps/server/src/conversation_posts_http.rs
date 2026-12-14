@@ -121,7 +121,11 @@ async fn list(
         )
         .await
         .map_err(failure)?;
-    if listing == PostListing::Pending && posts.iter().any(|post| post.include_needs_you_footer) {
+    if listing == PostListing::Pending
+        && posts
+            .iter()
+            .any(|post| post.include_needs_you_footer || coordinator_work(post))
+    {
         return pending_with_footers(&state.store, &credential, &owner, conversation, posts).await;
     }
     let page = ConversationPosts {
@@ -132,6 +136,17 @@ async fn list(
         return Err(failure(ResourceError::Unavailable));
     }
     Ok(Json(page).into_response())
+}
+
+fn coordinator_work(post: &ConversationPost) -> bool {
+    post.author.as_str() == "coordinator"
+        && matches!(
+            post.label.as_str(),
+            "Coordinator · Working"
+                | "Coordinator · Starting"
+                | "Coordinator · Interrupted"
+                | "Coordinator · Finished"
+        )
 }
 
 /// Add the current footer only to the adapter's pending export. The post
@@ -151,8 +166,25 @@ async fn pending_with_footers(
         post: ConversationPost,
         #[serde(skip_serializing_if = "Option::is_none")]
         needs_you_footer: Option<WhatsappLedgerFooter>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_work: Option<String>,
     }
 
+    // One scoped lookup per page for ordinary coordinator updates. The
+    // explicit approval-footer flag continues to gate all request metadata.
+    let work = if posts
+        .iter()
+        .any(|p| !p.include_needs_you_footer && coordinator_work(p))
+    {
+        store
+            .ledger_whatsapp_footer(credential, owner, &conversation, "")
+            .await
+            .ok()
+            .flatten()
+            .and_then(|footer| footer.work)
+    } else {
+        None
+    };
     let mut pending = Vec::with_capacity(posts.len());
     for post in posts {
         let needs_you_footer = if post.include_needs_you_footer {
@@ -173,7 +205,13 @@ async fn pending_with_footers(
         } else {
             None
         };
+        let thread_work = if !post.include_needs_you_footer && coordinator_work(&post) {
+            work.clone()
+        } else {
+            None
+        };
         pending.push(PendingPost {
+            thread_work,
             post,
             needs_you_footer,
         });

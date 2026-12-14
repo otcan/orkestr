@@ -24,7 +24,7 @@ import uuid
 from .participants import split_header
 from .switch_tool import Switcher, first_line, log, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
 
-COMMAND = re.compile(r"^/(?:help$|(?:switch|model)(?:\s|$))", re.I)
+COMMAND = re.compile(r"^/(?:status$|help$|(?:switch|model)(?:\s|$))", re.I)
 # Starts with a letter or digit: a value can never be read as an option (`--yes`, `-x`).
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -54,6 +54,7 @@ HELP = ("Model switch (owner only, handled without a model turn):\n"
         "Example: /switch gpt-6.1-sol high")
 WHATSAPP_HELP = ("*Orkestr help*\n\n"
                  "Send an ordinary message to talk to this chat.\n\n"
+                 "/status · current thread result, wait and next step (owner only)\n\n"
                  + HELP + "\n\n"
                  "*Reply footer*\n"
                  "Agent reply footers show the model and reasoning effort when reported, plus "
@@ -412,6 +413,21 @@ def reply(ledger, data, text):
     return message
 
 
+def thread_status(worker, data):
+    command = data["command"]
+    if ((data.get("author") or {}).get("role") != "owner" or data.get("origin")
+            or not command.get("conversation") or command["conversation"] != getattr(worker.client, "conversation", None)):
+        return "Only the verified WhatsApp owner can request this thread's status."
+    try:
+        value = worker.call("GET", "/ledger/whatsapp-status")
+        text = value.get("text") if isinstance(value, dict) else None
+        if isinstance(text, str) and text.strip() and len(text) <= 2400:
+            return text
+    except Exception:
+        pass
+    return "I couldn't verify this thread’s status. No work was started."
+
+
 def drive(worker, now=None):
     """Answer this binding's stored /switch commands. True when one was handled."""
     ledger = worker.ledger
@@ -423,6 +439,10 @@ def drive(worker, now=None):
         return False
     switcher = getattr(worker, "switcher", None) or Switcher()
     for data in rows:
+        if data["command"]["text"].lower() == "/status":
+            # Safe to reread after interruption. The stable export ID deduplicates delivery.
+            reply(ledger, data, thread_status(worker, data))
+            continue
         if data["command"].get("state") == "started":
             # A pass (or the adapter) stopped while this command ran, before its
             # reply was saved: never re-run an apply blindly (a second `back`

@@ -155,6 +155,8 @@ pub struct TaskCenterProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<crate::ledger::ThreadBrief>,
     pub conversation: TaskCenterConversation,
     pub counters: Counters,
     pub objective: Option<String>,

@@ -465,6 +465,28 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
     )
     .await;
     assert_eq!(status, 201, "{task}");
+    let posts = case.path("/posts");
+    let status_post = json!({"request_key":"status-reply","author":"coordinator","label":"Coordinator · Finished","text":"Here is the report."});
+    assert_eq!(
+        owner_post(&case, &posts, &status_post.to_string()).await.0,
+        201
+    );
+    let (_, pending) = send(
+        &case.state,
+        "GET",
+        &case.path("/posts?pending=true"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    let post = &pending["posts"][0];
+    assert!(post["thread_work"]
+        .as_str()
+        .unwrap()
+        .contains("Proposal cover page"));
+    assert!(post.get("needs_you_footer").is_none());
+    let (_, history) = send(&case.state, "GET", &posts, &[&case.auth()], "").await;
+    assert!(history["posts"][0].get("thread_work").is_none());
     let (status, request) = send(
         &case.state,
         "POST",
@@ -488,4 +510,17 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
         value["footer"]["text"],
         "—\n*Needs you here (1)*\n1 · Which legal address goes on the cover page? Reply 1 + answer"
     );
+}
+
+#[tokio::test]
+async fn whatsapp_status_reads_only_enrolled_adapter_conversation() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-status");
+    let read = || async { send(&case.state, "GET", &path, &[&case.auth()], "").await };
+    assert_eq!(read().await, (200, json!({"text":null})));
+    enroll(&case).await;
+    let (status, value) = read().await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["text"], "No active work");
+    assert_ne!(send(&case.state, "GET", &path, &[], "").await.0, 200);
 }

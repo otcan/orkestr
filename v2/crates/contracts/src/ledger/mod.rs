@@ -14,6 +14,7 @@
 //! message), never by a field of the command.
 mod task_owner;
 pub use task_owner::*;
+mod brief;
 mod command;
 mod continuous;
 mod coordinator;
@@ -29,6 +30,7 @@ mod wait;
 mod work;
 mod work_dependencies;
 mod work_evidence;
+pub use brief::*;
 pub use command::*;
 pub use continuous::*;
 pub use coordinator::*;

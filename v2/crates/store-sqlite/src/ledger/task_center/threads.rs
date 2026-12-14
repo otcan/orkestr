@@ -107,6 +107,18 @@ pub(super) async fn list(
                 super::super::goal_completion::disposition::attach(c, owner, &here, goal).await;
             }
         }
+        if row.enrolled && row.excluded_reason.is_none() {
+            row.brief = Some(
+                super::super::brief::read(
+                    c,
+                    owner,
+                    &row.conversation.id.to_string(),
+                    now,
+                    &row.goals,
+                )
+                .await?,
+            );
+        }
         if !page.fits(rows.len(), &row)? {
             next_cursor = last.map(|last| page.next(last));
             break;
@@ -175,6 +187,7 @@ async fn project(
 ) -> Result<ThreadSummary> {
     let mut thread = Thread {
         summary: ThreadSummary {
+            brief: None,
             conversation,
             counters: snapshot::exact_counters(),
             objective: None,

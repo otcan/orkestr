@@ -132,6 +132,14 @@ fn projection(context: &AgentWorkContext, role: Role, limit: usize) -> Value {
     };
     value["snapshot_sequence"] = json!(snapshot.snapshot_sequence);
     value["goals_enabled"] = json!(snapshot.goals_enabled);
+    if role == Role::Deep && !context.read_only && snapshot.goals_enabled && limit > 0 {
+        value["goal_review"] = json!({
+            "result": "Measure outcomes with evidence. Routine checks stay internal.",
+            "next": "Reuse existing work or record a bounded action within grants. Identify who acts and the trigger for a wait.",
+            "stagnation": "Reassess repeated results. Change approach within scope or explain the hold. Never replay on a reminder.",
+            "authority": "Ask only for decisions outside standing authority. Preserve grants, budgets, approval, pause and Stop."
+        });
+    }
     value["current_turn"] = snapshot
         .turn_dispositions
         .iter()

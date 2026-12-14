@@ -83,6 +83,24 @@ class SwitchCommandTests(Harness):
     def applied(self):
         return [c for c in self.tool.calls if c[:1] != ["--status"] and "--dry-run" not in c]
 
+    def test_scoped_thread_status_is_read_only(self):
+        from types import SimpleNamespace
+        calls = []
+        worker = self.binding(1).worker
+        worker.client = SimpleNamespace(conversation=self.conversation)
+        worker.call = lambda *args: calls.append(args) or {"text": "Waiting on review"}
+        self.assertEqual(self.answer("/status"), "Waiting on review\n\n⚙️ WhatsApp command · no model turn")
+        self.assertEqual(calls, [("GET", "/ledger/whatsapp-status")])
+        self.assertFalse(self.tool.calls)
+        self.assertIsNone(switch_command.command_text("/status other"))
+        for role, origin, chat in [("member", None, self.conversation),
+                                   ("owner", "relay", self.conversation), ("owner", None, OTHER)]:
+            data = {"author": {"role": role}, "origin": origin, "command": {"conversation":chat}}
+            self.assertIn("verified WhatsApp owner", switch_command.thread_status(worker, data))
+        self.assertEqual(len(calls), 1)
+        worker.call = lambda *_: {"text":None}
+        self.assertIn("couldn't verify", self.answer("/STATUS"))
+
     def test_unqualified_model_form_and_legacy_deep_alias_target_the_same_agent(self):
         expected = parse("/switch deep gpt-b high all from gpt-a")
         for text in ("/switch gpt-b high all from gpt-a", "/switch model gpt-b high all from gpt-a"):

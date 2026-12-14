@@ -36,6 +36,16 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
       status: 'paused', objective: 'Retain the verified sample', pending_decision: decline.request,
     })]),
   ];
+  const sample = { state: 'Paused', attention: false, observed_ms: Date.now() };
+  threads[0].brief = { ...sample, state: 'Internal blocker', attention: true,
+    work: [
+      { state: 'blocked', title: 'Send samples', detail: 'Verify the account' },
+      { state: 'verified', title: 'Test import', expires_ms: Date.now() + 3600000 },
+      { state: 'verified', title: 'Expired sample', expires_ms: Date.now() - 60000 },
+    ],
+    reason: 'Unable to verify the sender', actor: 'This thread', next: 'Check the account mapping' };
+  threads[1].brief = { ...sample, state: 'Review scheduled', check: '2099-01-02' };
+  threads[2].brief = sample;
   state.taskCenter = { rows: [], threads };
   state.ledgerItems = [approve, decline];
   state.taskCenterContinuation = undefined;
@@ -47,6 +57,19 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   const open = n => page.click(`${panel(n)} summary`);
   if (phone) await page.setViewport({ width: 320, height: 720, isMobile: true, hasTouch: true });
 
+  await page.goto(`${origin}/#ledger/overview`, { waitUntil: 'domcontentloaded' });
+  await content('.thread-snapshot', 'Unable to verify the sender');
+  await content('.thread-work','🔴 Blocked · Send samples · Verify the account');
+  await content('.thread-work','🟢 Verified · Test import');
+  await page.waitForFunction(() => document.querySelectorAll('.thread-work li').length === 2);
+  assert.equal(await page.$$eval('.thread-snapshot', rows => rows.length), 1);
+  assert.equal(await page.$eval('.thread-snapshot', node => node.hash), `#conversation/${A}`);
+  assert.equal(await page.$('.thread-snapshot button'), null);
+  await page.click('.thread-overview button[aria-pressed=false]');
+  await content('.thread-snapshots', 'Review scheduled');
+  await content('.thread-snapshots', 'Paused');
+  assert.equal(await page.$$eval('.thread-snapshot', rows => rows.length), 3);
+  assert.equal(await page.$eval('.thread-overview', node => node.scrollWidth <= node.clientWidth + 1), true);
   await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await content('[aria-label="By thread"]', '3 threads');

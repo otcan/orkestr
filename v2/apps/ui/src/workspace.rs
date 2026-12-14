@@ -44,7 +44,7 @@ pub fn Workspace(
         initial
             .clone()
             .filter(Route::is_task_center)
-            .unwrap_or(Route::LedgerGoals)
+            .unwrap_or(Route::LedgerOverview)
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
@@ -136,7 +136,7 @@ pub fn Workspace(
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
     use_page_request(global_views.ledger, move || {
-        ledger_route.set(Route::LedgerGoals);
+        ledger_route.set(Route::LedgerOverview);
         open_page(Tab::Ledger);
     });
     let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);

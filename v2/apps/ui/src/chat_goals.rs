@@ -122,6 +122,20 @@ pub fn ChatGoals(conversation: String) -> Element {
                     GoalEditor { conversation: conversation_id.clone(), total }
                 }
             }
+            if let Some(brief) = goals.and_then(|page|page.brief.as_ref()).filter(|b|!b.work.is_empty()) {
+                crate::thread_overview::WorkList {rows:brief.work.clone()}
+            }
+            if let Some(brief) = goals.and_then(|page|page.brief.as_ref()).filter(|b|b.goal.is_some() || b.attention || b.next.is_some() || b.result.is_some()) {
+                details { class:"thread-brief-line",
+                    summary {
+                        "{brief.state}"
+                        if let Some(line)=brief.owner_action.as_ref().or(brief.reason.as_ref()).or(brief.result.as_ref()).or(brief.next.as_ref()) {
+                            " · {line}"
+                        }
+                    }
+                    crate::thread_overview::BriefContent { brief:brief.clone() }
+                }
+            }
             if let Some(Err(message)) = read.as_ref() {
                 p { class: "ledger-error", role: "alert", "{message}" }
                 button { r#type: "button", onclick: move |_| revision += 1, "Retry goals" }
