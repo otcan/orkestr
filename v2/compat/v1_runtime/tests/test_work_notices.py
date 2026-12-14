@@ -273,3 +273,17 @@ class WorkNotices(Base):
             self.assertFalse(admit(b, req))
         with patch("time.time", return_value=T+301):
             self.assertEqual([], self.ledger.messages())
+
+    def test_confirmed_while_disabled_survives_absent_page(self):
+        self.poll(0, work())
+        parent, reply = self.ledger.messages()
+        watch.observe(self.worker, page() | {"rows":None}, T+10)
+        self.ledger.acknowledge(reply["id"], dict(outcome="delivered", outboxJobId="job",
+            deliveredAt=datetime.fromtimestamp(T+5,timezone.utc).isoformat(), connectorMessageIds=["part"],
+            parentPublicMessageId=parent["publicMessageId"]))
+        self.poll(70,work())
+        self.poll(90)
+        self.poll(100,work())
+        self.assertEqual(self.ledger.messages(), [])
+        self.poll(305,work())
+        self.assertIn("Still working",self.consume())

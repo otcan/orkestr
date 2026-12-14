@@ -58,6 +58,10 @@ def receipt(db, parent, ack):
         fence = "work_unresolved:" + key
         prior = db.execute("SELECT value FROM ledger_meta WHERE key=?", (fence,)).fetchone()
         old = cursor["tasks"].get(key, {}) if cursor else {}
+        confirmed = "work_confirmed:" + key
+        proof = db.execute("SELECT value FROM ledger_meta WHERE key=?", (confirmed,)).fetchone()
+        if proof and json.loads(proof[0])["seq"] > note["issued"]:
+            continue
         if old.get("seq", 0) > note["issued"] or (prior and json.loads(prior[0])["seq"] > note["issued"]):
             continue
         if outcome == "uncertain" or (not stamp and (ack.get("connectorMessageIds")
@@ -66,9 +70,12 @@ def receipt(db, parent, ack):
                        (fence, json.dumps(dict(signature=signature, seq=note["issued"]))))
             continue
         db.execute("DELETE FROM ledger_meta WHERE key=?", (fence,))
-        if stamp and cursor:
-            cursor["tasks"][key] = dict(state=note["states"][key], signature=signature,
-                                         at=max(note["issued"], stamp), seq=note["issued"])
+        if stamp:
+            result = dict(state=note["states"][key], signature=signature,
+                          at=max(note["issued"], stamp), seq=note["issued"])
+            db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)", (confirmed, json.dumps(result)))
+            if cursor:
+                cursor["tasks"][key] = result
     if cursor:
         db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)", (KEY, json.dumps(cursor)))
     if stamp:

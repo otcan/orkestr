@@ -140,6 +140,14 @@ def observe(worker, page, now):
             key = row["task"]
             old = previous.get(key)
             current = dict(state=row["state"], signature=_signature(row), at=now)
+            proof_key = "work_confirmed:" + key
+            proof = db.execute("SELECT value FROM ledger_meta WHERE key=?", (proof_key,)).fetchone()
+            if proof:
+                confirmed = json.loads(proof[0])
+                if confirmed["signature"] != current["signature"]:
+                    db.execute("DELETE FROM ledger_meta WHERE key=?", (proof_key,))
+                elif not old or old.get("seq", 0) < confirmed["seq"]:
+                    old = confirmed
             if old and old["signature"] == current["signature"]:
                 current = old
             fence = "work_unresolved:" + key

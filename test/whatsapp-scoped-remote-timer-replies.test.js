@@ -377,3 +377,23 @@ test('work updates require fresh authorization before a prepared part and keep c
     else assert.equal(state.reports[0].body.outcome, 'suppressed');
   }
 });
+
+test('work admission recovers a confirmed transport crash before expiry checks', async t => {
+  for (const delay of [100, 4000]) {
+    const {state, notifier, advance, proofs} = fixture(t);
+    state.messages[0].timerId = 'work-status';
+    state.messages[1].remoteWorkDeadline = String(epoch + 12000);
+    state.work = true;
+    const commit = proofs.confirmWork;
+    proofs.confirmWork = () => { throw new Error('simulated exit'); };
+    await notifier.tick().catch(() => {});
+    assert.equal(state.sent.length, 1);
+    proofs.confirmWork = commit;
+    advance(delay);
+    state.work = false;
+    await notifier.tick();
+    assert.equal(state.sent.length, 1);
+    assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+    assert.equal(state.reports[0].body.deliveredAt, iso(10000));
+  }
+});

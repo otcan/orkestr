@@ -1178,3 +1178,12 @@ binding, footer policy, exact export and current scoped evidence. A failed
 admission cannot send. An uncertain delivery fences its transition without
 monopolizing the status slot beyond its lifetime. Only confirmed delivery
 starts the five-minute reminder interval.
+
+Coordinator background posts carry a time-bound operation key with the
+reserved codex-coordinator-background- prefix, an epoch second and a
+32-digit hexadecimal suffix. The adapter routes these updates through
+the same work admission path even when no tasks exist. Enable the
+publisher last. Stop it and drain pending notices before reverting the
+adapter. Keep the delivery fence and its confirmation timestamps across
+upgrades. A recorded transport send is reconciled before considering a
+prepared part for suppression, including after the work deadline.

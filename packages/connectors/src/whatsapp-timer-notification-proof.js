@@ -85,11 +85,11 @@ export function createTimerNotificationProofStore({path, db: supplied, readOnly 
       if (!['sent','uncertain','revoked'].includes(state)) throw new Error('timer_notification_invalid_state');
       db.prepare('UPDATE timer_notification_proofs SET state=? WHERE id=?').run(state,id);
     },
-    confirmWork(id, ids) {
+    confirmWork(id, ids, deliveredAt) {
       db.exec('BEGIN IMMEDIATE');
       try {
         this.receipt(id, ids);
-        db.prepare("INSERT OR IGNORE INTO timer_notification_meta VALUES(?,?)").run('work:'+id, new Date(now()).toISOString());
+        db.prepare("INSERT OR IGNORE INTO timer_notification_meta VALUES(?,?)").run('work:'+id, deliveredAt);
         this.mark(id, 'sent');
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }

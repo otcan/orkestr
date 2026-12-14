@@ -285,4 +285,10 @@ test('stored work deadline and remote identity reach the scoped admission path, 
     assert.equal(await admitWorkNotice({...thread,binding:{...thread.binding,...change}}, message, env, guard), false);
   }
   assert.equal(reads,1);
+  for (const body of [{requestIds:["one"],deliveredAt:new Date().toISOString()},
+                      {requestIds:["one"],connectorMessageIds:["part"]}]) {
+    await assert.rejects(recordScopedRelayRemoteDelivery({thread,messageId:message.id,body},env), /scoped_relay_delivery_invalid/);
+  }
+  const {remoteMirrorAckReport} = await import('../packages/connectors/src/whatsapp-remote-mirror-ack.js');
+  assert.equal(remoteMirrorAckReport({...message, deliveryState:'delivered',mirrorOutboxJobId:'job'}),null);
 });

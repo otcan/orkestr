@@ -143,7 +143,7 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     if (quick && await dropQuick(threadId, event, parent, answer, messages, baseId)) return 0;
     let chunks;
     if (prior) {
-      if (prior.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
+      if (!work && prior.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
       chunks = [];
       for (let i = 0; ; i++) { const row = proofs.get(baseId + ':' + i); if (!row) break; chunks.push(row.text); }
     } else {
@@ -171,6 +171,16 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     for (let i = 0; i < chunks.length; i++) {
       const id = baseId + ':' + i, row = proofs.get(id);
       if (row.state === 'sent' || row.state === 'revoked') continue;
+      const recoverWork = () => {
+        if (!work) return false;
+        const prior = fence.confirmation({id, hash:notificationKey([chatId,row.text,parent.id])});
+        if (!prior) return false;
+        proofs.confirmWork(id, [prior.providerId], prior.deliveredAt);
+        return true;
+      };
+      // The transport can commit before the timer proof journal. A read
+      // never resends, including after withdrawal, restart or expiry.
+      if (recoverWork()) continue;
       if (row.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
       if (Date.parse(row.expires_at) < now()) { proofs.mark(id, 'revoked'); continue; }
       if (!delegatedTo(await thread(threadId), event.remoteThreadId)) { proofs.mark(id, 'revoked'); continue; }
@@ -195,7 +205,7 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
         const r = await send({chatId, requestId: id, notificationId: id, parentId: parent.id, ...fields,
           ...(i === 0 && quotedMessageId && fields.text !== undefined ? {quotedMessageId} : {})});
         if (r.ok !== true || !r.ids?.length) throw new Error('unconfirmed');
-        if (work) proofs.confirmWork(id, r.ids);
+        if (work) { if (!recoverWork()) throw new Error('work_delivery_receipt_missing'); }
         else { proofs.mark(id, 'sent'); proofs.receipt(id, r.ids); }
         sent++;
       } catch (error) {
@@ -211,7 +221,7 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
         }
         const recovered = fence.unknown({id, hash: notificationKey([chatId, row.text, parent.id]), route: config.routeControl.routeId});
         if (recovered.providerId) {
-          if (work) proofs.confirmWork(id, [recovered.providerId]);
+          if (work) { if (!recoverWork()) throw new Error('work_delivery_receipt_missing'); }
           else { proofs.mark(id, 'sent'); proofs.receipt(id, [recovered.providerId]); }
           sent++;
         }
