@@ -961,6 +961,10 @@ class Ledger:
             inputs = db.execute("SELECT data FROM inputs WHERE json_extract(data,'$.settled') IS NULL ORDER BY rowid").fetchall()
             for (raw,) in inputs:
                 data = json.loads(raw)
+                notice = data.get("activity_notice") or {}
+                if notice.get("thread_work") and (
+                        not getattr(self, "work_notices", False) or notice["until"] <= time.time()):
+                    continue  # Binding changed or evidence expired while the relay was away.
                 if data.get("origin") == "timer":
                     # V1 materializes exactly this shape as the reply's local parent.
                     timer = data.get("timer") or {}

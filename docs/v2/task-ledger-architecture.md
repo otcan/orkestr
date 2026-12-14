@@ -1140,3 +1140,29 @@ The existing footer setting and enrollment gates apply. Numbered questions
 and their revision bindings remain separate. Only the original conversation
 can supply the rows. Opening the overview or seeing a reply never changes
 the task state.
+
+### Background work updates in WhatsApp
+
+A verified owner-only binding with heartbeats enabled reads its own
+`GET /api/v2/conversations/{id}/ledger/whatsapp-activity` snapshot about
+once a minute, including while idle. The endpoint requires adapter
+credentials, ledger enrollment, footer permission and thread visibility.
+Older servers omit the feature. An unreadable snapshot is never evidence
+that work ended. No question text or answer authority travels with a status.
+
+The task identity separates similarly named tasks. The observer uses the
+same lease, dependency and completion checks as the thread overview. A
+live task can produce a start and then an update every five minutes.
+Only a new verified progress mark supplies a new result. A recorded wait,
+blocker or completion produces a change notice. The first snapshot skips
+historical waits and results. A disappeared lease cannot turn a task green.
+The snapshot covers up to 32 priority rows and groups up to five changes
+per message. A short job that starts and ends between reads can have only
+its result observed. External processes without a linked execution or
+explicit evidence remain outside this projection.
+
+The binding commits its cursor and its status export together. A delayed or
+uncertain acknowledgement cannot launch work or produce a second pending
+status. Unsent stale entries are retired and late delivery reports retain
+their original keys. To stop proactive updates use the existing heartbeat
+or footer setting. No deployment needs a new timer or a new chat.
