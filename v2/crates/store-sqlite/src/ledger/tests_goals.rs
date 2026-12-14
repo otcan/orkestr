@@ -409,12 +409,19 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         .unwrap();
     assert_eq!(counter.counters.needs_you, 1);
     assert_eq!(counter.counters.total, 1);
-    assert!(lab
+    // The paused task is visible. Its optional web-only proposal must
+    // supply neither a WhatsApp question nor a numbered answer binding.
+    let footer = lab
         .store()
         .ledger_whatsapp_footer(lab.case.adapter(), lab.case.owner(), &lab.c, "Sample")
         .await
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert!(footer.text.is_empty() && footer.items.is_empty());
+    assert_eq!(
+        footer.work.as_deref(),
+        Some("—\n*This thread*\n🟡 Waiting · Task radar-sample · Paused")
+    );
     let mut forged = ask(&pending.request_key, None);
     forged.question = "Replace the unchanged scope".into();
     assert!(matches!(
