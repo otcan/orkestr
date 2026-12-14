@@ -38,6 +38,11 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
   ];
   const sample = { state: 'Paused', attention: false, observed_ms: Date.now() };
   threads[0].brief = { ...sample, state: 'Internal blocker', attention: true,
+    work: [
+      { state: 'blocked', title: 'Send samples', detail: 'Verify the account' },
+      { state: 'verified', title: 'Test import', expires_ms: Date.now() + 3600000 },
+      { state: 'verified', title: 'Expired sample', expires_ms: Date.now() - 60000 },
+    ],
     reason: 'Unable to verify the sender', actor: 'This thread', next: 'Check the account mapping' };
   threads[1].brief = { ...sample, state: 'Review scheduled', check: '2099-01-02' };
   threads[2].brief = sample;
@@ -54,6 +59,9 @@ export async function taskCenterGoals({ page, state, origin, phone }) {
 
   await page.goto(`${origin}/#ledger/overview`, { waitUntil: 'domcontentloaded' });
   await content('.thread-snapshot', 'Unable to verify the sender');
+  await content('.thread-work','🔴 Blocked · Send samples · Verify the account');
+  await content('.thread-work','🟢 Verified · Test import');
+  await page.waitForFunction(() => document.querySelectorAll('.thread-work li').length === 2);
   assert.equal(await page.$$eval('.thread-snapshot', rows => rows.length), 1);
   assert.equal(await page.$eval('.thread-snapshot', node => node.hash), `#conversation/${A}`);
   assert.equal(await page.$('.thread-snapshot button'), null);

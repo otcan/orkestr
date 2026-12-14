@@ -35,14 +35,27 @@ def prepare(worker, reply_id, text):
 
 
 def append(reply, footer):
-    if footer:
+    if not footer:
+        return
+    work = footer.get("work")
+    if isinstance(work, str) and work:
+        reply["text"] = reply["text"].rstrip() + "\n\n" + work
+        # Freeze the work-only decision for retries, without an items key.
+        # A quoted status update cannot authorize a numbered request.
+        reply[KEY] = {"work": work}
+    if footer.get("text"):
         reply["text"] = reply["text"].rstrip() + "\n\n" + footer["text"]
         reply[KEY] = footer
 
 
 def post_fields(record):
     """Export a pending coordinator post through the same footer format as a final."""
-    if record.get("author") != "coordinator" or record.get("include_needs_you_footer") is not True:
+    if record.get("author") != "coordinator":
+        return {}
+    if record.get("include_needs_you_footer") is not True:
+        work = record.get("thread_work")
+        if isinstance(work, str) and work:
+            return {"text": record["text"].rstrip() + "\n\n" + work}
         return {}
     footer = record.get("needs_you_footer")
     if not (isinstance(footer, dict) and isinstance(footer.get("text"), str)

@@ -367,11 +367,11 @@ function footerMessageType(deliveryType = "", message = {}) {
 // Its standalone delivery must remain final for acknowledgements and retries.
 // Keep words for screen readers. A finished turn makes no claim about task success.
 const coordinatorStates = new Map([
-  ["Coordinator · Working", { label: "🟢 Working", type: "update" }],
-  ["Coordinator · Starting", { label: "🟠 Starting", type: "update" }],
+  ["Coordinator · Working", { label: "🔵 Working", type: "update" }],
+  ["Coordinator · Starting", { label: "Starting", type: "update" }],
   ["Coordinator · Interrupted", { label: "🔴 Interrupted", type: "update" }],
-  ["Coordinator · Answer part", { label: "🟢 Answer part", type: "update" }],
-  ["Coordinator · Finished", { label: "🔵 Finished", type: "final" }],
+  ["Coordinator · Answer part", { label: "Answer part", type: "update" }],
+  ["Coordinator · Finished", { label: "Reply", type: "final" }],
 ]);
 
 function coordinatorPostActivity(message, messages) {

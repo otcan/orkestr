@@ -199,7 +199,12 @@ export function needsYouReplyPart(entries, text) {
 
 export function scopedGroupReplyChunks({text, message, thread, messages, config, formatter, env = process.env, deliveryType = 'final'}) {
   const needsYou = ['final', 'timer_reply'].includes(deliveryType) ? needsYouBlock(text) : null;
-  const draft = needsYou ? text.trim().slice(0, -needsYou.length).trimEnd() : text;
+  const withoutQuestions = needsYou ? text.trim().slice(0, -needsYou.length).trimEnd() : text;
+  // Keep the bounded display block on the last part, outside the body
+  // budget. The separate Needs you suffix retains its own receipt identity.
+  const work = ['final', 'timer_reply'].includes(deliveryType)
+    ? withoutQuestions.match(/\n\n(—\n\*This thread\*(?:\n(?:🔵 Working|🟢 Verified|🟡 Waiting|🔴 Blocked|🟠 Needs you) · [^\n]{1,140}){1,5})$/u)?.[1] : null;
+  const draft = work ? withoutQuestions.slice(0, -work.length).trimEnd() : withoutQuestions;
   const clean = formatter ? formatter.stripWhatsAppDebugFooter(draft) : draft;
   const prefix = String(config.replyPrefix || '').trim();
   const content = prefix && !clean.toLowerCase().startsWith(prefix.toLowerCase()) ? `${prefix} ${clean}` : clean;
@@ -213,6 +218,7 @@ export function scopedGroupReplyChunks({text, message, thread, messages, config,
     suffix = `\n\n${footer}`;
   }
   if (needsYou) suffix = `\n\n${needsYou}${suffix}`;
+  if (work) suffix = `\n\n${work}${suffix}`;
   // Entries are exactly what is sent: the bridge trims outbound text, so an
   // untrimmed entry would no longer match its frozen timer proof.
   const body = content.trim();

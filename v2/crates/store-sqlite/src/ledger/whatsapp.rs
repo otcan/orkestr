@@ -10,6 +10,9 @@ const OPTION_LABEL_MAX: usize = 48;
 #[derive(Debug, Serialize)]
 pub struct WhatsappLedgerFooter {
     pub text: String,
+    /// Never counted as numbered questions or included in answer binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
     /// The exact revisions whose WhatsApp answer forms were shown.
     pub items: Vec<WhatsappLedgerItem>,
 }
@@ -25,7 +28,8 @@ impl Store {
     ) -> Result<Option<WhatsappLedgerFooter>> {
         let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
         let owner = owner.to_string();
-        let conversation = conversation.to_string();
+        let scope = conversation;
+        let conversation = scope.to_string();
         let adapter: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash=? AND owner_id=? AND kind IN ('machine','service_browser'))",
         )
@@ -57,7 +61,19 @@ impl Store {
                     sourced.insert(request.id);
                 }
             }
-            render(&requests, final_text, &sourced)
+            let mut footer = render(&requests, final_text, &sourced);
+            // Optional status must never prevent an answer or approval from
+            // reaching the owner. Never include request text in the work list.
+            if let Ok(Some(work)) = work_block(&mut tx, &owner, scope).await {
+                footer
+                    .get_or_insert_with(|| WhatsappLedgerFooter {
+                        text: String::new(),
+                        items: Vec::new(),
+                        work: None,
+                    })
+                    .work = Some(work);
+            }
+            footer
         } else {
             None
         };
@@ -149,6 +165,7 @@ fn render(
         lines.push(WEB_LINK.into());
     }
     Some(WhatsappLedgerFooter {
+        work: None,
         text: format!(
             "—\n*Needs you here ({})*\n{}",
             requests.len(),
@@ -173,4 +190,28 @@ fn short_line(text: &str, max_chars: usize) -> String {
         Some((end, _)) => format!("{}…", line[..end].trim_end()),
         None => line,
     }
+}
+
+async fn work_block(
+    c: &mut SqliteConnection,
+    owner: &str,
+    scope: &ConversationId,
+) -> Result<Option<String>> {
+    task_center::visible_conversation(c, owner, scope).await?;
+    let here = scope.to_string();
+    let now = now_ms();
+    let page = goals::list(c, owner, &here, now).await?;
+    if !page.goals_enabled && !page.goals.is_empty() {
+        return Ok(None);
+    }
+    let rows = super::thread_work::read(c, owner, &here, now, &page.goals).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let lines = rows
+        .iter()
+        .map(ThreadWork::line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Some(format!("—\n*This thread*\n{lines}")))
 }

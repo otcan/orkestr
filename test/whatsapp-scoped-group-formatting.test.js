@@ -253,3 +253,19 @@ test('Needs you stays on one text part of multipart and document replies', () =>
   assert.ok(document[1].document.text.endsWith('word1999'));
   assert.equal(needsYouReplyPart(['A legacy clipped preview'], text), -1);
 });
+
+test('thread work stays together on the last part without becoming an answer target', () => {
+  const work = '\n\n—\n*This thread*\n🔴 Blocked · Export · Missing source\n🟢 Verified · Import';
+  const ask = '\n\n—\n*Needs you here (1)*\n2 · Use the draft? Reply 2 yes / 2 no';
+  for (const body of [words(840), words(9000)]) {
+    const only = chunk(body + work);
+    assert.ok(only.filter(e => typeof e === 'string').at(-1).endsWith(work));
+    assert.equal(needsYouReplyPart(only, body + work), null);
+    const both = chunk(body + work + ask);
+    const index = needsYouReplyPart(both, body + work + ask);
+    assert.ok(index >= 0);
+    assert.ok(both[index].endsWith(work + ask));
+    assert.equal(both.filter(e => typeof e === 'string' && e.includes('*This thread*')).length, 1);
+    assert.ok(!both.at(-1)?.document?.text.includes('*This thread*'));
+  }
+});

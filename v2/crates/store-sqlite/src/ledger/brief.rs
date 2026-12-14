@@ -39,7 +39,7 @@ fn actor(who: &ResponsibleParty, here: &str) -> Option<String> {
         ResponsibleParty::Unknown => None,
     }
 }
-fn date(ms: i64) -> Option<String> {
+pub(super) fn date(ms: i64) -> Option<String> {
     jiff::Timestamp::from_millisecond(ms)
         .ok()
         .map(|t| t.strftime("%Y-%m-%d %H:%M UTC").to_string())
@@ -133,6 +133,7 @@ pub(super) async fn read(
         view.next = Some(short(&after));
         view.attention = true;
     }
+    view.work = super::thread_work::read(c, owner, here, now, goals).await?;
     Ok(view)
 }
 
@@ -150,6 +151,7 @@ fn project(
     let task = task.as_ref();
     let active = goal.filter(|g| g.state.status == GoalStatus::Active);
     let mut view = ThreadBrief {
+        work: Vec::new(),
         state: "No active work".into(),
         attention: false,
         goal: goal.map(|g| short(&g.state.title)),

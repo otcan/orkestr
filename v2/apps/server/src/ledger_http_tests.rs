@@ -465,6 +465,28 @@ async fn whatsapp_footer_requires_adapter_credentials_and_enrollment() {
     )
     .await;
     assert_eq!(status, 201, "{task}");
+    let posts = case.path("/posts");
+    let status_post = json!({"request_key":"status-reply","author":"coordinator","label":"Coordinator · Finished","text":"Here is the report."});
+    assert_eq!(
+        owner_post(&case, &posts, &status_post.to_string()).await.0,
+        201
+    );
+    let (_, pending) = send(
+        &case.state,
+        "GET",
+        &case.path("/posts?pending=true"),
+        &[&case.auth()],
+        "",
+    )
+    .await;
+    let post = &pending["posts"][0];
+    assert!(post["thread_work"]
+        .as_str()
+        .unwrap()
+        .contains("Proposal cover page"));
+    assert!(post.get("needs_you_footer").is_none());
+    let (_, history) = send(&case.state, "GET", &posts, &[&case.auth()], "").await;
+    assert!(history["posts"][0].get("thread_work").is_none());
     let (status, request) = send(
         &case.state,
         "POST",

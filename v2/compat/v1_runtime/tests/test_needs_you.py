@@ -37,6 +37,19 @@ class NeedsYouTests(unittest.TestCase):
             return 200, {"footer": self.footer}
         return self.original(method, route, **kwargs)
 
+    def test_work_only_has_no_answer_binding_and_keeps_numbered_suffix_last(self):
+        work = "—\n*This thread*\n🟡 Waiting · Report · Review scheduled"
+        for footer in [dict(text="", items=[], work=work), dict(self.footer, work=work)]:
+            reply = {"text":"Update"}
+            needs_you.append(reply, footer)
+            self.assertTrue(reply["text"].startswith("Update\n\n" + work))
+            self.assertEqual(reply["text"].count(work), 1)
+            if footer["text"]:
+                self.assertTrue(reply["text"].endswith(FOOTER))
+                self.assertEqual(reply[needs_you.KEY]["items"], self.footer["items"])
+            else:
+                self.assertNotIn("items", reply[needs_you.KEY])
+
     def test_progress_has_no_footer_and_final_reuses_its_journaled_text(self):
         self.original = self.peer.request
         phase = ["running"]

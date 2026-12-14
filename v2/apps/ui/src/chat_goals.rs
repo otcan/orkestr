@@ -122,6 +122,9 @@ pub fn ChatGoals(conversation: String) -> Element {
                     GoalEditor { conversation: conversation_id.clone(), total }
                 }
             }
+            if let Some(brief) = goals.and_then(|page|page.brief.as_ref()).filter(|b|!b.work.is_empty()) {
+                crate::thread_overview::WorkList {rows:brief.work.clone()}
+            }
             if let Some(brief) = goals.and_then(|page|page.brief.as_ref()).filter(|b|b.goal.is_some() || b.attention || b.next.is_some() || b.result.is_some()) {
                 details { class:"thread-brief-line",
                     summary {

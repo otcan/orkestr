@@ -121,6 +121,21 @@ class PostTests(Base):
         replies = [m for m in self.ledger.messages() if m["role"] == "assistant"]
         self.assertEqual([r["text"] for r in replies], ["Deploy finished.\n\nAll checks green."])
 
+    def test_status_is_distinct_from_permission_to_display_requests(self):
+        work = "—\n*This thread*\n🔵 Working · Review report"
+        row = post(label="Coordinator · Working", thread_work=work,
+                   needs_you_footer={"text":"Hidden question", "items":[{"number":3,"revision":1}]})
+        self.peer.posts = [row]
+        self.worker.run_once(_Stop())
+        _, reply = self.ledger.messages()
+        self.assertEqual(reply["text"], row["text"] + "\n\n" + work)
+        replay, existed = self.ledger.enqueue_post(dict(row, thread_work="newer"))
+        self.assertTrue(existed)
+        self.assertEqual(replay["text"], reply["text"])
+        self.assertNotIn("needsYou", replay)
+        other, _ = self.ledger.enqueue_post(dict(row, id=str(uuid.uuid4()), author="operator"))
+        self.assertEqual(other["text"], row["text"])
+
     def test_coordinator_footer_persists_delivery_evidence(self):
         footer = {"text": "—\n*Needs you here (1)*\n7 · asked by coordinator · Which address? Reply 7 + answer",
                   "items": [{"number": 7, "revision": 2}]}

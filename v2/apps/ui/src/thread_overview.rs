@@ -6,7 +6,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
-    ledger::ThreadBrief,
+    ledger::{ThreadBrief, ThreadWork},
     task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary},
 };
 
@@ -62,6 +62,9 @@ pub fn ThreadOverview() -> Element {
                                         h4 {"{conversation_title(&row.conversation)}"}
                                         if let Some(brief)=&row.brief {
                                             span {class:"thread-state","data-attention":brief.attention,"{brief.state}"}
+                                            if !brief.work.is_empty() {
+                                                WorkList {rows:brief.work.clone()}
+                                            }
                                             if let Some(line)=brief.owner_action.as_ref().or(brief.reason.as_ref())
                                                 .or(brief.result.as_ref()).or(brief.next.as_ref()).or(brief.goal.as_ref()) {
                                                 span {class:"thread-headline",
@@ -125,6 +128,25 @@ pub fn BriefContent(brief: ThreadBrief) -> Element {
             if let Some(next)=brief.next {dt{"Next"} dd{"{next}"}}
             if let Some(actor)=brief.actor {dt{"Who"} dd{"{actor}"}}
             if let Some(check)=brief.check {dt{"Check"} dd{"{check}"}}
+        }
+    }
+}
+
+#[component]
+pub fn WorkList(rows: Vec<ThreadWork>) -> Element {
+    let now = (use_context::<crate::ledger_controller::LedgerState>().clock)();
+    let lines: Vec<_> = rows
+        .iter()
+        .filter(|row| row.expires_ms.is_none_or(|end| now < end))
+        .take(5)
+        .map(ThreadWork::line)
+        .collect();
+    if lines.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul {class:"thread-work", "aria-label":"Work in this thread",
+            for line in lines { li {"{line}"} }
         }
     }
 }
