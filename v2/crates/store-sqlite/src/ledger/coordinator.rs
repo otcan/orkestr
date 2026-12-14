@@ -44,7 +44,7 @@ async fn coordinator_owner(c: &mut Conn, token_hash: &str, conversation: &str) -
 }
 
 impl Store {
-    async fn ledger_coordinator_scope(
+    pub(super) async fn ledger_coordinator_scope(
         &self,
         secret: &str,
         conversation: &ConversationId,

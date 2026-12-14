@@ -5,6 +5,10 @@ use orkestr_v2_contracts::ledger::CoordinatorCommandEnvelope;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route(
+            "/api/v2/conversations/{id}/ledger/iteration-setup",
+            post(iteration_setup),
+        )
+        .route(
             "/api/v2/conversations/{id}/ledger/coordinator-commands",
             post(command),
         )
@@ -76,4 +80,22 @@ async fn answers(
         Json(serde_json::json!({ "events": events })),
     )
         .into_response())
+}
+
+async fn iteration_setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<orkestr_v2_store_sqlite::ledger::IterationSetup>, JsonRejection>,
+) -> Result<Response, Error> {
+    let view = state
+        .store
+        .coordinator_iteration_setup(
+            scoped_bearer(&headers)?,
+            &conversation(&id)?,
+            body(request)?,
+        )
+        .await
+        .map_err(coordinator_failure)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(view)).into_response())
 }

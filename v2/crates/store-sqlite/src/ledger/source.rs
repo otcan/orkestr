@@ -43,6 +43,24 @@ pub(super) async fn owner_message(
     })
 }
 
+impl OwnerMessage {
+    /// A privileged setup instruction must occupy the entire owner input.
+    /// The normal task parser also strips bracketed paragraphs from chat
+    /// text. Never discard such a qualification for this operation.
+    pub(super) fn exact_setup_instruction(&self, instruction: &str) -> bool {
+        if self.text == instruction {
+            return true;
+        }
+        self.adapter_input
+            && self.text.split_once("\n\n").is_some_and(|(header, text)| {
+                header.starts_with("[WhatsApp: ")
+                    && header.ends_with(']')
+                    && !header.contains(['\n', '\r'])
+                    && text == instruction
+            })
+    }
+}
+
 pub(super) struct OwnerInput {
     pub channel: LedgerChannel,
     pub text: String,

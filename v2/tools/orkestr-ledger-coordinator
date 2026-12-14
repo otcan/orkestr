@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -ISB
-"""Open, revise, close or read coordinator cards for the configured conversation."""
+"""Manage coordinator cards and delegated iteration setup in the configured conversation."""
 import argparse
 import http.client
 import json
@@ -14,6 +14,8 @@ from compat import service_client
 
 CONFIG = "/etc/orkestr-services/ledger-coordinator/client.json"
 CREDENTIAL = "/etc/orkestr-services/ledger-coordinator/credential.json"
+ITERATION_CONFIG = "/etc/orkestr-services/ledger-iteration-setup/client.json"
+ITERATION_CREDENTIAL = "/etc/orkestr-services/ledger-iteration-setup/credential.json"
 PAGE = 100
 RESPONSE_MAX = 2 * 1024 * 1024
 ERROR_CODE = re.compile(r"(?:unauthorized|ledger_[a-z_]{1,60})")
@@ -42,14 +44,15 @@ def read_config(path):
 
 
 class CoordinatorClient:
-    def __init__(self):
+    def __init__(self, *, iteration=False):
         if os.geteuid() != 0:
             raise service_client.ServiceError("root_service_required")
-        config = read_config(CONFIG)
-        service_client.require(config["credentials_path"] == CREDENTIAL, "credential_path_refused")
-        service_client.protected(CREDENTIAL, 0o600)
+        config = read_config(ITERATION_CONFIG if iteration else CONFIG)
+        credential = ITERATION_CREDENTIAL if iteration else CREDENTIAL
+        service_client.require(config["credentials_path"] == credential, "credential_path_refused")
+        service_client.protected(credential, 0o600)
         client, _ = service_client.runtime(config)
-        self.token = client.credentials(CREDENTIAL)["service_token"]
+        self.token = client.credentials(credential)["service_token"]
         conversation = config["conversation_id"]
         service_client.require(str(uuid.UUID(conversation)) == conversation and uuid.UUID(conversation).int,
                                "conversation_scope_refused")
@@ -105,6 +108,31 @@ def option(raw):
     return {"key": key, "label": label}
 
 
+def iteration_request(args, stream):
+    body = {"operation": args.mode.replace("-", "_")}
+    if args.mode != "dry-run":
+        body["owner_message_id"] = str(args.owner_message)
+    if args.mode != "read":
+        def unique_plan(pairs):
+            plan = dict(pairs)
+            service_client.require(len(pairs) == len(plan), "ledger_invalid_plan")
+            return plan
+
+        try:
+            raw = stream.read(16385)
+            service_client.require(len(raw) <= 16384, "ledger_invalid_plan")
+            plan = json.loads(raw, object_pairs_hook=unique_plan)
+        except (ValueError, RecursionError):
+            raise service_client.ServiceError("ledger_invalid_plan") from None
+        service_client.require(
+            type(plan) is dict and set(plan) == {"goal", "objective", "task", "done_when"}
+            and all(type(field) is str and field.strip() for field in plan.values()),
+            "ledger_invalid_plan",
+        )
+        body["plan"] = plan
+    return body
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -119,6 +147,12 @@ def main():
             command.add_argument("--context")
     answers = commands.add_parser("answers")
     answers.add_argument("--since", type=int, default=0, help="last processed event sequence")
+    setup = commands.add_parser("iteration-setup", help="one standing task, three follow-ups, no launch")
+    modes = setup.add_subparsers(dest="mode", required=True)
+    modes.add_parser("dry-run", help="preview a JSON plan from stdin")
+    for mode in ("apply", "read"):
+        operation = modes.add_parser(mode, help="apply the stdin plan" if mode == "apply" else "read the receipt")
+        operation.add_argument("--owner-message", type=uuid.UUID, required=True)
     args = parser.parse_args()
     if args.action == "answers" and not 0 <= args.since < (1 << 63):
         parser.error("--since must be a nonnegative event sequence")
@@ -128,12 +162,17 @@ def main():
         if args.kind == "information" and args.option:
             parser.error("information requests take no options")
     command_id = None
-    if args.action != "answers":
+    if args.action not in ("answers", "iteration-setup"):
         command_id = args.command_id or f"coordinator:{uuid.uuid4()}"
         if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", command_id):
             parser.error("invalid --command-id")
         print(f"command_id={command_id}", file=sys.stderr)
     try:
+        if args.action == "iteration-setup":
+            body = iteration_request(args, sys.stdin)
+            result = CoordinatorClient(iteration=True).request("POST", "iteration-setup", body)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         client = CoordinatorClient()
         if args.action == "answers":
             return show_answers(client, args.since)
