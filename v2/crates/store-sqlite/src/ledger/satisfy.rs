@@ -139,7 +139,7 @@ pub(super) async fn satisfy(
             parent: parent.map(|(id, _)| id),
             hop: hop.min(i64::from(LEDGER_SYSTEM_HOP_CEILING)),
             due_ms: ctx.now,
-            run,
+            run: Some(run),
         },
     )
     .await?;

@@ -105,6 +105,13 @@ export async function goalBar({ page, state, origin, phone }) {
     scroll.dispatchEvent(new Event('scroll'));
   });
   await page.waitForSelector('.jump-latest', { visible: true });
+  const jump = await page.$eval('.jump-latest', button => {
+    const bounds = button.getBoundingClientRect();
+    const scroll = document.querySelector('.conversation-scroll').getBoundingClientRect();
+    return { top: bounds.top, height: bounds.height, transcriptBottom: scroll.bottom };
+  });
+  assert.ok(jump.top >= jump.transcriptBottom, 'Jump to latest stays outside the transcript');
+  if (phone) assert.ok(jump.height >= 44, 'Jump to latest has a 44px touch target');
   await page.click('.jump-latest');
   await page.waitForFunction(selector => document.querySelector(selector)?.dataset.pinned === 'true', {}, transcript);
 
@@ -125,7 +132,6 @@ export async function goalBar({ page, state, origin, phone }) {
   await page.click('.connection-bar button');
   await page.waitForSelector('.conversation-scroll .empty-conversation[role=alert]', { hidden: true });
   assert.equal(await page.$eval('.conversation-scroll', el => getComputedStyle(el).gridRowStart), 'transcript');
-  assert.equal(await page.$eval('.jump-latest-anchor', el => getComputedStyle(el).gridRowStart), 'jump');
 
 
   const blocked = await page.evaluateOnNewDocument(() => {

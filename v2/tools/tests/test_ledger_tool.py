@@ -103,6 +103,76 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
 
+    def test_goal_iteration_uses_exact_evidence_and_scoped_command(self):
+        FakeV2.answer = (200, receipt(kind='goal.iteration_result', applied=False,
+                                      note='continuous_result_already_recorded'))
+        code, _, err = self.run_cli('goal-iteration-result', TASK, MESSAGE,
+                                    '--expected-goal-revision', '2', '--expected-task-revision', '3',
+                                    '--expected-policy-revision', '4', '--outcome', 'negative',
+                                    '--command-id', 'stable-result')
+        self.assertEqual(code, 0)
+        self.assertIn('Already recorded', err)
+        self.assertEqual(self.sent(), {'command_id': 'stable-result', 'command': {
+            'kind': 'goal.iteration_result', 'goal_id': TASK, 'evidence_id': MESSAGE,
+            'expected_goal_revision': 2, 'expected_task_revision': 3,
+            'expected_policy_revision': 4, 'outcome': 'negative',
+        }})
+
+    def test_unassigned_uses_original_source_key_and_scoped_readback(self):
+        state = {'run_id': TASK, 'source_message_id': MESSAGE, 'source_sequence': 8, 'declared_ms': 1000,
+                 'next_action': 'Verify the synthetic task link'}
+        FakeV2.answer = (201, receipt(kind='work.unassigned', unassigned_work=state))
+        code, _, err = self.run_cli('work-unassigned', '--run', TASK, '--source-message', MESSAGE,
+                                    '--next-action', state['next_action'])
+        self.assertEqual(code, 0)
+        self.assertIn('thread agent owns reconciliation', err)
+        self.assertEqual(self.sent(), {
+            'command_id': f'unassigned-work:{MESSAGE}',
+            'command': {'kind': 'work.unassigned', 'run_id': TASK, 'source_message_id': MESSAGE,
+                        'next_action': state['next_action']},
+        })
+        scoped = dict(snapshot(), run_id=TASK, input_message_id=MESSAGE,
+                      current_work={'state': 'available', 'unassigned_work': [state]})
+        self.assertIn(f'Unassigned work (input {MESSAGE}): {state["next_action"]}',
+                      LEDGER.snapshot_text(scoped))
+
+    def test_staged_question_reuses_explicit_transport_key_and_prints_exact_line(self):
+        FakeV2.answer = (201, receipt(kind='request.stage', applied=False, note='already_staged',
+                                      staged_question={'number': 4, 'draft': {'question': 'Which format?'}}))
+        args = ['request-open', '--in-thread', '--task', TASK, '--key', 'synthetic-format',
+                '--kind', 'information', '--question', 'Which format?', '--context', 'Either is valid',
+                '--after-answer', 'Continue the report']
+        code, _, err = self.run_cli(*args, '--command-id', 'stable-stage-transport')
+        self.assertEqual(code, 0)
+        self.assertIn('R-4 Which format?', err)
+        self.assertEqual(self.sent()['command_id'], 'stable-stage-transport')
+        self.assertEqual(self.sent()['command']['kind'], 'request.stage')
+        FakeV2.calls = []
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        first = self.sent()['command_id']
+        FakeV2.calls = []
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertNotEqual(first, self.sent()['command_id'])
+
+    def test_historical_adoption_submits_provenance_without_delivery_prompt(self):
+        FakeV2.answer = (201, receipt(kind='request.adopt_question', request=REQ_REF))
+        code, _, err = self.run_cli(
+            'request-adopt-question', TASK, '--goal', REQUEST, '--goal-revision', '2',
+            '--task-revision', '3', '--source-event', MESSAGE, '--source-sequence', '7',
+            '--question', 'Which format?', '--context', 'The report needs a format',
+            '--after-answer', 'Render the report', '--command-id', 'stable-adoption')
+        self.assertEqual(code, 0)
+        self.assertIn('Do not repeat it.', err)
+        self.assertNotIn('Include R-4', err)
+        sent = self.sent()
+        self.assertEqual(sent['command_id'], 'stable-adoption')
+        self.assertEqual(sent['command'], {
+            'kind': 'request.adopt_question', 'task_id': TASK, 'goal_id': REQUEST,
+            'expected_task_revision': 3, 'expected_goal_revision': 2,
+            'source': {'completion_event_id': MESSAGE, 'acceptance_sequence': 7},
+            'question': 'Which format?', 'context': 'The report needs a format',
+            'after_answer': 'Render the report'})
+
     def test_goal_commands_forward_only_sparse_fields_and_reuse_explicit_ids(self):
         for argv, kind, expected in (
             (['goal-update', TASK, '--blockers', '[]', '--next-step', 'Verify the sample'],
@@ -165,6 +235,16 @@ class LedgerCli(unittest.TestCase):
               '--action-digest', DIGEST, '--action-summary', 'Send v3'],
              {'kind': 'request.open', 'request_key': 'ap', 'request_kind': 'approval', 'question': 'Q',
               'after_answer': 'A', 'action': {'digest': DIGEST, 'summary': 'Send v3'}}),
+            (['request-publish', '--key', 'addr', '--kind', 'information', '--question', 'Q', '--after-answer', 'A'],
+             {'kind': 'request.publish', 'request': {'request_key': 'addr', 'request_kind': 'information',
+              'question': 'Q', 'after_answer': 'A'}}),
+            (['request-publish', '--key', 'adopt', '--kind', 'information', '--question', 'Q', '--after-answer', 'A',
+              '--source-kind', 'post', '--source-id', MESSAGE],
+             {'kind': 'request.publish', 'request': {'request_key': 'adopt', 'request_kind': 'information',
+              'question': 'Q', 'after_answer': 'A'}, 'source': {'kind': 'post', 'id': MESSAGE}}),
+            (['request-attach-source', REQUEST, '--revision', '2', '--source-kind', 'result', '--source-id', MESSAGE, '--task', TASK],
+             {'kind': 'request.attach_source', 'request_id': REQUEST, 'expected_request_revision': 2,
+              'source': {'kind': 'result', 'id': MESSAGE}, 'task_id': TASK}),
             (['request-cancel', REQUEST], {'kind': 'request.cancel', 'request_id': REQUEST}),
             (['request-cancel', REQUEST, '--reason', 'moot'],
              {'kind': 'request.cancel', 'request_id': REQUEST, 'reason': 'moot'}),
@@ -458,7 +538,7 @@ class LedgerWaits(unittest.TestCase):
         for text in ('[Automatic continuation by the system, not an owner message]',
                      "standing authority of this chat's scheduled timers", 'approves nothing',
                      'Sends or outreach to third parties, money, production changes, credentials and deletions',
-                     'request-open --kind approval', 'stop after 3 in a row', 'never invent evidence'):
+                     'request-publish --kind approval', 'stop after 3 in a row', 'never invent evidence'):
             self.assertIn(text, flat)
         for code in ('ledger_wait_out_of_range', 'ledger_dependency_cycle', 'ledger_run_budget_spent',
                      'ledger_upstream_not_completed', 'ledger_dependency_is_wait'):

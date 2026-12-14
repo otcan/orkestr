@@ -452,12 +452,13 @@ impl Store {
 }
 
 /// Snapshot columns for one `messages m` row. `a` and `s` are its author and
-/// request source; both subqueries are bounded unique-index lookups.
+/// request source; revision lookups use the target or notice indexes.
 pub(crate) const SNAPSHOT_COLUMNS: &str = "a.author AS revision_author,s.session_kind AS revision_session,
  (SELECT json_object('revision',v.revision,'kind',v.kind,'text',v.text,'source',v.source,'revised_at_ms',v.created_at_ms)
   FROM message_revisions v WHERE v.target_message_id=m.id AND v.part=0 ORDER BY v.revision DESC LIMIT 1) AS revision_latest,
  (SELECT json_object('target_message_id',n.target_message_id,'change',json_object('revision',n.revision,'kind',n.kind,'text',n.text,'source',n.source,'revised_at_ms',n.created_at_ms),'agent_notified',json(iif(n.agent_notified=1,'true','false')),'agent_saw_earlier_text',json(iif(n.agent_saw_earlier_text=1,'true','false')),'part',json(iif(n.part=1,'true','false')))
-  FROM message_revisions n WHERE n.notice_message_id=m.id) AS revision_notice";
+  FROM message_revisions n WHERE n.notice_message_id=m.id) AS revision_notice,
+ EXISTS(SELECT 1 FROM message_revisions p WHERE p.target_message_id=m.id AND p.part=1) AS revision_part";
 pub(crate) const SNAPSHOT_JOINS: &str = "LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id";
 
 /// The revision facts of one snapshot row; `None` for a row with none to show.
@@ -468,6 +469,7 @@ pub(crate) fn snapshot_state(row: &SqliteRow) -> Option<MessageRevisionState> {
     let notice_for: Option<MessageRevisionNotice> = row
         .get::<Option<String>, _>("revision_notice")
         .and_then(|json| serde_json::from_str(&json).ok());
+    let part_revised: bool = row.get("revision_part");
     let deleted = latest
         .as_ref()
         .is_some_and(|summary| summary.kind == MessageRevisionKind::Delete);
@@ -480,11 +482,14 @@ pub(crate) fn snapshot_state(row: &SqliteRow) -> Option<MessageRevisionState> {
             author.as_deref(),
             session.as_deref(),
         );
-    (can_revise || latest.is_some() || notice_for.is_some()).then_some(MessageRevisionState {
-        can_revise,
-        latest,
-        notice_for,
-    })
+    (can_revise || part_revised || latest.is_some() || notice_for.is_some()).then_some(
+        MessageRevisionState {
+            can_revise,
+            part_revised,
+            latest,
+            notice_for,
+        },
+    )
 }
 
 #[cfg(test)]

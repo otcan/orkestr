@@ -79,9 +79,11 @@ fn task_columns() -> String {
               AND r.kind='review' AND NOT {HAS_RESULT}) AS review_without_result,
           EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='response_received'
               AND {UNEXPIRED}) AS validating_answer,
-          EXISTS(SELECT 1 FROM ledger_task_runs l
+          (SELECT p.id FROM ledger_task_runs l
               JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.state IN ('starting','running')) AS running,
+              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.conversation_id=t.conversation_id
+              AND p.state IN ('starting','running')
+              ORDER BY l.linked_ms DESC,l.rowid DESC LIMIT 1) AS active_run_id,
           (SELECT p.state FROM ledger_task_runs l
               LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
               WHERE l.task_id=t.id AND l.owner_id=t.owner_id
@@ -95,8 +97,19 @@ fn task_columns() -> String {
           (SELECT s.deferral FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
               WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
               ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
-          EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-              AND w.state='waiting') AS dependency")
+          (EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
+              AND w.state='waiting') OR EXISTS(SELECT 1 FROM ledger_work_fields f
+                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND json_extract(f.fields,'$.wait.kind')='conditions'
+                  AND json_array_length(f.fields,'$.wait.conditions')>0)) AS dependency,
+          (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
+              WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
+                  SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j
+                  WHERE json_extract(j.value,'$.task_id')=t.id
+                    AND json_extract(j.value,'$.expected_revision')=t.revision LIMIT 1)
+              ELSE NULL END
+           FROM ledger_turn_affected_tasks a JOIN ledger_turn_dispositions d ON d.run_id=a.run_id
+           WHERE a.task_id=t.id AND d.owner_id=t.owner_id
+           ORDER BY d.created_ms DESC,d.rowid DESC LIMIT 1) AS work_disposition")
 }
 
 pub(super) fn task_by_id() -> String {
@@ -211,11 +224,14 @@ pub(super) fn task_details() -> String {
 }
 
 fn directory_rows(source: &str, position: &str) -> String {
+    let unassigned = super::super::unassigned_work::projection_sql("v.conversation_id", "1");
     format!("SELECT v.conversation_id,v.name,{position} AS row_sequence,
         n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0 AS enrolled,
         coalesce(p.source, CASE WHEN n.conversation_id IS NOT NULL THEN 'manual' END) AS enrollment_source,
         CASE WHEN r.enabled=1 THEN 'restricted' WHEN p.opted_out=1 THEN 'opted out' END AS excluded_reason,
-        p.revision AS policy_revision
+        p.revision AS policy_revision,
+        CASE WHEN n.conversation_id IS NOT NULL AND coalesce(p.opted_out,0)=0
+          AND coalesce(r.enabled,0)=0 THEN ({unassigned}) END AS unassigned_work
      FROM {source} v
      LEFT JOIN ledger_enrollments n ON n.owner_id=?1 AND n.conversation_id=v.conversation_id
      LEFT JOIN ledger_enrollment_policy p ON p.owner_id=?1 AND p.conversation_id=v.conversation_id

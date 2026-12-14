@@ -185,6 +185,67 @@ pub struct NeedsYouRequest {
     pub task_short_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_review: Option<GoalReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RequestSource>,
+    /// Present only when the current request has a verified accepted question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_anchor: Option<QuestionAnchor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnchor {
+    pub completion_event_id: crate::EventId,
+    pub acceptance_sequence: i64,
+}
+
+pub const HISTORICAL_QUESTION_KEY_PREFIX: &str = "historical-question:";
+
+impl LedgerRequest {
+    pub fn requires_historical_question_anchor(&self) -> bool {
+        self.delivery == RequestDelivery::WebOnly
+            && self.kind == RequestKind::Information
+            && self.request_key.starts_with(HISTORICAL_QUESTION_KEY_PREFIX)
+    }
+}
+
+impl QuestionAnchor {
+    pub fn historical_request_key(&self) -> String {
+        format!(
+            "{HISTORICAL_QUESTION_KEY_PREFIX}{}",
+            self.completion_event_id
+        )
+    }
+
+    /// Proof for the narrowly scoped adoption of a whole historical reply.
+    pub fn matches_historical_request(&self, request: &LedgerRequest, text: &str) -> bool {
+        request.requires_historical_question_anchor()
+            && request.request_key == self.historical_request_key()
+            && is_exact_historical_question(text, &request.question)
+    }
+}
+
+pub fn is_exact_historical_question(text: &str, question: &str) -> bool {
+    // Historical replies have no R-number. A quote, excerpt or Markdown
+    // block cannot establish that the reply asked this question.
+    text.trim_end_matches(['\r', '\n']) == question
+        && question == question.trim()
+        && question.starts_with(char::is_alphanumeric)
+        && question.ends_with('?')
+        && !question.contains(['\n', '\r', '\\', '`', '<', '>'])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalReview {
+    pub goal_id: LedgerGoalId,
+    pub current_objective: Option<String>,
+}
+
+impl NeedsYouRequest {
+    pub fn is_optional_goal_review(&self) -> bool {
+        self.goal_review.is_some() && !self.request.blocking
+    }
 }
 
 /// `GET /api/v2/ledger/needs-you`. Counts include requests outside the card limit.
@@ -193,6 +254,8 @@ pub struct NeedsYouSnapshot {
     pub items: Vec<NeedsYouRequest>,
     pub by_conversation: std::collections::BTreeMap<String, u32>,
     pub total: u64,
+    #[serde(default)]
+    pub optional_goal_reviews: u64,
     pub truncated: bool,
     /// Also wakes an open Tasks view when a ledger event changes its details.
     pub snapshot_sequence: i64,
@@ -215,6 +278,8 @@ pub struct LedgerOverview {
 /// `GET /api/v2/ledger/tasks/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerTaskDetail {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_dispositions: Vec<LedgerTurnDisposition>,
     pub task: LedgerTask,
     pub requests: Vec<LedgerRequest>,
     /// Every response to this task's requests, including stale/conflicting.
@@ -234,6 +299,8 @@ pub struct LedgerTaskDetail {
 /// Compact snapshot for an agent run (its own conversation only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerAgentSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_dispositions: Vec<LedgerTurnDisposition>,
     pub conversation_id: uuid::Uuid,
     #[serde(default)]
     pub run_id: Option<uuid::Uuid>,
@@ -248,6 +315,8 @@ pub struct LedgerAgentSnapshot {
     /// Unresolved requests plus requests answered since they were last seen.
     pub requests: Vec<LedgerRequest>,
     pub snapshot_sequence: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_work: Option<CurrentWork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_message_id: Option<uuid::Uuid>,
 }

@@ -246,7 +246,17 @@ impl Store {
         // nor queued.
         if reason == QueuedWindowWithdrawal::InputUnavailable {
             if let Some(row) = by_key(&mut tx, &owner, conversation, request_key).await? {
-                if released_and_available(&mut tx, &owner, conversation, &row).await? {
+                if released_and_available(&mut tx, &owner, conversation, &row).await?
+                    || (row.get::<&str, _>("state") == "queued"
+                        && request_key.starts_with(crate::ledger::system_admit::SYSTEM_WINDOW_KEY)
+                        && super::super::superseded_source::keep_or_retire_continuous_queued_in(
+                            &mut tx,
+                            &owner,
+                            conversation,
+                            &queued_source_request(&row)?,
+                        )
+                        .await?)
+                {
                     let result = queued(&mut tx, &row).await?;
                     tx.commit().await.map_err(db)?;
                     return Ok(result);
@@ -308,19 +318,24 @@ async fn released_and_available(
     if !released {
         return Ok(false);
     }
-    let request = ExecutionWindowRequest {
+    // Any refusal keeps today's withdrawal.
+    Ok(
+        admission::source_in(tx, owner, conversation, &queued_source_request(row)?)
+            .await
+            .is_ok(),
+    )
+}
+
+fn queued_source_request(row: &SqliteRow) -> Result<ExecutionWindowRequest> {
+    Ok(ExecutionWindowRequest {
         request_key: row.get("request_key"),
         input_message_id: MessageId(row.get::<String, _>("message_id").parse().map_err(db)?),
-        input_event_id: EventId(event.parse().map_err(db)?),
+        input_event_id: EventId(row.get::<String, _>("event_id").parse().map_err(db)?),
         input_request_key: row.get("input_request_key"),
         expected_generation: 0,
         window_id: None,
         predecessor_window_id: None,
-    };
-    // Any refusal keeps today's withdrawal.
-    Ok(admission::source_in(tx, owner, conversation, &request)
-        .await
-        .is_ok())
+    })
 }
 
 /// Called inside the admission transaction after the input association commits.

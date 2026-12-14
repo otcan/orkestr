@@ -25,6 +25,7 @@ impl Ctx<'_> {
     }
     pub fn receipt(&self, kind: &str) -> LedgerReceipt {
         LedgerReceipt {
+            turn_disposition: None,
             command_id: self.command_id.to_owned(),
             kind: kind.to_owned(),
             applied: false,
@@ -35,6 +36,8 @@ impl Ctx<'_> {
             work: None,
             goal: None,
             request: None,
+            staged_question: None,
+            unassigned_work: None,
             response: None,
             continuation: None,
             system_continuation: None,
@@ -89,9 +92,36 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::ContinuousGoalPolicy(_),
+        )
+        | (Caller::Agent { .. }, C::ContinuousGoalResult(_) | C::ContinuousGoalDecide(_)) => Ok(()),
+        (
+            _,
+            C::ContinuousGoalPolicy(_) | C::ContinuousGoalResult(_) | C::ContinuousGoalDecide(_),
+        ) => Err(ResourceError::Unauthorized),
+        (Caller::Owner { .. }, C::TurnDisposition(_)) => Err(ResourceError::Unauthorized),
+        (
+            Caller::Owner {
+                channel: LedgerChannel::Web,
+                source_message: None,
+                ..
+            },
+            C::RequestLinkTask(_),
+        ) => Ok(()),
+        (_, C::RequestLinkTask(_)) => Err(ResourceError::Unauthorized),
         (_, C::GoalSet(_)) => super::goals::authorize_set(caller),
         (Caller::Coordinator { .. }, C::RequestOpen(_) | C::RequestCancel(_)) => Ok(()),
-        (Caller::Coordinator { .. }, _) => Err(ResourceError::Unauthorized),
+        (Caller::Coordinator { .. }, _)
+        | (
+            Caller::Owner { .. },
+            C::RequestStage(_) | C::RequestAdoptQuestion(_) | C::WorkUnassigned(_),
+        ) => Err(ResourceError::Unauthorized),
         (Caller::Agent { .. }, C::TaskOwnerCreate(_) | C::TaskOwnerEdit(_)) => {
             Err(ResourceError::Unauthorized)
         }
@@ -108,6 +138,7 @@ fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
             C::TaskCreate(_)
             | C::TaskCheckpoint(_)
             | C::RequestOpen(_)
+            | C::RequestPublish(_)
             | C::RequestBindMessage(_)
             | C::TaskWait(_)
             | C::DependencyRecord(_)
@@ -202,6 +233,9 @@ pub(super) async fn apply_unstored(
     ) {
         super::goals::check_enabled(c, &ctx).await?;
     }
+    if let C::WorkUnassigned(command) = &envelope.command {
+        super::unassigned_work::authorize(c, &ctx, command).await?;
+    }
     let scope = caller.scope();
     let digest = command_digest(&envelope.command)?;
     if let Some(receipt) = replay(c, &ctx.owner, &scope, ctx.command_id, &digest).await? {
@@ -215,6 +249,7 @@ pub(super) async fn apply_unstored(
     }
     let mut owner_edit_effect = EditEffect::None;
     let receipt = match &envelope.command {
+        C::TurnDisposition(command) => super::disposition_record::record(c, &ctx, command).await,
         C::TaskCreate(command) if command.registration.is_some() => {
             super::task_intake::auto_create(c, &ctx, command).await
         }
@@ -223,12 +258,18 @@ pub(super) async fn apply_unstored(
         C::TaskComplete(command) => task_complete(c, &ctx, command).await,
         C::TaskControl(command) => super::control::task_control(c, &ctx, command).await,
         C::RequestOpen(command) => super::request::open(c, &ctx, command).await,
+        C::RequestPublish(command) => super::request_publish::publish(c, &ctx, command).await,
+        C::RequestAttachSource(command) => super::request_source::attach(c, &ctx, command).await,
+        C::RequestStage(command) => super::staged_question::stage(c, &ctx, command).await,
+        C::RequestAdoptQuestion(command) => super::request_adoption::adopt(c, &ctx, command).await,
         C::RequestCancel(command) => super::request::cancel(c, &ctx, command).await,
+        C::RequestLinkTask(command) => super::request_link::link(c, &ctx, command).await,
         C::RequestRespond(command) => {
             let answer = super::respond::Answer {
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: command.source.as_ref(),
                 bound_message: None,
             };
             super::respond::respond(c, &ctx, answer).await
@@ -238,6 +279,7 @@ pub(super) async fn apply_unstored(
                 request: command.request_id,
                 expected_revision: command.expected_request_revision,
                 value: &command.response,
+                source: None,
                 bound_message: Some(command.source_message_id),
             };
             super::respond::respond(c, &ctx, answer).await
@@ -259,6 +301,9 @@ pub(super) async fn apply_unstored(
             super::task_links::link_message(c, &ctx, command, false).await
         }
         C::TaskNotATask(command) => super::task_intake::undo(c, &ctx, command).await,
+        C::ContinuousGoalPolicy(command) => super::continuous::configure(c, &ctx, command).await,
+        C::ContinuousGoalResult(command) => super::continuous::result(c, &ctx, command).await,
+        C::ContinuousGoalDecide(command) => super::continuous::decide(c, &ctx, command).await,
         C::GoalSet(command) => super::goals::set(c, &ctx, command).await,
         C::GoalUpdate(command) => super::goals::update(c, &ctx, command).await,
         C::GoalPropose(command) => super::goals::propose(c, &ctx, command).await,
@@ -266,8 +311,10 @@ pub(super) async fn apply_unstored(
         C::WorkFieldsUpdate(command) => super::work::update_fields(c, &ctx, command).await,
         C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
         C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,
+        C::WorkUnassigned(command) => super::unassigned_work::record(c, &ctx, command).await,
     }?;
     let now = ctx.now;
+    super::disposition::touch(c, &ctx, &receipt).await?;
     Ok(Applied::Fresh(Fresh {
         receipt,
         owner: ctx.owner,
@@ -473,6 +520,11 @@ async fn task_checkpoint(
         .bind(&command.checkpoint).bind(&command.next_step).bind(ctx.now).bind(task.id.to_string())
         .execute(&mut *c).await.map_err(unavailable)?;
     let id = task.id.to_string();
+    if command.next_step.is_some()
+        && task.checkpoint.as_deref() != Some(command.checkpoint.as_str())
+    {
+        super::work_turn::checkpoint(c, ctx, &conversation, &id, task.revision + 1).await?;
+    }
     ctx.log()
         .append(
             c,
@@ -530,6 +582,7 @@ pub(super) async fn task_complete(
         "task.completed",
     )
     .await?;
+    super::goal_completion_fence::record(c, &ctx.owner, &task, task.revision + 1).await?;
     ctx.link(c, task.id).await?;
     let task = load_task(c, &ctx.owner, task.id.0).await?;
     let mut receipt = ctx.receipt("task.complete");

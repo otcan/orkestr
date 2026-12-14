@@ -3,13 +3,17 @@
 //! to `POST /api/v2/ledger/commands`. Receipts never say work "started" or
 //! "resumed": start is observed later, as a continuation in state `started`.
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, ContinuationHold, ContinuationState, DisplayState, LedgerCommand,
-    LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem, NeedsYouRequest,
-    NeedsYouSnapshot, RequestKind, RequestRespond, ResponseValidation, ResponseValue,
+    opening_question, ApprovalDecision, ContinuationHold, ContinuationState, DisplayState,
+    LedgerCommand, LedgerCommandEnvelope, LedgerReceipt, LedgerRequest, LedgerTask, NeedsYouItem,
+    NeedsYouRequest, NeedsYouSnapshot, QuestionAnchor, RequestDelivery, RequestKind,
+    RequestRespond, RequestSourceKind, RequestState, ResponseValidation, ResponseValue,
     TaskControlCommand, TaskControlOp, LEDGER_LINE_MAX, LEDGER_TEXT_MAX,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+mod accepted_response;
+use accepted_response::accepted_text;
 
 /// One snapshot for the global badge, chat badges and both request lists.
 #[derive(Default)]
@@ -18,6 +22,7 @@ pub struct NeedsYou {
     counts: BTreeMap<String, u32>,
     total: u64,
     omitted: u64,
+    optional_goal_reviews: u64,
     sequence: i64,
 }
 
@@ -44,6 +49,7 @@ impl NeedsYou {
             counts: snapshot.by_conversation,
             total: snapshot.total,
             omitted: snapshot.total.saturating_sub(shown),
+            optional_goal_reviews: snapshot.optional_goal_reviews,
             sequence: snapshot.snapshot_sequence,
         }
     }
@@ -64,8 +70,54 @@ impl NeedsYou {
         self.omitted
     }
 
+    pub fn optional_goal_reviews(&self) -> u64 {
+        self.optional_goal_reviews
+    }
+
     pub fn items(&self, thread: &str) -> &[NeedsYouRequest] {
         self.threads.get(thread).map_or(&[], Vec::as_slice)
+    }
+
+    /// Accepted-reply review projection retained for existing consumers.
+    pub fn anchored_requests<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+        source_text: &'a str,
+        now: i64,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            let request = &item.request;
+            item.question_anchor.as_ref() == Some(anchor)
+                && request.state == RequestState::Open
+                && request.expires_ms.is_none_or(|expires| expires > now)
+                && match (request.delivery, request.kind) {
+                    (RequestDelivery::InReply, RequestKind::Approval | RequestKind::Review) => {
+                        opening_question(source_text, &request.short_ref, &request.question)
+                    }
+                    (RequestDelivery::WebOnly, RequestKind::Information) => {
+                        anchor.matches_historical_request(request, source_text)
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    /// Read-only pointers back to canonical request context, never answers.
+    /// A source repair can refer to an older result than the opening run.
+    pub fn requests_at_source<'a>(
+        &'a self,
+        thread: &str,
+        anchor: &'a QuestionAnchor,
+    ) -> impl Iterator<Item = &'a NeedsYouRequest> + 'a {
+        self.items(thread).iter().filter(move |item| {
+            item.question_anchor.as_ref() == Some(anchor)
+                && item.source.as_ref().is_none_or(|source| {
+                    source.request_revision == item.request.revision
+                        && source.reference.kind == RequestSourceKind::Result
+                        && source.reference.id == anchor.completion_event_id.0
+                })
+        })
     }
 
     pub fn threads(&self) -> Vec<(&str, &[NeedsYouRequest])> {
@@ -193,6 +245,8 @@ pub fn failure_text(label: &str, status: u16, message: &str) -> String {
         format!(
             "{label}: {message} It may or may not have been recorded. Sending exactly the same answer again is safe: it is recorded once. A different answer is a new submission."
         )
+    } else if status == 409 && message.contains("ledger_request_response_source_unverified") {
+        format!("{label}: The original question changed or is unavailable. No answer was recorded. Review the refreshed request context; your draft is kept.")
     } else if status == 409 {
         format!("{label}: {message} The page shows the current state.")
     } else {
@@ -295,35 +349,6 @@ fn stale_text(note: Option<&str>) -> String {
     format!("{why} Your answer is kept but not applied.{tail}")
 }
 
-fn accepted_text(receipt: &LedgerReceipt) -> String {
-    if !receipt.remaining_blockers.is_empty() {
-        return format!(
-            "Recorded. This still waits for {}.",
-            receipt.remaining_blockers.join(", ")
-        );
-    }
-    match &receipt.continuation {
-        Some(c) => match (c.state, c.hold) {
-            (ContinuationState::Held, Some(ContinuationHold::Paused)) => {
-                "The answer is saved. The task is paused.".into()
-            }
-            (ContinuationState::Held, Some(hold)) => format!(
-                "The answer is saved. Execution is waiting for {}.",
-                hold_label(hold)
-            ),
-            (ContinuationState::Held, None) => {
-                "The answer is saved. Execution is waiting for a hold to clear.".into()
-            }
-            (ContinuationState::Carried, _) => "Recorded with your message.".into(),
-            (ContinuationState::Pending | ContinuationState::Queued, _) => {
-                "Recorded. The next step is queued.".into()
-            }
-            _ => "Recorded.".into(),
-        },
-        None => "Recorded.".into(),
-    }
-}
-
 fn other_text(receipt: &LedgerReceipt) -> String {
     let state = receipt
         .task
@@ -381,11 +406,16 @@ pub fn approval_response(
 }
 
 /// `request.respond` against the revision the owner saw.
-pub fn respond_command(request: &LedgerRequest, response: ResponseValue) -> LedgerCommand {
+pub fn respond_command(
+    request: &LedgerRequest,
+    response: ResponseValue,
+    source: Option<QuestionAnchor>,
+) -> LedgerCommand {
     LedgerCommand::RequestRespond(RequestRespond {
         request_id: request.id,
         expected_request_revision: request.revision,
         response,
+        source,
     })
 }
 

@@ -8,6 +8,13 @@ test('only an exact canonical conversation presentation pointer survives reload'
  assert.equal(selectedConversation(`#conversation/${id}/timers`),id);
  assert.equal(selectedConversation(`#conversation/${id}/tracker`),id);
  assert.equal(keepsFragment(`#conversation/${id}/tracker`,id),true);
+ assert.equal(selectedConversation(`#conversation/${id}/request/${id}`),id);
+ assert.equal(keepsFragment(`#conversation/${id}/request/${id}`,id),true);
+ for(const query of ['?', '?approve=true', '?answer=yes']) {
+  assert.equal(selectedConversation(`#conversation/${id}/request/${id}${query}`),null);
+  assert.equal(keepsFragment(`#conversation/${id}/request/${id}${query}`,id),false);
+ }
+ assert.equal(selectedConversation(`#conversation/${id}/request/00000000-0000-0000-0000-000000000000`),null);
  // Every conversation destination keeps its own URL across reload (ORK-786 adds Files).
  for(const slug of ['chat','work','files','history','projects','timers','tracker','memory','live-map','settings']){
   assert.equal(selectedConversation(`#conversation/${id}/${slug}`),id,slug);
@@ -26,6 +33,37 @@ test('fragment construction refuses arbitrary navigation and empty identity',()=
 test('host, V1 and tab fragments survive reselecting the same conversation',()=>{
  for(const hash of ['#host','#host/details?range=24h','#v1/group-a',`#conversation/${id}/timers`]) assert.equal(keepsFragment(hash,id),true,hash);
  for(const hash of ['',`#conversation/${id}`,`#conversation/00000000-0000-4000-8000-00000000000b/timers`,'#hostile']) assert.equal(keepsFragment(hash,id),false,hash);
+});
+test('a question permalink selects and preserves only its source conversation',()=>{
+ const event='00000000-0000-4000-8000-00000000000b';
+ const link=`#conversation/${id}?question=${event}&at=15`;
+ assert.equal(selectedConversation(link),id);
+ assert.equal(keepsFragment(link,id),true);
+ assert.equal(keepsFragment(link,event),false);
+ assert.equal(selectedConversation(`#conversation/${id}?question=${event}&at=0`),null);
+ assert.equal(selectedConversation(`${link}&owner=x`),null);
+});
+test('an original input bookmark retains the exact history location',()=>{
+ const message='00000000-0000-4000-8000-00000000000b';
+ const link=`#conversation/${id}/history?input=${message}&at=15`;
+ assert.equal(selectedConversation(link),id);
+ assert.equal(keepsFragment(link,id),true);
+ assert.equal(keepsFragment(link,message),false);
+ assert.equal(selectedConversation(`${link}&extra=1`),null);
+ assert.equal(selectedConversation(`#conversation/${id}/history?input=${message}&at=0`),null);
+});
+test('source bookmarks reject incomplete, nil and out-of-range identities',()=>{
+ const message='00000000-0000-4000-8000-00000000000b';
+ const nil='00000000-0000-0000-0000-000000000000';
+ for(const prefix of [`#conversation/${id}?question=`, `#conversation/${id}/history?input=`]) {
+  assert.equal(selectedConversation(`${prefix}${message}&at=9223372036854775807`),id);
+  for(const tail of [message, `${nil}&at=15`, `${message}&at=01`, `${message}&at=-1`,
+   `${message}&at=9223372036854775808`, `${message}&at=15&approve=true`]) {
+   const link=prefix+tail;
+   assert.equal(selectedConversation(link),null,link);
+   assert.equal(keepsFragment(link,id),false,link);
+  }
+ }
 });
 test('Orkestr settings are global: no conversation pointer, kept when the default conversation is selected (ORK-789)',()=>{
  assert.equal(selectedConversation('#settings'),null);

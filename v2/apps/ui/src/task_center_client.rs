@@ -69,7 +69,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Failure> {
     transport::request("GET", path, Value::Null, "", "").await
 }
 
-fn escaped(value: &str) -> String {
+pub(crate) fn escaped(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {

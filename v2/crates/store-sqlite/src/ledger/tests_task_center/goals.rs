@@ -2,6 +2,67 @@ use super::*;
 use orkestr_v2_contracts::task_center::GoalListQuery;
 use std::collections::HashSet;
 
+#[tokio::test]
+async fn task_center_brings_linked_goal_context_to_global_cards() {
+    let lab = Lab::new().await;
+    let goal = lab
+        .owner(
+            "global-card-goal",
+            LedgerCommand::GoalSet(GoalSet {
+                target: GoalSetTarget::Create {
+                    conversation_id: lab.c.clone(),
+                },
+                position: None,
+                tell_thread: false,
+                fields: GoalFields {
+                    title: "Synthetic goal".into(),
+                    objective: "Verify two samples.".into(),
+                    status: GoalStatus::Active,
+                    progress: None,
+                    next_step: None,
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    let linked = lab.task("linked").await;
+    let unlinked = lab.task("unlinked").await;
+    let revision = lab.detail(linked).await.task.revision;
+    lab.owner(
+        "link",
+        LedgerCommand::TaskSetGoal(TaskSetGoal {
+            task_id: linked,
+            goal_id: Some(goal.id),
+            expected_revision: revision,
+        }),
+    )
+    .await
+    .unwrap();
+    let page = lab
+        .store()
+        .task_center_tasks(
+            lab.case.browser(),
+            lab.case.owner(),
+            &TaskListQuery::default(),
+        )
+        .await
+        .unwrap();
+    let row = page.rows.iter().find(|row| row.task_id == linked).unwrap();
+    assert_eq!(row.goal_id, Some(goal.id));
+    let context = row.goal_context.as_ref().unwrap();
+    assert_eq!(context.title, "Synthetic goal");
+    assert_eq!(context.objective.as_deref(), Some("Verify two samples."));
+    let row = page
+        .rows
+        .iter()
+        .find(|row| row.task_id == unlinked)
+        .unwrap();
+    assert_eq!((row.goal_id, &row.goal_context), (None, &None));
+    lab.finish().await;
+}
+
 pub(super) async fn seed(case: &LedgerCase, conversation: &ConversationId) {
     let state = GoalState {
         title: "Synthetic goal".into(),

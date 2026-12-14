@@ -10,7 +10,7 @@ impl OwnedChild {
         lineage: &Arc<()>,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        if !Arc::ptr_eq(lineage, &self.process.broker_lineage) || bytes.len() > 65536 {
+        if !Arc::ptr_eq(lineage, &self.process.broker_lineage) || !super::input_frame_fits(bytes) {
             self.quarantine();
             return Err(Error::AuthorityProtocol);
         }

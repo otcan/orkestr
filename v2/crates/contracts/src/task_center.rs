@@ -2,7 +2,8 @@
 use crate::{
     ledger::{
         AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
-        LedgerTaskId, OwnerTaskStatus, ProgressMark, WorkDependencies, WorkFields,
+        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, UnassignedWork,
+        WorkDependencies, WorkFields,
     },
     ConversationId,
 };
@@ -49,6 +50,47 @@ pub struct TaskCenterConversation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskGoalContext {
+    pub title: String,
+    pub objective: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkTurnRepairReason {
+    MissingDisposition,
+    InterruptedWithoutDisposition,
+}
+
+/// A terminal turn left the associated work for the thread agent to reconcile.
+/// This is separate from the observed provider-run state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTurnRepair {
+    pub reason: WorkTurnRepairReason,
+    pub run_id: uuid::Uuid,
+    pub event_sequence: i64,
+    pub occurred_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRuntimeObservation {
+    Running,
+    Queued,
+    AwaitingAcceptance,
+    Idle,
+}
+
+/// A durable continuation owned by the thread agent. The checkpoint receipt
+/// records the reported work and exact next action, not external verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InternalTaskWork {
+    pub run_id: uuid::Uuid,
+    pub checkpoint_event_sequence: i64,
+    pub next_action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRow {
     pub conversation: TaskCenterConversation,
     pub task_id: LedgerTaskId,
@@ -60,6 +102,14 @@ pub struct TaskRow {
     pub current_task: Option<String>,
     /// Reason for the derived state, when Core has a recorded signal.
     pub status: Option<String>,
+    /// Observed execution of the latest linked run, separate from responsibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_state: Option<String>,
+    /// Currently starting or running execution explicitly linked to this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_run_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_disposition: Option<TaskDispositionView>,
     pub waiting_for: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,
@@ -73,6 +123,8 @@ pub struct TaskRow {
     pub t_ref: String,
     #[serde(default)]
     pub goal_id: Option<LedgerGoalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_context: Option<TaskGoalContext>,
     #[serde(default)]
     pub linked_message_ids: Vec<uuid::Uuid>,
     #[serde(default)]
@@ -85,6 +137,12 @@ pub struct TaskRow {
     pub work_fields: WorkFields,
     #[serde(default)]
     pub last_verified_progress: Option<ProgressMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_turn_repair: Option<WorkTurnRepair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_work: Option<InternalTaskWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_runtime: Option<TaskRuntimeObservation>,
     #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
     pub signals: SignalPreview,
 }
@@ -115,6 +173,8 @@ pub struct ThreadSummary {
     pub last_verified_progress: Option<ProgressMark>,
     #[serde(default)]
     pub next_check: AdvisoryCheck,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned_work: Option<UnassignedWork>,
     #[serde(default, skip_serializing_if = "SignalPreview::is_empty")]
     pub signals: SignalPreview,
 }

@@ -1,14 +1,24 @@
 """Agent-side arguments for optional Task Center metadata."""
 import datetime as dt
 
-ACTIONS = ('work-fields', 'work-evidence', 'work-progress')
+ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned')
 EVIDENCE_KINDS = ('message', 'run', 'pull_request', 'task', 'request', 'dependency', 'thread_ask', 'receipt')
 PROGRESS_KINDS = ('checkpoint', 'deliverable', 'blocker_resolution')
+HINTS = {
+    'ledger_unassigned_source_mismatch': 'Use the current primary run and its original owner input.',
+    'ledger_unassigned_source_unverified': 'The original owner input could not be verified.',
+    'ledger_unassigned_existing_work': 'This work already has a task or an explicit owner disposition.',
+}
 
 
 def add_parsers(mutation):
     for action in ACTIONS:
         parser = mutation(action)
+        if action == 'work-unassigned':
+            parser.add_argument('--run', required=True, metavar='RUN_ID')
+            parser.add_argument('--source-message', required=True, metavar='MESSAGE_ID')
+            parser.add_argument('--next-action', required=True, help='one short step to reconcile the missing task')
+            continue
         parser.add_argument('subject_kind', choices=('task', 'goal'))
         parser.add_argument('subject_id')
         parser.add_argument('--expected-revision', required=True, type=int)
@@ -86,6 +96,10 @@ def fields(args, uuid_arg, error):
 
 
 def build(args, uuid_arg, instant_ms, error):
+    if args.action == 'work-unassigned':
+        return {'kind': 'work.unassigned', 'run_id': uuid_arg(args.run, 'invalid_run_id'),
+                'source_message_id': uuid_arg(args.source_message, 'invalid_message_id'),
+                'next_action': args.next_action}
     if args.expected_revision <= 0:
         raise error(0, 'invalid_expected_revision')
     command = {'subject': {'kind': args.subject_kind, 'id': uuid_arg(args.subject_id, 'invalid_subject_id')},

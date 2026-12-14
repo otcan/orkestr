@@ -54,13 +54,29 @@ impl Store {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        let result = list(&mut tx, &owner.to_string(), now_ms(), query).await?;
+        let owner = owner.to_string();
+        let pilot = if let Some(conversation) = self.goal_completion_pilot.as_deref() {
+            let here = conversation.to_string();
+            read::enabled(&mut tx, &owner, &here)
+                .await
+                .unwrap_or(false)
+                .then_some(here)
+        } else {
+            None
+        };
+        let result = list(&mut tx, &owner, now_ms(), query, pilot.as_deref()).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(result)
     }
 }
 
-async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Result<GoalListPage> {
+async fn list(
+    c: &mut Conn,
+    owner: &str,
+    now: i64,
+    query: &GoalListQuery,
+    pilot: Option<&str>,
+) -> Result<GoalListPage> {
     let mut page = Page::<String>::new(
         query.limit,
         query.cursor.as_deref(),
@@ -98,6 +114,15 @@ async fn list(c: &mut Conn, owner: &str, now: i64, query: &GoalListQuery) -> Res
             break;
         }
         let mut goal = candidate.goal.project(c, owner, now).await?;
+        if candidate.enrolled && pilot == Some(candidate.conversation_id.as_str()) {
+            super::super::goal_completion::disposition::attach(
+                c,
+                owner,
+                &candidate.conversation_id,
+                &mut goal,
+            )
+            .await;
+        }
         goal.state.priority = Some(candidate.priority);
         let row = GoalRow {
             conversation: TaskCenterConversation {

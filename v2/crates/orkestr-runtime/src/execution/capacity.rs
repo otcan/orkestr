@@ -18,6 +18,7 @@ use crate::{
     ports::Blocker,
 };
 use serde_json::{json, Value};
+mod input;
 
 /// Prefixed to the retried input. The failed attempt's input is already in
 /// the native thread's history; the note says why it appears again.
@@ -152,21 +153,13 @@ pub(super) fn retry_frame(
         json!(retry_message_id(&message)),
     );
     params.insert("model".into(), json!(to));
-    let text = params
-        .get_mut("input")
-        .and_then(|input| input.get_mut(0))
-        .and_then(|item| item.get_mut("text"))
-        .ok_or(Blocker::Protocol)?;
-    let original_text = text.as_str().ok_or(Blocker::Protocol)?;
-    *text = if continuation {
-        // Never replay the input after side effects: the note is the turn.
-        json!(continuation_note(from, to))
-    } else {
-        json!(format!(
-            "{}\n\n{original_text}",
-            retry_note(from, to, stalled)
-        ))
-    };
+    input::rewrite(
+        params.get_mut("input").ok_or(Blocker::Protocol)?,
+        from,
+        to,
+        stalled,
+        continuation,
+    )?;
     frame["id"] = json!(request);
     Ok(frame)
 }

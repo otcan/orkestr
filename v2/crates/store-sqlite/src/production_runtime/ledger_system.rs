@@ -28,6 +28,8 @@ const PASS_LIMIT: i64 = 8;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LedgerSystemTick {
+    /// Missed completion facts reconciled during this pass.
+    pub recovered: u32,
     /// Inputs admitted (with their window intent when a dispatcher runs).
     pub admitted: u32,
     /// Due but held back (paused, caps, unavailable); retried later.
@@ -68,14 +70,49 @@ impl Store {
         let context = self.context()?;
         context.require_timer_supervisor()?;
         let owner = context.owner.clone();
+        let mut tick = LedgerSystemTick::default();
+        if let Some(conversation) = self.goal_completion_pilot.as_deref() {
+            match self
+                .recover_ledger_goal_completion(&owner, conversation, release_cuts)
+                .await
+            {
+                Ok(recovered) => tick.recovered = recovered,
+                Err(error) => match error {
+                    RuntimeStoreError::Unauthorized
+                    | RuntimeStoreError::Fenced
+                    | RuntimeStoreError::Expired => return Err(error),
+                    _ => {
+                        tick.skipped += 1;
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"event":"ledger_goal_completion_sweep_failed","reason":format!("{error:?}")})
+                        );
+                    }
+                },
+            }
+        }
         let now = crate::conversation_resources::now_ms();
+        match self.recover_continuous_goals(&owner, now).await {
+            Ok(recovered) => tick.recovered += recovered,
+            Err(
+                error @ (RuntimeStoreError::Unauthorized
+                | RuntimeStoreError::Fenced
+                | RuntimeStoreError::Expired),
+            ) => return Err(error),
+            Err(error) => {
+                tick.skipped += 1;
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"ledger_continuous_goal_sweep_failed","reason":format!("{error:?}")})
+                );
+            }
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         context.validate(&mut tx).await?;
         let due = system_admit::due(&mut tx, &owner, now, PASS_LIMIT)
             .await
             .map_err(runtime)?;
         tx.commit().await.map_err(db)?;
-        let mut tick = LedgerSystemTick::default();
         for id in due {
             match self
                 .admit_ledger_system(&owner, &id, queue_window, release_cuts, now)
@@ -108,6 +145,67 @@ impl Store {
             }
         }
         Ok(tick)
+    }
+
+    async fn recover_continuous_goals(&self, owner: &OwnerId, now: i64) -> Result<u32> {
+        let owner_string = owner.to_string();
+        let context = self.context()?;
+        let mut read = self.pool.begin().await.map_err(db)?;
+        context.validate(&mut read).await?;
+        let needed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ledger_goal_iterations
+             WHERE owner_id=? AND decision IS NULL AND recovery_hold IS NULL)",
+        )
+        .bind(&owner_string)
+        .fetch_one(&mut *read)
+        .await
+        .map_err(db)?;
+        read.commit().await.map_err(db)?;
+        if !needed {
+            return Ok(0);
+        }
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        let count = crate::ledger::continuous::recover(&mut tx, &owner_string, now)
+            .await
+            .map_err(runtime)?;
+        tx.commit().await.map_err(db)?;
+        Ok(count)
+    }
+
+    async fn recover_ledger_goal_completion(
+        &self,
+        owner: &OwnerId,
+        conversation: &ConversationId,
+        release_cuts: &[String],
+    ) -> Result<u32> {
+        let context = self.context()?;
+        context.require_timer_supervisor()?;
+        let mut tx = self.begin_writer().await?;
+        context.validate(&mut tx).await?;
+        let recovered = if !super::thread_asks::unavailable_conversation(
+            &mut tx,
+            owner,
+            &conversation.to_string(),
+        )
+        .await
+        .map_err(runtime)?
+            && !held_by_cut(&mut tx, owner, conversation, release_cuts).await?
+        {
+            let now = crate::conversation_resources::now_ms();
+            crate::ledger::goal_recovery::recover(
+                &mut tx,
+                &owner.to_string(),
+                &conversation.to_string(),
+                now,
+            )
+            .await
+            .map_err(runtime)?
+        } else {
+            0
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(recovered)
     }
 
     async fn ledger_system_backoff(&self, owner: &OwnerId, id: &str, retry: i64) -> Result<()> {
@@ -154,6 +252,8 @@ impl Store {
             unavailable,
             queue_full: queue_window && queued >= i64::from(MAX_QUEUED_WINDOW_REQUESTS),
             held_by_cut: held_by_cut(&mut tx, owner, &due.conversation, release_cuts).await?,
+            goal_completion_enabled: self.goal_completion_pilot.as_deref()
+                == Some(&due.conversation),
             now,
         };
         let input = match system_admit::gate(&mut tx, owner, &due, &facts)

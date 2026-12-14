@@ -19,6 +19,9 @@ DROP TABLE ledger_task_goal_links;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_task_links(c: &mut sqlx::SqliteConnection) {
+    super::rollback::downgrade_goal_recovery(c).await;
+    super::downgrade_turn_dispositions(c).await;
+    super::downgrade_request_sources(c).await;
     let (checksum, success): (Vec<u8>, bool) =
         sqlx::query_as("SELECT checksum,success FROM _sqlx_migrations WHERE version=121")
             .fetch_one(&mut *c)

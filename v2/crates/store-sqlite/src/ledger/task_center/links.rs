@@ -3,8 +3,8 @@ use super::super::task_links::NUMBERED_GOALS;
 use super::*;
 use orkestr_v2_contracts::ledger::{task_ref, LedgerGoalId, LedgerTaskId, LEDGER_PAGE_MAX};
 use orkestr_v2_contracts::task_center::{
-    ConversationTaskPage, LinkedTaskChip, TaskGoalGroup, TasksForMessage, TasksForMessagesPage,
-    TasksForMessagesQuery,
+    ConversationTaskPage, LinkedTaskChip, TaskGoalContext, TaskGoalGroup, TasksForMessage,
+    TasksForMessagesPage, TasksForMessagesQuery,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -17,6 +17,7 @@ const LOOKUP_TASKS: i64 = 50;
 #[derive(Default)]
 pub(super) struct RowLinks {
     pub goal_id: Option<LedgerGoalId>,
+    pub goal_context: Option<TaskGoalContext>,
     pub message_ids: Vec<Uuid>,
     pub truncated: bool,
 }
@@ -31,8 +32,10 @@ pub(super) async fn page_links(
         return Ok(links);
     }
     let ids = serde_json::to_string(task_ids).map_err(unavailable)?;
-    let goals: Vec<(String, String)> = sqlx::query_as(
-        "SELECT l.task_id,l.goal_id FROM json_each(?1) ids
+    let goals: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT l.task_id,l.goal_id,
+                json_extract(g.state,'$.title'),json_extract(g.state,'$.objective')
+         FROM json_each(?1) ids
          CROSS JOIN ledger_task_goal_links l ON l.task_id=ids.value AND l.owner_id=?2
          JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
          JOIN ledger_goals g ON g.id=l.goal_id AND g.owner_id=t.owner_id AND g.conversation_id=t.conversation_id",
@@ -42,9 +45,10 @@ pub(super) async fn page_links(
     .fetch_all(&mut *c)
     .await
     .map_err(unavailable)?;
-    for (task, goal) in goals {
-        links.entry(task).or_default().goal_id =
-            Some(LedgerGoalId(Uuid::parse_str(&goal).map_err(unavailable)?));
+    for (task, goal, title, objective) in goals {
+        let row = links.entry(task).or_default();
+        row.goal_id = Some(LedgerGoalId(Uuid::parse_str(&goal).map_err(unavailable)?));
+        row.goal_context = title.map(|title| TaskGoalContext { title, objective });
     }
     let messages: Vec<(String, String)> = sqlx::query_as(
         "WITH ranked AS (
@@ -147,6 +151,7 @@ impl Store {
                 .unwrap_or(no_goal);
             if index == no_goal {
                 row.goal_id = None;
+                row.goal_context = None;
             }
             groups[index].tasks.push(row);
         }

@@ -1,6 +1,6 @@
-"""`/switch`: the owner's model switch from any owner WhatsApp chat, without a model turn.
+"""WhatsApp help and owner model controls without a model turn.
 
-The adapter consumes a `/switch ...` message at intake: it is stored as a
+The adapter consumes these commands at intake. A command is stored as a
 completed input (no provider turn or burst ever sees it) and this binding's
 worker answers it through the ordinary export path. Only the verified WhatsApp
 owner may switch; members, V1-local senders (agents, threads, CLI) and timers
@@ -10,6 +10,8 @@ shell): a dry run first, then the apply. A provider switch needs `/switch yes`
 from the owner within two minutes. The tool writes its own record and
 COORDINATION.md line; the adapter also logs one `SWITCH` line per call.
 
+  /help
+  /model [<model> [effort]]
   /switch status | help | yes | back [all]
   /switch <model|default> [effort] [all | for claude] [from <old>]
 """
@@ -22,7 +24,7 @@ import uuid
 from .participants import split_header
 from .switch_tool import Switcher, first_line, log, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
 
-COMMAND = re.compile(r"^/switch(?:\s|$)", re.I)
+COMMAND = re.compile(r"^/(?:help$|(?:switch|model)(?:\s|$))", re.I)
 # Starts with a letter or digit: a value can never be read as an option (`--yes`, `-x`).
 MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -36,9 +38,11 @@ CLAUDE_DEFAULT = "opus"
 CODEX_DEFAULT = "gpt-6.1-sol"
 PENDING_KEY = "switch_pending"
 NAMESPACE = uuid.UUID("2a7c4e91-5b3d-4f08-9e6a-c1d2b3a4f5e6")
-FOOTER = "\n\n⚙️ /switch · handled by the adapter, no model turn"
+FOOTER = "\n\n⚙️ WhatsApp command · no model turn"
 PLAN_LIMIT = 6
 HELP = ("Model switch (owner only, handled without a model turn):\n"
+        "/model: show this chat's agent model and effort\n"
+        "/model <name> [effort]: set this chat's agent model\n"
         "/switch status: this chat's agent model, plus all chats\n"
         "/switch <model> [effort]: this chat's agent\n"
         "  add `all` for every Codex chat, `from <old>` to change only chats on <old>\n"
@@ -48,6 +52,12 @@ HELP = ("Model switch (owner only, handled without a model turn):\n"
         "/switch back: undo the latest switch of this chat; /switch back all: the latest fallback switch\n"
         "/switch yes: confirm a provider switch within 2 minutes\n"
         "Example: /switch gpt-6.1-sol high")
+WHATSAPP_HELP = ("*Orkestr help*\n\n"
+                 "Send an ordinary message to talk to this chat.\n\n"
+                 + HELP + "\n\n"
+                 "*Reply footer*\n"
+                 "Agent reply footers show the model and reasoning effort when reported, plus "
+                 "provider quotas, reset times, queue length and host load.")
 RETIRED_FAST = "That option is no longer available. Use /switch <model> or /switch codex|claude for this chat."
 
 
@@ -74,8 +84,15 @@ def model_ok(value):
 
 
 def parse(text):
-    """One `/switch` command as a dict; raises Invalid with the reason."""
-    words = text.split()[1:]
+    """Parse one adapter model command."""
+    parts = text.split()
+    words = parts[1:]
+    if parts and parts[0].lower() == "/model":
+        if not words:
+            return {"op": "status", "chat_only": True}
+        if (len(words) > 2 or not model_ok(words[0]) or
+                (len(words) == 2 and words[1].lower() not in (*EFFORTS, "default"))):
+            raise Invalid("Use /model [name] [effort] for this chat, or /switch help.")
     if any(denied(w) for w in words):
         raise Invalid("Fable models are not allowed.")
     low = [w.lower() for w in words]
@@ -138,7 +155,7 @@ def chat_row(status, conversation):
     return next((c for c in status.get("chats") or [] if c.get("conversation") == conversation), None)
 
 
-def status_text(status, conversation):
+def status_text(status, conversation, *, chat_only=False):
     row = chat_row(status, conversation)
     codex = status.get("global_codex_default") or {}
     lines = []
@@ -149,6 +166,8 @@ def status_text(status, conversation):
         lines.append("Agent: %s %s, effort %s" % (provider, model, row.get("effort") or "default"))
     else:
         lines.append("This chat has no live settings row.")
+    if chat_only:
+        return "\n".join(lines)
     count = lambda d: ", ".join("%s ×%s" % kv for kv in sorted((d or {}).items(), key=lambda kv: -kv[1])) or "none"
     lines.append("")
     lines.append("All live chats: %s" % count(status.get("deep")))
@@ -300,9 +319,11 @@ def answer(switcher, ledger, data, now=None):
     command = data["command"]
     conversation = command["conversation"]
     role = (data.get("author") or {}).get("role")
+    if role in ("owner", "member") and not data.get("origin") and command["text"].lower() == "/help":
+        return WHATSAPP_HELP
     if role != "owner" or data.get("origin"):
         log(conversation, ["refused", "role=%s" % (role or data.get("origin") or "unknown")], "-")
-        return "Only the verified WhatsApp owner of this chat can use /switch. Nothing was changed."
+        return "Only the verified WhatsApp owner of this chat can use model commands. Nothing was changed."
     try:
         cmd = parse(command["text"])
     except Invalid as error:
@@ -321,7 +342,7 @@ def answer(switcher, ledger, data, now=None):
         log(conversation, ["--status"], "failed")
         return "❌ Could not read the model settings: %s" % (str(error)[:300] or "status failed")
     if cmd["op"] == "status":
-        return status_text(status, conversation)
+        return status_text(status, conversation, chat_only=cmd.get("chat_only", False))
     if cmd["op"] == "provider":
         args, note = provider_args(cmd, conversation, status)
         if args is None:

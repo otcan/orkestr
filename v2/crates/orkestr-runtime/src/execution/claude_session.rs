@@ -258,10 +258,10 @@ impl ReadyClaude {
         let correlation = ClaudeInputCorrelation::for_dispatch(&cap, self.resumed);
         let frame = correlation.frame(&cap);
         let mut bytes = frame.to_string().into_bytes();
-        bytes.push(b'\n');
-        if bytes.len() > 65536 {
+        if !crate::containment::input_frame_fits(&bytes) {
             return Err(SubmissionFailure::Protocol(Blocker::Protocol));
         }
+        bytes.push(b'\n');
         let envelope = self
             .channel
             .reserve()

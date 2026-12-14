@@ -5,6 +5,20 @@ fn respond_json() -> &'static str {
 }
 
 #[test]
+fn legacy_request_response_keeps_its_canonical_command_bytes() {
+    let previous = concat!(
+        r#"{"kind":"request.respond","request_id":"00000000-0000-4000-8000-000000000001","#,
+        r#""expected_request_revision":7,"response":{"kind":"choice","option":"a"}}"#,
+    );
+    let decoded: LedgerCommand = serde_json::from_str(previous).unwrap();
+    assert!(matches!(
+        &decoded,
+        LedgerCommand::RequestRespond(RequestRespond { source: None, .. })
+    ));
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), previous);
+}
+
+#[test]
 fn respond_envelope_round_trips_and_validates() {
     let envelope: LedgerCommandEnvelope = serde_json::from_str(respond_json()).unwrap();
     assert!(envelope.is_valid());
@@ -73,6 +87,7 @@ fn request_open_round_trips_inside_the_command_tag() {
                 option: "a".into(),
                 note: None,
             },
+            source: None,
         }),
     ] {
         let text = serde_json::to_string(&command).unwrap();

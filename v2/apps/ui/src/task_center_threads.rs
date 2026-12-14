@@ -11,7 +11,7 @@ use orkestr_v2_contracts::{
 };
 use orkestr_v2_ui::{
     ledger,
-    route::Route,
+    route::{InputBookmark, Route},
     task_center::{counter_unit, counts, state_label, state_slug, TaskFilters},
 };
 
@@ -75,6 +75,19 @@ fn ThreadCard(summary: ThreadSummary) -> Element {
             }
             if let Some(signal) = summary.signals.rows.first() {
                 p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
+            }
+            if let Some(work) = &summary.unassigned_work {
+                p { span { class: "task-center-chip", "Unassigned work" } }
+                dl { class: "task-center-fields",
+                    Field { label: "Thread agent’s next action", value: Some(work.next_action.clone()) }
+                }
+                a { class: "ledger-open-thread",
+                    href: Route::ConversationInput {
+                        id: summary.conversation.id.to_string(),
+                        anchor: InputBookmark { message: work.source_message_id, sequence: work.source_sequence },
+                    }.hash(),
+                    "Open original input"
+                }
             }
             dl { class: "task-center-thread-counts",
                 for (state, count) in counts(&summary.counters) {

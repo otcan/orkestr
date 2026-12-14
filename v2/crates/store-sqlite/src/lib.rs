@@ -63,6 +63,7 @@ mod production_runtime;
 pub mod push_subscriptions;
 #[cfg(test)]
 mod query_plan_tests;
+pub mod steering_rollback;
 pub use production_runtime::MetadataFenceDiagnostics;
 pub use production_runtime::{
     CutCandidate, CutPassRule, CutReleasePass, ReleasedHold, CUT_RELEASE_SLACK_MS,
@@ -151,6 +152,8 @@ pub struct Store {
     deep_burst_quiet_ms: i64,
     /// Server defaults of the agent timers' rolling 24-hour create cap.
     agent_timer_daily: orkestr_v2_contracts::AgentTimerDailyCaps,
+    /// One explicitly configured conversation for the completion pilot.
+    goal_completion_pilot: Option<std::sync::Arc<orkestr_v2_contracts::ConversationId>>,
     /// Commit revision for the browser live channel (hooks on every pooled
     /// connection; shared by every handle of the same pool).
     changes: ChangeFeed,
@@ -274,8 +277,21 @@ impl Store {
             production_checkpoint: None,
             deep_burst_quiet_ms: 0,
             agent_timer_daily: Default::default(),
+            goal_completion_pilot: None,
             changes,
         })
+    }
+
+    /// Pin goal completion to one conversation in the trusted server bootstrap.
+    /// A plain Store remains off. Scheduling and admission verify the
+    /// conversation's owner opt-in and existing runtime authority separately.
+    pub fn with_goal_completion_pilot(
+        mut self,
+        conversation: orkestr_v2_contracts::ConversationId,
+    ) -> Self {
+        self.goal_completion_pilot =
+            (!conversation.0.is_nil()).then(|| std::sync::Arc::new(conversation));
+        self
     }
     /// Set the Deep burst quiet window (ms, clamped to
     /// `0..=MAX_DEEP_BURST_QUIET_MS`; 0 turns burst waiting off). The server
@@ -297,7 +313,19 @@ impl Store {
         self
     }
     pub async fn close(&self) {
-        self.pool.close().await;
+        // SQLx 0.8.6 can finish its permit wait before a checked-out
+        // connection closes, or leave a late return in the idle queue. Its
+        // actual connection count must reach zero before a stopped-namespace
+        // reopen can inspect the database and sidecars safely.
+        loop {
+            self.pool.close().await;
+            if self.pool.size() == 0 {
+                return;
+            }
+            // The pool is closed to new work. Wait without spinning while
+            // existing borrowers finish, then drain any late idle return.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
     /// Commit notifications for the browser live channel.
     pub fn changes(&self) -> &ChangeFeed {

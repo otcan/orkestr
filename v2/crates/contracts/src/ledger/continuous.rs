@@ -1,0 +1,170 @@
+//! Owner-authorized bounded continuation of one standing task.
+use super::*;
+
+pub const CONTINUOUS_MAX_WAKES: u8 = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuousGoalPolicy {
+    pub goal_id: LedgerGoalId,
+    pub task_id: LedgerTaskId,
+    pub expected_goal_revision: i64,
+    pub expected_policy_revision: i64,
+    /// Zero disables continuous work. Increasing the cap never resets usage.
+    pub max_wakes: u8,
+}
+
+impl ContinuousGoalPolicy {
+    pub fn is_valid(&self) -> bool {
+        !self.goal_id.0.is_nil()
+            && !self.task_id.0.is_nil()
+            && self.expected_goal_revision > 0
+            && self.expected_policy_revision >= 0
+            && self.max_wakes <= CONTINUOUS_MAX_WAKES
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IterationOutcome {
+    Progress,
+    Negative,
+    Inconclusive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuousGoalResult {
+    pub goal_id: LedgerGoalId,
+    pub expected_goal_revision: i64,
+    pub expected_task_revision: i64,
+    pub expected_policy_revision: i64,
+    /// Immutable task progress backed by a verified Core receipt or this run’s checkpoint.
+    pub evidence_id: uuid::Uuid,
+    pub outcome: IterationOutcome,
+}
+
+impl ContinuousGoalResult {
+    pub fn is_valid(&self) -> bool {
+        !self.goal_id.0.is_nil()
+            && !self.evidence_id.is_nil()
+            && self.expected_goal_revision > 0
+            && self.expected_task_revision > 0
+            && self.expected_policy_revision > 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IterationDecision {
+    Continue {
+        action: String,
+        reason: String,
+        alternatives: Vec<RejectedAlternative>,
+    },
+    Wait {
+        actor: String,
+        condition: String,
+        reason: String,
+        /// A live task dependency. Without a key, a structured task wait is required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dependency_key: Option<String>,
+    },
+    OwnerRequest {
+        request_id: LedgerRequestId,
+    },
+    Stop {
+        reason: String,
+    },
+    Complete {
+        expected_goal_revision: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectedAlternative {
+    pub action: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuousGoalDecide {
+    pub goal_id: LedgerGoalId,
+    pub evidence_id: uuid::Uuid,
+    pub decision: IterationDecision,
+}
+
+impl ContinuousGoalDecide {
+    pub fn is_valid(&self) -> bool {
+        !self.goal_id.0.is_nil() && !self.evidence_id.is_nil() && self.decision.is_valid()
+    }
+}
+
+impl IterationDecision {
+    fn is_valid(&self) -> bool {
+        let line = |value: &str| {
+            valid_ledger_text(value, LEDGER_LINE_MAX) && !value.contains(['\n', '\r'])
+        };
+        match self {
+            Self::Continue {
+                action,
+                reason,
+                alternatives,
+            } => {
+                let mut actions = std::collections::BTreeSet::from([action.trim().to_lowercase()]);
+                line(action)
+                    && line(reason)
+                    && alternatives.len() <= 2
+                    && alternatives.iter().all(|other| {
+                        line(&other.action)
+                            && line(&other.reason)
+                            && actions.insert(other.action.trim().to_lowercase())
+                    })
+            }
+            Self::Wait {
+                actor,
+                condition,
+                reason,
+                dependency_key,
+            } => {
+                line(actor)
+                    && line(condition)
+                    && line(reason)
+                    && dependency_key.as_deref().is_none_or(valid_ledger_key)
+            }
+            Self::OwnerRequest { request_id } => !request_id.0.is_nil(),
+            Self::Stop { reason } => line(reason),
+            Self::Complete {
+                expected_goal_revision,
+            } => *expected_goal_revision > 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousGoalStatus {
+    pub task_id: LedgerTaskId,
+    pub policy_revision: i64,
+    pub max_wakes: u8,
+    pub wakes_used: u32,
+    pub hold: Option<String>,
+    pub latest: Option<ContinuousIteration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousIteration {
+    pub evidence_id: uuid::Uuid,
+    pub result: String,
+    pub outcome: IterationOutcome,
+    pub recorded_ms: i64,
+    pub decision: Option<IterationDecision>,
+    pub continuation_id: Option<LedgerContinuationId>,
+    pub continuation_state: Option<String>,
+    pub run_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<String>,
+    #[serde(default)]
+    pub request_unpublished: bool,
+}

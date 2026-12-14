@@ -70,6 +70,9 @@ Use dynamic discovery for live Orkestr context:
 - Run \`orkestr whereiam --json\` from this shell to identify the current
   thread, runtime workspace, repository path, branch, tmux session, and
   available capabilities.
+- For a native V2 turn enrolled in the Task Ledger, use the turn’s current-work
+  context and the scoped task-ledger tool’s \`snapshot --json\` command to refresh
+  it. Workspace identity in \`whereiam\` alone does not grant ledger access.
 - API callers can use \`GET /api/whereiam?cwd=<absolute-current-directory>\`.
   Pass \`cwd\` explicitly; the API cannot infer a shell's working directory
   from a plain HTTP request. API clients with their own stable session id can

@@ -144,6 +144,10 @@ pub struct MessageRevisionState {
     /// The server would accept an edit or removal of this message.
     #[serde(default)]
     pub can_revise: bool,
+    /// One source within a merged input changed. The displayed aggregate
+    /// stays intact, but a bookmark to the original input is stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub part_revised: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<MessageRevisionSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

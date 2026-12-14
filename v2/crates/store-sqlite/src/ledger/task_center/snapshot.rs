@@ -17,6 +17,7 @@ pub(super) struct Directory {
     pub enrollment_source: Option<String>,
     pub excluded_reason: Option<String>,
     pub policy_revision: Option<String>,
+    pub unassigned_work: Option<String>,
 }
 
 impl Directory {
@@ -102,6 +103,14 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
     .await
     .map_err(unavailable)?;
     hash.update(last_goal_event.to_le_bytes());
+    let last_turn_event: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(sequence),0) FROM ledger_turn_disposition_events WHERE owner_id=?1",
+    )
+    .bind(owner)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    hash.update(last_turn_event.to_le_bytes());
     super::super::work::hash_ask_receipts(c, owner, &mut hash).await?;
     Ok((counters, hash))
 }
@@ -127,6 +136,7 @@ async fn directory(c: &mut Conn, owner: &str, hash: &mut Sha256) -> Result<()> {
                 &row.enrollment_source,
                 &row.excluded_reason,
                 &row.policy_revision,
+                &row.unassigned_work,
             ] {
                 let text = value.as_deref().unwrap_or("");
                 hash.update((text.len() as u64).to_le_bytes());

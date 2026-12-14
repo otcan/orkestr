@@ -163,8 +163,7 @@ objective_signals AS (
  JOIN events e ON e.id=a.event_id AND e.owner_id=?1 AND e.conversation_id=g.conversation_id
  WHERE p.state='succeeded' AND {accepted_ms} BETWEEN g.occurred_ms AND ?2-?6
    AND (p.id=g.last_agent_run_id OR EXISTS(
-     SELECT 1 FROM linked_runs r JOIN ledger_work_fields f ON f.owner_id=?1 AND f.task_id=r.task_id
-     WHERE r.run_id=p.id AND r.matched=p.id AND f.conversation_id=g.conversation_id AND f.linked_goal_id=g.id
-   ) OR EXISTS(SELECT 1 FROM linked_runs r JOIN json_each(g.state,'$.linked_task_ids') t ON t.value=r.task_id
+     SELECT 1 FROM linked_runs r JOIN ledger_task_goal_links l
+       ON l.owner_id=?1 AND l.task_id=r.task_id AND l.goal_id=g.id
      WHERE r.run_id=p.id AND r.matched=p.id AND r.conversation_id=g.conversation_id))
 )

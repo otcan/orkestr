@@ -10,7 +10,7 @@ pub const EXECUTION_WINDOW_BASE_LIFETIME_MS: i64 = 900_000;
 /// Hard ceiling for an extended window, matching the schema CHECK.
 pub const EXECUTION_WINDOW_MAX_LIFETIME_MS: i64 = 14_400_000;
 pub const EXECUTION_WINDOW_CLEANUP_MS: i64 = 30_000;
-mod admission;
+pub(super) mod admission;
 mod bootstrap;
 mod continuity_fence;
 pub(super) mod handoff_context;

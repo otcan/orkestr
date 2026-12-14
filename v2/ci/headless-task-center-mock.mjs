@@ -113,6 +113,31 @@ export async function taskCenterApi(state, req, res, url, json, body) {
     });
     return true;
   }
+  const settings = state.taskCenter?.iterationSettings;
+  if (settings) {
+    const thread = state.taskCenter.threads.find(row => row.conversation.id === settings.thread);
+    const limits = url.pathname === `/api/v2/conversations/${settings.thread}/ledger/system-limits`;
+    const goals = url.pathname === '/api/v2/task-center/goals' && url.searchParams.get('conversation') === settings.thread;
+    if ((limits || goals) && req.method === 'PUT') {
+      if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') {
+        json(res, 403, { message: 'Session check failed' });
+        return true;
+      }
+      const payload = JSON.parse(await body(req));
+      settings.writes.push(payload);
+      if (goals) {
+        thread.goals_enabled = payload.goals_enabled;
+        json(res, 200, { goals_enabled: thread.goals_enabled, changed: true });
+        return true;
+      }
+      settings.limits = payload.limits;
+    }
+    if (limits) {
+      json(res, 200, { limits: settings.limits, overridden: true,
+        defaults: { per_hour: 6, per_day: 24, max_hops: 3 } });
+      return true;
+    }
+  }
   if (await goalWrite(state, req, res, url, json, body)) return true;
   if (await agentGoalUpdate(state, req, res, url, json, body)) return true;
   if (req.method !== 'GET') return false;
@@ -122,6 +147,11 @@ export async function taskCenterApi(state, req, res, url, json, body) {
     return true;
   }
   if (!url.pathname.startsWith('/api/v2/task-center/')) return false;
+  // The initial snapshot race holds all counters reads, including retries,
+  // before they capture state. Task pages remain independently readable.
+  if (url.pathname === '/api/v2/task-center/counters' && state.taskCenterCountersBarrier) {
+    await state.taskCenterCountersBarrier;
+  }
   const { rows = [], threads = [], pageSize = 50 } = state.taskCenter ?? {};
   const open = state.ledgerItems.filter(({ request }) => request.state === 'open');
   const current = rows.map(row => {

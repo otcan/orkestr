@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 #[path = "tests_goals/review.rs"]
 mod review;
 
+#[path = "tests_goals/links.rs"]
+mod links;
+
 fn command(value: Value) -> LedgerCommand {
     serde_json::from_value(value).unwrap()
 }
@@ -264,6 +267,78 @@ fn choose(option: &str) -> ResponseValue {
 }
 
 #[tokio::test]
+async fn jobs_inbox_keeps_the_unlinked_approval_separate_from_optional_goal_review() {
+    let lab = Lab::named("Jobs").await;
+    enabled(&lab, true).await.unwrap();
+    let goal_id = LedgerGoalId(Uuid::new_v4());
+    lab.agent("jobs-goal", update(goal_id, json!({
+                "title": "Qualified freelance leads and recruiter replies are ready for review",
+        "status": "active",
+                "progress": "Listing B has a conversation-only DPIA question.",
+    }))).await.unwrap();
+    let review = lab
+        .agent(
+            "jobs-objective",
+            proposal(goal_id, "Each candidate accepts a verified engagement."),
+        )
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let mut send = approval("recruiter-reply", None, 'e');
+    send.question = "Send the revised recruiter reply shown below?".into();
+    let send = lab
+        .agent("recruiter-reply", LedgerCommand::RequestOpen(send))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let snapshot = lab
+        .store()
+        .ledger_needs_you(lab.case.browser(), lab.case.owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            snapshot.total,
+            snapshot.optional_goal_reviews,
+            snapshot.items.len()
+        ),
+        (2, 1, 2)
+    );
+    let review_card = snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == review.id)
+        .unwrap();
+    assert!(review_card.is_optional_goal_review());
+    assert_eq!(
+        review_card.goal_review,
+        Some(GoalReview {
+            goal_id,
+            current_objective: None
+        })
+    );
+    assert_eq!(review_card.request.delivery, RequestDelivery::WebOnly);
+    let send_card = snapshot
+        .items
+        .iter()
+        .find(|item| item.request.id == send.id)
+        .unwrap();
+    assert!(!send_card.is_optional_goal_review());
+    assert_eq!(send_card.request.revision, send.revision);
+    assert_eq!(send_card.request.state, send.state);
+    assert_eq!(
+        send_card.request.action.as_ref().unwrap().digest,
+        "e".repeat(64)
+    );
+    assert!(send_card.request.blocking && send_card.request.task_id.is_none());
+    assert!(page(&lab).await.goals[0].state.linked_task_ids.is_empty());
+    assert_no_work(&lab).await;
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction() {
     let lab = Lab::named("Synthetic-Customer-Radar").await;
     enabled(&lab, true).await.unwrap();
@@ -277,9 +352,19 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
         update(
             goal_id,
             json!({
-                "title":"Sample radar coverage","status":"paused","linked_task_ids":[task]
+                "title":"Sample radar coverage","status":"paused"
             }),
         ),
+    )
+    .await
+    .unwrap();
+    lab.owner(
+        "assign-radar-task",
+        LedgerCommand::TaskSetGoal(TaskSetGoal {
+            task_id: task,
+            goal_id: Some(goal_id),
+            expected_revision: lab.detail(task).await.task.revision,
+        }),
     )
     .await
     .unwrap();

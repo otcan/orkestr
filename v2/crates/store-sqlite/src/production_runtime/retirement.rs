@@ -26,14 +26,19 @@ impl Store {
         sqlx::query("UPDATE session_bindings SET state='lost' WHERE owner_id=? AND id IN (SELECT session_id FROM production_runs WHERE context_id=? AND incarnation_id=? AND owner_id=? AND state IN ('starting','running','cancel_requested'))")
             .bind(c.owner.to_string()).bind(&c.id).bind(&c.incarnation).bind(c.owner.to_string())
             .execute(&mut *tx).await.map_err(db)?;
-        let changed = sqlx::query("UPDATE production_runs SET state='blocked',dispatch_state=CASE WHEN dispatch_state='delivery_unknown' THEN 'delivery_unknown' ELSE 'quarantined' END,candidate_hash=NULL,reservation_hash=NULL,reserve_key=NULL WHERE context_id=? AND incarnation_id=? AND owner_id=? AND state IN ('starting','running','cancel_requested')")
+        let changed: Vec<String> = sqlx::query_scalar("UPDATE production_runs SET state='blocked',dispatch_state=CASE WHEN dispatch_state='delivery_unknown' THEN 'delivery_unknown' ELSE 'quarantined' END,candidate_hash=NULL,reservation_hash=NULL,reserve_key=NULL WHERE context_id=? AND incarnation_id=? AND owner_id=? AND state IN ('starting','running','cancel_requested') RETURNING id")
             .bind(&c.id).bind(&c.incarnation).bind(c.owner.to_string())
-            .execute(&mut *tx).await.map_err(db)?.rows_affected();
+            .fetch_all(&mut *tx).await.map_err(db)?;
+        for run in &changed {
+            crate::ledger::work_turn::record(&mut tx, run, true)
+                .await
+                .map_err(db)?;
+        }
         // Expire metadata/bootstrap authority too, without changing incarnation or
         // fabricating a successor. A later takeover still needs fresh auth + CAS.
         sqlx::query("UPDATE production_supervisors SET lease_deadline_ms=0 WHERE context_id=? AND incarnation_id=? AND generation=? AND lease_deadline_ms!=0")
             .bind(&c.id).bind(&c.incarnation).bind(c.generation).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(changed)
+        Ok(changed.len() as u64)
     }
 }

@@ -186,10 +186,10 @@ async fn resolved_blocker(
          SELECT EXISTS(SELECT 1 FROM origins o WHERE
            (?4='task' AND o.task_id=?5)
            OR (?4='goal' AND (
-                o.goal_id=?5 OR EXISTS(SELECT 1 FROM ledger_work_fields f
-                  WHERE f.owner_id=?1 AND f.task_id=o.task_id AND f.linked_goal_id=?5)
-                OR EXISTS(SELECT 1 FROM ledger_goals g JOIN json_each(g.state,'$.linked_task_ids') t
-                  WHERE g.owner_id=?1 AND g.id=?5 AND t.value=o.task_id)
+                o.goal_id=?5 OR EXISTS(SELECT 1 FROM ledger_task_goal_links l
+                  JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
+                  WHERE l.owner_id=?1 AND l.task_id=o.task_id AND l.goal_id=?5
+                    AND t.conversation_id=?3)
            )))"
     );
     sqlx::query_scalar(&query)

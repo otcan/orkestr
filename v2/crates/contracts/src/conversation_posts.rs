@@ -19,18 +19,21 @@ pub const CONVERSATION_POST_PAGE_MAX: u16 = 100;
 pub enum ConversationPostAuthor {
     Coordinator,
     Operator,
+    Agent,
 }
 impl ConversationPostAuthor {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Coordinator => "coordinator",
             Self::Operator => "operator",
+            Self::Agent => "agent",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "coordinator" => Some(Self::Coordinator),
             "operator" => Some(Self::Operator),
+            "agent" => Some(Self::Agent),
             _ => None,
         }
     }
@@ -39,6 +42,7 @@ impl ConversationPostAuthor {
         match self {
             Self::Coordinator => "Coordinator",
             Self::Operator => "Operator",
+            Self::Agent => "Agent",
         }
     }
 }

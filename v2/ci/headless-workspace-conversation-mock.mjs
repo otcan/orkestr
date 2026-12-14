@@ -9,7 +9,9 @@ async function intake(state, req, res, id) {
   const input = JSON.parse(await body(req));
   let receipt = state.intake[input.client_message_id];
   if (!receipt) {
-    const sequence = state.messages[id].length + 1, n = 400 + Object.keys(state.intake).length * 2;
+    const earlierReplies = id === C && state.anchoredQuestion ? (state.silentReplies ? 28 : 25) : 0;
+    const sequence = Math.max(earlierReplies, ...state.messages[id].map(message => message.sequence)) + 1;
+    const n = 400 + Object.keys(state.intake).length * 2;
     receipt = { conversation: id, request: input.client_message_id, message_id: uuid(n), event_id: uuid(n + 1), sequence, status: 'accepted' };
     if (state.coordinatorIntake === id && input.owner_input_source === 'web_composer') {
       receipt.disposition = 'coordinator_attached';
@@ -79,7 +81,8 @@ function answerPayload(state, payload) {
   const n = Number(payload.slice(-4)) - 7300;
   const markers = { 26: '  NO_REPLY\n', 27: '`NO_REPLY`', 28: 'Why does NO_REPLY appear?' };
   if (n < 1 || n > (state.silentReplies ? 28 : 25) || payload !== uuid(7300 + n)) return null;
-  return { payload_id: payload, conversation_id: C, run_id: uuid(7000 + n), text: markers[n] ?? `Synthetic answer ${n}` };
+  const question = state.anchoredQuestion?.answer === n ? state.anchoredQuestion.text : undefined;
+  return { payload_id: payload, conversation_id: C, run_id: uuid(7000 + n), text: question ?? markers[n] ?? `Synthetic answer ${n}` };
 }
 
 export async function conversationApi(state, req, res, url) {

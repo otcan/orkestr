@@ -2,11 +2,11 @@ use super::*;
 
 // Keep the facts used to rank the global list and populate both read models
 // in sync. A linked task pause overrides the recorded status.
-pub(super) const LINKED_PAUSE: &str =
-    "EXISTS(SELECT 1 FROM ledger_tasks t WHERE t.owner_id=g.owner_id
+pub(in crate::ledger) const LINKED_PAUSE: &str = "EXISTS(SELECT 1 FROM ledger_task_goal_links l
+        JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
+        WHERE l.owner_id=g.owner_id AND l.goal_id=g.id
         AND t.conversation_id=g.conversation_id AND t.control='paused'
-        AND t.lifecycle IN ('active','planned')
-        AND t.id IN (SELECT value FROM json_each(g.state,'$.linked_task_ids')))";
+        AND t.lifecycle IN ('active','planned'))";
 
 pub(super) const LATEST_PROPOSAL: &str =
     "(SELECT r.id FROM ledger_goal_proposals p JOIN ledger_requests r ON r.id=p.request_id
@@ -35,6 +35,10 @@ impl GoalRead {
         let row = self.goal;
         let id = LedgerGoalId(Uuid::parse_str(&row.id).map_err(unavailable)?);
         let mut state = row.state()?;
+        // Legacy goal JSON can retain an earlier reported task list. Project
+        // the current task assignments, including owner reassignment/unlink,
+        // without changing the authored goal, its revision or link authority.
+        state.linked_task_ids = super::super::task_links::task_ids_for_goal(c, owner, id).await?;
         // Delivery is internal bookkeeping. Goal readers follow the original goal.set event.
         state.notify_revision = None;
         let source_failure = row.failure()?;
@@ -71,6 +75,14 @@ impl GoalRead {
         let subject = WorkSubject::Goal { id };
         let work_fields = work::summary_fields(c, owner, subject).await?;
         let last_verified_progress = work::progress_on_subject(c, owner, subject, true).await?;
+        let continuous_task_options = if state.owner_authored
+            && state.status == GoalStatus::Active
+            && source_failure.is_none()
+        {
+            super::super::continuous::standing_tasks(c, owner, id).await?
+        } else {
+            Vec::new()
+        };
         Ok(LedgerGoal {
             id,
             state,
@@ -89,6 +101,9 @@ impl GoalRead {
             recorded,
             work_fields,
             last_verified_progress,
+            completion_check: None,
+            continuous_task_options,
+            continuous: super::super::continuous::read(c, owner, id, now).await?,
         })
     }
 }
@@ -154,15 +169,19 @@ impl Store {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
-        super::super::task_center::visible_conversation(&mut tx, &owner.to_string(), conversation)
-            .await?;
-        let result = list(
-            &mut tx,
-            &owner.to_string(),
-            &conversation.to_string(),
-            now_ms(),
-        )
-        .await?;
+        let owner = owner.to_string();
+        super::super::task_center::visible_conversation(&mut tx, &owner, conversation).await?;
+        let here = conversation.to_string();
+        let mut result = list(&mut tx, &owner, &here, now_ms()).await?;
+        if self.goal_completion_pilot.as_deref() == Some(conversation)
+            && result.goals_enabled
+            && enrolled(&mut tx, &owner, &here).await.unwrap_or(false)
+        {
+            for goal in &mut result.goals {
+                super::super::goal_completion::disposition::attach(&mut tx, &owner, &here, goal)
+                    .await;
+            }
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(result)
     }

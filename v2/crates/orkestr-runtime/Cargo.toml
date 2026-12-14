@@ -16,3 +16,4 @@ orkestr-v2-contracts = { path = "../contracts" }
 
 [dev-dependencies]
 tokio.workspace = true
+uuid.workspace = true

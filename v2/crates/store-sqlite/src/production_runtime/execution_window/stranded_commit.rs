@@ -93,6 +93,9 @@ pub(super) async fn commit_turns(
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        crate::ledger::work_turn::record(tx, &a.run, true)
+            .await
+            .map_err(db)?;
     }
     // The defer rule after a crash: a slot that never answered hands its
     // input back to the writer (queued again, released from this window).

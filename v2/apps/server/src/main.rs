@@ -116,6 +116,20 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let bind = config.bind;
     let token = std::env::var("ORKESTR_V2_BOOTSTRAP_TOKEN")
         .map_err(|_| "ORKESTR_V2_BOOTSTRAP_TOKEN is required")?;
+    let execution_config = std::env::var_os("ORKESTR_V2_EXECUTION_CONFIG");
+    let execution_set = std::env::var_os("ORKESTR_V2_EXECUTION_SET");
+    let beta = std::env::var_os("ORKESTR_V2_BETA_CONFIG");
+    let timer_config = std::env::var_os("ORKESTR_V2_TIMER_CONFIG").map(PathBuf::from);
+    let pilot = match (&timer_config, &beta, &execution_config, &execution_set) {
+        (Some(file), Some(_), None, None)
+        | (Some(file), None, Some(_), None)
+        | (Some(file), None, None, Some(_)) => {
+            orkestr_v2_server::timer_bootstrap::TimerSupervisorBootstrap::goal_completion_pilot(
+                &home, file,
+            )?
+        }
+        _ => None,
+    };
     let database = home.join("core.sqlite3");
     let store = match StoreOperation::Startup.scope(Store::open(&database)).await {
         Ok(store) => store,
@@ -141,6 +155,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref(),
     ))
     .with_coordinator_config(Some(coordinator_config_path()));
+    let store = match pilot {
+        Some(conversation) => store.with_goal_completion_pilot(conversation),
+        None => store,
+    };
     // Import operator-supplied V1 browser recipients and seal plaintext residue.
     orkestr_v2_server::attachment_keys_http::startup(&store, &home).await;
     let origin = config.origin;
@@ -164,14 +182,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let deploy_drain = state.deploy_drain();
     deploy_drain.bind(&home);
     deploy_drain.start();
-    let beta = std::env::var_os("ORKESTR_V2_BETA_CONFIG");
     if let Some(path) = &beta {
         // Timers may run beside beta windows: occurrences queue their Deep turn
         // through the same durable window queue as owner input.
-        if ["ORKESTR_V2_EXECUTION_CONFIG", "ORKESTR_V2_EXECUTION_SET"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some())
-        {
+        if execution_config.is_some() || execution_set.is_some() {
             return Err(
                 "beta configuration cannot be combined with execution configuration".into(),
             );
@@ -260,10 +274,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => orkestr_v2_server::google_registry_metadata::RegistryCatalog::empty(),
     };
-    let execution = match (
-        std::env::var_os("ORKESTR_V2_EXECUTION_CONFIG"),
-        std::env::var_os("ORKESTR_V2_EXECUTION_SET"),
-    ) {
+    let execution = match (execution_config, execution_set) {
         (None, None) => None,
         (Some(file), None) => {
             let execution =
@@ -278,12 +289,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(execution) = &execution {
         state = execution.install_control(state)?;
     }
-    let timer_supervisor = match std::env::var_os("ORKESTR_V2_TIMER_CONFIG") {
+    let timer_supervisor = match timer_config {
         Some(file) => {
             let bootstrap = orkestr_v2_server::timer_bootstrap::TimerSupervisorBootstrap::new(
                 store.clone(),
                 home.clone(),
-                PathBuf::from(file),
+                file,
             );
             let supervisor = bootstrap.acquire().await?;
             if supervisor.is_none() {

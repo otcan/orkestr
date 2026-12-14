@@ -17,12 +17,13 @@ pub(super) struct TaskFacts {
     pub review_with_result: bool,
     pub review_without_result: bool,
     pub validating_answer: bool,
-    pub running: bool,
+    pub active_run_id: Option<String>,
     pub queued: bool,
     pub latest_run: Option<String>,
     pub hold: Option<String>,
     pub system_deferral: Option<String>,
     pub dependency: bool,
+    pub work_disposition: Option<String>,
 }
 
 pub(super) enum Subject<'a> {
@@ -85,7 +86,7 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
     }
 
     let hold = facts.hold.as_deref();
-    if !facts.running && !facts.queued {
+    if facts.active_run_id.is_none() && !facts.queued {
         if matches!(hold, Some("source_superseded" | "no_source_run")) {
             return (Stalled, Some("Continuation needs recovery"));
         }
@@ -104,7 +105,7 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
             return (Stalled, Some("Latest linked run failed or was blocked"));
         }
     }
-    if facts.running {
+    if facts.active_run_id.is_some() {
         (Working, Some("Linked run is starting or running"))
     } else if facts.queued {
         (Waiting, Some("Continuation queued"))
@@ -120,6 +121,12 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
         (Waiting, Some("Continuation paused"))
     } else if facts.latest_run.as_deref() == Some("awaiting_acceptance") {
         (Waiting, Some("Run result awaiting Core acceptance"))
+    } else if facts.work_disposition.as_deref() == Some("unreconciled") {
+        // The repair marker remains visible separately. It cannot replace a
+        // canonical wait or turn an owner's Waiting status into Active.
+        (Stalled, Some("Agent must reconcile the previous work turn"))
+    } else if facts.work_disposition.as_deref() == Some("working_internally") {
+        (Working, Some("Agent owns the recorded next action"))
     } else if facts.lifecycle == "planned" {
         (Unknown, Some("Task planned"))
     } else {
@@ -159,10 +166,11 @@ mod tests {
             validating_answer: true,
             hold: Some("source_superseded".into()),
             latest_run: Some("failed".into()),
-            running: true,
+            active_run_id: Some("latest-run".into()),
             queued: true,
             system_deferral: Some("timers_paused".into()),
             dependency: true,
+            work_disposition: None,
         };
         let state = |facts: &TaskFacts| derive_status(Subject::Task(facts)).state;
         assert_eq!(state(&facts), Completed);
@@ -184,7 +192,7 @@ mod tests {
             Working,
             "a concurrent live run supersedes old recovery evidence"
         );
-        facts.running = false;
+        facts.active_run_id = None;
         assert_eq!(
             state(&facts),
             Waiting,
@@ -205,6 +213,26 @@ mod tests {
         assert_eq!(state(&facts), Unknown);
         facts.lifecycle = "planned".into();
         assert_eq!(state(&facts), Unknown);
+        facts.work_disposition = Some("working_internally".into());
+        assert_eq!(state(&facts), Working);
+        facts.work_disposition = Some("unreconciled".into());
+        assert_eq!(state(&facts), Stalled);
+        facts.dependency = true;
+        assert_eq!(state(&facts), Waiting);
+        assert_eq!(
+            owner_status(&facts, derive_status(Subject::Task(&facts))),
+            OwnerTaskStatus::Waiting
+        );
+        facts.dependency = false;
+        facts.queued = true;
+        assert_eq!(state(&facts), Waiting);
+        facts.queued = false;
+        facts.validating_answer = true;
+        assert_eq!(state(&facts), Waiting);
+        facts.validating_answer = false;
+        assert_eq!(state(&facts), Stalled);
+        facts.paused = true;
+        assert_eq!(state(&facts), Waiting);
     }
     #[test]
     fn task_center_request_states() {

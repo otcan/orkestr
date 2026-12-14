@@ -18,6 +18,7 @@ mod chat_goals;
 mod chat_input_view;
 mod chat_settings_view;
 mod composer;
+mod composer_answer;
 mod composer_tools;
 mod conversation_location;
 mod conversation_posts_view;
@@ -76,6 +77,7 @@ mod provider_quota_panel;
 mod provider_sign_in_view;
 mod push_optin_view;
 mod reply_quote_view;
+mod request_thread_view;
 mod restricted_view;
 mod rich_text_view;
 mod run_updates_view;
@@ -84,6 +86,7 @@ mod sidebar_resize;
 mod sites_view;
 mod steering_view;
 mod stop_button;
+mod task_api;
 mod task_center_client;
 mod task_center_controller;
 mod task_center_goal_editor;
@@ -91,6 +94,12 @@ mod task_center_goal_history;
 mod task_center_goals;
 mod task_center_rows;
 mod task_center_threads;
+mod task_chips;
+mod task_controller;
+mod task_detail_dialog;
+mod task_dialogs;
+mod task_panel;
+mod task_plan_view;
 mod timer_bridge;
 mod timer_card_view;
 mod timer_detail_view;
@@ -311,6 +320,7 @@ fn App() -> Element {
         style { "{include_str!(\"ledger.css\")}" }
         style { "{include_str!(\"operator_alerts.css\")}" }
         style { "{include_str!(\"task_center.css\")}" }
+        style { "{include_str!(\"owner_tasks.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }
@@ -333,13 +343,14 @@ fn App() -> Element {
                         {
                             let count = ledger_requests.needs_you_count();
                             let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
+                            let label = orkestr_v2_ui::route::Tab::Ledger.label();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
-                                    "aria-label": if unavailable { "Needs you, {count} open, updates unavailable" } else { "Needs you, {count} open" },
-                                    title: if unavailable { "Needs you updates are unavailable" } else { "Open Needs you" },
+                                    "aria-label": if unavailable { "{label}, {count} open, updates unavailable" } else { "{label}, {count} open" },
+                                    title: if unavailable { "{label} updates are unavailable" } else { "Open {label}" },
                                     onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
-                                    span { class: "global-needs-you-label", "Needs you" }
+                                    span { class: "global-needs-you-label", "{label}" }
                                     span { class: "ledger-count", "aria-hidden": "true", "{count}" }
                                     if unavailable {
                                         span { class: "ledger-update-error", "aria-hidden": "true", "!" }

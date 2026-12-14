@@ -4088,6 +4088,7 @@ dependencies = [
  "orkestr-v2-store-sqlite",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4206,6 +4207,7 @@ dependencies = [
  "orkestr-v2-contracts",
  "serde",
  "serde_json",
+ "uuid",
  "web-sys",
 ]
 

@@ -346,6 +346,8 @@ Illustrative request:
 
 The source reference is resolved and checked against the authenticated intake record. It is not proof of identity by itself. A browser request uses the existing owner session and CSRF conventions. Connector and agent calls use the existing scoped capability model.
 
+The owner may use `request.link_task` to repair an unlinked, open request using the current request and destination task revisions, the exact action digest for an approval, and the verified original question for a request delivered in a reply. The command advances the request revision and leaves its identity, question, action and original source intact. The receipt returns the revised request. A later response must target that revision because it now continues the linked task. Linking alone records no answer and schedules no continuation.
+
 Illustrative committed receipt:
 
 ```json
@@ -462,6 +464,8 @@ The V2 store and the existing connector journal may live in separate processes a
 At the start of a run, the agent receives a compact snapshot of its tasks, applicable requests, newly satisfied dependencies and relevant checkpoint. Before ending the run, it records a meaningful disposition: progress with a next step, completed outcome with evidence, an explicit dependency, a valid pause, or a request for direction.
 
 The runtime checks whether that disposition is present. If an agent exits without one, surface reconciliation needed; do not fabricate completion. Older agents can use a compatibility extraction step, but inferred states are marked unverified until the owning agent or a trusted validator reconciles them.
+
+Ordinary chat and provider outcomes carry no trusted classification of mutation intent. A primary agent can explicitly declare unresolved task association with `work.unassigned` for its original verified owner input. Core binds one immutable command receipt to that input and the authenticated run. The scoped current-work snapshot shows unresolved declarations. The owner's Task Center By thread card shows the latest declaration, its reconciliation action and a bookmark to the original input in the thread's History tab. An exact task association, verified owner undo or source revision removes the declaration from current readback. The receipt is informational and confers no execution authority.
 
 Agents can supply information and evidence for another task within existing permissions. They cannot convert their own messages into Can's approval. Preserve owner, group participant, connected assistant, worker and automation identities through every relay.
 
@@ -697,6 +701,12 @@ Migration 0109 adds `ledger_enrollments`, `ledger_tasks`, `ledger_requests`, `le
 - **Loops.** The chain counts the system continuations admitted in the conversation since the owner's last own input or accepted answer; follow-up turns never reset it, and waits count too. At the limit, and while the task has an open blocking direction request, the continuation is closed as replaced (a visible event) and the owner is asked by one `direction` request. That is the task's open one if it has one, else the conversation's open chain-limit request, else a new one. His answer continues the work only through his own input (M1); whatever he answers, and if he cancels the request, nothing replaced runs as a system turn. With a limit of 0 the conversation has no automatic continuations: `task.wait` is refused plainly, a satisfied dependency is only recorded, and a continuation scheduled before stays held until the owner turns them on again. One run causes at most three continuations. Task-outcome dependencies cannot form a cycle. A system turn never creates a recurring agent timer (like a timer turn).
 - **Delivery.** `GET …/timer-inputs?include=ledger` lists the admitted inputs with the timer occurrences; the compat WhatsApp adapter relays them exactly like timer inputs, so its window watch keeps the dispatcher credential current and the reply reaches the group. The adapter re-probes an older server every ten minutes. The adapter and the server ship together.
 - **No owner authority.** The input has no verified author: it answers no request, relays no owner instruction and commands no thread ask. Its text says so, and so do the agent tool rules and the enrolled conversation's per-turn ledger note (never a new chat's generated rules).
+
+#### Goal completion pilot
+
+The pilot is off by default. After owner approval for one dedicated conversation, the release operator may set `goal_completion_pilot_conversation` to its canonical UUID in the private `ORKESTR_V2_TIMER_CONFIG` JSON. Core requires its normal native execution configuration, the authenticated durable timer supervisor, and the conversation's existing Tasks enrollment and Goals opt-in. An absent or invalid optional selector leaves the pilot off. Remove the field and restart through the normal release procedure to stop new scheduling and defer any unadmitted pilot continuation. Remove it before starting a server revision older than the pilot.
+
+The ordinary completion command and timer sweep share one continuation decision. The sweep examines up to eight missed completion receipts per timer pass, from the last 24 hours and from succeeded canonical Deep runs. The receipt must prove an exact committed task completion in that conversation under the original run. A unique active, owner-created successor with an unchanged owner goal link and recorded dependency is required. Core rechecks waits, approval blockers and the owner Stop boundary, and admits via the usual continuation and rate-limit gates. The pilot neither creates successor tasks nor infers completion from successful provider execution.
 
 ## 16. Task Center P0 read projection
 
@@ -1053,3 +1063,45 @@ Advisory dates are inclusive through the end of the recorded local day. Objectiv
 enrollment and approval. The archive coverage check uses a 7-day age
 threshold. Guarded release Stops use the runtime's existing 6-hour slack
 and the server's accepted-cut state.
+
+### Continuous goals
+
+In Task Center, a browser-authenticated owner can opt an active goal into
+continuous work by selecting one active, owner-linked standing task and setting
+a lifetime follow-up limit. A limit of zero disables it. Only admitted wakes
+spend the limit, including planning recovery and cancelled or abandoned runs.
+Editing the policy never restores spent wakes. Existing supervisor limits,
+conversation grants, owner Stop, current revisions and blocking work still apply.
+
+A primary Deep turn can record one iteration per goal. For a reported result,
+first run `task-checkpoint` with the result and a next step. Then use
+`work-progress task` with `--progress-kind checkpoint`, `--evidence-kind receipt`
+and the applied checkpoint receipt’s `event_sequence` as `--source-id`. Obtain
+`work.evidence_id` and the task revision from the progress receipt. A verified
+existing progress mark for the same task and turn may also be used. Core checks
+provenance. The interpretation of the result remains the agent’s report.
+
+Use `goal-iteration-result` with that evidence ID and the task, goal and policy
+revisions from the scoped ledger. Follow it with `goal-iteration-decide` using the
+same goal and evidence IDs. Choose a bounded action with its rationale and up to
+two rejected alternatives, a specific wait with its actor and trigger, an existing
+blocking request, a stop with its reason, or completion already verified by the
+canonical goal rules. A wait must name a live task dependency or use a structured
+wait already recorded on that task. A same-turn staged blocking request can be
+linked before publication. A decision grants no new authority and cannot mark
+a goal complete. Run `goal-iteration-decide --help` for JSON examples.
+
+Core commits the result and pending decision together. It commits a continuation
+and its decision together, then rechecks admission in the ordinary supervisor.
+If the result turn ends without deciding, that supervisor can admit one planning
+turn to decide on the recorded result. It never schedules a replay of the scored
+step. Core revalidates the exact queued input again when opening a window or
+creating a Deep run. A later ordinary wait supersedes the older automatic
+action. Temporary blocks defer recovery; a terminal follow-up with no recorded
+result is visible without replaying it. The scoped ledger and Task Center
+show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
+request lifecycle remains in effect.
+
+Migration `0127` has a guarded inverse for an unused installation. It refuses
+when a policy, iteration or its command receipt exists. Once used, recovery
+must preserve those records and any admitted work.
