@@ -8,7 +8,9 @@ SELECT t.id,t.title,t.outcome,t.lifecycle,t.control,t.next_step,t.completion,
            AND (q.expires_ms IS NULL OR q.expires_ms>?3)
            AND NOT EXISTS(SELECT 1 FROM ledger_goal_proposals g WHERE g.request_id=q.id)) AS needs_owner,
        (SELECT max(r.lease_deadline_ms) FROM ledger_task_runs x
-          JOIN production_runs r ON r.id=x.run_id AND r.owner_id=x.owner_id
+          -- Keep SQLite on the task's run links first. Starting with the
+          -- entire conversation history repeats that read for every task.
+          CROSS JOIN production_runs r ON r.id=x.run_id AND r.owner_id=x.owner_id
           JOIN production_run_leases p ON p.run_id=r.id AND p.generation=r.lease_generation
             AND p.dispatch_fence=r.dispatch_fence AND p.purpose='execution'
             AND p.lease_deadline_ms=r.lease_deadline_ms
