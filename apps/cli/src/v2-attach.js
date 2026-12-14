@@ -326,7 +326,7 @@ export async function runV2Chat(target, session, agent, ctx, { readOnly = false,
           awaiting = true;
           followCoordinator = Boolean(result.coordinator);
           pendingSequence = result.sequence || 0;
-          if (!firstPending) firstPending = pendingSequence;
+          if (followCoordinator && !firstPending) firstPending = pendingSequence;
         }
         emit(`${result.notice}\n`);
       }).catch((error) => emit(`Not sent: ${error?.message || error}\n`)).finally(() => {

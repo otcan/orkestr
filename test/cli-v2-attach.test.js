@@ -374,12 +374,19 @@ test("--history 0 still prints an immediate live answer when a coordinator attac
   const stderr = capture();
   const calls = [];
   let reads = 0;
+  let sends = 0;
   const page = { json: { conversation_id: conversationId, updates: [] } };
   const entry = { conversation_id: conversationId, author: "coordinator", created_ms: 42 };
   const routes = baseV2Routes({
     [`GET ${conv}/updates?before_sequence=${Number.MAX_SAFE_INTEGER}&limit=1`]: page,
     [`GET ${conv}/updates?after_sequence=0&limit=100`]: page,
-    [`POST ${conv}/messages`]: { status: 202, json: {
+    [`GET ${conv}/window`]: { status: 204 },
+    [`POST ${conv}/window`]: ({ body }) => ({ status: 201, json: {
+      request_key: body.request_key, input_message_id: body.input_message_id, status: { conversation_id: conversationId },
+    } }),
+    [`POST ${conv}/messages`]: () => ++sends === 1 ? { status: 202, json: {
+      message_id: windowId, event_id: routeId, sequence: 7,
+    } } : { status: 202, json: {
       message_id: threadId, event_id: routeId, sequence: 10, disposition: "coordinator_attached",
     } },
     [`GET ${conv}/posts?limit=100`]: () => {
@@ -390,7 +397,7 @@ test("--history 0 still prints an immediate live answer when a coordinator attac
       ] } };
     },
   });
-  stdin.write("First question\n");
+  stdin.write("First question\nSecond question\n");
   const code = await runCli(["attach", "--conversation", conversationId, "--chat", "--history", "0"], {
     env, stdin, stdout, stderr, sleepImpl: () => new Promise((resolve) => setImmediate(resolve)),
     v2RequestImpl: v2Server(routes, calls),
@@ -398,5 +405,6 @@ test("--history 0 still prints an immediate live answer when a coordinator attac
   assert.equal(code, 0, stderr.text());
   assert.equal(stdout.text().split("Immediate answer").length - 1, 1, stdout.text());
   assert.doesNotMatch(stdout.text(), /Previous answer|earlier|Left before/);
-  assert.ok(calls.every(({ key }) => !key.endsWith("/window")));
+  assert.equal(sends, 2);
+  assert.deepEqual(calls.filter(({ key }) => key === `POST ${conv}/window`).map(call => call.body.input_message_id), [windowId]);
 });
