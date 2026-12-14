@@ -397,3 +397,42 @@ test('work admission recovers a confirmed transport crash before expiry checks',
     assert.equal(state.reports[0].body.deliveredAt, iso(10000));
   }
 });
+
+test('work admission recovers a crash between authoritative send and secondary journal', async t => {
+  const {mkdtempSync, rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'work-recovery-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const {state, options, advance, proofs, fence} = fixture(t);
+  const open = () => createScopedGroupTransport({config:options.config, token:'test-only', base:{},
+    dbPath:join(root,'journal'), now: options.now, routeFence:fence, proofStore:proofs});
+  let transport = open();
+  t.after(() => transport.close());
+  let sends = 0;
+  const client = {info:{wid:{_serialized:options.config.ownChatId}},sendMessage:async()=>{
+    sends++; return {id:{_serialized:'provider-proof'}};
+  }};
+  const notifier = createScopedTimerNotifications({...options,
+    send:p=>transport.sendText(client,p.chatId,p.text,'main',p)});
+  t.after(()=>notifier.close());
+  state.messages[0].timerId='work-status';
+  state.messages[1].remoteWorkDeadline=String(epoch+12000);
+  state.work=true;
+  const commit=fence.sent;
+  fence.sent=(...args)=>{commit(...args); throw new Error('simulated termination');};
+  state.reportFail=true;
+  await notifier.tick().catch(()=>{});
+  assert.equal(sends,1);
+  assert.equal(fence.blocked(),false);
+  transport.close();
+  fence.sent=commit;
+  transport=open();
+  assert.equal(transport.blocked(),false);
+  advance(3000);
+  state.reportFail=false;
+  await notifier.tick();
+  assert.equal(sends,1);
+  assert.deepEqual(state.reports[0].body.connectorMessageIds,['provider-proof']);
+  assert.equal(state.reports[0].body.deliveredAt,iso(10000));
+});

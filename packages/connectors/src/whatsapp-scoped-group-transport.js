@@ -136,6 +136,20 @@ export function createScopedGroupTransport({config,token,base,dbPath=config.jour
   const fenced=to=>Boolean(routeFence) && (fencedThreads.has(groups.get(to)?.threadId) || groups.get(to)?.dynamic===true);
   if(routeFence)routeFence.recover(config.routeControl.routeId);
   const proofStore=scope ? suppliedProof || createTimerNotificationProofStore({path:scope.proofDbPath,readOnly:true,now}) : null;
+  // For work notices the shared confirmation is authoritative. If the
+  // transport exited after that commit, restore only an exact local copy.
+  if (routeFence && proofStore) {
+    for (const row of db.prepare("SELECT * FROM group_send WHERE state='uncertain' AND id LIKE 'timer:%'").all()) {
+      const part = proofStore.get(row.id);
+      if (part?.timer_id !== 'work-status' || part.chat_id !== row.chat_id || part.parent_id !== row.parent_id
+          || hash([part.chat_id,part.text,part.parent_id]) !== row.hash) continue;
+      let receipt;
+      try { receipt = routeFence.confirmation({id:row.id,hash:row.hash}); }
+      catch { continue; } // no exact committed proof, keep the barrier
+      if (receipt) db.prepare("UPDATE group_send SET state='sent',provider_id=? WHERE id=? AND hash=? AND state='uncertain'")
+        .run(receipt.providerId,row.id,row.hash);
+    }
+  }
   let tail=Promise.resolve();
   const serial=work=>{const next=tail.catch(()=>{}).then(work);tail=next;return next;};
   const uncertain=()=>Boolean(db.prepare("SELECT 1 FROM group_send WHERE state='uncertain' LIMIT 1").get());
@@ -421,14 +435,19 @@ export function createScopedGroupTransport({config,token,base,dbPath=config.jour
             .get(OPERATOR_NOTICE_PARENT,new Date(now()-3600000).toISOString()).n>=operator.maxPerHour)fail('operator_notice_rate_limited');
         const quoted=quotedInput(to,request);
         const routed=fenced(to);
+        if(parent.timer_id === 'work-status' && !routed)fail('work_route_required');
         const shared=routed ? routeFence.reserve({id:request.requestId,hash:material,route:config.routeControl.routeId,createdAt:parent.run_at || parent.created_at}) : null;
         if(shared?.duplicate)return {ok:true,ids:[shared.providerId],duplicate:true};
         db.prepare('INSERT INTO group_send VALUES(?,?,?,?,?,?,?)').run(request.requestId,material,to,request.parentId,'sending',null,new Date(now()).toISOString());
         let timer;
         const startedAt=now();
         const settle=id=>{
+          const work = routed && parent.timer_id === 'work-status';
+          // Persist the provider ID and confirmation time in one transaction
+          // before releasing any secondary journal or notification proof.
+          if(work)routeFence.sent(request.requestId,id);
           db.prepare("UPDATE group_send SET state='sent',provider_id=? WHERE id=?").run(id,request.requestId);
-          if(routed)routeFence.sent(request.requestId,id);
+          if(routed && !work)routeFence.sent(request.requestId,id);
           return {ok:true,ids:[id]};
         };
         try {
