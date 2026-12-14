@@ -53,21 +53,25 @@ def receipt(db, parent, ack):
     outcome = ack.get("outcome")
     stamp = activity.delivered_at(json.dumps(ack))
     stored = db.execute("SELECT value FROM ledger_meta WHERE key=?", (KEY,)).fetchone()
-    if not stored:
-        return
-    cursor = json.loads(stored[0])
+    cursor = json.loads(stored[0]) if stored else None
     for key, signature in note["observed"].items():
-        old = cursor["tasks"].get(key, {})
-        if old.get("seq", 0) > note["issued"]:
+        fence = "work_unresolved:" + key
+        prior = db.execute("SELECT value FROM ledger_meta WHERE key=?", (fence,)).fetchone()
+        old = cursor["tasks"].get(key, {}) if cursor else {}
+        if old.get("seq", 0) > note["issued"] or (prior and json.loads(prior[0])["seq"] > note["issued"]):
             continue
-        if outcome == "delivered":
+        if outcome == "uncertain" or (not stamp and (ack.get("connectorMessageIds")
+                                                    or ack.get("deliveryState") == "partial_delivery")):
+            db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)",
+                       (fence, json.dumps(dict(signature=signature, seq=note["issued"]))))
+            continue
+        db.execute("DELETE FROM ledger_meta WHERE key=?", (fence,))
+        if stamp and cursor:
             cursor["tasks"][key] = dict(state=note["states"][key], signature=signature,
-                                         at=max(note["issued"], stamp or 0), seq=note["issued"])
-        elif outcome == "uncertain" or ack.get("connectorMessageIds") or ack.get("deliveryState") == "partial_delivery":
-            cursor["tasks"][key] = dict(state=note["states"][key], signature=signature,
-                                         at=note["issued"], seq=note["issued"], uncertain=True)
-        elif old.get("uncertain") and old.get("seq") == note["issued"]:
-            cursor["tasks"].pop(key)
-    db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)", (KEY, json.dumps(cursor)))
+                                         at=max(note["issued"], stamp), seq=note["issued"])
+    if cursor:
+        db.execute("INSERT OR REPLACE INTO ledger_meta VALUES (?,?)", (KEY, json.dumps(cursor)))
     if stamp:
-        db.execute("INSERT OR REPLACE INTO ledger_meta VALUES ('work_delivered',?)", (str(stamp),))
+        db.execute("INSERT INTO ledger_meta VALUES ('work_delivered',?) ON CONFLICT(key) DO UPDATE "
+                   "SET value=excluded.value WHERE CAST(ledger_meta.value AS REAL) < CAST(excluded.value AS REAL)",
+                   (str(stamp),))

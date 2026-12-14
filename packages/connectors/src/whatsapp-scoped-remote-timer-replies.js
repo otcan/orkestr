@@ -195,7 +195,9 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
         const r = await send({chatId, requestId: id, notificationId: id, parentId: parent.id, ...fields,
           ...(i === 0 && quotedMessageId && fields.text !== undefined ? {quotedMessageId} : {})});
         if (r.ok !== true || !r.ids?.length) throw new Error('unconfirmed');
-        proofs.mark(id, 'sent'); proofs.receipt(id, r.ids); sent++;
+        if (work) proofs.confirmWork(id, r.ids);
+        else { proofs.mark(id, 'sent'); proofs.receipt(id, r.ids); }
+        sent++;
       } catch (error) {
         if (error?.definitive === true) {
           // Rejected before dispatch: nothing reached the provider.
@@ -208,7 +210,11 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
           throw new Error('timer_notification_send_rejected');
         }
         const recovered = fence.unknown({id, hash: notificationKey([chatId, row.text, parent.id]), route: config.routeControl.routeId});
-        if (recovered.providerId) { proofs.mark(id, 'sent'); proofs.receipt(id, [recovered.providerId]); sent++; }
+        if (recovered.providerId) {
+          if (work) proofs.confirmWork(id, [recovered.providerId]);
+          else { proofs.mark(id, 'sent'); proofs.receipt(id, [recovered.providerId]); }
+          sent++;
+        }
         else { proofs.mark(id, 'uncertain'); throw new Error('timer_notification_delivery_unresolved'); }
       }
     }
@@ -217,7 +223,9 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     if (!requestIds.length) { await close(threadId, event, answer, 'suppressed', 'expired', 'expired'); return sent; }
     const part = needsYouReplyPart(requestIds.map(id => decodeReplyEntry(proofs.get(id).text)), answer.text);
     const footer = part === null ? {} : {footerMessageIds: part < 0 ? [] : proofs.receipts([requestIds[part]])};
-    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), ...footer, deliveredAt: at()});
+    const deliveredAt = work ? proofs.workSentAt(requestIds.at(-1)) : at();
+    if (!deliveredAt) throw new Error('work_delivery_receipt_missing');
+    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), ...footer, deliveredAt});
     proofs.finish(event.messageId, 'delivered', at());
     return sent;
   }

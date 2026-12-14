@@ -370,7 +370,10 @@ test('work updates require fresh authorization before a prepared part and keep c
     state.work = false;
     state.reportFail = false;
     await notifier.tick();
-    if (mode === 'delivered') assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+    if (mode === 'delivered') {
+      assert.deepEqual(state.reports[0].body.connectorMessageIds, ['sent-1']);
+      assert.equal(state.reports[0].body.deliveredAt, iso(10000));
+    }
     else assert.equal(state.reports[0].body.outcome, 'suppressed');
   }
 });

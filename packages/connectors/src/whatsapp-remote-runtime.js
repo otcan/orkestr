@@ -169,7 +169,7 @@ export async function admitWorkNotice(thread, message, env = process.env, fetchI
       || message.role !== "assistant" || message.remoteBackend !== remote.backendId
       || !message.remoteMessageId || !message.remoteParentMessageId || message.remoteThreadId !== remote.remoteThreadId
       || message.chatId !== remote.binding.chatId || remote.binding.enabled === false
-      || remote.binding.mirrorReplies === false || threadSuppressesWhatsAppDebugFooter(thread, message.chatId, env)
+      || remote.binding.mirrorToWhatsApp !== false || remote.binding.mirrorReplies === false || threadSuppressesWhatsAppDebugFooter(thread, message.chatId, env)
       || threadHasNonOwnerMembers(thread) || threadSuppressesWhatsAppUpdates(thread, message.chatId, env)) return false;
   const result = await remoteJson(backendForBinding(remote.binding, env),
     `threads/${encodeURIComponent(remote.remoteThreadId)}/work-admission`, fetchImpl, {

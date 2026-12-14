@@ -1028,6 +1028,11 @@ class Ledger:
                 raise Conflict("no_reply_transported")
             if outcome == "delivered" and not ack.get("outboxJobId"):
                 raise Conflict("ack_receipt_required")
+            if (data.get("activity_notice") or {}).get("thread_work") and outcome == "delivered":
+                from .activity import delivered_at
+                if delivered_at(json.dumps(ack)) is None:
+                    outcome = "uncertain"
+                    ack = dict(ack, outcome=outcome)
             if current == outcome:
                 return {"duplicate": True, "sequence": seq, "ackedThrough": self._acked_through(db)}
             # Late reports for progress retired by its final are recorded, not refused.

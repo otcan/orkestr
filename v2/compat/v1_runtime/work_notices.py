@@ -67,8 +67,6 @@ def _signature(row):
 def _line(row, previous, now):
     state = row["state"]
     unchanged = previous and previous["signature"] == _signature(row)
-    if unchanged and previous.get("uncertain"):
-        return None
     title, detail = row["title"], row.get("detail")
     if state == "running":
         if not unchanged:
@@ -144,6 +142,14 @@ def observe(worker, page, now):
             current = dict(state=row["state"], signature=_signature(row), at=now)
             if old and old["signature"] == current["signature"]:
                 current = old
+            fence = "work_unresolved:" + key
+            unresolved = db.execute("SELECT value FROM ledger_meta WHERE key=?", (fence,)).fetchone()
+            if unresolved:
+                if json.loads(unresolved[0])["signature"] == current["signature"]:
+                    if old:
+                        after[key] = old
+                    continue
+                db.execute("DELETE FROM ledger_meta WHERE key=?", (fence,))
             line = _line(row, old, now)
             if line and (row["state"] == "running" or (stored and fresh)):
                 pending.append((row, line))

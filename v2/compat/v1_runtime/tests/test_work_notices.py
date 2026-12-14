@@ -1,5 +1,6 @@
 """Synthetic WhatsApp binding. No provider, external chat or owner credentials."""
 from pathlib import Path
+from datetime import datetime, timezone
 from unittest.mock import patch
 import uuid
 
@@ -27,15 +28,17 @@ class WorkNotices(Base):
         self.ledger.work_notices = True
 
     def poll(self, seconds, *rows):
-        watch.observe(self.worker, page(*rows), T + seconds)
+        self.now = T + seconds
+        watch.observe(self.worker, page(*rows), self.now)
 
     def consume(self):
         parent, reply = self.ledger.messages()
+        at = datetime.fromtimestamp(getattr(self,"now", T), timezone.utc).isoformat()
         self.assertEqual(parent["timerSourceId"], "work-status")
         self.assertTrue(reply["activityNotice"])
         self.assertNotIn("needsYou", reply)
         self.assertIsNone(self.ledger.next_input())
-        self.ledger.acknowledge(reply["id"], dict(outcome="delivered", outboxJobId="job",
+        self.ledger.acknowledge(reply["id"], dict(outcome="delivered", outboxJobId="job", deliveredAt=at, connectorMessageIds=["part"],
                                                  parentPublicMessageId=parent["publicMessageId"]))
         return reply["text"]
 
@@ -223,3 +226,30 @@ class WorkNotices(Base):
             self.assertFalse(admit(b, req))
         self.poll(301, work())
         self.assertEqual(self.ledger.messages(), [])
+
+    def test_job_without_provider_id_and_omissions_do_not_release_fence(self):
+        self.poll(0, work())
+        parent, reply = self.ledger.messages()
+        record = dict(outcome="delivered", outboxJobId="job",
+                      deliveredAt=datetime.fromtimestamp(T+299, timezone.utc).isoformat(),
+                      parentPublicMessageId=parent["publicMessageId"])
+        self.ledger.acknowledge(reply["id"], record)
+        self.poll(300)
+        watch.observe(self.worker, page() | {"rows":None}, T+310)
+        with patch("time.time", return_value=T+351):
+            self.poll(351, work())
+            self.assertEqual([], self.ledger.messages())
+            self.ledger.acknowledge(reply["id"], record | dict(connectorMessageIds=["proof"]))
+            self.poll(599, work())
+            self.assertIn("Still working",self.consume())
+
+    def test_binding_clock_cannot_rewind_on_late_receipt(self):
+        self.poll(0, work(expires_ms=(T+45)*1000))
+        parent, reply = self.ledger.messages()
+        self.poll(200, work("blocked", detail="Import failed"))
+        self.consume()
+        self.ledger.acknowledge(reply["id"], dict(outcome="delivered", outboxJobId="job",
+            deliveredAt=datetime.fromtimestamp(T+40,timezone.utc).isoformat(), connectorMessageIds=["part"],
+            parentPublicMessageId=parent["publicMessageId"]))
+        with self.ledger.connect() as db:
+            self.assertEqual(float(db.execute("SELECT value FROM ledger_meta WHERE key='work_delivered'").fetchone()[0]), T+200)

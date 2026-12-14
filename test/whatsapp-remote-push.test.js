@@ -1,3 +1,4 @@
+import {shouldMirrorWhatsAppProgress, shouldMirrorWhatsAppReply} from '../packages/connectors/src/whatsapp-mirror-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -270,6 +271,8 @@ test('stored work deadline and remote identity reach the scoped admission path, 
   await syncRemoteWhatsAppThreadMessages(env, fetchImpl, {threadIds:[thread.id], push:true});
   const message = (await listThreadMessages(thread.id, env)).find(m=>m.remoteMessageId===state.exports[0].id);
   assert.equal(message.remoteWorkDeadline, String(deadline));
+  assert.equal(shouldMirrorWhatsAppReply(message),false);
+  assert.equal(shouldMirrorWhatsAppProgress({...message,remoteKind:'progress'}),false);
   let reads = 0;
   const guard = async (url, opts) => {
     reads++;
@@ -278,7 +281,7 @@ test('stored work deadline and remote identity reach the scoped admission path, 
     return Response.json({ok:true,allowed:true});
   };
   assert.equal(await admitWorkNotice(thread, message, env, guard), true);
-  for (const change of [{hasNonOwnerMembers:true}, {suppressWhatsAppUpdates:true}, {remoteThreadId:'other'}]) {
+  for (const change of [{mirrorToWhatsApp:true}, {hasNonOwnerMembers:true}, {suppressWhatsAppUpdates:true}, {remoteThreadId:'other'}]) {
     assert.equal(await admitWorkNotice({...thread,binding:{...thread.binding,...change}}, message, env, guard), false);
   }
   assert.equal(reads,1);
