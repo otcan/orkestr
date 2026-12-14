@@ -84,6 +84,10 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/v2/conversations/{id}/ledger/whatsapp-footer",
             post(whatsapp_footer).layer(DefaultBodyLimit::max(512 * 1024)),
         )
+        .route(
+            "/api/v2/conversations/{id}/ledger/whatsapp-activity",
+            get(whatsapp_activity),
+        )
         .merge(coordinator::router())
         .merge(task_registration::router())
         .merge(request_context::router())
@@ -465,4 +469,27 @@ async fn whatsapp_footer(
             }
         })?;
     Ok(Json(serde_json::json!({"footer": footer})).into_response())
+}
+
+/// Scoped state only. The transport, never this read, owns notifications.
+async fn whatsapp_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let conversation = crate::conversation_resources_http::conversation(&id)?;
+    let rows = state
+        .store
+        .ledger_whatsapp_activity(&credential, &owner, &conversation)
+        .await
+        .map_err(|error| match error {
+            ResourceError::Unauthorized => Error(
+                StatusCode::FORBIDDEN,
+                "adapter_required",
+                "Adapter session required",
+            ),
+            other => failure(other),
+        })?;
+    Ok(Json(serde_json::json!({"conversation_id":conversation,"rows":rows})).into_response())
 }

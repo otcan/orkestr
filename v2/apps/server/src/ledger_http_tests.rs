@@ -524,3 +524,34 @@ async fn whatsapp_status_reads_only_enrolled_adapter_conversation() {
     assert_eq!(value["text"], "No active work");
     assert_ne!(send(&case.state, "GET", &path, &[], "").await.0, 200);
 }
+
+#[tokio::test]
+async fn whatsapp_activity_requires_adapter_and_enrollment() {
+    let case = fixture::running(false).await;
+    let path = case.path("/ledger/whatsapp-activity");
+    let read = || async { send(&case.state, "GET", &path, &[&case.auth()], "").await };
+    assert_eq!(
+        send(&case.state, "GET", &path, &[&browser(&case)[0]], "")
+            .await
+            .0,
+        403
+    );
+    let (status, response) = read().await;
+    assert_eq!(status, 200);
+    assert!(response["rows"].is_null());
+    enroll(&case).await;
+    let grant = grant_header(&case).await;
+    let (status, task) = send(
+        &case.state,
+        "POST",
+        &case.path("/ledger/commands"),
+        &[&grant],
+        &task_create("work-notice"),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, response) = read().await;
+    assert_eq!(status, 200);
+    assert_eq!(response["rows"][0]["task"], task["task"]["id"]);
+    assert_eq!(response["rows"][0]["title"], "Proposal cover page");
+}

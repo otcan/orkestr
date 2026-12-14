@@ -138,11 +138,12 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     const baseId = 'timer:' + notificationKey([threadId, event.messageId]);
     const prior = proofs.get(baseId + ':0');
     const quick = isQuickReply(parent, answer);
+    const work = parent.timerId === 'work-status' || event.timerSourceId === 'work-status' || answer.remoteWorkDeadline !== undefined;
     // Checked on every pass, so also for a Quick prepared before a restart.
     if (quick && await dropQuick(threadId, event, parent, answer, messages, baseId)) return 0;
     let chunks;
     if (prior) {
-      if (prior.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
+      if (!work && prior.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
       chunks = [];
       for (let i = 0; ; i++) { const row = proofs.get(baseId + ':' + i); if (!row) break; chunks.push(row.text); }
     } else {
@@ -170,8 +171,31 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     for (let i = 0; i < chunks.length; i++) {
       const id = baseId + ':' + i, row = proofs.get(id);
       if (row.state === 'sent' || row.state === 'revoked') continue;
+      const recoverWork = () => {
+        if (!work) return false;
+        const prior = fence.confirmation({id, hash:notificationKey([chatId,row.text,parent.id])});
+        if (!prior) return false;
+        proofs.confirmWork(id, [prior.providerId], prior.deliveredAt);
+        return true;
+      };
+      // The transport can commit before the timer proof journal. A read
+      // never resends, including after withdrawal, restart or expiry.
+      if (recoverWork()) continue;
+      if (row.state === 'uncertain') throw new Error('timer_notification_delivery_unresolved');
       if (Date.parse(row.expires_at) < now()) { proofs.mark(id, 'revoked'); continue; }
       if (!delegatedTo(await thread(threadId), event.remoteThreadId)) { proofs.mark(id, 'revoked'); continue; }
+      if (work) {
+        const deadline = Number(answer.remoteWorkDeadline);
+        const valid = parent.timerId === 'work-status' && Number.isSafeInteger(deadline)
+          && deadline > now() && deadline <= now() + 300000;
+        const permission = valid && await api(
+          `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(answer.id)}/scoped-work-admission`,
+          {method:'POST', body:{}});
+        if (!permission || permission.ok !== true || permission.allowed !== true
+            || permission.threadId !== threadId || permission.messageId !== answer.id || deadline <= now()) {
+          proofs.mark(id, 'revoked'); continue;
+        }
+      }
       fence.assertActive(config.routeControl.routeId);
       // Send time: the newest messages, so a final imported since this pass
       // began still withdraws the Quick.
@@ -181,16 +205,26 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
         const r = await send({chatId, requestId: id, notificationId: id, parentId: parent.id, ...fields,
           ...(i === 0 && quotedMessageId && fields.text !== undefined ? {quotedMessageId} : {})});
         if (r.ok !== true || !r.ids?.length) throw new Error('unconfirmed');
-        proofs.mark(id, 'sent'); proofs.receipt(id, r.ids); sent++;
+        if (work) { if (!recoverWork()) throw new Error('work_delivery_receipt_missing'); }
+        else { proofs.mark(id, 'sent'); proofs.receipt(id, r.ids); }
+        sent++;
       } catch (error) {
         if (error?.definitive === true) {
           // Rejected before dispatch: nothing reached the provider.
           proofs.mark(id, 'revoked');
+          if (work && chunkRows(baseId).some(part => part.state === 'sent')) {
+            for (const part of chunkRows(baseId)) if (part.state === 'prepared') proofs.mark(part.id, 'revoked');
+            break; // report real receipts, never retry a partial send as an unsent notice
+          }
           await close(threadId, event, answer, 'failed', 'send_rejected', 'rejected');
           throw new Error('timer_notification_send_rejected');
         }
         const recovered = fence.unknown({id, hash: notificationKey([chatId, row.text, parent.id]), route: config.routeControl.routeId});
-        if (recovered.providerId) { proofs.mark(id, 'sent'); proofs.receipt(id, [recovered.providerId]); sent++; }
+        if (recovered.providerId) {
+          if (work) { if (!recoverWork()) throw new Error('work_delivery_receipt_missing'); }
+          else { proofs.mark(id, 'sent'); proofs.receipt(id, [recovered.providerId]); }
+          sent++;
+        }
         else { proofs.mark(id, 'uncertain'); throw new Error('timer_notification_delivery_unresolved'); }
       }
     }
@@ -199,7 +233,9 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     if (!requestIds.length) { await close(threadId, event, answer, 'suppressed', 'expired', 'expired'); return sent; }
     const part = needsYouReplyPart(requestIds.map(id => decodeReplyEntry(proofs.get(id).text)), answer.text);
     const footer = part === null ? {} : {footerMessageIds: part < 0 ? [] : proofs.receipts([requestIds[part]])};
-    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), ...footer, deliveredAt: at()});
+    const deliveredAt = work ? proofs.workSentAt(requestIds.at(-1)) : at();
+    if (!deliveredAt) throw new Error('work_delivery_receipt_missing');
+    await report(threadId, answer, {requestIds, connectorMessageIds: proofs.receipts(requestIds), ...footer, deliveredAt});
     proofs.finish(event.messageId, 'delivered', at());
     return sent;
   }

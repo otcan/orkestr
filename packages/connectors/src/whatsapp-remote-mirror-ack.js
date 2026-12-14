@@ -44,6 +44,11 @@ export function remoteMirrorAckReport(message = {}, intent = null, { updatesSupp
   if (isNoReplyAssistantMessage(message)) return { outcome: "no_reply", reason: "no_reply" };
   const state = pickString(message.deliveryState).toLowerCase();
   const outboxJobId = pickString(message.mirrorOutboxJobId, intent?.connectorOutboxJobId);
+  if (message.remoteWorkDeadline !== undefined) {
+    if (state === "delivered" && (!stringList(message.whatsappMessageIds).length
+        || !Number.isFinite(Date.parse(message.deliveredAt)))) return null;
+    if (!state) return null;
+  }
   if (state === "delivered") {
     if (!outboxJobId) return null;
     return {

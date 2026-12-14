@@ -82,6 +82,7 @@ export function remoteRuntimeProgressMessage(message = {}) {
 const codexSuppressedPhases = new Set(["context_compaction"]);
 
 export function shouldMirrorWhatsAppReply(message = {}) {
+  if (message.remoteWorkDeadline !== undefined) return false; // scoped admission only
   if (isNoReplyAssistantMessage(message)) return false;
   if (internalAssistantSource(message)) return false;
   if (isThreadSignalMessage(message)) return threadSignalMirrorsToConnector(message);
@@ -94,6 +95,7 @@ export function shouldMirrorWhatsAppReply(message = {}) {
 }
 
 export function shouldMirrorWhatsAppProgress(message = {}, env = process.env) {
+  if (message.remoteWorkDeadline !== undefined) return false; // scoped admission only
   if (isNoReplyAssistantMessage(message)) return false;
   if (internalAssistantSource(message)) return false;
   if (remoteRuntimeProgressMessage(message)) return true;

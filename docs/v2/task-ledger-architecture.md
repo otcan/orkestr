@@ -1140,3 +1140,50 @@ The existing footer setting and enrollment gates apply. Numbered questions
 and their revision bindings remain separate. Only the original conversation
 can supply the rows. Opening the overview or seeing a reply never changes
 the task state.
+
+### Background work updates in WhatsApp
+
+A verified owner-only binding with heartbeats enabled reads its own
+`GET /api/v2/conversations/{id}/ledger/whatsapp-activity` snapshot about
+once a minute, including while idle. The endpoint requires adapter
+credentials, ledger enrollment, footer permission and thread visibility.
+Older servers omit the feature. An unreadable snapshot is never evidence
+that work ended. No question text or answer authority travels with a status.
+
+The task identity separates similarly named tasks. The observer uses the
+same lease, dependency and completion checks as the thread overview. A
+live task can produce a start and then an update every five minutes.
+Only a new verified progress mark supplies a new result. A recorded wait,
+blocker or completion produces a change notice. The first snapshot skips
+historical waits and results. A disappeared lease cannot turn a task green.
+The snapshot covers up to 32 priority rows and groups up to five changes
+per message. A short job that starts and ends between reads can have only
+its result observed. External processes without a linked execution or
+explicit evidence remain outside this projection.
+
+The binding commits its cursor and its status export together. A delayed or
+uncertain acknowledgement cannot launch work or produce a second pending
+status. Unsent stale entries are retired and late delivery reports retain
+their original keys. To stop proactive updates use the existing heartbeat
+or footer setting. No deployment needs a new timer or a new chat.
+
+Work notices require the paired relay. Stage the scoped work-admission
+handler and mirror metadata first, then the part-aware relay and adapter.
+Keep ORKESTR_V2_WORK_RELAY_V1 unset until all three match and the
+owner-only synthetic admission, withdrawal and receipt checks pass.
+Set it to 1 only on that adapter after qualification. Disable the writer
+first on rollback and settle or revoke pending notices before reverting
+either consumer. Every unsent part checks the stored deadline, current
+binding, footer policy, exact export and current scoped evidence. A failed
+admission cannot send. An uncertain delivery fences its transition without
+monopolizing the status slot beyond its lifetime. Only confirmed delivery
+starts the five-minute reminder interval.
+
+Coordinator background posts carry a time-bound operation key with the
+reserved codex-coordinator-background- prefix, an epoch second and a
+32-digit hexadecimal suffix. The adapter routes these updates through
+the same work admission path even when no tasks exist. Enable the
+publisher last. Stop it and drain pending notices before reverting the
+adapter. Keep the delivery fence and its confirmation timestamps across
+upgrades. A recorded transport send is reconciled before considering a
+prepared part for suppression, including after the work deadline.

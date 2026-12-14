@@ -62,7 +62,7 @@ export const POST_TIMER_SOURCE_ID = 'post';
 export const FAST_TIMER_SOURCE_ID = 'fast';
 // V2 adapter status lines ("Still working…") and the progress notes of a web
 // or task-update turn: updates, not answers.
-export const UPDATE_TIMER_SOURCE_IDS = new Set(['status', 'web-progress', 'task-update-progress']);
+export const UPDATE_TIMER_SOURCE_IDS = new Set(['status', 'work-status', 'web-progress', 'task-update-progress']);
 const oneLine = value => String(value || '').replace(/[\r\n]/g, ' ').trim().slice(0, 120);
 
 // Delivery type of a V2 pseudo-timer reply, which the footer turns into its

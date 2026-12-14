@@ -1,6 +1,7 @@
 //! Read-only outcome rows shared by the chat, Task Center and WhatsApp.
 //! A scoped run is evidence of activity only. Completion requires an owner
 //! confirmation or a verified deliverable for this exact completion.
+pub(super) mod activity;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -21,7 +22,7 @@ struct Row {
     description: Option<String>,
     next_step: Option<String>,
     until_ms: Option<i64>,
-    needs_owner: bool,
+    decision_until: Option<i64>,
     live_until: Option<i64>,
     verified: bool,
     scheduled: Option<i64>,
@@ -76,8 +77,8 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
             expires_ms,
         })
     };
-    if row.needs_owner {
-        return item(Decision, None, None);
+    if let Some(until) = row.decision_until.filter(|until| *until > now) {
+        return item(Decision, None, (until != i64::MAX).then_some(until));
     }
     if row.lifecycle == "completed" {
         let completion: TaskCompletion = serde_json::from_str(row.completion.as_deref()?).ok()?;
@@ -106,13 +107,7 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
         return item(Waiting, Some("Status unavailable"), None);
     }
     let facts = fields.iter().chain(goal.map(|g| &g.work_fields));
-    let wait = facts
-        .clone()
-        .flat_map(|f| match &f.wait {
-            RecordedWait::Conditions { conditions } => conditions.as_slice(),
-            _ => &[],
-        })
-        .min_by_key(|w| !internal(&w.actor));
+    let wait = first_wait(facts.clone());
     if let Some(w) = wait {
         return item(
             if internal(&w.actor) { Blocked } else { Waiting },
@@ -172,6 +167,15 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
     )
 }
 
+fn first_wait<'a>(facts: impl Iterator<Item = &'a WorkFields>) -> Option<&'a RecordedCondition> {
+    facts
+        .flat_map(|f| match &f.wait {
+            RecordedWait::Conditions { conditions } => conditions.as_slice(),
+            _ => &[],
+        })
+        .min_by_key(|w| !internal(&w.actor))
+}
+
 fn internal(actor: &ResponsibleParty) -> bool {
     matches!(
         actor,
@@ -210,15 +214,18 @@ pub(super) async fn read(
     now: i64,
     goals: &[LedgerGoal],
 ) -> Result<Vec<ThreadWork>> {
-    let rows = sqlx::query_as::<_, Row>(include_str!("thread_work.sql"))
+    Ok(group(load(c, owner, here, now).await?, goals, now))
+}
+
+async fn load(c: &mut SqliteConnection, owner: &str, here: &str, now: i64) -> Result<Vec<Row>> {
+    sqlx::query_as::<_, Row>(include_str!("thread_work.sql"))
         .bind(owner)
         .bind(here)
         .bind(now)
         .bind(now.saturating_sub(RECENT_MS))
         .fetch_all(c)
         .await
-        .map_err(unavailable)?;
-    Ok(group(rows, goals, now))
+        .map_err(unavailable)
 }
 
 #[cfg(test)]
@@ -250,7 +257,9 @@ mod tests {
         assert!(!project(&row, &[], 99).unwrap().line().contains('\n'));
         row.dependency_kind = Some("scheduled_time".into());
         assert_eq!(project(&row, &[], 99).unwrap().state, Waiting);
-        row.needs_owner = true;
+        row.decision_until = Some(100);
+        assert_eq!(project(&row, &[], 99).unwrap().expires_ms, Some(100));
+        assert_ne!(project(&row, &[], 100).unwrap().state, Decision);
         assert_eq!(project(&row, &[], 99).unwrap().state, Decision);
     }
 
@@ -262,7 +271,7 @@ mod tests {
             ..assigned("Example 3")
         });
         candidates.push(Row {
-            needs_owner: true,
+            decision_until: Some(i64::MAX),
             ..assigned("Example 8")
         });
         let rows = group(candidates, &[], 123);

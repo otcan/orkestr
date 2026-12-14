@@ -1,3 +1,4 @@
+import {shouldMirrorWhatsAppProgress, shouldMirrorWhatsAppReply} from '../packages/connectors/src/whatsapp-mirror-policy.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -7,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {performance} from 'node:perf_hooks';
 import {createThread, appendThreadMessage, getThread, listThreadMessages} from '../packages/core/src/threads.js';
 import {discoverRemoteMessageWatches, importRemoteMessageChanges, importRemoteMessageThread} from '../packages/connectors/src/whatsapp-remote-changes.js';
-import {syncRemoteWhatsAppThreadMessages} from '../packages/connectors/src/whatsapp-remote-runtime.js';
+import {admitWorkNotice, syncRemoteWhatsAppThreadMessages} from '../packages/connectors/src/whatsapp-remote-runtime.js';
 import {recordScopedRelayRemoteDelivery} from '../packages/connectors/src/whatsapp-scoped-relay-remote.js';
 import {createScopedGroupRelay} from '../packages/connectors/src/whatsapp-scoped-group-relay.js';
 import {startScopedRemoteWatch} from '../packages/connectors/src/whatsapp-scoped-remote-watch.js';
@@ -261,4 +262,33 @@ test('output arriving before the queued deadline cancels the queued notice',asyn
   f.state.clock+=20000;t.mock.timers.tick(20000);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.state.sends.length,1);assert.match(f.state.sends[0].text,/Real Fast reply/);
   assert.equal(f.db.prepare('SELECT count(*) n FROM scoped_acknowledgements').get().n,0);
+});
+
+test('stored work deadline and remote identity reach the scoped admission path, opt-out fails closed', async t => {
+  const {thread, state, env, publish, fetchImpl} = await fixture(t);
+  const deadline = Date.now()+60000;
+  publish({workDeadlineMs:deadline, phase:'final_answer', kind:'reply'});
+  await syncRemoteWhatsAppThreadMessages(env, fetchImpl, {threadIds:[thread.id], push:true});
+  const message = (await listThreadMessages(thread.id, env)).find(m=>m.remoteMessageId===state.exports[0].id);
+  assert.equal(message.remoteWorkDeadline, String(deadline));
+  assert.equal(shouldMirrorWhatsAppReply(message),false);
+  assert.equal(shouldMirrorWhatsAppProgress({...message,remoteKind:'progress'}),false);
+  let reads = 0;
+  const guard = async (url, opts) => {
+    reads++;
+    assert.equal(new URL(url).pathname, '/threads/route/work-admission');
+    assert.deepEqual(JSON.parse(opts.body), {thread:thread.id, export:message.remoteMessageId, parent:'remote-user', deadline});
+    return Response.json({ok:true,allowed:true});
+  };
+  assert.equal(await admitWorkNotice(thread, message, env, guard), true);
+  for (const change of [{mirrorToWhatsApp:true}, {hasNonOwnerMembers:true}, {suppressWhatsAppUpdates:true}, {remoteThreadId:'other'}]) {
+    assert.equal(await admitWorkNotice({...thread,binding:{...thread.binding,...change}}, message, env, guard), false);
+  }
+  assert.equal(reads,1);
+  for (const body of [{requestIds:["one"],deliveredAt:new Date().toISOString()},
+                      {requestIds:["one"],connectorMessageIds:["part"]}]) {
+    await assert.rejects(recordScopedRelayRemoteDelivery({thread,messageId:message.id,body},env), /scoped_relay_delivery_invalid/);
+  }
+  const {remoteMirrorAckReport} = await import('../packages/connectors/src/whatsapp-remote-mirror-ack.js');
+  assert.equal(remoteMirrorAckReport({...message, deliveryState:'delivered',mirrorOutboxJobId:'job'}),null);
 });

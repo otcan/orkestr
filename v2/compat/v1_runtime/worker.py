@@ -22,7 +22,7 @@ from . import thread_ask_relay
 from . import input_revisions
 from . import deep_group
 from . import held_carry
-from . import timer_cut_hold
+from . import timer_cut_hold, work_notices
 from . import deep_updates
 from . import needs_you, local_reply_mirror
 from . import parallel_watch
@@ -1708,6 +1708,8 @@ class Worker:
             data = self.ledger.next_input()
             if data:
                 drive_foreground(self, data, stop)
+        if not getattr(stop, "is_set", lambda: False)():
+            work_notices.drive(self)
         busy = bool(data) or fast_pending
         if busy:
             polls.touch()

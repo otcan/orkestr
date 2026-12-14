@@ -173,6 +173,7 @@ mod whatsapp_binding;
 pub(crate) mod whatsapp_turn;
 mod work;
 pub(crate) mod work_turn;
+pub use thread_work::activity::WhatsappActivity;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;

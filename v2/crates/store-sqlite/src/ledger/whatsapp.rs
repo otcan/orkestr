@@ -30,17 +30,7 @@ impl Store {
         let owner = owner.to_string();
         let scope = conversation;
         let conversation = scope.to_string();
-        let adapter: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash=? AND owner_id=? AND kind IN ('machine','service_browser'))",
-        )
-        .bind(crate::digest(credential))
-        .bind(&owner)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        if !adapter {
-            return Err(ResourceError::Unauthorized);
-        }
+        require_adapter(&mut tx, credential, &owner).await?;
         let footer = if enrollment::footer_enabled(&mut tx, &owner, &conversation).await? {
             let rows = sqlx::query(
                 "SELECT * FROM ledger_requests
@@ -214,4 +204,23 @@ async fn work_block(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Some(format!("—\n*This thread*\n{lines}")))
+}
+
+pub(super) async fn require_adapter(
+    c: &mut SqliteConnection,
+    credential: &str,
+    owner: &str,
+) -> Result<()> {
+    let adapter: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash=? AND owner_id=? AND kind IN ('machine','service_browser'))",
+        )
+        .bind(crate::digest(credential))
+        .bind(owner)
+        .fetch_one(c)
+        .await
+        .map_err(unavailable)?;
+    if !adapter {
+        return Err(ResourceError::Unauthorized);
+    }
+    Ok(())
 }
