@@ -1,7 +1,8 @@
 """Observe committed WhatsApp group consumption in the adapter background."""
 import argparse
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from contextlib import closing
+from dataclasses import dataclass
 import http.client
 import os
 from pathlib import Path
@@ -11,16 +12,18 @@ import threading
 import time
 
 from . import config
-from .read_receipt_proofs import LOOKBACK, collect, readonly, uuid_id, verify_routed_sequences
+from .read_receipt_proofs import LOOKBACK, RECENT_INPUTS, collect, readonly, uuid_id, verify_routed_sequences
 from .read_receipt_transport import GROUP_ID, MAX_INPUTS, Transport
 
 POLL_S = 5
 CONFIG_POLL_S = 30
 ENV = 'ORKESTR_V2_WA_READ_RECEIPTS_CONFIG'
 DEFAULT_CONFIG = '/etc/orkestr-wa-seen/read-receipts.json'
-RETRY_S = {'rate_limited': 5, 'unavailable': 30, 'uncertain': 30, 'unconsumed': 60}
+BACKOFF_S = (30, 120, 600, 3600)
+BACKOFF_STATUSES = {'unavailable', 'unread:0', 'uncertain'}
+MAX_TRACKED_CHATS = 2 * RECENT_INPUTS  # One bounded batch from each proof source.
 REQUIRED = {'core_db', 'transport_db', 'relay_db', 'watch_db', 'worker_socket', 'worker_env', 'adapter_config'}
-OPTIONAL = {'v1_threads_db'}
+OPTIONAL = {'v1_threads_db', 'only_chats'}
 
 
 def load(path, *, missing_ok=False):
@@ -34,10 +37,15 @@ def load(path, *, missing_ok=False):
         raise ValueError('read_receipts_config_shape') from None
     if not REQUIRED <= values.keys() <= REQUIRED | OPTIONAL:
         raise ValueError('read_receipts_config_fields')
+    chats = values.pop('only_chats', [])
+    if not isinstance(chats, list) or not all(isinstance(chat, str) and GROUP_ID.fullmatch(chat) for chat in chats):
+        raise ValueError('read_receipts_config_only_chats')
     paths = {key: Path(value) for key, value in values.items()}
     if any(not path.is_absolute() or '..' in path.parts for path in paths.values()):
         raise ValueError('read_receipts_config_paths')
     config.private_directory(paths['watch_db'].parent)
+    if chats:
+        paths['only_chats'] = frozenset(chats)
     return paths
 
 
@@ -80,40 +88,67 @@ def recorded_reads(path):
     return by_conversation
 
 
+@dataclass(frozen=True)
+class Attempt:
+    evidence: frozenset[str]
+    at: float
+    retry_at: float
+    failures: int
+
+
 class Receipts:
     """Coalesce proof sets and back off independently of any dispatch thread."""
     def __init__(self):
-        self.attempted = {}
+        self.attempted = OrderedDict()
 
-    def send(self, transport, proofs, *, now=time.monotonic, allowed=lambda chat: True):
-        self.attempted = {chat: entry for chat, entry in self.attempted.items() if chat in proofs}
-        order = sorted(proofs, key=lambda chat: self.attempted.get(chat, ((), -1, 0))[1])
+    def send(self, transport, proofs, *, now=time.monotonic, allowed=lambda chat: True, log_attempts=False):
         due = []
-        for chat in order:
-            proof = proofs[chat]
+        at = now()
+        for chat, proof in proofs.items():
             previous = self.attempted.get(chat)
-            if not previous or now() >= previous[2] or (proof != previous[0] and now() - previous[1] >= POLL_S):
-                due.append(chat)
-        for chat in due[:8]:
+            evidence = frozenset(proof)
+            if previous is None:
+                due.append((-1, chat, evidence, 0))
+                continue
+            # Keep state through temporary gaps in the proof journal and prefer
+            # evicting chats that are absent from the current proof batch.
+            self.attempted.move_to_end(chat)
+            new_evidence = not evidence.issubset(previous.evidence)
+            if at - previous.at >= POLL_S and (new_evidence or at >= previous.retry_at):
+                due.append((previous.at, chat, evidence if new_evidence else previous.evidence,
+                            0 if new_evidence else previous.failures))
+        due.sort(key=lambda entry: entry[0])
+        for _, chat, evidence, failures in due[:8]:
             if not allowed(chat):
                 continue
-            proof = proofs[chat]
             at = now()
             try:
-                status = transport.seen(chat, consumed=proof)
+                status = transport.seen(chat, consumed=proofs[chat])
             except (OSError, ValueError, http.client.HTTPException):
                 status = 'unavailable'
-            self.attempted[chat] = (proof, at, at + RETRY_S.get(status, float('inf')))
+            if log_attempts:
+                print(f'orkestr-v2-wa-adapter read_receipts_attempt status={status}', file=sys.stderr, flush=True)
+            delay = float('inf')  # Seen or blocked by an unproven unread tail.
+            if status in BACKOFF_STATUSES:
+                delay = BACKOFF_S[failures]
+                failures = min(failures + 1, len(BACKOFF_S) - 1)
+            elif status == 'rate_limited':
+                delay = POLL_S
+            self.attempted[chat] = Attempt(evidence, at, now() + delay, failures)
+            self.attempted.move_to_end(chat)
+            if len(self.attempted) > MAX_TRACKED_CHATS:
+                self.attempted.popitem(last=False)
 
 
 def observe(stop, registry, settings, receipts, confirmed, client):
+    only_chats = settings.get('only_chats')
     values = registry.receipt_bindings()
     proofs = collect(settings, values, recorded_reads(settings['watch_db']), confirmed)
     # Recheck paused/revoked/opted-out adapter bindings before worker I/O.
     adapter_chats = {b.config['chat_id']: b for b in values if b.state == 'enabled'}
 
     def allowed(chat):
-        if stop.is_set():
+        if stop.is_set() or (only_chats and chat not in only_chats):
             return False
         current = tuple(b for b in registry.receipt_bindings() if b.config['chat_id'] == chat and b.state == 'enabled')
         original = adapter_chats.get(chat)
@@ -121,10 +156,11 @@ def observe(stop, registry, settings, receipts, confirmed, client):
             return not current
         return current == (original,) and original.config['read_receipts']
 
-    receipts.send(client, proofs, allowed=allowed)
+    receipts.send(client, proofs, now=time.monotonic, allowed=allowed, log_attempts=bool(only_chats))
 
 
 def run(stop, registry, path):
+    receipts = Receipts()
     settings = None
     next_check = 0
     invalid = False
@@ -143,7 +179,7 @@ def run(stop, registry, path):
             if current != settings:
                 settings = current
                 if settings is not None:
-                    receipts, confirmed, client = Receipts(), set(), Transport(settings)
+                    confirmed, client = set(), Transport(settings)
                 last_error = None
         delay = CONFIG_POLL_S
         if settings is not None:
@@ -221,7 +257,10 @@ def main(argv=None):
         if args.command == 'record':
             record_read(settings, args.conversation, args.sequences)
             return 0
-        status = Transport(settings).seen(manual_group(settings, args.target), operator=True)
+        chat = manual_group(settings, args.target)
+        if settings.get('only_chats') and chat not in settings['only_chats']:
+            raise ValueError('read_receipts_chat_outside_allowlist')
+        status = Transport(settings).seen(chat, operator=True)
         print(status)
         return 0 if status in ('seen', 'unread:0') else 1
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, http.client.HTTPException):

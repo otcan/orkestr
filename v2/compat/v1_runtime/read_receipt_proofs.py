@@ -178,12 +178,19 @@ def verify_routed_sequences(settings, binding, ledger_path, sequences):
     raise ValueError('unknown_routed_read_sequence')
 
 
-def routes(relay, cutoff):
-    return relay.execute('''
+def chat_scope(only_chats):
+    if only_chats:
+        return 'AND g.chat_id IN (SELECT value FROM json_each(?))', (json.dumps(sorted(only_chats)),)
+    return '', ()
+
+
+def routes(relay, cutoff, only_chats):
+    scope, params = chat_scope(only_chats)
+    return relay.execute(f'''
         SELECT g.chat_id, r.thread_id, r.id, r.message_id
         FROM routed r JOIN transport.group_input g ON g.id=r.id
-        WHERE g.created_at>=? ORDER BY r.rowid DESC LIMIT ?
-    ''', (cutoff, RECENT_INPUTS)).fetchall()
+        WHERE g.created_at>=? {scope} ORDER BY r.rowid DESC LIMIT ?
+    ''', (cutoff, *params, RECENT_INPUTS)).fetchall()
 
 
 def v1_binding_allows(db, thread, chat):
@@ -201,18 +208,19 @@ def v1_binding_allows(db, thread, chat):
             and not delegated)
 
 
-def v1_proofs(relay, thread_store, cutoff, adapter_chats):
+def v1_proofs(relay, thread_store, cutoff, adapter_chats, only_chats):
     if not thread_store or not relay.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_read_receipts'").fetchone():
         return {}
     proofs = defaultdict(list)
+    scope, params = chat_scope(only_chats)
     with closing(readonly(thread_store)) as threads:
-        rows = relay.execute('''
+        rows = relay.execute(f'''
             SELECT g.chat_id, r.thread_id, r.id FROM group_read_receipts p
             JOIN routed r ON r.id=p.id AND r.thread_id=p.thread_id AND r.message_id=p.message_id
             JOIN transport.group_input g ON g.id=r.id AND g.chat_id=p.chat_id
-            WHERE g.created_at>=? ORDER BY r.rowid DESC LIMIT ?
-        ''', (cutoff, RECENT_INPUTS))
+            WHERE g.created_at>=? {scope} ORDER BY r.rowid DESC LIMIT ?
+        ''', (cutoff, *params, RECENT_INPUTS))
         allowed = {}
         for chat, thread, wa_id in rows:
             if chat in adapter_chats or not inbound_id(chat, wa_id):
@@ -257,20 +265,21 @@ def adapter_proofs(core, by_route, routed, read_sequences, confirmed):
 
 def collect(settings, bindings, read_sequences, confirmed, *, now=None):
     cutoff = ((now or datetime.now(timezone.utc)) - LOOKBACK).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    only_chats = settings.get('only_chats')
     adapter_chats = {b.config['chat_id'] for b in bindings if b.state == 'enabled'}
     by_route = {(b.config['chat_id'], b.config['public_thread_id']): (b.config, Path(b.ledger.path))
                 for b in bindings if b.state == 'enabled' and b.config['read_receipts']
-                and GROUP_ID.fullmatch(b.config['chat_id'])}
+                and GROUP_ID.fullmatch(b.config['chat_id']) and (not only_chats or b.config['chat_id'] in only_chats)}
     proofs = {}
     with closing(readonly(settings['relay_db'])) as relay:
         relay.execute('ATTACH DATABASE ? AS transport', (settings['transport_db'].as_uri() + '?mode=ro',))
         if by_route:
             with closing(readonly(settings['core_db'])) as core:
-                proofs = adapter_proofs(core, by_route, routes(relay, cutoff), read_sequences, confirmed)
+                proofs = adapter_proofs(core, by_route, routes(relay, cutoff, only_chats), read_sequences, confirmed)
         else:
             confirmed.clear()
         try:
-            proofs.update(v1_proofs(relay, settings.get('v1_threads_db'), cutoff, adapter_chats))
+            proofs.update(v1_proofs(relay, settings.get('v1_threads_db'), cutoff, adapter_chats, only_chats))
         except (OSError, sqlite3.Error, ValueError):
             pass  # The optional local V1 store does not block the adapter route.
     return {chat: tuple(sorted(ids)) for chat, ids in proofs.items()}

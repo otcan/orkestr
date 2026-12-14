@@ -219,6 +219,46 @@ test('opening a seen journal prunes by age and count', async t => {
   assert.deepEqual(statuses(db), ['unread:0']);
 });
 
+test('a live seen journal prunes at the write threshold and on low traffic after an hour', async t => {
+  const {policy, advance, db} = fixture(t);
+  const fake = browser(t);
+  fake.add(STATIC);
+  await mark(policy, fake.client, STATIC);
+  const count = () => db.prepare('SELECT count(*) AS count FROM group_seen').get().count;
+  const insert = db.prepare('INSERT INTO group_seen (chat_id,account_id,status,at_ms) VALUES (?,?,?,?)');
+  for (let i = 0; i < 5000; i++) insert.run(STATIC, 'sender', 'fixture', Date.parse('2026-12-09'));
+  for (let i = 0; i < 126; i++) await mark(policy, fake.client, STATIC);
+  assert.equal(count(), 5127);
+  await mark(policy, fake.client, STATIC);
+  assert.equal(count(), 5000);
+  insert.run(STATIC, 'sender', 'expired', Date.parse('2026-11-08'));
+  advance(3600_000);
+  await mark(policy, fake.client, STATIC);
+  assert.equal(count(), 5000);
+  assert.equal(db.prepare("SELECT count(*) AS count FROM group_seen WHERE status='expired'").get().count, 0);
+});
+
+test('unconsumed is recorded only on a per-chat status transition, including across reopen', async t => {
+  const {policy, open, db} = fixture(t);
+  const fake = browser(t);
+  const partial = [event(STATIC, 'one')];
+  fake.add(STATIC, ...partial, event(STATIC, 'two'));
+  fake.add(CREATED, event(CREATED, 'unconsumed'));
+  assert.equal((await mark(policy, fake.client, STATIC, partial)).status, 'unconsumed');
+  assert.equal((await mark(policy, fake.client, CREATED, [event(CREATED, 'other')])).status, 'unconsumed');
+  const reopened = open();
+  t.after(() => reopened.close());
+  assert.equal((await mark(reopened, fake.client, STATIC, partial)).status, 'unconsumed');
+  assert.deepEqual(statuses(db), ['unconsumed', 'unconsumed']);
+  fake.add(STATIC);
+  assert.equal((await mark(reopened, fake.client, STATIC, partial)).status, 'unread:0');
+  fake.add(STATIC, ...partial, event(STATIC, 'two'));
+  assert.equal((await mark(reopened, fake.client, STATIC, partial)).status, 'unconsumed');
+  assert.equal((await mark(reopened, fake.client, STATIC, partial)).status, 'unconsumed');
+  assert.deepEqual(statuses(db), ['unconsumed', 'unconsumed', 'unread:0', 'unconsumed']);
+  assert.deepEqual(fake.calls, []);
+});
+
 test('verified sender and exact cached group required; zero unread never dispatches', async t => {
   const {policy, db} = fixture(t);
   const fake = browser(t);

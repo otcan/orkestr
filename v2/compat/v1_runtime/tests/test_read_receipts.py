@@ -181,10 +181,10 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(result, 200)
         self.assertTrue(self.registry.get(doc['remote_thread_id']).config['read_receipts'])
 
-    def write_settings(self, path):
-        private_write(path, {key: str(value) for key, value in self.settings.items()})
+    def write_settings(self, path, **extra):
+        private_write(path, {key: str(value) for key, value in self.settings.items()} | extra)
 
-    def run_observer(self, steps, *, override=False, owner=0):
+    def run_observer(self, steps, *, override=False, owner=0, status='seen'):
         default = self.root / 'read-receipts.json'
         alternate = self.root / 'override.json'
         elapsed = 0
@@ -214,6 +214,7 @@ class ProofTests(unittest.TestCase):
               patch.object(read_receipts, 'Transport') as transport,
               patch.object(read_receipts, 'collect', wraps=proof.collect) as collect,
               patch.object(threading, 'excepthook') as crashed, redirect_stderr(stderr)):
+            transport.return_value.seen.return_value = status
             os.environ.pop(read_receipts.ENV, None)
             if override:
                 os.environ[read_receipts.ENV] = str(alternate)
@@ -263,6 +264,17 @@ class ProofTests(unittest.TestCase):
                 transport.assert_not_called()
                 collect.assert_not_called()
 
+    def test_config_reload_keeps_unchanged_unconsumed_proof_suppressed(self):
+        self.route()
+        self.intake(command={'state': 'answered'})
+        path = self.root / 'read-receipts.json'
+        self.write_settings(path, only_chats=[CHAT])
+        steps = [path.unlink, *([lambda: None] * 5), lambda: self.write_settings(path, only_chats=[CHAT])]
+        _, stderr, client, _ = self.run_observer(steps, status='unconsumed')
+        self.assertEqual(client.call_count, 2)
+        client.return_value.seen.assert_called_once_with(CHAT, consumed=(WA,))
+        self.assertEqual(stderr.count('read_receipts_attempt status=unconsumed'), 1)
+
     def test_override_uses_only_selected_path_and_respects_binding_opt_out(self):
         self.route()
         self.intake(intake={'message_id': MID, 'event_id': EID})
@@ -280,6 +292,56 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(stderr, '')
         self.assertEqual(collect.call_count, 2)
         transport.return_value.seen.assert_called_once_with(CHAT, consumed=(WA,))
+
+    def test_only_chats_filters_both_proof_sources_before_the_query_limit(self):
+        self.route()
+        self.intake(command={'state': 'answered'})
+        self.route(V1_WA, 'v1-message', OTHER, 'local-v1')
+        self.sql('relay', 'INSERT INTO group_read_receipts VALUES (?,?,?,?)', (V1_WA, OTHER, 'local-v1', 'v1-message'))
+        self.sql('v1_threads', 'INSERT INTO orkestr_threads VALUES (?,?)',
+                 ('local-v1', json.dumps({'binding': {'chatId': OTHER, 'enabled': True}})))
+        path = self.root / 'read-receipts.json'
+        self.write_settings(path, only_chats=[])
+        with patch.object(read_receipts.config, 'private_json', return_value=json.loads(path.read_text())):
+            self.assertEqual(read_receipts.load(path), self.settings)
+        self.assertEqual(self.collect(), {CHAT: (WA,), OTHER: (V1_WA,)})
+        with patch.object(proof, 'RECENT_INPUTS', 1):
+            self.write_settings(path, only_chats=[CHAT])
+            _, stderr, client, _ = self.run_observer([])
+            client.return_value.seen.assert_called_once_with(CHAT, consumed=(WA,))
+            self.assertIn('read_receipts_attempt status=seen', stderr)
+            newer = f'false_{CHAT}_newer'
+            self.route(newer, 'public-newer')
+            self.sql('relay', 'INSERT INTO group_read_receipts VALUES (?,?,?,?)',
+                     (newer, CHAT, 'thread-1', 'public-newer'))
+            self.write_settings(path, only_chats=[OTHER])
+            _, _, client, _ = self.run_observer([])
+            client.return_value.seen.assert_called_once_with(OTHER, consumed=(V1_WA,))
+
+    def test_only_chats_rejects_malformed_config(self):
+        path = self.root / 'read-receipts.json'
+        for value in (None, CHAT, {}, [17], ['15550000001@c.us'], [CHAT + '\n']):
+            with self.subTest(value=value):
+                self.write_settings(path, only_chats=value)
+                waits, stderr, client, collect = self.run_observer([])
+                self.assertEqual(waits, [30])
+                self.assertIn('read_receipts_config_invalid', stderr)
+                client.assert_not_called()
+                collect.assert_not_called()
+
+    def test_allowlist_is_rechecked_before_io_and_applies_to_manual_command(self):
+        self.settings['only_chats'] = frozenset({CHAT})
+        client = Mock()
+        with patch.object(read_receipts, 'collect', return_value={OTHER: (V1_WA,)}):
+            read_receipts.observe(threading.Event(), self.registry, self.settings, read_receipts.Receipts(), set(), client)
+        client.seen.assert_not_called()
+        with (patch.object(read_receipts, 'os', Mock(geteuid=lambda: 0)),
+              patch.object(read_receipts, 'load', return_value=self.settings),
+              patch.object(read_receipts, 'Transport') as transport, redirect_stderr(io.StringIO())):
+            with self.assertRaises(SystemExit) as failure:
+                read_receipts.main(['--config', 'fixture.json', 'manual', OTHER])
+            self.assertEqual(failure.exception.code, 1)
+            transport.assert_not_called()
 
     def test_record_command_rejects_unknown_sequences_before_journaling(self):
         self.intake(intake={'message_id': MID, 'event_id': EID})
@@ -347,20 +409,49 @@ class ProofTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
-    def test_receipt_coalescing_backoff_and_changed_proof(self):
+    def test_per_chat_backoff_caps_and_only_new_evidence_resets_it(self):
         client = Mock()
-        client.seen.side_effect = [OSError(), 'rate_limited', 'unconsumed', 'seen', 'unread:0']
+        client.seen.side_effect = [OSError(), 'unread:0', 'unavailable', 'rate_limited', 'uncertain',
+                                   'unread:0', 'unavailable', 'uncertain', 'seen', 'unavailable']
         receipts = read_receipts.Receipts()
-        now = Mock(return_value=100)
-        proofs = {CHAT: (WA,)}
-        for second in (100, 100, 129, 130, 135, 194, 195, 260):
-            now.return_value = second
-            receipts.send(client, proofs, now=now)
-        self.assertEqual(client.seen.call_count, 4)
-        receipts.send(client, {CHAT: (WA, WA2)}, now=now, allowed=lambda _: False)
-        self.assertEqual(client.seen.call_count, 4)
-        receipts.send(client, {CHAT: (WA, WA2)}, now=now)
-        self.assertEqual(client.seen.call_count, 5)
+        third = f'false_{CHAT}_third'
+        for second, ids, count in (
+            (100, (WA, WA2), 1), (129, (WA2, WA), 1), (130, (WA,), 2), (249, (WA,), 2),
+            (250, (WA, WA2), 3), (849, (WA2,), 3), (850, (WA2,), 4), (855, (WA2,), 5),
+            (4454, (WA2,), 5), (4455, (WA, WA2), 6), (8055, (WA2,), 7),
+            (8060, (WA2, third), 8), (8089, (WA2, third), 8), (8090, (WA2, third), 9),
+        ):
+            receipts.send(client, {CHAT: ids}, now=lambda: second)
+            self.assertEqual(client.seen.call_count, count, second)
+        receipts.send(client, {CHAT: (WA2, third), OTHER: (V1_WA,)}, now=lambda: 20_000)
+        self.assertEqual(client.seen.call_count, 10)
+        client.seen.assert_called_with(OTHER, consumed=(V1_WA,))
+
+    def test_unconsumed_suppresses_unchanged_proof_even_after_a_gap(self):
+        client = Mock()
+        client.seen.side_effect = ['unconsumed', 'unconsumed', 'seen']
+        receipts = read_receipts.Receipts()
+        receipts.send(client, {CHAT: (WA, WA2), OTHER: (V1_WA,)}, now=lambda: 0)
+        for second, proofs in ((5, {CHAT: (WA2, WA)}), (3600, {}), (7200, {CHAT: (WA,)}),
+                               (10_800, {CHAT: (WA, WA2), OTHER: (V1_WA,)})):
+            receipts.send(client, proofs, now=lambda: second)
+        self.assertEqual(client.seen.call_count, 2)
+        fresh = {CHAT: (WA, WA2, f'false_{CHAT}_third')}
+        receipts.send(client, fresh, now=lambda: 10_801, allowed=lambda _: False)
+        self.assertEqual(client.seen.call_count, 2)
+        receipts.send(client, fresh, now=lambda: 10_802)
+        client.seen.assert_called_with(CHAT, consumed=fresh[CHAT])
+        self.assertEqual(client.seen.call_count, 3)
+
+    def test_attempt_history_is_bounded_and_prefers_current_chats(self):
+        client = Mock()
+        client.seen.return_value = 'unconsumed'
+        receipts = read_receipts.Receipts()
+        with patch.object(read_receipts, 'MAX_TRACKED_CHATS', 2):
+            receipts.send(client, {OTHER: (V1_WA,), CHAT: (WA,)}, now=lambda: 0)
+            third = '120000000003@g.us'
+            receipts.send(client, {OTHER: (V1_WA,), third: (f'false_{third}_one',)}, now=lambda: 60)
+            self.assertEqual(set(receipts.attempted), {OTHER, third})
 
     def test_worker_client_passes_only_exact_ids_and_validates_reply_scope(self):
         settings = {'worker_socket': Path('/fixture/socket'), 'worker_env': Path('/fixture/env')}

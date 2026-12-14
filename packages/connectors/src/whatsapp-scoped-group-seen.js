@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {createGroupJournalPruner} from './whatsapp-group-journal-retention.js';
 
 const GROUP_ID = /^\d+(?:-\d+)?@g\.us$/;
 const SEEN_PATH = /^\/accounts\/([^/]+)\/chats\/([^/]+)\/seen$/;
@@ -7,7 +8,6 @@ const GLOBAL_SPACING_MS = 300;
 const SEEN_TIMEOUT_MS = 4_000;
 const MAX_INPUTS = 64;
 const MAX_PROOF_LENGTH = 12_288;
-const JOURNAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const deny = () => { throw Object.assign(new Error('scoped_worker_operation_denied'), {statusCode: 403}); };
 
 export function isScopedGroupSeenPost(method, pathname) {
@@ -117,7 +117,8 @@ export async function groupUnreadInPage(chatId, consumed, dispatch, deadline) {
 
 export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
   const {workerAccountId: accountId, ownChatId, journalPath} = config;
-  let db, active = false;
+  const prune = createGroupJournalPruner('group_seen');
+  let db, insert, active = false;
   function journal() {
     if (!db) {
       const opened = new DatabaseSync(journalPath);
@@ -128,10 +129,15 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
             status TEXT NOT NULL, at_ms INTEGER NOT NULL
           );
           CREATE INDEX IF NOT EXISTS group_seen_dispatch ON group_seen (account_id,at_ms,chat_id)
-            WHERE status='dispatching';`);
-        opened.prepare(`DELETE FROM group_seen WHERE at_ms < ? OR id IN (
-          SELECT id FROM group_seen ORDER BY at_ms DESC, id DESC LIMIT -1 OFFSET 5000
-        )`).run(now() - JOURNAL_RETENTION_MS);
+            WHERE status='dispatching';
+          CREATE INDEX IF NOT EXISTS group_seen_chat ON group_seen (account_id,chat_id,id);`);
+        prune(opened, now());
+        insert = opened.prepare(`
+          INSERT INTO group_seen (chat_id,account_id,status,at_ms)
+          SELECT :chat, :account, :status, :at
+          WHERE :status <> 'unconsumed' OR (
+            SELECT status FROM group_seen WHERE account_id=:account AND chat_id=:chat ORDER BY id DESC LIMIT 1
+          ) IS NOT 'unconsumed'`);
         db = opened;
       } catch {
         opened.close();
@@ -143,8 +149,10 @@ export function createScopedGroupSeen({config, groupAllowed, now = Date.now}) {
 
   function record(chatId, status) {
     try {
-      journal().prepare('INSERT INTO group_seen (chat_id,account_id,status,at_ms) VALUES (?,?,?,?)')
-        .run(GROUP_ID.test(chatId || '') ? chatId : null, accountId, status, now());
+      const store = journal();
+      const at = now();
+      const {changes} = insert.run({chat: GROUP_ID.test(chatId || '') ? chatId : null, account: accountId, status, at});
+      prune(store, at, changes);
     } catch { throw new Error('group_seen_journal_unavailable'); }
   }
 
