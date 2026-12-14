@@ -585,7 +585,6 @@ class Channel:
             else:
                 context_and_input(params["input"], codex=True)
             self.steer_ids.add(request_id)  # burn before preparation/partial write
-            self.side_effects = True
             kind = "turn/steer"
         elif method == "CancelExecution":
             # Parent must hold Core cancellation fence for the ORIGINAL binding
