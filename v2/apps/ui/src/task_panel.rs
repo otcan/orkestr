@@ -13,7 +13,7 @@ pub fn StatusPill(status: Status, #[props(default)] label: Option<String>) -> El
     let icon = match status {
         Status::Planned => "○",
         Status::Active => "▶",
-        Status::Waiting => "Ⅱ",
+        Status::Waiting => "⏸",
         Status::Stalled => "!",
         Status::Done => "✓",
         Status::Dropped => "×",
@@ -175,8 +175,6 @@ pub fn PendingTaskCount(counts: TaskCounts) -> Element {
             OpenTaskCount { count: counts.open }
             if counts.waiting > 0 {
                 StatusPill { status: Status::Waiting, label: format!("{} waiting", counts.waiting) }
-            } else {
-                span { class: "ledger-meta", "0 waiting" }
             }
         }
     }

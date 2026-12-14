@@ -174,7 +174,7 @@ pub(super) fn question_words(text: &str) -> String {
     format!(" {} ", words.to_lowercase())
 }
 
-pub(super) fn short_line(text: &str, max_chars: usize) -> String {
+fn short_line(text: &str, max_chars: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(max_chars) {
         Some((end, _)) => format!("{}…", line[..end].trim_end()),

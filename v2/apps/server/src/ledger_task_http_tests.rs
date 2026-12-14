@@ -1,4 +1,5 @@
 use super::*;
+use orkestr_v2_contracts::task_center::{ConversationTaskPage, TaskCenterState};
 
 const COMMANDS: &str = "/api/v2/ledger/commands";
 
@@ -134,8 +135,39 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
     }})
     .to_string();
     assert_eq!(owner_post(&case, COMMANDS, &pause).await.0, 201);
+    let create = json!({"command_id": "dependent", "command": {
+        "kind": "task.owner_create", "conversation_id": case.conversation,
+        "title": "Check the result", "done_when": "Review recorded", "start_now": true,
+    }})
+    .to_string();
+    let (status, dependent) = owner_post(&case, COMMANDS, &create).await;
+    assert_eq!(status, 201, "{dependent}");
+    let wait = json!({"command_id": "record-wait", "command": {
+        "kind": "work.fields.update",
+        "subject": { "kind": "task", "id": dependent["task"]["id"] },
+        "expected_revision": dependent["task"]["revision"],
+        "wait": { "kind": "conditions", "conditions": [{
+            "condition": "Review arrives", "reason": "Waiting for the review",
+            "actor": { "kind": "external", "label": "Sample reviewer" }
+        }] }
+    }})
+    .to_string();
+    let (status, value) = owner_post(&case, COMMANDS, &wait).await;
+    assert_eq!(status, 201, "{value}");
     let path = case.path("/ledger/whatsapp/tasks");
     let cookie = browser(&case);
+    let groups = format!("/api/v2/ledger/conversations/{}/tasks", case.conversation);
+    let (status, web) = send(&case.state, "GET", &groups, &[&cookie[0]], "").await;
+    assert_eq!(status, 200, "{web}");
+    let web: ConversationTaskPage = serde_json::from_value(web).unwrap();
+    assert!(web.next_cursor.is_none());
+    let web_waiting = web
+        .groups
+        .iter()
+        .flat_map(|group| &group.tasks)
+        .filter(|row| row.state == TaskCenterState::Waiting)
+        .count();
+    assert_eq!(web_waiting, 2);
     assert_eq!(
         send(&case.state, "GET", &path, &[&cookie[0]], "").await.0,
         403
@@ -169,14 +201,19 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
     let cookie = browser(&adapter);
     let (status, value) = send(&adapter.state, "GET", &path, &[&cookie[0]], "").await;
     assert_eq!(status, 200, "{value}");
-    assert_eq!(value["open_count"], 1);
-    assert_eq!(value["waiting_count"], 1);
+    assert_eq!(value["open_count"], 2);
+    assert_eq!(value["waiting_count"], web_waiting);
     assert_eq!(value["stalled_count"], 0);
     assert_eq!(value["due_count"], 1);
     assert_eq!(value["tasks"][0]["t_number"], 1);
     assert_eq!(value["tasks"][0]["state"], "due");
     assert_eq!(value["tasks"][0]["waiting_reason"], "Task paused");
     assert!(value["tasks"][0].get("resume_condition").is_none());
+    assert_eq!(
+        value["tasks"][1]["waiting_reason"],
+        "Waiting for the review"
+    );
+    assert_eq!(value["tasks"][1]["resume_condition"], "Review arrives");
     let (status, source) = owner_post(
         &adapter,
         &adapter.path("/messages"),

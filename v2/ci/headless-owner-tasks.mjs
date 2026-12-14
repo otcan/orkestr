@@ -135,7 +135,7 @@ export async function ownerTasks({ page, state, origin, phone = false, compact =
     await page.waitForSelector(`${panel} .chat-goal-no-goal [data-task="${uuid(5532)}"]`, { visible: true });
     for (const counts of [barCount, sidebarCount]) {
       await text(page, counts, '2 open tasks');
-      await text(page, counts, '0 waiting');
+      assert.ok(!(await page.$eval(counts, node => node.textContent.includes('waiting'))));
     }
     const primaryRow = `#owner-task-row-${primary.task_id}`;
     await page.waitForSelector(primaryRow, { visible: true });

@@ -109,6 +109,7 @@ impl Draft {
 mod tests {
     use super::*;
     use orkestr_v2_contracts::ledger::{LedgerTaskId, OwnerTaskStatus};
+    use orkestr_v2_contracts::task_center::TaskCenterState;
 
     fn task() -> Task {
         Task {
@@ -116,6 +117,7 @@ mod tests {
             t_ref: "T-1".into(),
             title: "Review samples  ".into(),
             status: Status::Active,
+            task_center_state: TaskCenterState::Working,
             revision: 7,
             goal_id: None,
             done_when: "Record the results".into(),

@@ -207,9 +207,12 @@ pub struct WhatsappOpenTask {
     pub state: WhatsappTaskState,
     pub due_ms: Option<i64>,
     /// Compact reason for a task projected as Waiting in Task Center.
+    /// Adapters must render this as plain data, preserving literal punctuation
+    /// and keeping the value out of formatting and mention metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
     /// The first recorded resume condition, when available.
+    /// The same plain-data handling as `waiting_reason` applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_condition: Option<String>,
 }

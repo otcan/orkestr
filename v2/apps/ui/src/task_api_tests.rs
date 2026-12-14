@@ -108,32 +108,43 @@ fn task_center_rows_keep_read_fields_and_conversation_grouping() {
 }
 
 #[test]
-fn task_counts_include_waiting_in_goals_and_without_a_goal() {
-    let task = |status| {
-        let mut task = Task::from(decode::<TaskRow>(row()).unwrap());
-        task.status = status;
+fn task_counts_use_task_center_state_for_dependency_waits_and_blocked_runs() {
+    let task = |number, state, owner_status, detail| {
+        let mut task = row();
+        task["task_id"] = json!(format!("00000000-0000-4000-8000-{number:012}"));
+        task["task_number"] = json!(number);
+        task["t_ref"] = json!(format!("T-{number}"));
+        task["state"] = json!(state);
+        task["owner_status"] = json!(owner_status);
+        task["waiting_for"] = json!(detail);
         task
     };
-    let tasks = ThreadTasks {
-        goals: vec![GoalGroup {
-            goal: Goal {
-                id: GOAL.into(),
-                number: 1,
-                title: "Sample goal".into(),
-            },
-            tasks: vec![
-                task(Status::Planned),
-                task(Status::Waiting),
-                task(Status::Done),
-            ],
-        }],
-        no_goal: vec![
-            task(Status::Active),
-            task(Status::Waiting),
-            task(Status::Stalled),
-            task(Status::Dropped),
+    let mut blocked_run = task(
+        36,
+        "stalled",
+        "active",
+        Some("Latest linked run was blocked"),
+    );
+    blocked_run["runtime_state"] = json!("blocked");
+    let fixture = Fixture::replies([json!({
+        "groups": [
+            { "goal_id": GOAL, "goal_n": 1, "title": "Sample goal", "tasks": [
+                task(31, "unknown", "planned", None),
+                task(32, "waiting", "active", Some("Waiting for the sample review")),
+                task(33, "completed", "done", None)
+            ] },
+            { "title": "No goal", "tasks": [
+                task(34, "working", "active", None),
+                task(35, "waiting", "waiting", Some("Task paused")),
+                blocked_run,
+                task(37, "unknown", "dropped", None)
+            ] }
         ],
-    };
+        "total": 7, "truncated": false,
+    })]);
+    let tasks = ready(thread(&fixture, CONV)).unwrap();
+    assert_eq!(tasks.goals[0].tasks[1].status, Status::Active);
+    assert_eq!(tasks.no_goal[2].status, Status::Stalled);
     assert_eq!(
         tasks.counts(),
         TaskCounts {

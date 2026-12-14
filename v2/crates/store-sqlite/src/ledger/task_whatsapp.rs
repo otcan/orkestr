@@ -2,12 +2,11 @@
 use super::command::Ctx;
 use super::source::{require_adapter_input, task_input};
 use super::task_links::NUMBERED_GOALS;
-use super::whatsapp::short_line;
 use super::*;
 use orkestr_v2_contracts::task_center::TaskCenterState;
 use sqlx::Row;
 
-const WAIT_DETAIL_CHARS: usize = 100;
+mod wait_text;
 
 impl Store {
     async fn whatsapp_task_scope(
@@ -90,10 +89,10 @@ impl Store {
                 .remove(&t_number)
                 .ok_or(ResourceError::Unavailable)?;
             summary.due_count += u64::from(due);
+            summary.waiting_count += u64::from(status.state == TaskCenterState::Waiting);
             summary.stalled_count += u64::from(status.state == TaskCenterState::Stalled);
             let (waiting_reason, resume_condition) = if let Some((wait, waiting_for)) = status.wait
             {
-                summary.waiting_count += 1;
                 wait_detail(&wait, waiting_for.as_deref())
             } else {
                 (None, None)
@@ -217,15 +216,28 @@ fn wait_detail(wait: &RecordedWait, waiting_for: Option<&str>) -> (Option<String
         RecordedWait::Conditions { conditions } => conditions.first(),
         _ => None,
     };
-    let compact = |text| short_line(text, WAIT_DETAIL_CHARS);
     let reason = first
         .map(|condition| condition.reason.as_str())
         .or(waiting_for)
-        .filter(|text| !text.trim().is_empty())
-        .map(compact);
-    let condition = first
-        .map(|condition| condition.condition.as_str())
-        .filter(|text| !text.trim().is_empty())
-        .map(compact);
+        .and_then(wait_text::sanitize);
+    let condition = first.and_then(|condition| wait_text::sanitize(&condition.condition));
     (reason, condition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_detail_omits_blank_values_after_cleaning() {
+        let wait = RecordedWait::Conditions {
+            conditions: vec![RecordedCondition {
+                reason: " \t \u{00a0}".into(),
+                condition: " \u{200b}\u{202e}".into(),
+                actor: ResponsibleParty::Unknown,
+                evidence_ids: vec![],
+            }],
+        };
+        assert_eq!(wait_detail(&wait, Some("Task paused")), (None, None));
+    }
 }

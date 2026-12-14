@@ -1,7 +1,8 @@
 use super::*;
+use orkestr_v2_contracts::task_center::TaskCenterState;
 
 #[tokio::test]
-async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due_or_waiting() {
+async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_blocked_runs() {
     let lab = Lab::new().await;
     let create = owner_create(lab.c.clone(), vec![]);
     let active = TaskOwnerCreate {
@@ -37,7 +38,7 @@ async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due
             goal: None,
             wait: Some(RecordedWait::Conditions {
                 conditions: vec![RecordedCondition {
-                    condition: "The sample review arrives".into(),
+                    condition: "The *sample* review\u{202e} arrives from @123".into(),
                     actor: ResponsibleParty::External {
                         label: "Synthetic reviewer".into(),
                     },
@@ -50,6 +51,10 @@ async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due
     .await
     .unwrap();
     let stalled = lab.task("recover-sample").await;
+    let dependent = lab.task("check-dependency").await;
+    lab.agent("record-dependency", record(dependent, "sample", None))
+        .await
+        .unwrap();
     let dropped = lab
         .owner("drop-me", LedgerCommand::TaskOwnerCreate(active))
         .await
@@ -80,10 +85,40 @@ async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due
             response.stalled_count,
             response.due_count
         ),
-        (4, 1, 1, 1)
+        (5, 2, 1, 1)
     );
-    let [planned, active, due, recovery] = response.tasks.as_slice() else {
-        panic!("expected four open tasks");
+    let web = lab
+        .store()
+        .task_center_conversation_tasks(
+            lab.case.browser(),
+            lab.case.owner(),
+            &lab.c,
+            &TaskListQuery::default(),
+        )
+        .await
+        .unwrap();
+    assert!(web.next_cursor.is_none());
+    let rows = || web.groups.iter().flat_map(|group| &group.tasks);
+    let web_waiting = rows()
+        .filter(|row| row.state == TaskCenterState::Waiting)
+        .count();
+    assert_eq!(web_waiting as u64, response.waiting_count);
+    let dependency = rows().find(|row| row.task_id == dependent).unwrap();
+    assert_eq!(dependency.state, TaskCenterState::Waiting);
+    assert_eq!(
+        lab.detail(dependent).await.task.control,
+        TaskControl::Enabled
+    );
+    assert_eq!(
+        dependency.waiting_for.as_deref(),
+        Some("The synthetic condition sample holds")
+    );
+    assert_eq!(
+        rows().find(|row| row.task_id == stalled).unwrap().state,
+        TaskCenterState::Stalled
+    );
+    let [planned, active, due, recovery, dependent] = response.tasks.as_slice() else {
+        panic!("expected five open tasks");
     };
     assert_eq!(planned.state, WhatsappTaskState::Planned);
     assert_eq!(active.state, WhatsappTaskState::Waiting);
@@ -91,15 +126,16 @@ async fn whatsapp_task_totals_match_web_status_even_when_the_legacy_state_is_due
     assert_eq!(due.state, WhatsappTaskState::Due);
     assert_eq!(
         due.waiting_reason.as_deref(),
-        Some(format!("Sample review {}…", "é".repeat(86)).as_str())
+        Some(format!("Sample review {}…", "é".repeat(85)).as_str())
     );
     assert_eq!(
         due.resume_condition.as_deref(),
-        Some("The sample review arrives")
+        Some("The ＊sample＊ review arrives from ＠123")
     );
     assert_eq!(recovery.state, WhatsappTaskState::Stalled);
     assert_eq!(recovery.title, lab.detail(stalled).await.task.title);
     assert_eq!(recovery.waiting_reason, None);
+    assert_eq!(dependent.waiting_reason, dependency.waiting_for);
 }
 
 #[tokio::test]

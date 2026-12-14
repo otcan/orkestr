@@ -75,6 +75,7 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     if (task && command.kind === 'task.owner_edit' && mock.conflictOwnerEditOnce) {
       mock.conflictOwnerEditOnce = false;
       task.owner_status = 'waiting';
+      task.state = 'waiting';
       task.revision += 1;
     }
     if (!task || task.revision !== command.expected_revision) {
@@ -94,7 +95,10 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     }
     if (command.kind === 'task.owner_edit') {
       task.current_task = command.title ?? task.current_task;
-      task.owner_status = command.status ?? task.owner_status;
+      if (command.status) {
+        task.owner_status = command.status;
+        task.state = ({ waiting: 'waiting', done: 'completed' })[command.status] ?? 'unknown';
+      }
       task.completion_criteria = command.done_when ?? task.completion_criteria;
       if ('due_ms' in command) task.due_ms = command.due_ms;
     }
@@ -103,6 +107,7 @@ export async function ownerTasksApi(state, req, res, url, json, body) {
     if (command.kind === 'task.unlink_message') task.linked_message_ids = task.linked_message_ids.filter(id => id !== command.message_id);
     if (command.kind === 'task.not_a_task') {
       task.owner_status = 'dropped';
+      task.state = 'unknown';
       task.linked_message_ids = [];
       task.goal_id = null;
     }
