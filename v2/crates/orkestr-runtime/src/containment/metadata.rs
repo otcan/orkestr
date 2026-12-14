@@ -218,6 +218,7 @@ impl MetadataExecutor {
             shared: self.shared.clone(),
             process: process.ok_or(Error::AuthorityProtocol)?,
             broker_launcher: false,
+            broker_plan_snapshots: false,
         })
     }
 }
@@ -227,6 +228,7 @@ pub struct MetadataChild {
     shared: Arc<MetadataShared>,
     process: Arc<Process>,
     broker_launcher: bool,
+    broker_plan_snapshots: bool,
 }
 impl MetadataChild {
     pub(crate) fn receive_provider_writer(&self) -> Result<bool, Error> {
@@ -262,8 +264,9 @@ impl MetadataChild {
     }
 
     /// Only the trusted fixed-launcher module can construct this marker.
-    pub(super) fn mark_broker_launcher(mut self, _: super::broker::BrokerLaunch) -> Self {
+    pub(super) fn mark_broker_launcher(mut self, launcher: super::broker::BrokerLaunch) -> Self {
         self.broker_launcher = true;
+        self.broker_plan_snapshots = launcher.plan_snapshots();
         self.process.broker_launcher.store(true, Ordering::Release);
         self
     }
@@ -293,7 +296,9 @@ impl MetadataChild {
                 codec
                     .bind_lineage(self.process.broker_lineage.clone())
                     .map_err(|_| Error::InvalidFrame)?;
-                let frame = codec.request().map_err(|_| Error::InvalidFrame)?;
+                let frame = codec
+                    .request_with_plan_snapshots(self.broker_plan_snapshots)
+                    .map_err(|_| Error::InvalidFrame)?;
                 if frame.len() > self.process.max_frame {
                     return Err(Error::FrameTooLarge);
                 }

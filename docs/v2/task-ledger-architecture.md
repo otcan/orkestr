@@ -870,15 +870,27 @@ Provider values are `codex` and `claude`. Item statuses are `pending`,
 `in_progress`, and `completed`. `updated_ms` is the snapshot's SQLite write
 time in Unix milliseconds. An empty `items` list clears the provider's plan.
 The field is omitted if the latest run linked to the task has no snapshot.
-Links are ordered by link time, with insertion order breaking ties.
+Links are ordered by link time, with insertion order breaking ties. The
+owner-scoped task detail response sends `Cache-Control: no-store`.
 
 Codex structured plan updates and Claude TodoWrite calls carry whole
-snapshots after Runtime opts in. The latest stored snapshot describes the
-provider's stated plan without changing run state, task state, reply
-delivery, or Task Center counters. The task detail polls for plan changes
-while its newest linked run is starting or running. Clients display labels
-as plain text in the owner's task detail. Each new snapshot write prunes a
-bounded batch of that owner's snapshots older than seven days.
+snapshots after Runtime opts in. Runtime sends the `plan_snapshots` open
+parameter only when the trusted launcher's package contains `plan_projection.py`.
+Service packages keep it in `broker/` beside the launcher, and standalone
+broker entries keep it beside the entry script. Older packages open with the
+original fields and run without plan snapshots. A broker also supplies no plans
+to a Runtime that omits the parameter.
+
+Each snapshot carries up to 32 items, 256 UTF-8 bytes per label, and 8 KiB
+for the compact UTF-8 JSON array. The broker strips control and directional
+characters and the word joiner, and redacts recognized credential formats.
+Runtime may coalesce updates and retry a failed write when the provider sends
+a fresh snapshot. The latest stored snapshot describes the provider's stated
+plan without changing run state, task state, reply delivery, or Task Center
+counters. The task detail polls for plan changes while its newest linked run
+is starting or running. Clients display labels as plain text in the owner's
+task detail. Each new snapshot write prunes a bounded batch of that owner's
+snapshots older than seven days.
 
 For the provisional `0128_ledger_run_plans.sql` down-step, verify the pinned
 migration checksum and schema. In one `BEGIN IMMEDIATE` transaction, count

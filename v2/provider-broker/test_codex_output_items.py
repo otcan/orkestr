@@ -118,7 +118,7 @@ class OutputItems(unittest.TestCase):
             return channel.provider(frame)["params"]["frame"]["params"]["items"]
 
         label = "é" * 129
-        self.assertEqual(snapshot([label, "a\u202e\u2028\u2029\u2066b"] + ["sample"] * 31),
+        self.assertEqual(snapshot([label, "a\u202e\u2028\u2029\u2066\u200e\u200f\u061c\u2060b"] + ["sample"] * 31),
                          [{"text": "é" * 126 + "…", "status": "pending"},
                           {"text": "ab", "status": "pending"}]
                          + [{"text": "sample", "status": "pending"}] * 30)

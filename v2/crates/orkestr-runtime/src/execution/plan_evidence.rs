@@ -102,16 +102,12 @@ impl PlanEvidence {
             {
                 Some(Instant::now() + WRITE_INTERVAL * 2_u32.pow(snapshot.attempts - 1))
             }
-            Ok(Err(
-                RuntimeStoreError::Fenced
-                | RuntimeStoreError::Expired
-                | RuntimeStoreError::StaleLease,
-            )) => {
-                // A fresh frame can carry the same snapshot after renewal.
+            Ok(Ok(())) => None,
+            _ => {
+                // A fresh frame can carry the same snapshot after a failed write.
                 self.latest = None;
                 None
             }
-            _ => None,
         };
     }
 }
@@ -161,7 +157,7 @@ mod tests {
                 Err(RuntimeStoreError::Busy)
             })
             .await;
-        assert_eq!(plans.latest.as_ref().unwrap().attempts, 1);
+        assert!(plans.latest.is_none());
         assert!(plans.due.is_none());
         plans
             .flush_with(Some(&ProviderEvent::Stopped), async |_, _| {
@@ -171,14 +167,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_flush_backs_off_for_busy_and_timeout_then_caps_attempts() {
+    async fn plan_flush_backs_off_until_a_fresh_update_after_exhausting_retries() {
         let mut plans = PlanEvidence::default();
         plans.observe(vec![]);
-        for delay_ms in [250, 500, 1_000, 2_000, 4_000, 8_000, 0] {
+        for (index, delay_ms) in [250, 500, 1_000, 2_000, 4_000, 8_000, 0]
+            .into_iter()
+            .enumerate()
+        {
             let started = Instant::now();
             plans.due = Some(started);
             plans
-                .flush_with(None, async |_, _| {
+                .flush_with(None, async |_, snapshot| {
+                    assert_eq!(snapshot.attempts, index as u32 + 1);
                     if delay_ms == 500 {
                         std::future::pending().await
                     } else {
@@ -195,7 +195,21 @@ mod tests {
                 assert!(due <= Instant::now() + delay);
             }
         }
-        assert_eq!(plans.latest.as_ref().unwrap().attempts, MAX_ATTEMPTS);
+        assert!(plans.latest.is_none());
+        plans
+            .flush_with(None, async |_, _| {
+                panic!("a fresh update must trigger the next write")
+            })
+            .await;
+        plans.observe(vec![]);
+        assert!(plans.due.is_some());
+        plans.due = Some(Instant::now());
+        plans
+            .flush_with(None, async |_, snapshot| {
+                assert_eq!(snapshot.attempts, 1);
+                Ok(())
+            })
+            .await;
         plans.observe(vec![]);
         assert!(plans.due.is_none());
     }

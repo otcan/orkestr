@@ -14,7 +14,7 @@
     "claude_control.py": "8994fee741cc606d1016f5f4420dce05e6ed9ad01a237171a18844a338deb4fa",
     "claude_policy.py": "929683817855f5032c16f08902986b0ffb20735081c65960799c485f60a654fd",
     "claude_quota.py": "3a60404d7c62dd36861cd111c7be9b0bc2714523d2c571165aa3e7cc09a36f67",
-    "plan_projection.py": "47312b3e10b97bec4a8df855b4ecfebc9fa48bc5a95a02fcda4b98cd17176e15"
+    "plan_projection.py": "f1f9000904032cd47f9e35a7697957c70c222db4e624c8068355b55927bb974e"
   },
   "activation": "held-installed-cli-and-runtime-composition-review"
 }

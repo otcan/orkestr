@@ -27,6 +27,7 @@ def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
  r=json.loads(line)
  if r['method']=='OpenOwnedSession':
+  assert set(r['params'])=={'protocol','identity'}
   emit({'id':r['id'],'result':{'protocol':r['params']['protocol'],'identity':r['params']['identity'],'metadata_only':True,'owned_handle':handle}});continue
  assert r['params']['owned_handle']==handle
  f=r['params']['frame'];m=f['method'];reply=None
@@ -105,7 +106,9 @@ for line in frames():"#,
             .join("../../provider-broker")
             .canonicalize()
             .unwrap();
-        let wrapper=format!("#!/usr/bin/python3\nimport sys\nsys.path.insert(0,{})\nfrom server import main\nraise SystemExit(main({}))\n",serde_json::to_string(&modules).unwrap(),serde_json::to_string(&config).unwrap());
+        let packaged_modules = root.join("broker");
+        std::os::unix::fs::symlink(modules, &packaged_modules).unwrap();
+        let wrapper=format!("#!/usr/bin/python3\nimport sys\nsys.path.insert(0,{})\nfrom server import main\nraise SystemExit(main({}))\n",serde_json::to_string(&packaged_modules).unwrap(),serde_json::to_string(&config).unwrap());
         std::fs::write(&launcher, wrapper).unwrap();
     }
     let store = Store::open(&root.join("state.sqlite3")).await.unwrap();

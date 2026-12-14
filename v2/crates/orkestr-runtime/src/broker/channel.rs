@@ -11,6 +11,7 @@ use offline::OfflineState;
 /// Private owned-pipe framing state; a handle is not an execution capability.
 pub(crate) struct BrokerChannel {
     handle: String,
+    plan_snapshots: bool,
     offline: OfflineState,
     workspace_tool: WorkspaceState,
     desk: DeskState,
@@ -52,6 +53,7 @@ impl OwnedMetadataHandle {
     pub(crate) fn into_channel(self) -> BrokerChannel {
         BrokerChannel {
             handle: self._handle,
+            plan_snapshots: self.plan_snapshots,
             offline: OfflineState::default(),
             workspace_tool: WorkspaceState::default(),
             desk: DeskState::default(),
@@ -402,7 +404,8 @@ impl BrokerChannel {
             if frame.get("method").and_then(Value::as_str) == Some("turn/plan/updated") {
                 let params = &frame["params"];
                 let turn = params.get("turnId").and_then(Value::as_str);
-                return Ok((!self.terminal_observed
+                return Ok((self.plan_snapshots
+                    && !self.terminal_observed
                     && !self.cancellation_pending
                     && self.native.is_some()
                     && params.get("threadId").and_then(Value::as_str) == self.native.as_deref()

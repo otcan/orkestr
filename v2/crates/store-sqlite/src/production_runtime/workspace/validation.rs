@@ -87,10 +87,7 @@ impl Store {
         // provider effect. Keep the local custody checks without requesting a
         // new Root snapshot.
         match check {
-            RunAuthorityCheck::PlanMetadata if installation.root_attested() => {
-                installation.check_retained()
-            }
-            RunAuthorityCheck::PlanMetadata => Ok(()),
+            RunAuthorityCheck::PlanMetadata => installation.check_retained(),
             _ => self.check_workspace_installation(&installation),
         }
     }

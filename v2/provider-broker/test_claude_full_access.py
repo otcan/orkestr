@@ -170,7 +170,7 @@ class FullAccessCodecTests(unittest.TestCase):
     def test_todo_write_uses_the_same_input_join_and_preserves_a_mixed_reply(self):
         channel, native, (tool_use, _, answer) = tool_turn(True, plan_snapshots=True)
         todo = {"type": "tool_use", "id": "toolu_1", "name": "TodoWrite", "input": {
-            "todos": [{"content": "Review\x85\u202e\u2028\u2029\u2069 sample", "status": "in_progress",
+            "todos": [{"content": "Review\x85\u202e\u2028\u2029\u2069\u200e\u200f\u061c\u2060 sample", "status": "in_progress",
                        "activeForm": "discard this text"}]}}
         tool_use["message"]["content"] = [todo]
         tool_use["message"]["model"] = "synthetic-todo-model"

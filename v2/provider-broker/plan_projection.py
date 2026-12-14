@@ -27,6 +27,7 @@ def redact(label):
 
 def visible_character(char):
     return (unicodedata.category(char) not in ("Cc", "Zl", "Zp")
+            and char not in "\u061c\u200e\u200f\u2060"
             and not "\u202a" <= char <= "\u202e"
             and not "\u2066" <= char <= "\u2069")
 

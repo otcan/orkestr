@@ -43,7 +43,27 @@ impl LedgerAgentPlanItem {
 }
 
 fn hidden_character(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_labels_strip_directional_marks_and_word_joiner() {
+        let mut item = LedgerAgentPlanItem {
+            text: "Review\u{200e}\u{200f}\u{061c}\u{2060} sample".into(),
+            status: LedgerAgentPlanStatus::Pending,
+        };
+        assert!(!item.is_bounded());
+        assert!(item.clean_label());
+        assert_eq!(item.text, "Review sample");
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

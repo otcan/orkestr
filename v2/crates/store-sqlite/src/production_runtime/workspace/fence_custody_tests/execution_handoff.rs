@@ -282,6 +282,34 @@ async fn run_plan_write_does_not_call_slow_root_custody() {
     assert_eq!(check.physical_checks.load(Ordering::SeqCst), before);
 }
 
+#[tokio::test]
+async fn run_plan_write_fences_replaced_local_git_directory() {
+    let f = setup().await;
+    let (_, metadata, _, root) = super::super::tests::prepared(&f).await;
+    let capability = consumed(&f, metadata).await;
+    f.handle
+        .observe_run_plan(capability.provider(), 1, &[])
+        .await
+        .unwrap();
+
+    let git = root.join(".git");
+    std::fs::rename(&git, root.join("old-git")).unwrap();
+    std::fs::create_dir(&git).unwrap();
+    assert_eq!(
+        f.handle
+            .observe_run_plan(capability.provider(), 2, &[])
+            .await,
+        Err(RuntimeStoreError::Fenced)
+    );
+    assert_eq!(
+        f.handle
+            .run_plan_high_water(capability.provider())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
 struct BudgetCheck {
     inner: Arc<RootCheck>,
     armed: AtomicBool,

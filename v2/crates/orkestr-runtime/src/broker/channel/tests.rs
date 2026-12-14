@@ -3,6 +3,7 @@ fn channel() -> BrokerChannel {
     OwnedMetadataHandle {
         _handle: "synthetic_owned".into(),
         lineage: Some(std::sync::Arc::new(())),
+        plan_snapshots: true,
     }
     .into_channel()
 }
@@ -88,6 +89,9 @@ fn plan_frames_require_the_owned_active_turn_and_respect_its_fences() {
         .as_bytes(),
     )
     .unwrap();
+    c.plan_snapshots = false;
+    assert!(c.receive(packet.as_bytes()).unwrap().is_none());
+    c.plan_snapshots = true;
     assert_eq!(c.receive(packet.as_bytes()).unwrap(), Some(frame.clone()));
     for key in ["threadId", "turnId"] {
         let mut foreign = frame.clone();

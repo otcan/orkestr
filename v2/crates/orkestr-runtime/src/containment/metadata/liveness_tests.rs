@@ -12,6 +12,7 @@ async fn stale_ready_check_cannot_quarantine_transferred_execution() {
             shared: ready.child.shared.clone(),
             process: ready.child.process.clone(),
             broker_launcher: ready.child.broker_launcher,
+            broker_plan_snapshots: ready.child.broker_plan_snapshots,
         },
         transition: None,
     };
