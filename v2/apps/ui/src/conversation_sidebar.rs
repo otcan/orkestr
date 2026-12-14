@@ -154,10 +154,7 @@ pub(crate) fn ConversationSidebar(
     let mut expanded = use_signal(BTreeSet::<String>::new);
     // Last mark sent per entry, so a poll never repeats a write.
     let mut marked = use_signal(BTreeMap::<String, i64>::new);
-    let statuses = use_signal(
-        std::collections::BTreeMap::<String, orkestr_v2_ui::conversation_status::RowStatus>::new,
-    );
-    let slots = use_signal(|| None::<orkestr_v2_ui::conversation_status::Slots>);
+    let status_maps = [use_signal(BTreeMap::new), use_signal(BTreeMap::new)];
     // Relative times advance with the browser clock between reads; `skew`
     // is the browser's lead over the server's read time.
     let clock = crate::message_time_view::use_now();
@@ -311,19 +308,17 @@ pub(crate) fn ConversationSidebar(
             }
         })
         .unwrap_or_default();
-    let ids: Vec<String> = page
-        .read()
-        .as_ref()
-        .map(|p| {
-            p.entries
-                .iter()
-                .filter_map(|e| e.conversation_id.as_ref().map(ToString::to_string))
-                .take(50)
-                .collect()
-        })
-        .unwrap_or_default();
-    // A list item, so a changed page always remounts the poller with its new ids.
-    let poll_key = format!("{owner}-{}", ids.join(","));
+    let groups = orkestr_v2_ui::conversation_status::status_groups(
+        page.read()
+            .iter()
+            .flat_map(|p| &p.entries)
+            .filter_map(|e| e.conversation_id.as_ref().map(ToString::to_string)),
+    );
+    let polls = groups
+        .iter()
+        .enumerate()
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(i, ids)| (format!("{owner}-{i}-{}", ids.join(",")), i, ids));
     rsx! { aside { id:"conversation-sidebar", class:"conversation-sidebar", "aria-label":"Conversations",
         div { class:"sidebar-heading",
             h2 {"Chats"}
@@ -390,7 +385,11 @@ pub(crate) fn ConversationSidebar(
             label { r#for:"conversation-filter", class:"visually-hidden", "Search chats" }
             input { id:"conversation-filter", r#type:"search", placeholder:"Search chats", value:"{filter}", oninput:move|e|filter.set(e.value()) }
         }
-        for key in [poll_key] { crate::conversation_status_poll::StatusPoll { key:"{key}", ids: ids.clone(), session_scope, statuses, slots, onexpired } }
+        for (key, i, ids) in polls {
+            crate::conversation_status_poll::StatusPoll {
+                key:"{key}", ids: ids.clone(), overflow: i != 0, session_scope, statuses: status_maps[i], onexpired
+            }
+        }
         nav { class:"conversation-list", "aria-label":"Conversation list",
             for row in visible {
                 SidebarRow {
@@ -399,7 +398,11 @@ pub(crate) fn ConversationSidebar(
                     goal: show_goals().unwrap_or(false).then(|| row.entry.conversation_id.as_ref()
                         .and_then(|id| previews.read().get(&id.to_string()).cloned())).flatten(),
 
-                    status: row.entry.conversation_id.as_ref().and_then(|id| statuses.read().get(&id.to_string()).cloned()),
+                    status: row.entry.conversation_id.as_ref().and_then(|id| {
+                        let id = id.to_string();
+                        let group = usize::from(groups[0].binary_search(&id).is_err());
+                        status_maps[group].read().get(&id).cloned()
+                    }),
                     ontoggle: move |key: String| { let mut set = expanded.write(); if !set.remove(&key) { set.insert(key); } },
                     onselect: move |entry: SidebarEntry| { if session_scope.read().is_current(owner) { onselect.call(entry); } },
                 }
