@@ -194,6 +194,9 @@ impl TaskAutoRegistration {
 pub enum WhatsappTaskState {
     Planned,
     Waiting,
+    Working,
+    Idle,
+    NeedsYou,
     Stalled,
     Due,
 }
@@ -206,6 +209,8 @@ pub struct WhatsappOpenTask {
     /// Legacy WhatsApp display bucket with deadline precedence.
     pub state: WhatsappTaskState,
     pub due_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_label: Option<String>,
     /// Compact reason for a task projected as Waiting in Task Center.
     /// Adapters must render this as plain data, preserving literal punctuation
     /// and keeping the value out of formatting and mention metadata.
@@ -224,6 +229,8 @@ pub struct WhatsappOpenTasks {
     /// Uses Task Center's projection. A waiting task can also be due.
     #[serde(default)]
     pub waiting_count: u64,
+    #[serde(default)]
+    pub idle_count: u64,
     /// Uses Task Center's projection. A stalled task can also be due.
     #[serde(default)]
     pub stalled_count: u64,

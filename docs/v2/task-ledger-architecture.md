@@ -1244,6 +1244,14 @@ are optional. A genuine gate recorded with `work-fields --gates` needs a
 `blocked_action` and the specific `failed_action` or `owner_policy`. It applies
 to that action, so the goal can continue through another authorized path.
 
+Task Center and the WhatsApp footer derive task labels from execution and
+resume evidence. Working requires the latest linked run to be starting or
+running. A dependency or continuation with a recorded resume trigger can
+show Waiting, with the named condition or scheduled time. An idle task shows
+its recorded next action. When there is no next action, Task Center projects
+a direction card from the task's completion criteria and links to the thread
+for the owner's decision. These labels and cards do not change task records.
+
 A Continue decision saves the action and continuation together. Core can admit
 one planning turn for an undecided result. For an eligible execution that ends
 without a result, Core records an inconclusive attempt with the run as its

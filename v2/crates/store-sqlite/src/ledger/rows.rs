@@ -1,17 +1,15 @@
 //! Row mappers and loaders shared by commands and queries. A row that does
 //! not map to a valid contract value is `Unavailable`, never guessed.
-use super::*;
+use super::{task_wait_label::task_wait_label, *};
 use sqlx::{sqlite::SqliteRow, Row};
 
 /// The facts a task's display state is derived from (columns of `t`).
 macro_rules! task_facts {
     () => {
-        "(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
- EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state='held' AND c.hold<>'paused') AS held_other,
- (EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state IN ('pending','queued'))
-  OR EXISTS(SELECT 1 FROM ledger_system_continuations s WHERE s.task_id=t.id AND s.state='scheduled' AND s.cause='dependency_satisfied')) AS queued,
+        concat!("(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
+ EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state='held' AND c.hold NOT IN ('paused','queue_full')) AS held_other,
  (SELECT p.state FROM ledger_task_runs l LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-  WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state"
+  WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state,", task_wait_label!(), " AS wait_label")
     };
 }
 /// Task columns plus the facts its display state is derived from, and its
@@ -61,14 +59,14 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
 }
 
 /// Display state, in this order: lifecycle, control, owner requests,
-/// recovery, observed run, queued continuation, planned, waiting.
+/// held recovery, observed run, recorded wait, run failure, planned, idle.
 pub(super) fn display(
     lifecycle: TaskLifecycle,
     control: TaskControl,
     open_requests: i64,
     held_other: bool,
     run_state: Option<&str>,
-    queued: bool,
+    has_wait: bool,
 ) -> DisplayState {
     match lifecycle {
         TaskLifecycle::Completed => return DisplayState::Completed,
@@ -79,16 +77,18 @@ pub(super) fn display(
         DisplayState::Paused
     } else if open_requests > 0 {
         DisplayState::NeedsYou
-    } else if held_other || matches!(run_state, Some("failed" | "blocked")) {
+    } else if held_other {
         DisplayState::NeedsRecovery
     } else if matches!(run_state, Some("starting" | "running")) {
         DisplayState::Working
-    } else if queued {
-        DisplayState::Queued
+    } else if has_wait {
+        DisplayState::Waiting
+    } else if matches!(run_state, Some("failed" | "blocked")) {
+        DisplayState::NeedsRecovery
     } else if lifecycle == TaskLifecycle::Planned {
         DisplayState::Planned
     } else {
-        DisplayState::Waiting
+        DisplayState::Idle
     }
 }
 
@@ -101,7 +101,7 @@ pub(super) fn display_of(row: &SqliteRow) -> Result<DisplayState> {
         get(row, "open_requests")?,
         get(row, "held_other")?,
         run_state.as_deref(),
-        get(row, "queued")?,
+        get::<Option<String>>(row, "wait_label")?.is_some(),
     ))
 }
 
@@ -139,6 +139,11 @@ pub(super) fn task(row: &SqliteRow) -> Result<LedgerTask> {
         created_ms: get(row, "created_ms")?,
         updated_ms: get(row, "updated_ms")?,
         display,
+        waiting_for: if display == DisplayState::Waiting {
+            get(row, "wait_label")?
+        } else {
+            None
+        },
         open_requests: u32::try_from(open_requests).map_err(unavailable)?,
         next_check_ms: get(row, "next_check_ms")?,
         next_check_timezone: get(row, "next_check_timezone")?,

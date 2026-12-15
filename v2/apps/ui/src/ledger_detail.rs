@@ -72,7 +72,17 @@ pub fn TaskDetail(
                 h3 { "{task.short_ref} {task.title}" }
                 button { r#type: "button", onclick: move |_| onclose.call(()), "Close" }
             }
-            p { class: "ledger-meta", "{ledger::state_label(task.display)} · updated {ledger::ago(now_ms, task.updated_ms)}" }
+            p { class: "ledger-meta",
+                if task.display == orkestr_v2_contracts::ledger::DisplayState::Idle {
+                    "{orkestr_v2_contracts::task_center::idle_task_label(task.next_step.as_deref())}"
+                } else {
+                    "{ledger::state_label(task.display)}"
+                }
+                " · updated {ledger::ago(now_ms, task.updated_ms)}"
+            }
+            if let Some(wait) = &task.waiting_for {
+                p { "{wait}" }
+            }
             p { strong { "Outcome: " } "{task.outcome}" }
             p { strong { "Done when: " } "{task.acceptance}" }
             if let Some(next) = task.next_step.as_deref() {

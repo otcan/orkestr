@@ -62,13 +62,19 @@ pub fn summary(goal: &LedgerGoal, tasks: &[Task]) -> Option<(&'static str, Strin
 }
 
 pub fn task_reason(task: &Task) -> Option<&str> {
-    if !task.status.is_open() {
+    if !task.status.is_open()
+        || task.task_center_state != orkestr_v2_contracts::task_center::TaskCenterState::Waiting
+    {
         return None;
     }
-    conditions(&task.work.fields.wait)
-        .first()
-        .map(|wait| wait.reason.as_str())
-        .or(task.work.waiting_for.as_deref())
+    task.work
+        .waiting_for
+        .as_deref()
+        .or_else(|| {
+            conditions(&task.work.fields.wait)
+                .first()
+                .map(|wait| wait.reason.as_str())
+        })
         .filter(|value| !value.trim().is_empty())
 }
 
@@ -212,9 +218,10 @@ pub fn TaskWait(task: Task, current: ConversationId) -> Element {
     let waits = conditions(&task.work.fields.wait);
     rsx! {
         dl { class: "task-center-fields owner-task-work",
-            if waits.is_empty() {
+            if task.work.waiting_for.is_some() || waits.is_empty() {
                 div { dt { "Waiting for" } dd { "{reason}" } }
-            } else {
+            }
+            if !waits.is_empty() {
                 WaitFields { waits: waits.to_vec(), current }
             }
         }

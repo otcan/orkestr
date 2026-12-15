@@ -328,24 +328,20 @@ fn display_state_follows_the_documented_order() {
         D::NeedsRecovery
     );
     assert_eq!(
-        display(Active, Enabled, 0, false, Some("failed"), true),
+        display(Active, Enabled, 0, false, Some("failed"), false),
         D::NeedsRecovery
     );
     assert_eq!(
-        display(Active, Enabled, 0, false, Some("blocked"), true),
+        display(Active, Enabled, 0, false, Some("blocked"), false),
         D::NeedsRecovery
-    );
-    assert_eq!(
-        display(Active, Enabled, 0, false, Some("starting"), true),
-        D::Working
-    );
-    assert_eq!(
-        display(Planned, Enabled, 0, false, Some("succeeded"), true),
-        D::Queued
     );
     assert_eq!(display(Planned, Enabled, 0, false, None, false), D::Planned);
     assert_eq!(
         display(Active, Enabled, 0, false, Some("succeeded"), false),
+        D::Idle
+    );
+    assert_eq!(
+        display(Active, Enabled, 0, false, Some("succeeded"), true),
         D::Waiting
     );
 }

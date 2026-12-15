@@ -66,13 +66,13 @@ async fn task_center_counts_past_legacy_caps_and_pages_priority_ties() {
     let result = store.task_center_counters(browser, owner).await.unwrap();
     assert!(result.counters.exact);
     assert_eq!(result.counters.total, 5_017);
-    assert_eq!(result.counters.unknown, 5_017);
+    assert_eq!(result.counters.idle, 5_017);
     assert_eq!(result.counters.needs_you, 221);
     assert_eq!(result.counters.working, 0);
     assert_eq!(result.counters.completed, 0);
 
     let query = TaskListQuery {
-        status: Some(TaskCenterState::Unknown),
+        status: Some(TaskCenterState::Idle),
         conversation: Some(conversation),
         limit: Some(2),
         ..Default::default()
@@ -234,7 +234,7 @@ async fn task_center_uses_sidebar_visibility_and_lists_unenrolled_threads() {
         .await
         .unwrap()
         .counters;
-    assert_eq!((counts.total, counts.needs_you, counts.unknown), (1, 1, 1));
+    assert_eq!((counts.total, counts.needs_you, counts.idle), (1, 1, 1));
     assert_eq!(tasks.rows[0].conversation.id, visible);
     for conversation in [hidden, archived, descendant] {
         assert!(sidebar.hidden.contains(&format!("v2:{conversation}")));

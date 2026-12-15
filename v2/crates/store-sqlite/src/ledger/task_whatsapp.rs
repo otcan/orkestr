@@ -9,7 +9,7 @@ use crate::{
         retire_if_unstarted, InputRetirement, WHATSAPP_TASK_SOURCE,
     },
 };
-use orkestr_v2_contracts::{task_center::TaskCenterState, InputAuthor, MessageId, MessageInput};
+use orkestr_v2_contracts::{task_center::{idle_task_label, TaskCenterState}, InputAuthor, MessageId, MessageInput};
 use sqlx::Row;
 
 mod wait_text;
@@ -86,6 +86,7 @@ impl Store {
             tasks: Vec::with_capacity(rows.len()),
             open_count: rows.len() as u64,
             waiting_count: 0,
+            idle_count: 0,
             stalled_count: 0,
             due_count: 0,
         };
@@ -94,23 +95,35 @@ impl Store {
             let t_number = row.try_get("number").map_err(unavailable)?;
             let due_ms = task.deadline_ms;
             let due = due_ms.is_some_and(|due| due <= now);
-            let state = match task.display {
-                _ if due => WhatsappTaskState::Due,
-                DisplayState::NeedsRecovery => WhatsappTaskState::Stalled,
-                DisplayState::Planned => WhatsappTaskState::Planned,
-                _ => WhatsappTaskState::Waiting,
-            };
             let status = statuses
                 .remove(&t_number)
                 .ok_or(ResourceError::Unavailable)?;
+            let state = if due {
+                WhatsappTaskState::Due
+            } else {
+                match status.state {
+                    TaskCenterState::Working => WhatsappTaskState::Working,
+                    TaskCenterState::Waiting => WhatsappTaskState::Waiting,
+                    TaskCenterState::Stalled => WhatsappTaskState::Stalled,
+                    TaskCenterState::NeedsYou | TaskCenterState::ReadyForReview => {
+                        WhatsappTaskState::NeedsYou
+                    }
+                    _ if task.lifecycle == TaskLifecycle::Planned => WhatsappTaskState::Planned,
+                    _ => WhatsappTaskState::Idle,
+                }
+            };
             summary.due_count += u64::from(due);
             summary.waiting_count += u64::from(status.state == TaskCenterState::Waiting);
+            summary.idle_count += u64::from(status.state == TaskCenterState::Idle);
             summary.stalled_count += u64::from(status.state == TaskCenterState::Stalled);
-            let (waiting_reason, resume_condition) = if let Some((wait, waiting_for)) = status.wait
-            {
-                wait_detail(&wait, waiting_for.as_deref())
-            } else {
-                (None, None)
+            let waiting_reason = status.wait_label.as_deref().and_then(wait_text::sanitize);
+            let status_label = match status.state {
+                TaskCenterState::Idle => {
+                    wait_text::sanitize(&idle_task_label(status.next_step.as_deref()))
+                }
+                TaskCenterState::Working => Some("Working".into()),
+                TaskCenterState::Waiting => waiting_reason.clone(),
+                _ => None,
             };
             summary.tasks.push(WhatsappOpenTask {
                 t_number,
@@ -118,8 +131,9 @@ impl Store {
                 goal_n: links.get(&task.id.to_string()).copied(),
                 state,
                 due_ms,
+                status_label,
+                resume_condition: None,
                 waiting_reason,
-                resume_condition,
             });
         }
         tx.commit().await.map_err(unavailable)?;
@@ -294,19 +308,6 @@ impl Store {
     }
 }
 
-fn wait_detail(wait: &RecordedWait, waiting_for: Option<&str>) -> (Option<String>, Option<String>) {
-    let first = match wait {
-        RecordedWait::Conditions { conditions } => conditions.first(),
-        _ => None,
-    };
-    let reason = first
-        .map(|condition| condition.reason.as_str())
-        .or(waiting_for)
-        .and_then(wait_text::sanitize);
-    let condition = first.and_then(|condition| wait_text::sanitize(&condition.condition));
-    (reason, condition)
-}
-
 const OPEN_TASK_STATES: &str = "('planned','active')";
 
 pub(super) async fn open_task_count(c: &mut Conn, owner: &str, conversation: &str) -> Result<u64> {
@@ -341,22 +342,4 @@ pub(super) async fn adapter_service(
     .await
     .map_err(unavailable)?
     .ok_or(ResourceError::Unauthorized)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wait_detail_omits_blank_values_after_cleaning() {
-        let wait = RecordedWait::Conditions {
-            conditions: vec![RecordedCondition {
-                reason: " \t \u{00a0}".into(),
-                condition: " \u{200b}\u{202e}".into(),
-                actor: ResponsibleParty::Unknown,
-                evidence_ids: vec![],
-            }],
-        };
-        assert_eq!(wait_detail(&wait, Some("Task paused")), (None, None));
-    }
 }

@@ -10,7 +10,9 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{LedgerTaskDetail, NeedsYouRequest, RecordedWait, ResponsibleParty},
-    task_center::{TaskCenterConversation, TaskCenterState, TaskRow, TaskRuntimeObservation},
+    task_center::{
+        idle_task_label, TaskCenterConversation, TaskCenterState, TaskRow, TaskRuntimeObservation,
+    },
     ConversationId, SidebarEntry,
 };
 use orkestr_v2_ui::{
@@ -258,7 +260,8 @@ fn TaskItem(row: TaskRow) -> Element {
         .next_check_ms
         .map(|ms| format!("{} UTC", orkestr_v2_ui::host_metrics::clock(ms, 0, true)))
         .or_else(|| check_label(row.work_fields.next_check));
-    let has_conditions = matches!(&row.work_fields.wait, RecordedWait::Conditions { .. });
+    let has_conditions = row.state == TaskCenterState::Waiting
+        && matches!(&row.work_fields.wait, RecordedWait::Conditions { .. });
     let reconciliation = row
         .work_disposition
         .as_ref()
@@ -306,6 +309,11 @@ fn TaskItem(row: TaskRow) -> Element {
         .responsible
         .or_else(|| responsible_label(&row.work_fields.responsible, Some(&row.conversation)))
         .or_else(|| show_internal_work.then(|| "Thread agent".to_owned()));
+    let wait_label = if row.state == TaskCenterState::Waiting {
+        "Resume when"
+    } else {
+        "Waiting for"
+    };
     let internal_next_action = internal_work
         .map(|work| work.next_action.clone())
         .filter(|next| row.next_action.as_ref() != Some(next));
@@ -316,17 +324,24 @@ fn TaskItem(row: TaskRow) -> Element {
                 h4 { class: if row.current_task.is_none() { "task-center-unknown" },
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
-                if show_internal_work {
-                    StatusPill { status: Status::Active, label: state_label(TaskCenterState::Working).to_owned() }
-                }
-                if !show_internal_work || !matches!(row.state, TaskCenterState::Unknown | TaskCenterState::Working) {
+                {
                     match row.state {
                         TaskCenterState::Working => rsx! { StatusPill { status: Status::Active, label: state_label(row.state).to_owned() } },
                         TaskCenterState::Waiting => rsx! { StatusPill { status: Status::Waiting } },
+                        TaskCenterState::Idle => rsx! {
+                            span { class: "task-center-chip", "{idle_task_label(row.next_action.as_deref())}" }
+                        },
                         TaskCenterState::Stalled => rsx! { StatusPill { status: Status::Stalled } },
                         TaskCenterState::Completed => rsx! { StatusPill { status: Status::Done, label: state_label(row.state).to_owned() } },
                         state => rsx! { span { class: "task-center-chip", "data-state": state_slug(state), "{state_label(state)}" } },
                     }
+                }
+            }
+            if let Some(proposal) = row.direction_proposal {
+                aside { class: "ledger-status",
+                    strong { "Needs you" }
+                    p { "Proposed next action: {proposal}" }
+                    a { href: thread_route(&row.conversation).hash(), "Give direction in the thread" }
                 }
             }
             if let Some(signal) = row.signals.rows.first() {
@@ -355,7 +370,7 @@ fn TaskItem(row: TaskRow) -> Element {
                     Field { label: "Thread agent needs to reconcile", value: turn_repair }
                 }
                 if row.waiting_for.is_some() || (!has_conditions && !show_internal_work) {
-                    Field { label: "Waiting for", value: row.waiting_for }
+                    Field { label: wait_label, value: row.waiting_for }
                 }
                 Field { label: "Responsible", value: responsible }
                 Field { label: "Next action", value: row.next_action.filter(|action| !row.work_fields.gates.iter().any(|gate| gate.blocks(action))) }
@@ -365,7 +380,7 @@ fn TaskItem(row: TaskRow) -> Element {
                 if next_check.is_some() {
                     Field { label: "Next check", value: next_check }
                 }
-                RecordedConditions { wait: row.work_fields.wait, conversation: row.conversation.clone() }
+                if has_conditions { RecordedConditions { wait: row.work_fields.wait, conversation: row.conversation.clone() } }
                 if verified_progress.is_some() {
                     Field { label: "Last verified progress", value: verified_progress }
                 } else {

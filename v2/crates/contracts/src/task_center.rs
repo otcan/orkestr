@@ -20,10 +20,21 @@ pub enum TaskCenterState {
     NeedsYou,
     Working,
     Waiting,
+    Idle,
     ReadyForReview,
     Stalled,
     Completed,
     Unknown,
+}
+
+pub fn idle_task_label(next_action: Option<&str>) -> String {
+    match next_action
+        .map(str::trim)
+        .filter(|action| !action.is_empty())
+    {
+        Some(action) => format!("Idle · next: {action}"),
+        None => "Idle · no next action recorded".into(),
+    }
 }
 
 /// `needs_you` counts actionable open request cards, including unlinked cards
@@ -35,6 +46,8 @@ pub struct Counters {
     pub needs_you: u64,
     pub working: u64,
     pub waiting: u64,
+    #[serde(default)]
+    pub idle: u64,
     pub ready_for_review: u64,
     pub stalled: u64,
     pub completed: u64,
@@ -113,6 +126,9 @@ pub struct TaskRow {
     pub waiting_for: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,
+    /// A read-only direction card for an idle task without a next action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction_proposal: Option<String>,
     /// Timestamp of recorded checkpoint or completion activity. An unchanged
     /// legacy checkpoint can advance this timestamp.
     pub last_progress_ms: Option<i64>,

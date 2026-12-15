@@ -87,6 +87,7 @@ pub(crate) mod task_intake;
 mod task_links;
 mod task_owner;
 mod task_rollback;
+mod task_wait_label;
 mod task_whatsapp;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;

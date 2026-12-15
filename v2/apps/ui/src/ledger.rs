@@ -161,6 +161,7 @@ pub fn state_label(state: DisplayState) -> &'static str {
         DisplayState::Working => "Working",
         DisplayState::Queued => "Queued",
         DisplayState::Waiting => "Waiting",
+        DisplayState::Idle => "Idle",
         DisplayState::Paused => "Paused",
         DisplayState::NeedsRecovery => "Needs recovery",
         DisplayState::Planned => "Planned",

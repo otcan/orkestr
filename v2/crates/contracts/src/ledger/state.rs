@@ -156,7 +156,7 @@ str_enum!(
     /// Derived, owner-facing operational state of a task.
     DisplayState {
         NeedsYou = "needs_you", Working = "working", Queued = "queued", Waiting = "waiting",
-        Paused = "paused", NeedsRecovery = "needs_recovery", Planned = "planned",
+        Paused = "paused", NeedsRecovery = "needs_recovery", Planned = "planned", Idle = "idle",
         Completed = "completed", Cancelled = "cancelled"
     }
 );

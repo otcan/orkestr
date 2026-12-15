@@ -78,7 +78,11 @@ pub fn TaskRows(
                         },
                         strong { class: "owner-task-ref", "{task.t_ref}" }
                         span { class: "owner-task-title", "{task.title}" }
-                        StatusPill { status: task.status }
+                        if task.task_center_state == orkestr_v2_contracts::task_center::TaskCenterState::Idle {
+                            StatusPill { status: task.status, label: "Idle".to_owned() }
+                        } else {
+                            StatusPill { status: task.status }
+                        }
                     }
                     if let Some(current) = &wait_context {
                         crate::work_wait::TaskWait { task: task.clone(), current: current.clone() }
@@ -113,6 +117,8 @@ fn TaskWorkDetails(task: Task, conversation: TaskCenterConversation) -> Element 
         (None, _) => None,
     };
     let reason = work.waiting_for.or(work.reason);
+    let waiting =
+        task.task_center_state == orkestr_v2_contracts::task_center::TaskCenterState::Waiting;
     rsx! {
         dl { class: "task-center-fields owner-task-work",
             if let Some(mark) = work.verified_progress {
@@ -138,7 +144,7 @@ fn TaskWorkDetails(task: Task, conversation: TaskCenterConversation) -> Element 
                 if next_check.is_some() {
                     Field { label: "Next check", value: next_check }
                 }
-                RecordedConditions { wait: work.fields.wait, conversation }
+                if waiting { RecordedConditions { wait: work.fields.wait, conversation } }
             }
         }
     }

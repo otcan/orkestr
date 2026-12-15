@@ -21,8 +21,7 @@ pub(super) struct TaskFacts {
     pub queued: bool,
     pub latest_run: Option<String>,
     pub hold: Option<String>,
-    pub system_deferral: Option<String>,
-    pub dependency: bool,
+    pub wait_label: Option<String>,
     pub work_disposition: Option<String>,
 }
 
@@ -35,7 +34,7 @@ pub(super) fn owner_status(facts: &TaskFacts, status: Status) -> OwnerTaskStatus
     match facts.lifecycle.as_str() {
         "completed" => OwnerTaskStatus::Done,
         "cancelled" => OwnerTaskStatus::Dropped,
-        _ if status.state == Waiting => OwnerTaskStatus::Waiting,
+        _ if facts.paused || status.state == Waiting => OwnerTaskStatus::Waiting,
         "planned" => OwnerTaskStatus::Planned,
         _ => OwnerTaskStatus::Active,
     }
@@ -73,7 +72,7 @@ pub(super) fn derive_status(subject: Subject<'_>) -> Status {
 
 fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>) {
     if facts.paused {
-        return (Waiting, Some("Task paused"));
+        return (Idle, Some("Task paused"));
     }
     if facts.ordinary_request {
         return (NeedsYou, Some("Owner response requested"));
@@ -85,68 +84,40 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
         return (NeedsYou, Some("Review requested, result unavailable"));
     }
 
-    let hold = facts.hold.as_deref();
-    if facts.active_run_id.is_none() && !facts.queued {
-        if matches!(hold, Some("source_superseded" | "no_source_run")) {
-            return (Stalled, Some("Continuation needs recovery"));
-        }
-        if matches!(
-            hold,
-            Some("conversation_unavailable" | "needs_owner_session")
-        ) {
-            return (Stalled, Some("Continuation cannot resume"));
-        }
-        if matches!(facts.latest_run.as_deref(), Some("failed" | "blocked"))
-            && facts.system_deferral.is_none()
-            && !facts.dependency
-            && !facts.validating_answer
-            && hold.is_none()
-        {
-            return (Stalled, Some("Latest linked run failed or was blocked"));
-        }
-    }
     if facts.active_run_id.is_some() {
-        (Working, Some("Linked run is starting or running"))
-    } else if facts.queued {
-        (Waiting, Some("Continuation queued"))
-    } else if facts.validating_answer {
-        (Waiting, Some("Answer under validation"))
-    } else if facts.dependency {
-        (Waiting, Some("Waiting on a recorded condition"))
-    } else if let Some(deferral) = facts.system_deferral.as_deref() {
-        (Waiting, Some(deferral_reason(deferral)))
-    } else if hold == Some("queue_full") {
-        (Waiting, Some("Continuation waiting for queue capacity"))
-    } else if hold == Some("paused") {
-        (Waiting, Some("Continuation paused"))
-    } else if facts.latest_run.as_deref() == Some("awaiting_acceptance") {
-        (Waiting, Some("Run result awaiting Core acceptance"))
-    } else if facts.work_disposition.as_deref() == Some("unreconciled") {
-        // The repair marker remains visible separately. It cannot replace a
-        // canonical wait or turn an owner's Waiting status into Active.
-        (Stalled, Some("Agent must reconcile the previous work turn"))
-    } else if facts.work_disposition.as_deref() == Some("working_internally") {
-        (Working, Some("Agent owns the recorded next action"))
-    } else if facts.lifecycle == "planned" {
+        return (Working, Some("Linked run is starting or running"));
+    }
+    if facts.wait_label.is_some() {
+        return (Waiting, None);
+    }
+    if matches!(
+        facts.hold.as_deref(),
+        Some("source_superseded" | "no_source_run")
+    ) {
+        return (Stalled, Some("Continuation needs recovery"));
+    }
+    if matches!(
+        facts.hold.as_deref(),
+        Some("conversation_unavailable" | "needs_owner_session")
+    ) {
+        return (Stalled, Some("Continuation cannot resume"));
+    }
+    if facts.validating_answer {
+        return (Idle, Some("Answer under validation"));
+    }
+    if facts.latest_run.as_deref() == Some("awaiting_acceptance") {
+        return (Idle, Some("Run result awaiting Core acceptance"));
+    }
+    if !facts.queued && matches!(facts.latest_run.as_deref(), Some("failed" | "blocked")) {
+        return (Stalled, Some("Latest linked run failed or was blocked"));
+    }
+    if facts.work_disposition.as_deref() == Some("unreconciled") {
+        return (Stalled, Some("Agent must reconcile the previous work turn"));
+    }
+    if facts.lifecycle == "planned" {
         (Unknown, Some("Task planned"))
     } else {
-        (Unknown, None)
-    }
-}
-
-fn deferral_reason(deferral: &str) -> &'static str {
-    match deferral {
-        "paused" => "System continuation paused",
-        "not_enrolled" => "System continuation waiting for enrollment",
-        "conversation_unavailable" => "System continuation waiting for conversation availability",
-        "timers_paused" => "System continuation waiting for timers to resume",
-        "hourly_limit" => "System continuation waiting for the hourly limit to reset",
-        "daily_limit" => "System continuation waiting for the daily limit to reset",
-        "queue_full" => "System continuation waiting for queue capacity",
-        "needs_direction" => "System continuation waiting for owner direction",
-        "carried" => "System continuation waiting for an existing follow-up",
-        "disabled" => "System continuations disabled",
-        _ => "System continuation deferred",
+        (Idle, None)
     }
 }
 
@@ -168,8 +139,7 @@ mod tests {
             latest_run: Some("failed".into()),
             active_run_id: Some("latest-run".into()),
             queued: true,
-            system_deferral: Some("timers_paused".into()),
-            dependency: true,
+            wait_label: Some("Review recorded".into()),
             work_disposition: None,
         };
         let state = |facts: &TaskFacts| derive_status(Subject::Task(facts)).state;
@@ -179,7 +149,7 @@ mod tests {
         facts.lifecycle = "cancelled".into();
         assert_eq!(state(&facts), Unknown);
         facts.lifecycle = "active".into();
-        assert_eq!(state(&facts), Waiting);
+        assert_eq!(state(&facts), Idle);
         facts.paused = false;
         assert_eq!(state(&facts), NeedsYou);
         facts.ordinary_request = false;
@@ -187,53 +157,23 @@ mod tests {
         facts.review_with_result = false;
         assert_eq!(state(&facts), NeedsYou);
         facts.review_without_result = false;
-        assert_eq!(
-            state(&facts),
-            Working,
-            "a concurrent live run supersedes old recovery evidence"
-        );
+        assert_eq!(state(&facts), Working);
         facts.active_run_id = None;
-        assert_eq!(
-            state(&facts),
-            Waiting,
-            "a queued continuation supersedes an old failure"
-        );
-        facts.queued = false;
+        assert_eq!(state(&facts), Waiting);
+        facts.wait_label = None;
         assert_eq!(state(&facts), Stalled);
-        facts.hold = Some("queue_full".into());
-        assert_eq!(state(&facts), Waiting);
-        facts.validating_answer = false;
         facts.hold = None;
-        assert_eq!(state(&facts), Waiting);
-        facts.dependency = false;
-        assert_eq!(state(&facts), Waiting);
-        facts.system_deferral = None;
+        assert_eq!(state(&facts), Idle);
+        facts.validating_answer = false;
+        facts.queued = false;
         assert_eq!(state(&facts), Stalled);
         facts.latest_run = Some("succeeded".into());
-        assert_eq!(state(&facts), Unknown);
-        facts.lifecycle = "planned".into();
-        assert_eq!(state(&facts), Unknown);
         facts.work_disposition = Some("working_internally".into());
-        assert_eq!(state(&facts), Working);
+        assert_eq!(state(&facts), Idle);
         facts.work_disposition = Some("unreconciled".into());
         assert_eq!(state(&facts), Stalled);
-        facts.dependency = true;
-        assert_eq!(state(&facts), Waiting);
-        assert_eq!(
-            owner_status(&facts, derive_status(Subject::Task(&facts))),
-            OwnerTaskStatus::Waiting
-        );
-        facts.dependency = false;
-        facts.queued = true;
-        assert_eq!(state(&facts), Waiting);
-        facts.queued = false;
-        facts.validating_answer = true;
-        assert_eq!(state(&facts), Waiting);
-        facts.validating_answer = false;
-        assert_eq!(state(&facts), Stalled);
-        facts.paused = true;
-        assert_eq!(state(&facts), Waiting);
     }
+
     #[test]
     fn task_center_request_states() {
         for (state, expired, expected) in [

@@ -6,10 +6,7 @@ use super::{
     unavailable, visible_conversation, Conn, ResourceError, Result,
 };
 use orkestr_v2_contracts::{
-    ledger::{
-        task_ref, Evidence, LedgerRequestId, LedgerTaskId, RecordedWait, TaskCompletion,
-        LEDGER_PAGE_MAX,
-    },
+    ledger::{task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
     task_center::{
         TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow,
         TaskRuntimeObservation,
@@ -24,13 +21,13 @@ struct OpenTaskFacts {
     number: i64,
     #[sqlx(flatten)]
     facts: TaskFacts,
-    dependency_description: Option<String>,
-    work_fields: Option<String>,
+    next_step: Option<String>,
 }
 
 pub(in crate::ledger) struct OpenTaskStatus {
     pub state: TaskCenterState,
-    pub wait: Option<(RecordedWait, Option<String>)>,
+    pub wait_label: Option<String>,
+    pub next_step: Option<String>,
 }
 
 pub(in crate::ledger) async fn open_task_statuses(
@@ -50,29 +47,19 @@ pub(in crate::ledger) async fn open_task_statuses(
         .into_iter()
         .map(|row| {
             let status = derive_status(Subject::Task(&row.facts));
-            let wait = (status.state == TaskCenterState::Waiting).then(|| {
-                let fields = super::super::work::decode_summary_fields(row.work_fields.as_deref());
-                (
-                    fields.wait,
-                    waiting_description(status, row.dependency_description),
-                )
-            });
             (
                 row.number,
                 OpenTaskStatus {
                     state: status.state,
-                    wait,
+                    wait_label: row
+                        .facts
+                        .wait_label
+                        .filter(|_| status.state == TaskCenterState::Waiting),
+                    next_step: row.next_step,
                 },
             )
         })
         .collect())
-}
-
-fn waiting_description(status: Status, dependency: Option<String>) -> Option<String> {
-    dependency.or_else(|| match status.state {
-        TaskCenterState::Waiting | TaskCenterState::Stalled => status.reason.map(str::to_owned),
-        _ => None,
-    })
 }
 
 /// Urgent first, then earliest deadline, then newest update and task number.
@@ -276,7 +263,6 @@ struct Details {
     acceptance: String,
     next_step: Option<String>,
     completion: Option<String>,
-    dependency: Option<String>,
     next_check_ms: Option<i64>,
     dependency_evidence: Option<String>,
     conversation_title: String,
@@ -332,7 +318,11 @@ async fn project(
     let primary_request = if asking_owner { requests.first() } else { None };
     let waiting_for = primary_request
         .map(|(_, question, _)| question.clone())
-        .or_else(|| waiting_description(status, details.dependency));
+        .or_else(|| match status.state {
+            TaskCenterState::Waiting => task.facts.wait_label.clone(),
+            TaskCenterState::Stalled => status.reason.map(str::to_owned),
+            _ => None,
+        });
     let subject = orkestr_v2_contracts::ledger::WorkSubject::Task { id: task_id };
     let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
@@ -359,10 +349,22 @@ async fn project(
             }
         })
     });
-    let next_action = primary_request
-        .map(|(_, _, step)| step.clone())
-        .or_else(|| recorded_task.and_then(|item| item.next_action.clone()))
-        .or(details.next_step);
+    let next_action = if status.state == TaskCenterState::Idle {
+        details.next_step.filter(|action| !action.trim().is_empty())
+    } else {
+        primary_request
+            .map(|(_, _, step)| step.clone())
+            .or_else(|| recorded_task.and_then(|item| item.next_action.clone()))
+            .or(details.next_step)
+    };
+    let direction_proposal =
+        (status.state == TaskCenterState::Idle && status.reason.is_none() && next_action.is_none())
+            .then(|| {
+                format!(
+                    "Review the task against the completion criteria: {}",
+                    details.acceptance
+                )
+            });
     let work_turn = super::super::work_turn::card(c, owner, &task.id, now).await?;
     let active_run_id = task
         .facts
@@ -403,6 +405,7 @@ async fn project(
             waiting_for,
             responsible,
             next_action,
+            direction_proposal,
             last_progress_ms: details.last_progress_ms,
             next_check_ms: details.next_check_ms,
             evidence,
