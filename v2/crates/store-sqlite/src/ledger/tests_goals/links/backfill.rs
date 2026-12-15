@@ -80,7 +80,7 @@ async fn owner_unlink_survives_older_goal_save() {
         .await
         .unwrap();
     assert_eq!(
-        serde_json::from_str::<Value>(&stored).unwrap()["task_links_backfilled"],
+        serde_json::from_str::<Value>(&stored).unwrap()["task_links_backfilled"]["migrated"],
         1
     );
     // Older saves serialized the typed GoalState directly, dropping unknown keys.
@@ -102,14 +102,86 @@ async fn owner_unlink_survives_older_goal_save() {
             .await,
         0
     );
-    let marked: bool = sqlx::query_scalar(
-        "SELECT json_extract(state,'$.task_links_backfilled') FROM ledger_goals WHERE id=?",
+    let migrated: i64 = sqlx::query_scalar(
+        "SELECT json_extract(state,'$.task_links_backfilled.migrated') FROM ledger_goals WHERE id=?",
     )
     .bind(goal.id.to_string())
     .fetch_one(&lab.store().pool)
     .await
     .unwrap();
-    assert!(marked);
+    assert_eq!(migrated, 0);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn backfill_skips_ambiguous_owner_edit_and_preserves_canonical_link() {
+    let lab = Lab::new().await;
+    let legacy = authored(&lab, "ambiguous-legacy-list").await;
+    let canonical = authored(&lab, "canonical-assignment").await;
+    let skipped_task = lab.task("legacy-only-task").await;
+    let assigned_task = lab.task("canonical-task").await;
+    write_legacy_list(&lab, legacy.id, &[skipped_task, assigned_task]).await;
+    sqlx::query(
+        "INSERT INTO ledger_task_goal_links(owner_id,task_id,goal_id,set_by,set_ms)
+         VALUES(?,?,?,'owner',17)",
+    )
+    .bind(lab.case.owner().to_string())
+    .bind(assigned_task.to_string())
+    .bind(canonical.id.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
+    let receipt = lab
+        .owner(
+            "rename-legacy-only-task",
+            LedgerCommand::TaskOwnerEdit(TaskOwnerEdit {
+                task_id: skipped_task,
+                expected_revision: lab.detail(skipped_task).await.task.revision,
+                title: Some("Renamed synthetic task".into()),
+                goal_id: None,
+                status: None,
+                done_when: None,
+                due_ms: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(receipt.applied);
+    let event: String = sqlx::query_scalar(
+        "SELECT event FROM ledger_events WHERE entity_id=? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(skipped_task.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(event, "task.owner_edited");
+
+    let read_links = || async {
+        sqlx::query_as::<_, (String, String, String, String, i64)>(
+            "SELECT owner_id,task_id,goal_id,set_by,set_ms FROM ledger_task_goal_links ORDER BY task_id",
+        )
+        .fetch_all(&lab.store().pool)
+        .await
+        .unwrap()
+    };
+    let before = read_links().await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].1, assigned_task.to_string());
+    assert_eq!(
+        Store::backfill_task_links(&lab.store().pool).await.unwrap(),
+        0
+    );
+    assert_eq!(read_links().await, before);
+    let migrated: i64 = sqlx::query_scalar(
+        "SELECT json_extract(state,'$.task_links_backfilled.migrated') FROM ledger_goals WHERE id=?",
+    )
+    .bind(legacy.id.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(migrated, 0);
+    restart_store(&lab).await;
+    assert_eq!(read_links().await, before);
     lab.finish().await;
 }
 

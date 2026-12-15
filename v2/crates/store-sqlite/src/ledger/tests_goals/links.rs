@@ -405,14 +405,14 @@ async fn startup_backfill_preserves_existing_rows_and_does_not_repeat() {
     reopen().await;
     assert_eq!(read_links().await, before);
     assert_views(&lab, legacy, &[]).await;
-    let (state, marked): (String, bool) = sqlx::query_as(
-        "SELECT state,json_extract(state,'$.task_links_backfilled') FROM ledger_goals WHERE id=?",
+    let (state, migrated): (String, i64) = sqlx::query_as(
+        "SELECT state,json_extract(state,'$.task_links_backfilled.migrated') FROM ledger_goals WHERE id=?",
     )
     .bind(legacy.to_string())
     .fetch_one(&lab.store().pool)
     .await
     .unwrap();
-    assert!(marked);
+    assert_eq!(migrated, 1);
     assert_eq!(
         serde_json::from_str::<GoalState>(&state)
             .unwrap()

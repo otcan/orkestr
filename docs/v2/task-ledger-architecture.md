@@ -854,6 +854,14 @@ Completion records evidence of the
 run or tool result without establishing that the goal is done. Goal and
 linked task pauses survive observations and scope approvals.
 
+Startup reconciles legacy goal JSON `linked_task_ids` with the Tasks link table.
+An earlier `task.owner_edited` event makes a legacy-only link ambiguous.
+The event records the same history for a title, due date, or status edit and an
+unlink, so startup skips the candidate. Existing canonical links and the legacy
+JSON are preserved. The `task_links_backfilled` marker records completed
+reconciliation, even when every candidate was skipped. Its `migrated` count
+and the backfill total count only newly inserted link rows.
+
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
 apply installed down-steps in descending migration order. The goal guard
 requires 0129, 0121 and 0120 to be removed first. Verify the pinned migration
