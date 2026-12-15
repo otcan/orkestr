@@ -68,6 +68,7 @@ pub struct GoalState {
     pub progress: Option<String>,
     pub evidence: Vec<GoalEvidence>,
     pub blockers: Vec<String>,
+    #[serde(default)]
     pub linked_task_ids: Vec<LedgerTaskId>,
     pub next_recommendation: Option<String>,
 }
@@ -234,6 +235,7 @@ pub struct GoalUpdate {
     pub evidence: Option<Vec<GoalEvidence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blockers: Option<Vec<String>>,
+    /// Accepted for older clients. Task membership is edited by `task.set_goal`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_task_ids: Option<Vec<LedgerTaskId>>,
 }

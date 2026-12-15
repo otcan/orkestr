@@ -16,14 +16,15 @@ pub(in crate::ledger) fn authorize_set(caller: &Caller) -> Result<()> {
     }
 }
 
-pub(super) fn check_agent_update(old: &GoalState, cmd: &GoalUpdate) -> Result<()> {
+pub(super) fn check_agent_update(
+    old: &GoalState,
+    cmd: &GoalUpdate,
+    membership_change: bool,
+) -> Result<()> {
     if cmd.title.as_ref().is_some_and(|title| title != &old.title)
         || cmd.status.is_some_and(|status| status != old.status)
         || cmd.owner.is_some_and(|owner| owner != old.owner)
-        || cmd
-            .linked_task_ids
-            .as_ref()
-            .is_some_and(|tasks| tasks != &old.linked_task_ids)
+        || membership_change
     {
         return Err(ResourceError::Conflict("ledger_goal_owner_authored"));
     }

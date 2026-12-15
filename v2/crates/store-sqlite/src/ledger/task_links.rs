@@ -3,6 +3,13 @@ use super::command::{check_revision, Ctx};
 use super::rows::{load_task, ref_of_task};
 use super::*;
 
+mod backfill;
+
+pub(super) const LINKED_TASKS: &str = "ledger_task_goal_links l
+    JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id";
+pub(super) const LINKED_TASK_GOAL: &str =
+    "g.id=l.goal_id AND g.owner_id=l.owner_id AND g.conversation_id=t.conversation_id";
+
 pub(super) async fn load_for_change(
     c: &mut Conn,
     ctx: &Ctx<'_>,
@@ -35,11 +42,10 @@ pub async fn task_ids_for_goal(
     owner: &str,
     goal: LedgerGoalId,
 ) -> Result<Vec<LedgerTaskId>> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT t.id FROM ledger_task_goal_links l
-         JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
-         WHERE l.owner_id=? AND l.goal_id=? ORDER BY t.number",
-    )
+    let ids: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT t.id FROM {LINKED_TASKS} JOIN ledger_goals g ON {LINKED_TASK_GOAL}
+         WHERE l.owner_id=? AND l.goal_id=? ORDER BY t.number"
+    ))
     .bind(owner)
     .bind(goal.to_string())
     .fetch_all(c)
@@ -85,35 +91,28 @@ pub(super) async fn assign_goal(
     goal: Option<LedgerGoalId>,
 ) -> Result<bool> {
     let id = task.id.to_string();
-    if matches!(ctx.caller, Caller::Agent { .. }) {
-        let owner_link: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links
-             WHERE owner_id=? AND task_id=? AND set_by='owner')",
+    let agent = matches!(ctx.caller, Caller::Agent { .. });
+    if let Some(goal) = goal {
+        let owner_authored: bool = sqlx::query_scalar(
+            "SELECT coalesce(json_extract(state,'$.owner_authored'),0) FROM ledger_goals
+             WHERE id=? AND owner_id=? AND conversation_id=?",
         )
+        .bind(goal.to_string())
         .bind(&ctx.owner)
-        .bind(&id)
-        .fetch_one(&mut *c)
+        .bind(task.conversation_id.to_string())
+        .fetch_optional(&mut *c)
         .await
-        .map_err(unavailable)?;
-        if owner_link {
-            return Err(ResourceError::Unauthorized);
+        .map_err(unavailable)?
+        .ok_or(ResourceError::NotFound)?;
+        if agent && owner_authored {
+            return Err(ResourceError::Conflict("ledger_goal_owner_authored"));
         }
+    }
+    if agent {
+        check_agent_assignment(c, &ctx.owner, &id).await?;
     }
     let changed = match goal {
         Some(goal) => {
-            let here: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ledger_goals
-                 WHERE id=? AND owner_id=? AND conversation_id=?)",
-            )
-            .bind(goal.to_string())
-            .bind(&ctx.owner)
-            .bind(task.conversation_id.to_string())
-            .fetch_one(&mut *c)
-            .await
-            .map_err(unavailable)?;
-            if !here {
-                return Err(ResourceError::NotFound);
-            }
             sqlx::query(
                 "INSERT INTO ledger_task_goal_links(owner_id,task_id,goal_id,set_by,set_ms)
                  VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
@@ -137,6 +136,24 @@ pub(super) async fn assign_goal(
         }
     };
     Ok(changed.map_err(unavailable)?.rows_affected() != 0)
+}
+
+async fn check_agent_assignment(c: &mut Conn, owner: &str, task: &str) -> Result<()> {
+    let existing: Option<(bool, bool)> = sqlx::query_as(&format!(
+        "SELECT l.set_by='owner',coalesce(json_extract(g.state,'$.owner_authored'),0)
+         FROM {LINKED_TASKS} LEFT JOIN ledger_goals g ON {LINKED_TASK_GOAL}
+         WHERE l.owner_id=? AND l.task_id=?"
+    ))
+    .bind(owner)
+    .bind(task)
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)?;
+    match existing {
+        Some((true, _)) => Err(ResourceError::Unauthorized),
+        Some((false, true)) => Err(ResourceError::Conflict("ledger_goal_owner_authored")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) async fn change_message(
