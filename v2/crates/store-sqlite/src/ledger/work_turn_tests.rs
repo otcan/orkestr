@@ -303,7 +303,7 @@ async fn canonical_missing_receipt_cannot_inherit_legacy_checkpoint_continuation
     lab.case.finish_turn(&lab.c, "missing").await;
     let page = rows(&lab).await;
     let row = page.iter().find(|row| row.task_id == task).unwrap();
-    assert_eq!(row.state, TaskCenterState::Stalled);
+    assert_eq!(row.state, TaskCenterState::Idle);
     assert_eq!(
         row.work_disposition.as_ref().unwrap().status,
         "unreconciled"

@@ -22,7 +22,6 @@ pub(super) struct TaskFacts {
     pub latest_run: Option<String>,
     pub hold: Option<String>,
     pub wait_label: Option<String>,
-    pub work_disposition: Option<String>,
 }
 
 pub(super) enum Subject<'a> {
@@ -40,9 +39,9 @@ pub(super) fn owner_status(facts: &TaskFacts, status: Status) -> OwnerTaskStatus
     }
 }
 
-/// Terminal lifecycle wins, followed by pause, ordinary asks, review, recovery,
-/// live work, and recorded waits. A current alternative run or queue entry
-/// supersedes old recovery evidence. Planned or otherwise unverified work is unknown.
+/// Terminal lifecycle wins, followed by pause, ordinary asks, review, live work,
+/// recorded waits, and recovery. The repair projection is separate from task status.
+/// An open task without current execution or wait evidence is idle.
 /// Requests use the same snapshot's expiry predicate as the badge and task facts.
 pub(super) fn derive_status(subject: Subject<'_>) -> Status {
     let (state, reason) = match subject {
@@ -111,9 +110,6 @@ fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>
     if !facts.queued && matches!(facts.latest_run.as_deref(), Some("failed" | "blocked")) {
         return (Stalled, Some("Latest linked run failed or was blocked"));
     }
-    if facts.work_disposition.as_deref() == Some("unreconciled") {
-        return (Stalled, Some("Agent must reconcile the previous work turn"));
-    }
     if facts.lifecycle == "planned" {
         (Unknown, Some("Task planned"))
     } else {
@@ -140,7 +136,6 @@ mod tests {
             active_run_id: Some("latest-run".into()),
             queued: true,
             wait_label: Some("Review recorded".into()),
-            work_disposition: None,
         };
         let state = |facts: &TaskFacts| derive_status(Subject::Task(facts)).state;
         assert_eq!(state(&facts), Completed);
@@ -168,10 +163,7 @@ mod tests {
         facts.queued = false;
         assert_eq!(state(&facts), Stalled);
         facts.latest_run = Some("succeeded".into());
-        facts.work_disposition = Some("working_internally".into());
         assert_eq!(state(&facts), Idle);
-        facts.work_disposition = Some("unreconciled".into());
-        assert_eq!(state(&facts), Stalled);
     }
 
     #[test]

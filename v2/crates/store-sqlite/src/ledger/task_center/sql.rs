@@ -94,16 +94,7 @@ fn task_columns() -> String {
               AND s.state='scheduled' AND s.cause='dependency_satisfied' AND s.deferral IS NULL)) AS queued,
           (SELECT c.hold FROM ledger_continuations c INDEXED BY ledger_continuations_by_task WHERE c.task_id=t.id AND c.owner_id=t.owner_id
               AND c.state='held' ORDER BY c.updated_ms DESC,c.rowid DESC LIMIT 1) AS hold,
-          {wait_label} AS wait_label,
-          (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
-              WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
-                  SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j
-                  WHERE json_extract(j.value,'$.task_id')=t.id
-                    AND json_extract(j.value,'$.expected_revision')=t.revision LIMIT 1)
-              ELSE NULL END
-           FROM ledger_turn_affected_tasks a JOIN ledger_turn_dispositions d ON d.run_id=a.run_id
-           WHERE a.task_id=t.id AND d.owner_id=t.owner_id
-           ORDER BY d.created_ms DESC,d.rowid DESC LIMIT 1) AS work_disposition", wait_label = task_wait_label!())
+          {wait_label} AS wait_label", wait_label = task_wait_label!())
 }
 
 pub(super) fn task_by_id() -> String {
