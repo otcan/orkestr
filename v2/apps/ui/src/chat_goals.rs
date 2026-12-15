@@ -119,26 +119,45 @@ pub fn ChatGoals(conversation: String) -> Element {
             work_wait::summary(goal, linked),
         )
     });
+    let plan_line = plan.as_ref().and_then(|plan| {
+        let mut parts = Vec::new();
+        if let Some(next) = &plan.next {
+            parts.push(format!("Next: {next}"));
+        }
+        if let Some(alternate) = &plan.alternate {
+            parts.push(format!("Alternate: {alternate}"));
+        }
+        parts.extend(
+            plan.gates
+                .iter()
+                .map(|gate| format!("Action blocked: {}", work_wait::gate_line(gate))),
+        );
+        if parts.is_empty() {
+            return None;
+        }
+        parts.push(format!("Outcome delta: {}", plan.delta));
+        Some(parts.join(" · "))
+    });
     rsx! {
         section { class: "chat-goal-bar", "aria-label": "Thread goals",
             if let Some(title) = title {
                 span { class: "chat-goal-bar-label", "Goal 1" }
-                strong { class: "chat-goal-bar-title", title: "{title}", "{title}" }
+                div { class: "chat-goal-bar-title",
+                    strong { title: "{title}", "{title}" }
+                    if let Some(line) = plan_line.as_ref() {
+                        span { class: "ledger-meta chat-goal-compact-plan", title: "{line}", "{line}" }
+                    } else if let Some(plan) = plan.as_ref() {
+                        span { class: "ledger-meta", title: "Outcome delta: {plan.delta}", "{plan.delta}" }
+                    }
+                }
                 if total > 1 {
                     span { class: "ledger-meta", if total == 2 { "+1 goal" } else { "+{total - 1} goals" } }
                 }
             } else {
                 span { class: "ledger-meta", "No goal yet" }
             }
-            if let Some(plan) = plan {
-                div { class: "chat-goal-plan",
-                    span { "Outcome delta: {plan.delta}" }
-                    if let Some(next) = plan.next { span { " · Next: {next}" } }
-                    if let Some(alternate) = plan.alternate { span { " · Alternate: {alternate}" } }
-                    for gate in plan.gates {
-                        span { " · Action blocked: {work_wait::gate_line(&gate)}" }
-                    }
-                }
+            if let Some(line) = plan_line {
+                div { class: "chat-goal-plan", "{line}" }
             }
             if let Some((scope, reason)) = wait {
                 div { class: "chat-goal-wait", title: "{reason}",
