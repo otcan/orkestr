@@ -51,6 +51,14 @@ pub(super) async fn follow_up(lab: &Lab, key: &str) {
 #[tokio::test]
 async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
     let lab = Lab::new().await;
+    set_limits(
+        &lab,
+        LedgerSystemLimits {
+            max_hops: 5,
+            ..LedgerSystemLimits::DEFAULT
+        },
+    )
+    .await;
     let (goal, task) = setup(&lab, 3).await;
     let first = evidence(&lab, goal, task, "baseline").await;
     for (index, input) in [
@@ -279,9 +287,37 @@ async fn retry_now(lab: &Lab) {
         .unwrap();
 }
 
+pub(super) async fn set_limits(lab: &Lab, limits: LedgerSystemLimits) {
+    lab.store()
+        .set_ledger_system_limits(lab.case.browser(), lab.case.owner(), &lab.c, Some(&limits))
+        .await
+        .unwrap();
+}
+
+async fn follow_up_across_owner_turns(lab: &Lab, key: &str, index: usize) {
+    finish(lab, key).await;
+    if index > 0 && index.is_multiple_of(4) {
+        owner_text(lab, "Check the next candidate.", true).await;
+        lab.case.run_queued_turn(&lab.c, key).await;
+        finish(lab, key).await;
+    }
+    advance(lab).await;
+    lab.case.run_queued_turn(&lab.c, key).await;
+    lab.store().ledger_observe(5).await.unwrap();
+}
+
 #[tokio::test]
 async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() {
     let lab = Lab::new().await;
+    set_limits(
+        &lab,
+        LedgerSystemLimits {
+            per_hour: 12,
+            per_day: 48,
+            max_hops: 5,
+        },
+    )
+    .await;
     let (goal, task) = setup(&lab, 3).await;
     for index in 0..=8 {
         let key = format!("rate-{index}");
@@ -291,7 +327,7 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
             .await
             .unwrap();
         if index < 8 {
-            follow_up(&lab, &key).await;
+            follow_up_across_owner_turns(&lab, &key, index).await;
         } else {
             finish(&lab, &key).await;
         }
@@ -347,8 +383,17 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
 }
 
 #[tokio::test]
-async fn daily_fuse_supersedes_legacy_limits_and_old_held_rows_stay_closed() {
+async fn daily_fuse_layers_over_owner_limits_and_old_held_rows_stay_closed() {
     let lab = Lab::new().await;
+    set_limits(
+        &lab,
+        LedgerSystemLimits {
+            per_hour: 12,
+            per_day: 48,
+            max_hops: 5,
+        },
+    )
+    .await;
     let (goal, task) = setup(&lab, 3).await;
     sqlx::query("UPDATE ledger_continuous_goals SET max_wakes=13")
         .execute(&lab.store().pool)
@@ -388,7 +433,7 @@ async fn daily_fuse_supersedes_legacy_limits_and_old_held_rows_stay_closed() {
             finish(&lab, &key).await;
             break;
         }
-        follow_up(&lab, &key).await;
+        follow_up_across_owner_turns(&lab, &key, index).await;
         sqlx::query("UPDATE ledger_system_continuations SET admitted_ms=? WHERE state='admitted'")
             .bind(now_ms() - 7_200_000)
             .execute(&lab.store().pool)

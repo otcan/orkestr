@@ -191,6 +191,19 @@ async fn outcome(
     let Some(row) = latest else {
         return Ok((None, None));
     };
+    if row.recovery_hold.as_deref() == Some("continuous_conversation_hop_limit") {
+        return Ok((row.recovery_hold.clone(), Some(
+            "Automatic follow-ups reached the conversation’s consecutive-run limit. A new task turn can record the next step.".into(),
+        )));
+    }
+    if matches!(
+        row.deferral.as_deref(),
+        Some("hourly_limit" | "daily_limit")
+    ) {
+        return Ok((row.deferral.clone(), Some(
+            "Waiting for room under the conversation’s automatic follow-up limit. The supervisor will retry.".into(),
+        )));
+    }
     if row.continuation_state.as_deref() == Some("scheduled") {
         if let Some(id) = row.continuation_id.as_deref() {
             if let Some(notice) = fuse::notice(c, owner, &policy.conversation_id, id).await? {

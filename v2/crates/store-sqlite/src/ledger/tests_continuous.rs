@@ -451,5 +451,6 @@ mod admission;
 mod audit;
 mod lifecycle;
 mod outcomes;
+mod resource_limits;
 #[path = "tests_continuous/stale_evidence.rs"]
 mod stale_evidence;
