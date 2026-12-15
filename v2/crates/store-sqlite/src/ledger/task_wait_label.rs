@@ -5,6 +5,11 @@
 macro_rules! task_wait_label {
     () => {
         "coalesce(
+            (SELECT CASE WHEN w.kind='scheduled_time' THEN
+               'Waiting until ' || strftime('%Y-%m-%d %H:%M UTC',w.until_ms/1000,'unixepoch') || ' · ' || w.description
+               ELSE w.description END
+             FROM ledger_dependencies w WHERE w.owner_id=t.owner_id AND w.task_id=t.id AND w.state='waiting'
+             ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1),
             (SELECT 'Waiting until ' ||
                 strftime('%Y-%m-%d %H:%M UTC',coalesce(s.retry_ms,s.due_ms)/1000,'unixepoch') || ' · ' ||
                 CASE WHEN s.retry_ms IS NOT NULL THEN 'Retry the follow-up'

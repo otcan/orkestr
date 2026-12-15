@@ -27,6 +27,12 @@ async fn evidence_drives_idle_working_and_timed_wait_labels_and_footer_counts() 
         .to_string();
     lab.agent("schedule", wait(waiting, until)).await.unwrap();
     let blank = lab.task("missing-action").await;
+    lab.message(
+        "new-turn",
+        "Review the next sample",
+        Some(InputAuthor::Owner),
+    )
+    .await;
     lab.next_turn("running").await;
     let working = lab.task("working").await;
 
