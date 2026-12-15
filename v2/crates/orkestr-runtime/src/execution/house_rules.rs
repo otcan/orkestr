@@ -145,7 +145,7 @@ fn carries_chat_rules(text: &str) -> bool {
 }
 
 const GOAL_NOTE: &str = "
-  Goals are enabled. Goal 1 is the BIG-PICTURE outcome this thread exists to achieve over the coming months, not a near-term milestone or fix. Its title names the outcome. Use snapshot before your final reply and update the existing Goal 1 with goal-update when facts change: progress is where it stands today, and next step is the current milestone. The owner sets the done condition. Use goal-propose only to propose an objective change and goal-event for a verified run or tool outcome. For continuous work, report the outcome or what the task is waiting for.";
+  Goals are enabled. Goal 1 is the BIG-PICTURE outcome this thread exists to achieve over the coming months, not a near-term milestone or fix. Its title names the outcome. Use snapshot before your final reply and update the existing Goal 1 with goal-update when facts change: progress is where it stands today, and next step is the current milestone. The owner sets the done condition. Use goal-propose only to propose an objective change and goal-event for a verified run or tool outcome. Goal decisions appear in the web Task Center. For continuous work, report the outcome or what the task is waiting for.";
 
 /// The Deep turn text. A conversation enrolled in the task ledger at dispatch
 /// (`ledger_enrolled`, read by Core in the dispatch transaction; false on any

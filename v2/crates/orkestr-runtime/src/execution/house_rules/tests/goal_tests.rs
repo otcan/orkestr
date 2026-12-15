@@ -41,6 +41,7 @@ fn the_goal_note_is_inside_the_ledger_note_before_the_turn() {
         "goal-event for a verified run or tool outcome",
         "goal-propose only to propose an objective change",
         "Goal decisions appear in the web Task Center",
+        "For continuous work, report the outcome or what the task is waiting for",
     ] {
         assert!(note.contains(instruction), "{instruction}: {note}");
     }
