@@ -92,7 +92,7 @@ fn blocker_line(blocker: &NamedBlocker) -> String {
     format!(
         "{} · Blocked since {} by {}",
         blocker.text,
-        crate::message_time::utc_date(blocker.since_ms),
+        orkestr_v2_ui::message_time::utc_date(blocker.since_ms),
         blocker.owner
     )
 }
