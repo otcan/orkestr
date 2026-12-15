@@ -177,7 +177,7 @@ async fn later_mutation_invalidates_a_record_and_visible_work_state() {
         .rows;
     assert_eq!(
         rows[0].state,
-        orkestr_v2_contracts::task_center::TaskCenterState::Stalled
+        orkestr_v2_contracts::task_center::TaskCenterState::Idle
     );
     assert_eq!(rows[0].responsible.as_deref(), Some("thread agent"));
     assert!(rows[0].work_disposition.as_ref().unwrap().task.is_none());
