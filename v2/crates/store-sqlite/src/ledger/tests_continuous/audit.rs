@@ -258,12 +258,13 @@ async fn audit_action_gates_require_a_reason_and_leave_other_actions_available()
         "next_step":"Validate the clean synthetic dataset"
     }))
     .unwrap();
+    assert!(lab.agent("optional-note", note).await.unwrap().applied);
     let revision = lab
-        .agent("optional-note", note)
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
         .await
         .unwrap()
-        .goal
-        .unwrap()
+        .goals[0]
         .revision;
     let gate =
         json!({"blocked_action":gated_action,"failed_action":"Checksum verification failed"});
