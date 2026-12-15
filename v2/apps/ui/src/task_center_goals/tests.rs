@@ -67,6 +67,14 @@ fn audit_goal_plan_shows_next_without_blockers_and_scopes_gates() {
         assert!(output.contains(label), "{label}: {output}");
     }
     assert!(!output.contains("No goal"));
+
+    let policy = goal.continuous.as_mut().unwrap();
+    let pass = policy.latest.as_mut().unwrap();
+    pass.kind = IterationKind::OutcomeDelta;
+    pass.no_progress_passes = 0;
+    assert_eq!(action_plan(&goal, None).delta, "Checksum matches");
+    goal.continuous.as_mut().unwrap().hold = Some("continuous_execution_result_missing".into());
+    assert_eq!(action_plan(&goal, None).delta, "Unknown");
 }
 
 #[test]

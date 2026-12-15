@@ -131,13 +131,19 @@ pub fn action_plan(goal: &LedgerGoal, task: Option<&Task>) -> ActionPlan {
         Some(action) => Some(action).filter(different),
         None => ranked.find(different),
     };
-    let delta = latest
-        .filter(|pass| pass.kind == IterationKind::OutcomeDelta && pass.no_progress_passes == 0)
-        .and_then(|pass| pass.outcome_metric.clone())
-        .unwrap_or_else(|| match latest {
-            Some(pass) if pass.kind == IterationKind::Unknown => "Unchanged · pass unknown".into(),
-            _ => "Unchanged".into(),
-        });
+    let result_missing = goal.continuous.as_ref().is_some_and(|status| {
+        status.hold.as_deref() == Some("continuous_execution_result_missing")
+    });
+    let delta = match latest {
+        _ if result_missing => "Unknown".into(),
+        Some(pass) if pass.kind == IterationKind::Unknown => "Unknown".into(),
+        Some(pass) if pass.kind == IterationKind::OutcomeDelta && pass.no_progress_passes == 0 => {
+            pass.outcome_metric
+                .clone()
+                .unwrap_or_else(|| pass.result.clone())
+        }
+        _ => "Unchanged".into(),
+    };
     ActionPlan {
         delta,
         next: next.map(str::to_owned),
