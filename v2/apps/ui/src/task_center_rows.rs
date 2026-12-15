@@ -251,7 +251,7 @@ fn TaskItem(row: TaskRow) -> Element {
     let goal_title = match (row.goal_id, row.goal_context.as_ref()) {
         (Some(_), Some(goal)) => goal.title.clone(),
         (Some(id), None) => format!("Linked goal {id}"),
-        (None, _) => "No linked goal".into(),
+        (None, _) => "No goal".into(),
     };
     let goal_objective = row.goal_context.and_then(|goal| goal.objective);
     let next_check = row
@@ -339,10 +339,8 @@ fn TaskItem(row: TaskRow) -> Element {
                 "{conversation_title(&row.conversation)}"
             }
             dl { class: "task-center-fields",
-                if row.goal_id.is_some() || row.work_fields.blockers.is_empty() {
-                    Field { label: "Goal", value: Some(goal_title) }
-                }
-                crate::work_wait::TaskBlockerFields { blockers: row.work_fields.blockers.clone(), linked: row.goal_id.is_some() }
+                Field { label: "Goal", value: Some(goal_title) }
+                crate::work_wait::GateFields { gates: row.work_fields.gates.clone() }
                 if goal_objective.is_some() {
                     Field { label: "Goal outcome", value: goal_objective }
                 }
@@ -360,7 +358,7 @@ fn TaskItem(row: TaskRow) -> Element {
                     Field { label: "Waiting for", value: row.waiting_for }
                 }
                 Field { label: "Responsible", value: responsible }
-                Field { label: "Next action", value: row.next_action }
+                Field { label: "Next", value: row.next_action.filter(|action| !row.work_fields.gates.iter().any(|gate| gate.blocks(action))) }
                 if internal_next_action.is_some() {
                     Field { label: "Thread agent’s next action", value: internal_next_action }
                 }

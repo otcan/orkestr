@@ -113,7 +113,7 @@ export async function taskCenter({ page, state, origin, phone }) {
     ['working', 'working', 'working']);
   await text(`[data-task="${id(2002)}"] .ledger-open-thread`, 'Assistant');
   await text(`[data-task="${id(2003)}"] .ledger-open-thread`, 'Research notes');
-  await text(`[data-task="${id(2003)}"]`, 'No linked goal');
+  await text(`[data-task="${id(2003)}"]`, 'No goal');
   await noOverflow();
 
   await page.select('.task-center-filters label:first-child select', 'waiting');
@@ -123,6 +123,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   await text('.task-center-row', 'External receipt pending');
   await text('.task-center-row', 'Agent in Assistant');
   await text(`[data-task="${id(2005)}"][data-goal="${id(3100)}"]`, 'Validate the sample');
+  assert.doesNotMatch(await page.$eval(`[data-task="${id(2005)}"]`, row => row.textContent), /No goal/);
   await text('.task-center-row', 'Publish an approved receipt');
   await text('.task-center-row', '2026-12-14 (Europe/Berlin)');
   await text('.task-center-row', 'Sample received · Confirm the digest · Sample vendor');

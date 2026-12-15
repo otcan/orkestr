@@ -71,25 +71,12 @@ pub(super) fn GoalItem(
         .filter_map(|task| crate::work_wait::task_reason(task).map(|why| (task, why)))
         .find(|(_, why)| !waits.iter().any(|w| w.reason == *why))
         .map(|(task, why)| format!("{} · {why}", task.title));
+    let plan = crate::work_wait::action_plan(&goal, sole_task);
     let state = goal.state;
     let verified = goal
         .last_verified_progress
         .as_ref()
         .map(|mark| format!("{} · {}", mark.summary, ledger::ago(now, mark.occurred_ms)));
-    let next_step = match goal.recorded {
-        Some(recorded) => recorded
-            .next_step
-            .map(|step| ("Last recorded next step", step)),
-        None if has_decision => None,
-        None => state
-            .next_recommendation
-            .map(|step| ("Suggested next step", step)),
-    };
-    let next_step = next_step.or_else(|| {
-        sole_task
-            .and_then(|task| task.work.next_action.clone())
-            .map(|step| ("Linked task next step", step))
-    });
     let needs_reconciliation = disposition == Some("Needs next-task reconciliation");
     let next_responsible = responsible.or_else(|| {
         needs_reconciliation.then(|| format!("{} agent", conversation_title(&conversation)))
@@ -120,12 +107,7 @@ pub(super) fn GoalItem(
                 if show_next && task_wait.is_some() {
                     Field { label: "Task waiting", value: task_wait }
                 }
-                if show_next {
-                    Field { label: "Next step", value: Some(next_step.as_ref().map(|(_, step)| step.clone()).unwrap_or_else(|| {
-                        if needs_reconciliation { "Thread agent to identify the next task or record the wait".into() }
-                        else { "No next step recorded".into() }
-                    })) }
-                }
+                crate::work_wait::PlanFields { plan }
                 if next_responsible.is_some() {
                     Field { label: "Responsible", value: next_responsible }
                 }
@@ -159,9 +141,6 @@ pub(super) fn GoalItem(
                     if completion.is_some() {
                         Field { label: "Last completion check", value: completion }
                     }
-                    if let Some((label, step)) = next_step.filter(|_| !show_next) {
-                        Field { label, value: Some(step) }
-                    }
                     if let Some(mark) = goal.last_verified_progress {
                         VerifiedEvidence { mark, conversation: conversation.id.clone() }
                     }
@@ -170,7 +149,7 @@ pub(super) fn GoalItem(
                             dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.iter().enumerate() {
-                                    li { key: "{index}", {crate::work_wait::goal_blocker_line(blocker)} }
+                                    li { key: "{index}", {blocker.text()} }
                                 }
                             } }
                         }

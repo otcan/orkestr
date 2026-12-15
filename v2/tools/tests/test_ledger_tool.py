@@ -118,22 +118,29 @@ class LedgerCli(unittest.TestCase):
             'expected_policy_revision': 4, 'outcome': 'negative',
         }})
 
-    def test_audit_agent_tool_rejects_incomplete_blockers_and_formats_the_snapshot(self):
-        complete = {'text': 'adapter missing', 'since_ms': 1797033600000, 'owner': 'agent'}
-        for prefix in [('goal-update', TASK), ('work-fields', 'task', TASK, '--expected-revision', '1')]:
-            for missing in ('since_ms', 'owner'):
-                data = [{key: value for key, value in complete.items() if key != missing}]
-                with self.subTest(prefix=prefix, missing=missing), self.assertRaises(SystemExit) as error:
-                    self.run_cli(*prefix, '--blockers', json.dumps(data))
-                self.assertEqual(error.exception.code, LEDGER.ERROR_EXIT)
-        self.assertEqual(FakeV2.calls, [])
+    def test_audit_agent_tool_accepts_optional_notes_and_sends_action_gate(self):
+        note = {'text': 'Optional sample note'}
+        command = {'kind': 'goal.update', 'goal_id': TASK, 'blockers': [note]}
+        FakeV2.answer = (201, receipt(kind='goal.update'))
+        code, _, _ = self.run_cli('goal-update', TASK, '--blockers', json.dumps([note]))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()['command'], command)
+
+        gate = {'blocked_action': 'Reuse the damaged sample', 'failed_action': 'Verify its checksum'}
+        FakeV2.calls.clear()
+        FakeV2.answer = (201, receipt(kind='work.fields.update'))
+        code, _, _ = self.run_cli('work-fields', 'goal', TASK, '--expected-revision', '1',
+                                  '--gates', json.dumps([gate]))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()['command']['gates'], [gate])
+
         scoped = dict(snapshot(), goals_enabled=True, goals=[{
             'id': REQUEST, 'title': 'Verify the sample', 'status': 'active', 'owner': 'owner',
-            'blockers': [complete], 'linked_task_ids': [],
+            'blockers': [note], 'linked_task_ids': [], 'work_fields': {'gates': [gate]},
         }])
         snapshot_text = '\n'.join(LEDGER.snapshot_text(scoped))
-        self.assertIn('Blocked since 2026-12-12 by agent', snapshot_text)
-        self.assertIn('No task', snapshot_text)
+        self.assertIn(note['text'], snapshot_text)
+        self.assertIn(gate['blocked_action'], snapshot_text)
 
     def test_unassigned_uses_original_source_key_and_scoped_readback(self):
         state = {'run_id': TASK, 'source_message_id': MESSAGE, 'source_sequence': 8, 'declared_ms': 1000,

@@ -1,6 +1,5 @@
 """Goal commands and snapshot output for the installed ledger tool."""
 import argparse
-import datetime as dt
 import json
 
 ACTIONS = ('goal-update', 'goal-propose', 'goal-event', 'goal-iteration-result', 'goal-iteration-decide')
@@ -19,8 +18,9 @@ INSTRUCTIONS = """
 Continuous goals
 - When a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
 - Run goal-iteration-result GOAL_ID [EVIDENCE_ID] --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative --kind measurement. Use measurement for repeat checks, outcome_delta for a changed metric with new scoped evidence, or action_changed for a different ordered --priorities JSON array. Use --outcome-metric for the comparable observed outcome. A missing kind is unknown. Two passes without a verified outcome or action change open one Needs you card. The owner can reply “continue”.
-- Record each blocker with text, since_ms (UTC epoch milliseconds) and owner (owner, agent, or a named third party).
-- Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON with work.evidence_id from the result receipt. A planning recovery only records the decision. Report what the task is waiting for. If a safety pause applies, tell the owner they can reply “continue” in this thread.
+- Take the authorized action most likely to change the outcome. If it fails, try a useful authorized alternative. Supply concrete ranked actions in --priorities and the action actually tried in --attempted-action. When a Needs you card proposes an alternate, use the authorized alternate after the owner replies “continue”.
+- Record a gate only for a specific action. With work-fields --gates, give blocked_action and the specific failed_action or owner_policy. Keep the rest of the goal moving.
+- Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON with work.evidence_id from the result receipt. A planning recovery only records the decision. If the task must wait, record the observable condition that will let it resume. If a safety pause applies, tell the owner they can reply “continue” in this thread.
 """ + DECISION_EXAMPLES.replace("{", "{{").replace("}", "}}")
 
 HINTS = {
@@ -34,6 +34,7 @@ HINTS = {
     'continuous_result_requires_checkpoint_evidence': 'Use work.evidence_id from a progress receipt for this task. Reported checkpoint evidence must cite this turn’s applied task-checkpoint event.',
     'continuous_wait_requires_dependency': 'Record a dated task check or a dependency that can be satisfied.',
     'continuous_choose_outcome': 'Choose a bounded next action, an owner request, a concrete wait, or verified completion.',
+    'continuous_action_gated': 'This action has a recorded gate. Choose a useful authorized alternative.',
     'continuous_iteration_stale': 'The goal, task, permission or Stop boundary changed. Read snapshot before acting.',
     'continuous_no_progress_held': 'The owner must reply “continue” before another classified pass can be recorded.',
     'continuous_continue_required': 'Reply “continue” to authorize the next pass.',
@@ -46,12 +47,9 @@ def blocker_list(raw):
     if not isinstance(items, list) or len(items) > 8:
         raise argparse.ArgumentTypeError('blockers must be a JSON array with at most eight entries')
     for item in items:
-        if (not isinstance(item, dict) or set(item) != {'text', 'since_ms', 'owner'}
-                or type(item['since_ms']) is not int or item['since_ms'] <= 0
-                or any(not isinstance(item[field], str) or not item[field].strip() or
-                       '\n' in item[field] or '\r' in item[field] for field in ('text', 'owner'))
-                or item['owner'].strip().lower() == 'unknown'):
-            raise argparse.ArgumentTypeError('each blocker needs text, positive since_ms and a named owner')
+        text = item.get('text') if isinstance(item, dict) else item
+        if not isinstance(text, str) or not text.strip() or '\n' in text or '\r' in text:
+            raise argparse.ArgumentTypeError('each note needs one line of text')
     return items
 
 
@@ -88,6 +86,7 @@ def add_parsers(mutation):
     result.add_argument('--outcome', required=True, choices=('progress', 'negative', 'inconclusive'))
     result.add_argument('--kind', choices=('measurement', 'outcome_delta', 'action_changed'))
     result.add_argument('--outcome-metric')
+    result.add_argument('--attempted-action')
     result.add_argument('--priorities', type=json.loads, metavar='JSON_ARRAY')
     decide = mutation('goal-iteration-decide', 'Record one decision for an existing iteration.')
     decide.add_argument('goal_id')
@@ -115,13 +114,15 @@ def build(args, uuid_arg, error):
         value = getattr(args, field)
         if value is not None:
             command[field] = uuid_arg(value, 'invalid_run_id') if field == 'run_id' else value
-    if args.action == 'goal-iteration-result' and (args.kind or args.outcome_metric is not None or args.priorities is not None):
+    if args.action == 'goal-iteration-result':
         if args.priorities is not None and (not isinstance(args.priorities, list) or
                                             any(not isinstance(item, str) or not item.strip() for item in args.priorities)):
             raise error(0, 'invalid_iteration_priorities')
-        command['iteration'] = {name: value for name, value in
-                                (('kind', args.kind), ('outcome_metric', args.outcome_metric), ('priorities', args.priorities))
-                                if value is not None}
+        audit = {field: getattr(args, field) for field in
+                 ('kind', 'outcome_metric', 'priorities', 'attempted_action')
+                 if getattr(args, field) is not None}
+        if audit:
+            command['iteration'] = audit
     return command
 
 
@@ -141,12 +142,10 @@ def snapshot_lines(snapshot):
         for field in ('progress', 'evidence', 'linked_task_ids', 'source_failure', 'next_recommendation'):
             if goal.get(field):
                 out.append(f'    {field}: {json.dumps(goal[field], ensure_ascii=False)}')
-        for blocker in goal.get('blockers') or []:
-            if isinstance(blocker, str):
-                out.append(f'    {blocker}')
-            else:
-                date = dt.datetime.fromtimestamp(blocker['since_ms'] / 1000, dt.timezone.utc).date()
-                out.append(f'    {blocker["text"]} · Blocked since {date} by {blocker["owner"]}')
+        for note in goal.get('blockers') or []:
+            out.append(f'    {note if isinstance(note, str) else note["text"]}')
+        for gate in (goal.get('work_fields') or {}).get('gates') or []:
+            out.append(f'    action gate: {json.dumps(gate, ensure_ascii=False)}')
         if not goal.get('linked_task_ids'):
             out.append('    No task')
         if continuous := goal.get('continuous'):

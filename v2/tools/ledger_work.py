@@ -1,5 +1,6 @@
 """Agent-side arguments for optional Task Center metadata."""
 import datetime as dt
+import json
 
 ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned')
 EVIDENCE_KINDS = ('message', 'run', 'pull_request', 'task', 'request', 'dependency', 'thread_ask', 'receipt')
@@ -29,7 +30,9 @@ def add_parsers(mutation, blocker_list):
             parser.add_argument('--timezone', help='IANA timezone for an advisory date')
             parser.add_argument('--check-note')
             parser.add_argument('--wait', metavar='UNKNOWN|NO_BLOCKER', choices=('unknown', 'no_blocker'))
-            parser.add_argument('--blockers', type=blocker_list, metavar='JSON_ARRAY', help='named task blockers')
+            parser.add_argument('--blockers', type=blocker_list, metavar='JSON_ARRAY', help='optional task notes')
+            parser.add_argument('--gates', type=json.loads, metavar='JSON_ARRAY',
+                                help='action gates with blocked_action and failed_action or owner_policy')
             parser.add_argument('--condition', help='replace the entire condition list with this condition')
             parser.add_argument('--condition-actor', metavar='UNKNOWN|OWNER|AGENT:ID|THREAD:ID|EXTERNAL:LABEL')
             parser.add_argument('--condition-reason')
@@ -83,6 +86,8 @@ def fields(args, uuid_arg, error):
         values['wait'] = {'kind': args.wait}
     if args.blockers is not None:
         values['blockers'] = args.blockers
+    if args.gates is not None:
+        values['gates'] = args.gates
     if args.condition is not None:
         if args.wait is not None or not args.condition_reason:
             raise error(0, 'condition_requires_reason_and_no_wait_override')

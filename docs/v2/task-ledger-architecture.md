@@ -1231,16 +1231,25 @@ not reset it even when the prose changes. An omitted kind is unknown. Use
 the result receipt's `work.evidence_id` for `goal-iteration-decide` when the
 receipt leaves a decision pending.
 
-Goal and task blockers record `text`, `since_ms` in UTC epoch milliseconds,
-and `owner` as owner, agent or a named third party. A blocked task without
-a goal link is labeled **No goal**.
+Take the authorized action most likely to move the outcome. If it fails,
+try a useful authorized alternative. Supply ranked concrete actions in
+`--priorities` and the action actually tried in `--attempted-action`. Core fills in a
+missing attempted action from the supervisor-admitted follow-up record. After two unchanged
+passes, the card proposes a ranked alternate distinct from both attempts when
+one is available. The owner can reply **continue** to authorize that proposal.
+
+Task Center and the goal bar show the outcome delta, next action, and alternate
+when recorded. **No goal** identifies a task with no goal link. Blocker notes
+are optional. A genuine gate recorded with `work-fields --gates` needs a
+`blocked_action` and the specific `failed_action` or `owner_policy`. It applies
+to that action, so the goal can continue through another authorized path.
 
 A Continue decision saves the action and continuation together. Core can admit
 one planning turn for an undecided result. For an eligible execution that ends
 without a result, Core records an inconclusive attempt with the run as its
 source. Planning never replays the underlying step. If an eligible planning
 turn ends without a decision, the standing task asks for direction once. Core checks eligibility,
-Stop, enrollment, grants and existing blockers again before admitting a wake.
+Stop, enrollment, grants, waits and action gates again before admitting a wake.
 
 A standing task's safety fuse parks the next follow-up if it would exceed eight
 execution follow-ups in an hour or 24 in a day. Core records one ledger alert

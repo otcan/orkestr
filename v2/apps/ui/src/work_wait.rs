@@ -3,8 +3,8 @@ use crate::task_api::Task;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        GoalBlocker, GoalStatus, LedgerGoal, NamedBlocker, RecordedCondition, RecordedWait,
-        ResponsibleParty,
+        same_action, ActionGate, GoalStatus, IterationDecision, IterationKind, LedgerGoal,
+        RecordedCondition, RecordedWait, RequestState, ResponsibleParty,
     },
     ConversationId,
 };
@@ -59,61 +59,125 @@ pub fn summary(goal: &LedgerGoal, tasks: &[Task]) -> Option<(&'static str, Strin
     goal_wait(goal)
         .first()
         .map(|wait| ("Goal waiting", wait.reason.clone()))
-        .or_else(|| {
-            goal.state
-                .blockers
-                .iter()
-                .find_map(|blocker| match blocker {
-                    GoalBlocker::Named(blocker) => Some(("Goal blocked", blocker_line(blocker))),
-                    GoalBlocker::Legacy(_) => None,
-                })
-        })
 }
 
 pub fn task_reason(task: &Task) -> Option<&str> {
     if !task.status.is_open() {
         return None;
     }
-    task.work
-        .fields
-        .blockers
+    conditions(&task.work.fields.wait)
         .first()
-        .map(|blocker| blocker.text.as_str())
-        .or_else(|| {
-            conditions(&task.work.fields.wait)
-                .first()
-                .map(|wait| wait.reason.as_str())
-        })
+        .map(|wait| wait.reason.as_str())
         .or(task.work.waiting_for.as_deref())
         .filter(|value| !value.trim().is_empty())
 }
 
-fn blocker_line(blocker: &NamedBlocker) -> String {
-    format!(
-        "{} · Blocked since {} by {}",
-        blocker.text,
-        orkestr_v2_ui::message_time::utc_date(blocker.since_ms),
-        blocker.owner
-    )
+#[derive(Clone, PartialEq)]
+pub struct ActionPlan {
+    pub delta: String,
+    pub next: Option<String>,
+    pub alternate: Option<String>,
+    pub gates: Vec<ActionGate>,
 }
 
-pub fn goal_blocker_line(blocker: &GoalBlocker) -> String {
-    match blocker {
-        GoalBlocker::Named(blocker) => blocker_line(blocker),
-        GoalBlocker::Legacy(text) => text.clone(),
+pub fn action_plan(goal: &LedgerGoal, task: Option<&Task>) -> ActionPlan {
+    let latest = goal
+        .continuous
+        .as_ref()
+        .and_then(|status| status.latest.as_ref());
+    let mut gates = goal.work_fields.gates.clone();
+    if let Some(task) = task {
+        gates.extend(task.work.fields.gates.iter().cloned());
+    }
+    let candidates = latest
+        .and_then(|pass| pass.priorities.as_deref())
+        .unwrap_or_default();
+    let allowed = |action: &&str| !gates.iter().any(|gate| gate.blocks(action));
+    let decided = latest.and_then(|pass| match &pass.decision {
+        Some(IterationDecision::Continue { action, .. }) => Some(action.as_str()),
+        _ => None,
+    });
+    let recorded = goal
+        .recorded
+        .as_ref()
+        .and_then(|state| state.next_step.as_deref());
+    let suggested = goal
+        .pending_decision
+        .as_ref()
+        .is_none_or(|request| {
+            !matches!(
+                request.state,
+                RequestState::Open | RequestState::ResponseReceived
+            )
+        })
+        .then_some(goal.state.next_recommendation.as_deref())
+        .flatten();
+    let mut ranked = [
+        decided,
+        recorded,
+        suggested,
+        task.and_then(|task| task.work.next_action.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(candidates.iter().map(String::as_str))
+    .filter(allowed);
+    let next = ranked.next();
+    let different = |candidate: &&str| next.is_none_or(|action| !same_action(action, candidate));
+    let proposed = latest
+        .and_then(|pass| pass.alternate_action.as_deref())
+        .filter(allowed);
+    let alternate = match proposed {
+        Some(action) => Some(action).filter(different),
+        None => ranked.find(different),
+    };
+    let delta = latest
+        .filter(|pass| pass.kind == IterationKind::OutcomeDelta && pass.no_progress_passes == 0)
+        .and_then(|pass| pass.outcome_metric.clone())
+        .unwrap_or_else(|| match latest {
+            Some(pass) if pass.kind == IterationKind::Unknown => "Unchanged · pass unknown".into(),
+            _ => "Unchanged".into(),
+        });
+    ActionPlan {
+        delta,
+        next: next.map(str::to_owned),
+        alternate: alternate.map(str::to_owned),
+        gates,
     }
 }
 
 #[component]
-pub(super) fn TaskBlockerFields(blockers: Vec<NamedBlocker>, linked: bool) -> Element {
+pub fn PlanFields(plan: ActionPlan) -> Element {
+    use crate::task_center_rows::Field;
     rsx! {
-        if !linked && !blockers.is_empty() {
-            crate::task_center_rows::Field { label: "Goal", value: Some("No goal".into()) }
+        Field { label: "Outcome delta", value: Some(plan.delta) }
+        if plan.next.is_some() {
+            Field { label: "Next", value: plan.next }
         }
-        for blocker in blockers {
-            div { dt { "Blocker" } dd { {blocker_line(&blocker)} } }
+        if plan.alternate.is_some() {
+            Field { label: "Alternate", value: plan.alternate }
+        }
+        GateFields { gates: plan.gates }
+    }
+}
+
+#[component]
+pub fn GateFields(gates: Vec<ActionGate>) -> Element {
+    rsx! {
+        for gate in gates {
+            crate::task_center_rows::Field { label: "Action blocked", value: Some(gate_line(&gate)) }
         }
     }
+}
+
+pub fn gate_line(gate: &ActionGate) -> String {
+    let details = match (&gate.owner_policy, &gate.failed_action) {
+        (Some(policy), Some(action)) => format!("Policy: {policy} · Failed: {action}"),
+        (Some(policy), None) => format!("Policy: {policy}"),
+        (None, Some(action)) => format!("Failed: {action}"),
+        (None, None) => return gate.blocked_action.clone(),
+    };
+    format!("{} · {details}", gate.blocked_action)
 }
 
 #[component]
@@ -142,8 +206,7 @@ pub fn TaskWait(task: Task, current: ConversationId) -> Element {
     let waits = conditions(&task.work.fields.wait);
     rsx! {
         dl { class: "task-center-fields owner-task-work",
-            TaskBlockerFields { blockers: task.work.fields.blockers.clone(), linked: task.goal_id.is_some() }
-            if waits.is_empty() && task.work.fields.blockers.is_empty() {
+            if waits.is_empty() {
                 div { dt { "Waiting for" } dd { "{reason}" } }
             } else {
                 WaitFields { waits: waits.to_vec(), current }

@@ -16,6 +16,7 @@ pub(super) fn GoalPanel(
     let editor = enrolled.then(|| goal.clone());
     let continuous_goal = goal.clone();
     let waits = crate::work_wait::goal_wait(&goal).to_vec();
+    let plan = crate::work_wait::action_plan(&goal, None);
     let state = goal.state;
     let review = GoalReview {
         goal_id: goal.id,
@@ -75,13 +76,13 @@ pub(super) fn GoalPanel(
                             dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.into_iter().enumerate() {
-                                    li { key: "{index}", {crate::work_wait::goal_blocker_line(&blocker)} }
+                                    li { key: "{index}", {blocker.text()} }
                                 }
                             } }
                         }
                     }
+                    crate::work_wait::PlanFields { plan }
                     if goal.pending_decision.is_none() {
-                        Field { label: "Proposed next move", value: state.next_recommendation }
                         if latest_decision.is_some() { Field { label: "Latest decision", value: latest_decision } }
                     }
                     if !state.evidence.is_empty() {

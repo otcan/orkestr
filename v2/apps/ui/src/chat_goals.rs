@@ -100,13 +100,24 @@ pub fn ChatGoals(conversation: String) -> Element {
     let list = goals.map(|page| page.goals.clone()).unwrap_or_default();
     let pane_expanded = expanded();
     let task_read_ok = tasks.read_error.read().is_none();
-    let wait = main.and_then(|goal| {
+    let (plan, wait) = main.map_or((None, None), |goal| {
         let linked = snapshot
             .as_ref()
             .filter(|_| task_read_ok)
             .map(|s| s.for_goal(&goal.id.to_string()))
             .unwrap_or_default();
-        work_wait::summary(goal, linked)
+        let task = linked
+            .iter()
+            .find(|task| {
+                goal.continuous
+                    .as_ref()
+                    .is_some_and(|policy| task.task_id == policy.task_id)
+            })
+            .or_else(|| (linked.len() == 1).then(|| &linked[0]));
+        (
+            Some(work_wait::action_plan(goal, task)),
+            work_wait::summary(goal, linked),
+        )
     });
     rsx! {
         section { class: "chat-goal-bar", "aria-label": "Thread goals",
@@ -118,6 +129,16 @@ pub fn ChatGoals(conversation: String) -> Element {
                 }
             } else {
                 span { class: "ledger-meta", "No goal yet" }
+            }
+            if let Some(plan) = plan {
+                div { class: "chat-goal-plan",
+                    span { "Outcome delta: {plan.delta}" }
+                    if let Some(next) = plan.next { span { " · Next: {next}" } }
+                    if let Some(alternate) = plan.alternate { span { " · Alternate: {alternate}" } }
+                    for gate in plan.gates {
+                        span { " · Action blocked: {work_wait::gate_line(&gate)}" }
+                    }
+                }
             }
             if let Some((scope, reason)) = wait {
                 div { class: "chat-goal-wait", title: "{reason}",
@@ -194,12 +215,12 @@ pub fn ChatGoals(conversation: String) -> Element {
                             WaitFields { waits: work_wait::goal_wait(&goal).to_vec(), current: conversation_id.clone() }
                         }
                     }
-                    if index == 0 {
-                        dl { class: "task-center-fields",
+                    dl { class: "task-center-fields",
+                        if index == 0 {
                             Field { label: "Done when", value: goal.state.objective.clone() }
                             Field { label: "Progress", value: goal.state.progress.clone() }
-                            Field { label: "Next step", value: goal.state.next_recommendation.clone() }
                         }
+                        work_wait::PlanFields { plan: work_wait::action_plan(&goal, None) }
                     }
                     if enrolled {
                         GoalEditor { conversation: conversation_id.clone(), goal: goal.clone(), total }

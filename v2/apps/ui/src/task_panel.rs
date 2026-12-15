@@ -129,8 +129,9 @@ fn TaskWorkDetails(task: Task, conversation: TaskCenterConversation) -> Element 
             }
             if task.status.is_open() {
                 if work.next_action.is_some() {
-                    Field { label: "Next action", value: work.next_action }
+                    Field { label: "Next", value: work.next_action.filter(|action| !work.fields.gates.iter().any(|gate| gate.blocks(action))) }
                 }
+                crate::work_wait::GateFields { gates: work.fields.gates.clone() }
                 if responsible.is_some() || task.status == Status::Waiting {
                     Field { label: "Responsible", value: responsible }
                 }

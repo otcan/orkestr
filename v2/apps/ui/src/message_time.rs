@@ -122,11 +122,6 @@ pub fn date_input(at_ms: i64) -> String {
     format!("{:04}-{:02}-{:02}", at.year, at.month, at.day)
 }
 
-pub fn utc_date(at_ms: i64) -> String {
-    let (year, month, day) = civil(at_ms.div_euclid(86_400_000));
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
 /// A task due on a calendar date is due at the end of that day in Berlin.
 pub fn end_of_date(value: &str) -> Option<i64> {
     let end = parse(&format!("{value}T23:59:59.999Z"))?;

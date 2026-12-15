@@ -2,35 +2,71 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn audit_task_center_renders_review_status_and_unlinked_blocker() {
+fn audit_goal_plan_shows_next_without_blockers_and_scopes_gates() {
     use super::continuous::OutcomeFields;
-    use crate::work_wait::TaskBlockerFields;
-    use orkestr_v2_contracts::ledger::{IterationKind, NamedBlocker, CONTINUOUS_NO_PROGRESS_LINE};
-    let mut dom = VirtualDom::new(|| {
-        rsx! {
-            OutcomeFields {
-                status: Some(CONTINUOUS_NO_PROGRESS_LINE.into()), kind: Some(IterationKind::Unknown),
-                no_progress_passes: 2,
-            }
-            OutcomeFields { status: Some("Outcome changed".into()), kind: Some(IterationKind::OutcomeDelta), no_progress_passes: 0 }
-            OutcomeFields { status: Some("Action changed".into()), kind: Some(IterationKind::ActionChanged), no_progress_passes: 0 }
-            TaskBlockerFields { linked: false, blockers: vec![NamedBlocker {
-                text: "adapter missing".into(), since_ms: 1_797_033_600_000, owner: "agent".into(),
-            }] }
+    use crate::work_wait::{action_plan, PlanFields};
+    use orkestr_v2_contracts::ledger::{IterationKind, CONTINUOUS_NO_PROGRESS_LINE};
+
+    let goal = |gates| -> LedgerGoal {
+        serde_json::from_value(json!({
+            "id": "00000000-0000-4000-8000-000000000001",
+            "title": "Verify a sample", "status": "active", "owner": "owner",
+            "evidence": [], "blockers": [], "linked_task_ids": [], "revision": 1,
+            "last_actor": "owner", "next_recommendation": "Validate the reference sample",
+            "work_fields": {"gates": gates}
+        }))
+        .unwrap()
+    };
+    let no_gate = action_plan(&goal(json!([])), None);
+    assert_eq!(
+        no_gate.next.as_deref(),
+        Some("Validate the reference sample")
+    );
+    assert_eq!(no_gate.delta, "Unchanged");
+    let gated = goal(json!([{
+        "blocked_action": "Reuse the damaged sample",
+        "owner_policy": "Use samples with passing checksums"
+    }]));
+    assert_eq!(gated.state.status, GoalStatus::Active);
+    let mut goal = gated;
+    goal.continuous = Some(serde_json::from_value(json!({
+        "task_id": "00000000-0000-4000-8000-000000000002",
+        "policy_revision": 1, "max_wakes": 24, "latest": {
+            "evidence_id": "00000000-0000-4000-8000-000000000003",
+            "result": "Checks unchanged", "outcome": "negative", "kind": "measurement",
+            "recorded_ms": 1000, "no_progress_passes": 2, "outcome_metric": "Checksum matches",
+            "priorities": ["Validate the reference sample", "Reuse the damaged sample", "Compare reference runs"],
+            "alternate_action": "Compare reference runs"
         }
-    });
+    })).unwrap());
+    let plan = action_plan(&goal, None);
+    assert_eq!(plan.alternate.as_deref(), Some("Compare reference runs"));
+    let mut dom = VirtualDom::new_with_props(
+        |plan| {
+            rsx! {
+                PlanFields { plan }
+                OutcomeFields {
+                    status: Some(CONTINUOUS_NO_PROGRESS_LINE.into()), kind: Some(IterationKind::Unknown),
+                    no_progress_passes: 2,
+                }
+            }
+        },
+        plan,
+    );
     let output = format!("{:?}", dom.rebuild_to_vec().edits);
     for label in [
         CONTINUOUS_NO_PROGRESS_LINE,
         "Unknown",
-        "Outcome changed",
-        "Action changed",
-        "Passes without progress",
-        "No goal",
-        "Blocked since 2026-12-12 by agent",
+        "Unchanged",
+        "Next",
+        "Validate the reference sample",
+        "Compare reference runs",
+        "Action blocked",
+        "Reuse the damaged sample · Policy: Use samples with passing checksums",
     ] {
         assert!(output.contains(label), "{label}: {output}");
     }
+    assert!(!output.contains("No goal"));
 }
 
 #[test]
