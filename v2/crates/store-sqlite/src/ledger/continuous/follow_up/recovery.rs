@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::system_limits::{insert_direction, Direction};
 
 #[derive(sqlx::FromRow)]
 struct Missing {
@@ -180,15 +181,78 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
         .await
         .map_err(unavailable)?;
     }
-    // A planning attempt is consumed once. Surface a visible failure on a
-    // retired input or a terminal run that produced no decision.
+    ask_after_planning(c, owner, now).await?;
+    // A revoked or replaced planning input cannot ask for another action.
     sqlx::query("UPDATE ledger_goal_iterations AS i SET recovery_hold='continuous_planning_ended'
         WHERE i.owner_id=? AND i.planning_id IS NOT NULL AND i.decision IS NULL AND i.recovery_hold IS NULL
           AND EXISTS(SELECT 1 FROM ledger_system_continuations s
+             JOIN ledger_tasks t ON t.id=s.task_id AND t.owner_id=s.owner_id
              LEFT JOIN reasoning_inbox q ON q.message_id=s.message_id
              LEFT JOIN production_runs r ON r.id=q.admitted_run_id
              WHERE s.id=i.planning_id AND (s.state IN ('cancelled','superseded') OR q.state='retired'
-               OR r.state IN ('succeeded','failed','cancelled','blocked')))")
+               OR r.state IN ('cancelled','blocked')
+               OR (s.task_epoch<>t.eligibility_epoch AND r.state IN ('succeeded','failed'))))")
         .bind(owner).execute(c).await.map_err(unavailable)?;
     Ok(recovered)
+}
+
+async fn ask_after_planning(c: &mut Conn, owner: &str, now: i64) -> Result<()> {
+    let ended: Vec<Iteration> = sqlx::query_as(&format!(
+        "{ITERATION} i WHERE i.owner_id=? AND i.decision IS NULL AND i.recovery_hold IS NULL
+          AND EXISTS(SELECT 1 FROM ledger_system_continuations s
+            JOIN ledger_tasks t ON t.id=s.task_id AND t.owner_id=s.owner_id AND t.eligibility_epoch=s.task_epoch
+            JOIN reasoning_inbox q ON q.message_id=s.message_id
+            JOIN production_runs r ON r.id=q.admitted_run_id AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
+            WHERE s.id=i.planning_id AND s.state='admitted' AND r.state IN ('succeeded','failed'))
+          ORDER BY i.rowid LIMIT 4"
+    )).bind(owner).fetch_all(&mut *c).await.map_err(unavailable)?;
+    for iteration in ended {
+        let policy = scope(c, owner, &iteration.goal_id)
+            .await?
+            .ok_or(ResourceError::NotFound)?;
+        if !iteration.current(c, owner, &policy, true).await? {
+            sqlx::query(
+                "UPDATE ledger_goal_iterations SET recovery_hold='continuous_iteration_stale'
+                WHERE owner_id=? AND goal_id=? AND evidence_id=?",
+            )
+            .bind(owner)
+            .bind(&iteration.goal_id)
+            .bind(&iteration.evidence_id)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
+            continue;
+        }
+        let task = policy.task(c, owner).await?;
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM ledger_requests WHERE owner_id=? AND task_id=? AND blocking=1
+               AND state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?)
+             ORDER BY number LIMIT 1",
+        )
+        .bind(owner)
+        .bind(&iteration.task_id)
+        .bind(now)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        let request_id = if let Some(id) = existing {
+            LedgerRequestId(id.parse().map_err(unavailable)?)
+        } else {
+            let request_key = format!("continuous-direction:{}", iteration.evidence_id);
+            let question = format!("What should “{}” try next?", task.title);
+            insert_direction(c, owner, &policy.conversation_id, Some(task.id), &Direction {
+                request_key: &request_key,
+                question: &question,
+                context: "The planning turn could not select a next action after the recorded result.",
+                after_answer: "Continue the standing task with the owner's direction.",
+                blocking: true,
+            }, None, None, now).await?.id
+        };
+        let decision = serde_json::to_string(&IterationDecision::OwnerRequest { request_id })
+            .map_err(unavailable)?;
+        sqlx::query("UPDATE ledger_goal_iterations SET decision=? WHERE owner_id=? AND goal_id=? AND evidence_id=?")
+            .bind(decision).bind(owner).bind(&iteration.goal_id).bind(&iteration.evidence_id)
+            .execute(&mut *c).await.map_err(unavailable)?;
+    }
+    Ok(())
 }

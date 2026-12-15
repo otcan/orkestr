@@ -49,11 +49,29 @@ async fn continuous_missing_decision_recovers_one_planning_turn_without_replayin
             .admitted,
         0
     );
+    assert_eq!(
+        sup.advance_ledger_system(false, &[])
+            .await
+            .unwrap()
+            .admitted,
+        0
+    );
     sup.retire_timer_supervisor().await.unwrap();
     assert_eq!(
-        lab.count("SELECT count(*) FROM ledger_goal_iterations WHERE recovery_hold IS NOT NULL")
-            .await,
+        lab.count(
+            "SELECT count(*) FROM ledger_requests WHERE request_key LIKE 'continuous-direction:%'"
+        )
+        .await,
         1
+    );
+    let page = lab
+        .store()
+        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.goals[0].continuous.as_ref().unwrap().hold.as_deref(),
+        Some("continuous_needs_owner")
     );
     lab.finish().await;
 }

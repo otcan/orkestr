@@ -1229,7 +1229,8 @@ the result receipt's `work.evidence_id` for `goal-iteration-decide`.
 A Continue decision saves the action and continuation together. Core can admit
 one planning turn for an undecided result. For an eligible execution that ends
 without a result, Core records an inconclusive attempt with the run as its
-source. Planning never replays the underlying step. Core checks eligibility,
+source. Planning never replays the underlying step. If an eligible planning
+turn ends without a decision, the standing task asks for direction once. Core checks eligibility,
 Stop, enrollment, grants and existing blockers again before admitting a wake.
 
 A standing task's safety fuse parks the next follow-up if it would exceed eight
