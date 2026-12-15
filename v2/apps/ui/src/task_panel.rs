@@ -244,21 +244,21 @@ mod tests {
     use serde_json::json;
 
     fn goal_card() -> Element {
-        let task = |number, status, title| {
+        let task = |number, status, state, title, waiting_for| {
             let row: TaskRow = serde_json::from_value(json!({
                 "conversation": { "id": "00000000-0000-4000-8000-000000000001" },
                 "task_id": format!("00000000-0000-4000-8000-{number:012}"),
-                "task_number": number, "state": "unknown", "request_ids": [], "revision": 1,
-                "current_task": title, "owner_status": status,
+                "task_number": number, "state": state, "request_ids": [], "revision": 1,
+                "current_task": title, "owner_status": status, "waiting_for": waiting_for,
             }))
             .unwrap();
             Task::from(row)
         };
         rsx! {
             GoalOpenTasks { tasks: vec![
-                task(31, "waiting", "Follow up on the sample"),
-                task(32, "done", "Finished sample task"),
-                task(33, "dropped", "Abandoned sample task"),
+                task(31, "waiting", "waiting", "Follow up on the sample", Some("Sample is available")),
+                task(32, "done", "completed", "Finished sample task", None),
+                task(33, "dropped", "unknown", "Abandoned sample task", None),
             ], onopen: |_| {} }
         }
     }
