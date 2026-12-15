@@ -52,18 +52,15 @@ fn follow_on(task: TaskCreate, goal_id: LedgerGoalId, source_message_id: Uuid) -
     })
 }
 
-async fn trusted_lab() -> Lab {
-    let mut lab = Lab::new().await;
-    lab.case.finish_turn(&lab.c, "initial").await;
-    let key = Uuid::new_v4().to_string();
+async fn composer_input(lab: &Lab, conversation: &ConversationId, text: &str) -> Uuid {
     lab.store()
         .admit_message_request(
             lab.case.browser(),
             lab.case.owner(),
-            &lab.c,
+            conversation,
             MessageRequest {
-                client_message_id: key.clone(),
-                text: "Prepare the sample report over the next two days.".into(),
+                client_message_id: Uuid::new_v4().to_string(),
+                text: text.into(),
                 reply_to: None,
                 expected_provider_generation: None,
                 continuation_source_run_id: None,
@@ -75,8 +72,22 @@ async fn trusted_lab() -> Lab {
             None,
         )
         .await
-        .unwrap();
-    lab.case.run_queued_turn(&lab.c, &key).await;
+        .unwrap()
+        .receipt
+        .message_id
+        .0
+}
+
+async fn trusted_lab() -> Lab {
+    let mut lab = Lab::new().await;
+    lab.case.finish_turn(&lab.c, "initial").await;
+    composer_input(
+        &lab,
+        &lab.c,
+        "Prepare the sample report over the next two days.",
+    )
+    .await;
+    lab.case.run_queued_turn(&lab.c, "sample-mandate").await;
     (lab.run, lab.input) = lab.case.running_run(&lab.c).await;
     lab
 }
@@ -311,6 +322,7 @@ async fn work_contract_retries_and_equivalent_keys_create_no_duplicate_task() {
 
 mod attention;
 mod held_wait;
+mod provenance;
 mod reuse;
 mod rollback;
 mod scope;
