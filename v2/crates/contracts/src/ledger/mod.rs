@@ -32,6 +32,7 @@ mod work;
 mod work_dependencies;
 mod work_evidence;
 pub use brief::*;
+pub mod whatsapp_goals;
 pub use command::*;
 pub use continuous::*;
 pub use coordinator::*;

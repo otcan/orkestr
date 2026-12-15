@@ -55,7 +55,7 @@ pub(crate) fn real_migrations() -> RealMigrations {
 
 /// Restore schema 117 before any historical fixture rolls back alerts.
 pub(crate) async fn downgrade_read_indexes(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) {
-    // This starts with the latest migrations, beginning with run plans.
+    // This starts with the latest migrations, beginning with WhatsApp goals.
     crate::ledger::downgrade_task_links(tx).await;
     crate::ledger::downgrade_task_center_fields(tx).await;
     for (version, ddl) in [

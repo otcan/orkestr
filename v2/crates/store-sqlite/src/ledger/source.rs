@@ -4,7 +4,7 @@ use super::*;
 use crate::intake::ReplyContext;
 use sqlx::Row;
 
-const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
+pub(super) const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
 
 /// A message attributed to the owner, including generic API inputs.
 pub(super) struct OwnerMessage {
@@ -12,6 +12,7 @@ pub(super) struct OwnerMessage {
     /// Acceptance time (UTC ms) of its `message_accepted` event.
     pub(super) accepted_ms: Option<i64>,
     adapter_session: bool,
+    adapter_credential: Option<String>,
     web_composer: bool,
     adapter_input: bool,
     /// The input a web answer admitted (`continue_web.rs`, key `ledger:`).
@@ -24,11 +25,12 @@ pub(super) async fn owner_message(
     conversation: &str,
     message: Uuid,
 ) -> Result<OwnerMessage> {
-    let row = sqlx::query("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted') AS accepted_ms,s.session_kind,s.service_credential_id IS NOT NULL AS has_service_credential,s.owner_input_source,substr(m.request_key,1,7)='ledger:' AS ledger_input FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
+    let row = sqlx::query("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted') AS accepted_ms,s.session_kind,s.service_credential_id,s.owner_input_source,substr(m.request_key,1,7)='ledger:' AS ledger_input FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
         .bind(message.to_string()).bind(owner).bind(conversation)
         .fetch_optional(c).await.map_err(unavailable)?.ok_or(NOT_OWNER)?;
+    let service_credential_id = row.get::<Option<String>, _>("service_credential_id");
     let adapter_session = row.get::<Option<&str>, _>("session_kind") == Some("service_browser")
-        && row.get::<bool, _>("has_service_credential");
+        && service_credential_id.is_some();
     let adapter_input = adapter_session
         && row.get::<Option<&str>, _>("owner_input_source") == Some("whatsapp_adapter");
     Ok(OwnerMessage {
@@ -38,12 +40,21 @@ pub(super) async fn owner_message(
         adapter_session,
         web_composer: row.get::<Option<&str>, _>("owner_input_source") == Some("web_composer")
             && row.get::<Option<&str>, _>("session_kind") == Some("browser")
-            && !row.get::<bool, _>("has_service_credential"),
+            && service_credential_id.is_none(),
+        adapter_credential: service_credential_id,
         adapter_input,
     })
 }
 
 impl OwnerMessage {
+    pub(super) fn require_adapter_credential(&self, service: &str) -> Result<()> {
+        if self.adapter_credential.as_deref() == Some(service) {
+            Ok(())
+        } else {
+            Err(ResourceError::Unauthorized)
+        }
+    }
+
     /// A privileged setup instruction must occupy the entire owner input.
     /// The normal task parser also strips bracketed paragraphs from chat
     /// text. Never discard such a qualification for this operation.

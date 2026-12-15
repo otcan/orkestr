@@ -1,5 +1,5 @@
 //! Task Center conversation groups and per-message task chips.
-use super::super::task_links::NUMBERED_GOALS;
+use super::super::task_links::numbered_goals;
 use super::*;
 use orkestr_v2_contracts::ledger::{task_ref, LedgerGoalId, LedgerTaskId, LEDGER_PAGE_MAX};
 use orkestr_v2_contracts::task_center::{
@@ -115,9 +115,10 @@ impl Store {
         let here = conversation.to_string();
         let page = tasks::list(&mut tx, &me, now_ms(), &query, &signals::cut_json(cuts)?).await?;
         let goals: Vec<(String, i64, String)> = sqlx::query_as(&format!(
-            "WITH numbered AS ({NUMBERED_GOALS})
+            "WITH numbered AS ({})
              SELECT g.id,n.number,json_extract(g.state,'$.title') FROM numbered n
-             JOIN ledger_goals g ON g.id=n.id AND g.owner_id=?1 ORDER BY n.number"
+             JOIN ledger_goals g ON g.id=n.id AND g.owner_id=?1 ORDER BY n.number",
+            numbered_goals(),
         ))
         .bind(&me)
         .bind(&here)

@@ -50,10 +50,14 @@ pub async fn task_ids_for_goal(
         .collect()
 }
 
-// Goals are append-only in Core. Their insertion order gives each conversation
-// a display number while the goal UUID remains the relationship identifier.
-pub(super) const NUMBERED_GOALS: &str = "SELECT id, row_number() OVER (ORDER BY rowid) AS number
-       FROM ledger_goals WHERE owner_id=?1 AND conversation_id=?2";
+/// Use the same displayed priority as the goal list, including legacy rows.
+pub(super) fn numbered_goals() -> String {
+    format!(
+        "SELECT g.id, row_number() OVER (ORDER BY {}) AS number
+         FROM ledger_goals g WHERE g.owner_id=?1 AND g.conversation_id=?2",
+        super::goals::GOAL_ORDER,
+    )
+}
 
 pub(super) async fn goal_number(
     c: &mut Conn,
@@ -62,7 +66,8 @@ pub(super) async fn goal_number(
     goal: LedgerGoalId,
 ) -> Result<i64> {
     sqlx::query_scalar(&format!(
-        "SELECT number FROM ({NUMBERED_GOALS}) WHERE id=?3"
+        "SELECT number FROM ({}) WHERE id=?3",
+        numbered_goals(),
     ))
     .bind(owner)
     .bind(conversation)

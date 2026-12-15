@@ -10,6 +10,8 @@ mod owner_goals;
 mod request_sources;
 #[path = "ledger_task_http_tests.rs"]
 mod task_registration;
+#[path = "ledger_whatsapp_goals_http_tests.rs"]
+mod whatsapp_goals;
 
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;
@@ -21,12 +23,16 @@ use sha2::{Digest, Sha256};
 
 /// Owner mutations need the browser session with its CSRF token and origin.
 fn browser(case: &Case) -> [String; 3] {
+    browser_session(&case.cookie)
+}
+
+fn browser_session(cookie: &str) -> [String; 3] {
     let csrf = format!(
         "{:x}",
-        Sha256::digest(format!("orkestr-v2-browser-csrf-v1:{}", case.cookie).as_bytes())
+        Sha256::digest(format!("orkestr-v2-browser-csrf-v1:{cookie}").as_bytes())
     );
     [
-        format!("Cookie: orkestr_v2_session={}", case.cookie),
+        format!("Cookie: orkestr_v2_session={cookie}"),
         format!("x-orkestr-csrf: {csrf}"),
         "Origin: http://127.0.0.1:19882".into(),
     ]

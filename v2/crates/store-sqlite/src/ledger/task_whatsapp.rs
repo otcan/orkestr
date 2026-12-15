@@ -1,7 +1,7 @@
 //! Adapter-only task reads and owner-proven WhatsApp status commands.
 use super::command::Ctx;
 use super::source::{require_adapter_input, task_input};
-use super::task_links::NUMBERED_GOALS;
+use super::task_links::numbered_goals;
 use super::*;
 use orkestr_v2_contracts::task_center::TaskCenterState;
 use sqlx::Row;
@@ -19,21 +19,7 @@ impl Store {
         let mut tx = self
             .owner_scope(credential, owner, conversation, write)
             .await?;
-        // Bind a command's proof to the same adapter credential, even across
-        // sessions. Specialized service credentials do not expose this API.
-        let service: String = sqlx::query_scalar(
-            "SELECT k.id FROM auth_sessions s JOIN service_credentials k
-               ON k.id=s.service_credential_id AND k.owner_id=s.owner_id
-             WHERE s.token_hash=? AND s.owner_id=? AND s.kind='service_browser'
-               AND s.expires_at>unixepoch() AND k.revoked=0 AND k.expires_at>unixepoch()
-               AND k.purpose IS NULL",
-        )
-        .bind(crate::digest(credential))
-        .bind(owner.to_string())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(unavailable)?
-        .ok_or(ResourceError::Unauthorized)?;
+        let service = adapter_service(&mut tx, credential, owner).await?;
         Ok((tx, service))
     }
 
@@ -49,14 +35,15 @@ impl Store {
         let me = owner.to_string();
         let here = conversation.to_string();
         let rows = sqlx::query(&format!(
-            "{} WHERE t.owner_id=? AND t.conversation_id=? AND t.lifecycle IN ('planned','active') ORDER BY t.number",
+            "{} WHERE t.owner_id=? AND t.conversation_id=? AND t.lifecycle IN {OPEN_TASK_STATES} ORDER BY t.number",
             rows::TASK_SELECT,
         )).bind(&me).bind(&here).fetch_all(&mut *tx).await.map_err(unavailable)?;
         let links: std::collections::BTreeMap<String, i64> =
             sqlx::query_as::<_, (String, i64)>(&format!(
-                "WITH numbered AS ({NUMBERED_GOALS})
+                "WITH numbered AS ({})
              SELECT l.task_id,n.number FROM numbered n JOIN ledger_task_goal_links l
-             ON l.goal_id=n.id AND l.owner_id=?1"
+             ON l.goal_id=n.id AND l.owner_id=?1",
+                numbered_goals(),
             ))
             .bind(&me)
             .bind(&here)
@@ -222,6 +209,42 @@ fn wait_detail(wait: &RecordedWait, waiting_for: Option<&str>) -> (Option<String
         .and_then(wait_text::sanitize);
     let condition = first.and_then(|condition| wait_text::sanitize(&condition.condition));
     (reason, condition)
+}
+
+const OPEN_TASK_STATES: &str = "('planned','active')";
+
+pub(super) async fn open_task_count(c: &mut Conn, owner: &str, conversation: &str) -> Result<u64> {
+    let count: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM ledger_tasks
+         WHERE owner_id=? AND conversation_id=? AND lifecycle IN {OPEN_TASK_STATES}",
+    ))
+    .bind(owner)
+    .bind(conversation)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)?;
+    u64::try_from(count).map_err(unavailable)
+}
+
+/// Specialized service credentials do not expose the WhatsApp ledger.
+pub(super) async fn adapter_service(
+    c: &mut Conn,
+    credential: &str,
+    owner: &OwnerId,
+) -> Result<String> {
+    sqlx::query_scalar(
+        "SELECT k.id FROM auth_sessions s JOIN service_credentials k
+           ON k.id=s.service_credential_id AND k.owner_id=s.owner_id
+         WHERE s.token_hash=? AND s.owner_id=? AND s.kind='service_browser'
+           AND s.expires_at>unixepoch() AND k.revoked=0 AND k.expires_at>unixepoch()
+           AND k.purpose IS NULL",
+    )
+    .bind(crate::digest(credential))
+    .bind(owner.to_string())
+    .fetch_optional(c)
+    .await
+    .map_err(unavailable)?
+    .ok_or(ResourceError::Unauthorized)
 }
 
 #[cfg(test)]
