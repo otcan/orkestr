@@ -1,4 +1,7 @@
 //! Import legacy goal JSON before serving reads or permitting link edits.
+//! An older binary can drop the JSON completion marker when it saves a goal.
+//! The next startup retries the import while preserving existing rows and
+//! explicit unlinks recorded in the append-only task history.
 use crate::{conversation_resources::now_ms, Store};
 use sqlx::SqlitePool;
 
@@ -19,6 +22,8 @@ impl Store {
         // Keep existing assignments and explicit task changes. When legacy goals
         // share an unassigned task, prefer the earliest goal in insertion order.
         // Migration 0121 permits owner and agent. The legacy writer was agent-only.
+        // Historical owner edits do not identify which fields changed, so any
+        // owner edit takes precedence over a legacy list for that task.
         sqlx::query(&format!(
             "INSERT INTO ledger_task_goal_links(owner_id,task_id,goal_id,set_by,set_ms)
              SELECT g.owner_id,t.id,g.id,'agent',? FROM ledger_goals g
@@ -28,7 +33,7 @@ impl Store {
              WHERE {PENDING} AND NOT EXISTS (
                 SELECT 1 FROM ledger_events e
                 WHERE e.entity_id=t.id AND e.owner_id=t.owner_id AND e.entity='task'
-                    AND e.event IN ('task.goal_set','task.not_a_task')
+                    AND e.event IN ('task.goal_set','task.not_a_task','task.owner_edited')
              )
              ORDER BY g.rowid
              ON CONFLICT(task_id) DO NOTHING"

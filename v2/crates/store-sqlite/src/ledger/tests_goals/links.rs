@@ -2,6 +2,9 @@ use super::*;
 use orkestr_v2_contracts::task_center::{GoalListQuery, GoalThreadFilter, TaskListQuery};
 use std::collections::BTreeSet;
 
+#[path = "links/backfill.rs"]
+mod backfill;
+
 async fn authored(lab: &Lab, key: &str) -> GoalRef {
     lab.owner(
         key,
