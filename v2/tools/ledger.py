@@ -330,7 +330,7 @@ def summary_lines(args, receipt):
         if req:
             lines.append('Two passes produced no verified outcome or action change. The decision card names the approval needed.')
         else:
-            lines.append('Two passes produced no verified outcome or action change. No further authorized alternative was recorded.')
+            lines.append('Two passes produced no verified outcome or action change. Check the recorded next action and any open decision card.')
     if receipt.get('unassigned_work') and effective:
         lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective

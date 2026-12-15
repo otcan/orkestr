@@ -2,7 +2,7 @@
 //! supervisor may admit a continuation.
 use super::command::Ctx;
 use super::goals::LINKED_PAUSE;
-use super::rows::{load_task, ref_of_task};
+use super::rows::{load_task, ref_of_request, ref_of_task};
 use super::wait::{agent, schedule_with_log, serving, Schedule};
 use super::*;
 
@@ -238,7 +238,18 @@ pub(super) async fn result(
     if let Some(held) = prior_hold {
         score.alternate_action = held.alternate_action;
     }
-    let (decision, hold) = score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
+    let (decision_request, hold) =
+        score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
+    let decision = decision_request
+        .as_ref()
+        .map(|request| {
+            serde_json::to_string(&IterationDecision::OwnerRequest {
+                request_id: request.id,
+            })
+        })
+        .transpose()
+        .map_err(unavailable)?;
+    receipt.request = decision_request.as_ref().map(ref_of_request);
     let outcome = serde_json::to_string(&score).map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_goal_iterations
         (owner_id,conversation_id,goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,

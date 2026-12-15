@@ -32,7 +32,7 @@ pub fn answers(goal: &LedgerGoal, task: Option<&Task>) -> Answers {
             format!(
                 "{} · {}",
                 result.summary,
-                crate::timer_labels::utc_time(result.occurred_ms)
+                orkestr_v2_ui::timer_labels::utc_time(result.occurred_ms)
             )
         },
     );

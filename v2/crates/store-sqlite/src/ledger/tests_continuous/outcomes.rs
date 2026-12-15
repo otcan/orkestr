@@ -104,6 +104,7 @@ async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
         .status_line
         .unwrap()
         .contains("Validate the clean synthetic dataset"));
+    assert!(lab.detail(task).await.requests.is_empty());
     assert_eq!(lab.count("SELECT count(*) FROM ledger_goal_iterations WHERE recovery_hold='continuous_no_progress'").await, 1);
     lab.finish().await;
 }

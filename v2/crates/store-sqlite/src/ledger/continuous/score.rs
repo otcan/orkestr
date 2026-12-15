@@ -209,7 +209,7 @@ pub(super) async fn stop(
     evidence: Uuid,
     score: &mut Score,
     already_held: bool,
-) -> Result<(Option<String>, Option<&'static str>)> {
+) -> Result<(Option<LedgerRequest>, Option<&'static str>)> {
     if already_held {
         return Ok((None, Some(UNKNOWN)));
     }
@@ -260,11 +260,7 @@ pub(super) async fn stop(
         log.now,
     )
     .await?;
-    let decision = serde_json::to_string(&IterationDecision::OwnerRequest {
-        request_id: request.id,
-    })
-    .map_err(unavailable)?;
-    Ok((Some(decision), Some(CONTINUOUS_NO_PROGRESS)))
+    Ok((Some(request), Some(CONTINUOUS_NO_PROGRESS)))
 }
 
 #[derive(sqlx::FromRow)]

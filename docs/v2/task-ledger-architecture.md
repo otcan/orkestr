@@ -1215,8 +1215,10 @@ task. Task Center shows what that task is doing or waiting for.
 - **Waiting.** The standing task has a scheduled check or is waiting on a durable
   dependency. The existing timer supervisor resumes it when the trigger is met.
 - **No progress.** Two consecutive passes without a verified outcome or action
-  change end the automatic chain and open one Needs you card. The owner can
-  reply **continue** in the thread or on the card to authorize another pass.
+  change exhaust the current path. Core queues the highest-ranked authorized
+  alternate when one is available. If the alternate needs a real owner
+  decision, Core opens one card naming the approval. If there are no eligible
+  alternates, the task records that the chain stopped.
 
 A primary Deep turn can record one iteration per goal. Checkpoint the concrete
 result, including any new commit refs or check results, and record progress with
@@ -1234,15 +1236,22 @@ receipt leaves a decision pending.
 Take the authorized action most likely to move the outcome. If it fails,
 try a useful authorized alternative. Supply ranked concrete actions in
 `--priorities` and the action actually tried in `--attempted-action`. Core fills in a
-missing attempted action from the supervisor-admitted follow-up record. After two unchanged
-passes, the card proposes a ranked alternate distinct from both attempts when
-one is available. The owner can reply **continue** to authorize that proposal.
+missing attempted action from the supervisor-admitted follow-up record.
+`--action-authority` classifies each candidate as `in_scope`, `money`,
+`new_outreach`, `credentials`, `irreversible`, or `policy`. Authority comes from
+existing permissions. The classification gives Core the input to choose an
+authorized candidate distinct from the attempted paths or ask for approval.
 
-Task Center and the goal bar show the outcome delta, next action, and alternate
-when recorded. **No goal** identifies a task with no goal link. Blocker notes
+Task Center and the goal bar show the goal, the timestamp of the last verified
+outcome, the next action and its trigger, and any decision the owner needs to
+make. Detailed status and alternate paths remain available under Advanced.
+**No goal** identifies a task with no goal link. Blocker notes
 are optional. A genuine gate recorded with `work-fields --gates` needs a
 `blocked_action` and the specific `failed_action` or `owner_policy`. It applies
 to that action, so the goal can continue through another authorized path.
+New scoped outcome evidence can supersede an earlier wait or failed action.
+A gate can reference shipped work by `work_task_id`. Reasserting a failed-action
+gate sets a new evidence boundary. Owner-policy gates stay in force until edited.
 
 Task Center and the WhatsApp footer derive task labels from execution and
 resume evidence. Working requires the latest linked run to be starting or

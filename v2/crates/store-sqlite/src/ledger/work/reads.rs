@@ -55,6 +55,7 @@ async fn reconcile_gates(
             SELECT recorded_ms AS at FROM ledger_goal_iterations
              WHERE owner_id=?1 AND (CASE ?2 WHEN 'goal' THEN goal_id ELSE task_id END)=?3
                AND json_extract(outcome,'$.audit.kind')='outcome_delta'
+               AND json_extract(outcome,'$.outcome')='progress'
                AND json_extract(outcome,'$.no_progress_passes')=0
         )",
     )

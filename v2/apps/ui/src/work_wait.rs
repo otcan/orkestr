@@ -70,11 +70,6 @@ pub fn task_reason(task: &Task) -> Option<&str> {
     task.work
         .waiting_for
         .as_deref()
-        .or_else(|| {
-            conditions(&task.work.fields.wait)
-                .first()
-                .map(|wait| wait.reason.as_str())
-        })
         .filter(|value| !value.trim().is_empty())
 }
 

@@ -199,7 +199,8 @@ async fn outcome(
     let (reason, message) = match decision {
         None if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) => (
             CONTINUOUS_NO_PROGRESS,
-            format!("No progress after two attempts. No authorized alternate was recorded. Last tried: {}.", row.summary),
+            format!("No progress after two attempts. No authorized alternate was recorded. Last tried: {}.",
+                score::Score::decode(&row.outcome)?.audit.attempted_action.as_deref().unwrap_or(&row.summary)),
         ),
         Some(IterationDecision::Continue { action, .. })
             if score::Score::decode(&row.outcome)?.automatic_alternate() == Some(action.as_str()) =>
