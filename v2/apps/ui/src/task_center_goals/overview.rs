@@ -20,6 +20,13 @@ pub(super) fn GoalItem(
         healthy_tasks.is_some_and(|tasks| tasks.iter().all(|task| !task.status.is_open()));
     let sole_task = sole_open_task(healthy_tasks);
     let plan = crate::work_wait::action_plan(&goal, sole_task);
+    let historical_next_label = if goal.recorded.is_some() {
+        "Last recorded next step"
+    } else if goal.state.next_recommendation.is_some() {
+        "Suggested next step"
+    } else {
+        "Linked task next step"
+    };
     let has_decision = goal.pending_decision.as_ref().is_some_and(|request| {
         matches!(
             request.state,
@@ -107,7 +114,11 @@ pub(super) fn GoalItem(
                 if show_next && task_wait.is_some() {
                     Field { label: "Task waiting", value: task_wait }
                 }
-                crate::work_wait::PlanFields { plan }
+                if show_next {
+                    crate::work_wait::PlanFields { plan: plan.clone() }
+                } else {
+                    Field { label: "Outcome delta", value: Some(plan.delta.clone()) }
+                }
                 if next_responsible.is_some() {
                     Field { label: "Responsible", value: next_responsible }
                 }
@@ -140,6 +151,15 @@ pub(super) fn GoalItem(
                 dl { class: "task-center-fields",
                     if completion.is_some() {
                         Field { label: "Last completion check", value: completion }
+                    }
+                    if !show_next {
+                        if let Some(next) = plan.next {
+                            Field { label: historical_next_label, value: Some(next) }
+                        }
+                        if let Some(alternate) = plan.alternate {
+                            Field { label: "Alternate", value: Some(alternate) }
+                        }
+                        crate::work_wait::GateFields { gates: plan.gates }
                     }
                     if let Some(mark) = goal.last_verified_progress {
                         VerifiedEvidence { mark, conversation: conversation.id.clone() }

@@ -358,7 +358,7 @@ fn TaskItem(row: TaskRow) -> Element {
                     Field { label: "Waiting for", value: row.waiting_for }
                 }
                 Field { label: "Responsible", value: responsible }
-                Field { label: "Next", value: row.next_action.filter(|action| !row.work_fields.gates.iter().any(|gate| gate.blocks(action))) }
+                Field { label: "Next action", value: row.next_action.filter(|action| !row.work_fields.gates.iter().any(|gate| gate.blocks(action))) }
                 if internal_next_action.is_some() {
                     Field { label: "Thread agent’s next action", value: internal_next_action }
                 }
