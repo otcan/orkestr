@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { A } from './headless-workspace-mock.mjs';
 import { createLive } from './headless-live-channel-mock.mjs';
+import { visibleClick } from './headless-request-answer-layout.mjs';
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -36,44 +37,47 @@ export async function backgroundWork({ page, state, origin }) {
   const openSettings = await page.waitForFunction(() => [...document.querySelectorAll('.more-item')]
     .find(button => button.textContent === 'Chat settings'));
   await openSettings.asElement().click();
+  // These asynchronous sections precede the controls and shift them on mobile.
+  await page.waitForSelector('.model-summary');
+  await page.waitForSelector('form[aria-label="Thread settings"]');
   await page.waitForSelector(`${panel} > button[aria-expanded=false]`, { visible: true });
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}/settings`);
   assert.equal(limitsReads(), before, 'closed settings do not load background-work controls');
   assert.equal(settings.writes.length, 0);
   assert.equal(state.ledgerPosts.length, posts);
 
-  await page.click(`${panel} > button[aria-expanded=false]`);
+  await visibleClick(page, `${panel} > button[aria-expanded=false]`);
   await text(policy, '2 used of a lifetime limit of 7');
   await text(panel, 'Goal tracking on');
-  await page.click(`${panel} [data-follow-ups]`);
+  await visibleClick(page, `${panel} [data-follow-ups]`);
   await text(panel, 'Automatic follow-ups off');
   assert.deepEqual(settings.writes.at(-1), { limits: { per_hour: 0, per_day: 0, max_hops: 0 } });
   await page.waitForSelector(`${panel} [data-follow-ups]:not(:disabled)`);
-  await page.click(`${panel} [data-follow-ups]`);
+  await visibleClick(page, `${panel} [data-follow-ups]`);
   await text(panel, 'Automatic follow-ups on');
   assert.deepEqual(settings.writes.at(-1), { limits: { per_hour: 3, per_day: 3, max_hops: 3 } });
 
   await page.waitForSelector(`${policy} .disable-continuous-work:not(:disabled)`);
-  await page.click(`${policy} .disable-continuous-work`);
+  await visibleClick(page, `${policy} .disable-continuous-work`);
   await text(policy, 'Automatic follow-ups off');
   assert.deepEqual(state.ledgerPosts.at(-1).command, { kind: 'goal.continuous_policy',
     goal_id: goal.id, task_id: taskId, expected_goal_revision: 4, expected_policy_revision: 3, max_wakes: 0 });
   assert.equal(goal.continuous.wakes_used, 2, 'disabling preserves previous usage');
 
-  await page.click(`${policy} summary`);
+  await visibleClick(page, `${policy} summary`);
   await page.$eval(`${policy} input`, input => {
     input.value = '4'; input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await page.waitForSelector(`${policy} details button:not(:disabled)`);
-  await page.click(`${policy} details button`);
+  await visibleClick(page, `${policy} details button`);
   await text(policy, '2 used of a lifetime limit of 4');
   assert.deepEqual(state.ledgerPosts.at(-1).command, { kind: 'goal.continuous_policy',
     goal_id: goal.id, task_id: taskId, expected_goal_revision: 4, expected_policy_revision: 4, max_wakes: 4 });
 
-  await page.click(`${panel} [data-goal-updates]`);
+  await visibleClick(page, `${panel} [data-goal-updates]`);
   await text(panel, 'Goal tracking off');
   await page.waitForSelector(`${policy} .disable-continuous-work:not(:disabled)`);
-  await page.click(`${policy} .disable-continuous-work`);
+  await visibleClick(page, `${policy} .disable-continuous-work`);
   await text(policy, 'Automatic follow-ups off');
   assert.deepEqual(state.ledgerPosts.at(-1).command, { kind: 'goal.continuous_policy',
     goal_id: goal.id, task_id: taskId, expected_goal_revision: 4, expected_policy_revision: 5, max_wakes: 0 });
