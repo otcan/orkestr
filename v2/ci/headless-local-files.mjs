@@ -182,8 +182,9 @@ try {
   try {
     await other.goto(`${origin}/#conversation/${B}`, {waitUntil: 'domcontentloaded'});
     await other.waitForSelector('.conversation-row');
-    assert.deepEqual(sidebarQueries.slice(0, 2), ['?include_hidden=true&include_goals=true', '?include_hidden=true'],
-      'the conversation list falls back when the server rejects goal previews');
+    assert.ok(sidebarQueries.length > 0, 'the conversation list is loaded');
+    assert.ok(sidebarQueries.every(query => query === '?include_hidden=true'),
+      'the conversation list does not request goal previews');
   } finally {
     state.rejectSidebarGoalPreviews = false;
   }

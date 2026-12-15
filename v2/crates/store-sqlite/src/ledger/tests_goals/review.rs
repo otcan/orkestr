@@ -26,6 +26,7 @@ async fn unenrollment_clears_opt_in_and_keeps_goal_history_and_decisions() {
         .unwrap());
     let inactive = page(&lab).await;
     assert!(!inactive.goals_enabled);
+    assert!(inactive.brief.is_none());
     assert_eq!(inactive.goals, before.goals);
     assert_eq!(
         lab.count("SELECT count(*) FROM ledger_goal_settings").await,
@@ -42,6 +43,7 @@ async fn unenrollment_clears_opt_in_and_keeps_goal_history_and_decisions() {
     assert!(answer.applied && answer.continuation.is_none());
     let answered = page(&lab).await;
     assert!(!answered.goals_enabled);
+    assert!(answered.brief.is_none());
     let goal = &answered.goals[0];
     assert_eq!(goal.state.objective.as_deref(), Some(objective));
     assert!(goal.pending_decision.is_none());
@@ -51,7 +53,11 @@ async fn unenrollment_clears_opt_in_and_keeps_goal_history_and_decisions() {
         .ledger_enroll(browser, owner, &lab.c, true)
         .await
         .unwrap());
-    assert_eq!(page(&lab).await, answered);
+    let reenrolled = page(&lab).await;
+    assert!(!reenrolled.goals_enabled);
+    assert!(reenrolled.brief.is_some());
+    assert_eq!(reenrolled.goals, answered.goals);
+    assert_eq!(reenrolled.total, answered.total);
     assert!(enabled(&lab, true).await.unwrap());
     assert!(page(&lab).await.goals_enabled);
     lab.finish().await;

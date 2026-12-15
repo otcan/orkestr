@@ -236,7 +236,7 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       await screenshot(label, 'chat-settings');
       await noHorizontalScroll();
       // Timers of the chat are listed; Details opens one in place.
-      await clickText('Timers');
+      await clickText('Schedules');
       await waitText('Synthetic morning brief');
       // Calendar timer: rule in plain words, next run, last result, silent-run count.
       await waitText('Hourly at :00, Mon\u2013Fri, 08:00\u201319:00 Europe/Berlin');

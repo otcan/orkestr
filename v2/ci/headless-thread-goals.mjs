@@ -9,7 +9,7 @@ export async function currentWork({ page, state, origin, phone }) {
     as_of_ms: Date.now(), progress: 'One report published', next_recommendation: 'Verify the second report',
     priority: 1, revision: 1, evidence: [], blockers: [], linked_task_ids: [], last_actor: 'owner' };
   state.taskCenter = { rows: [], threads: [{ conversation: { id: A, title: 'Assistant' }, enrolled: true,
-    goals_enabled: true, goals: [goal], brief: { state: 'Working', attention: false,
+    goals_enabled: false, goals: [goal], brief: { state: 'Working', attention: false,
       goal: goal.objective, result: goal.progress, next: goal.next_recommendation, check: 'After the sample arrives' } }] };
   state.ledgerItems = [];
   state.liveChannel = createLive();
@@ -44,6 +44,8 @@ export async function currentWork({ page, state, origin, phone }) {
   assert.equal(await page.$('.current-work input, .current-work textarea, .current-work select'), null);
   assert.ok(planningReads() > before);
   assert.equal(state.ledgerPosts.length, writes, 'inspection never enrolls, edits or dispatches');
+  assert.equal(state.taskCenter.threads[0].goals_enabled, false,
+    'existing work remains readable without enabling goal tracking');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('.current-work', goal.objective);
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}/current-work`);
