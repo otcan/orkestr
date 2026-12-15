@@ -5,6 +5,7 @@ executable nobody else can rewrite; it is run with an argument list, a fixed
 environment and a timeout, never through a shell.
 """
 import json
+from itertools import takewhile
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ import sys
 TOOL_ENV = "ORKESTR_V2_ADAPTER_MODEL_SWITCH"
 RECORDS_ENV = "ORKESTR_V2_ADAPTER_MODEL_SWITCH_RECORDS"
 TIMEOUTS = {"status": 45, "dry": 90, "apply": 180}
+CATALOG_REFUSED = 5
 PLAN_ROW = re.compile(r"^  (.+?)\s+(\S+) -> (\S+)(.*)$")
 
 
@@ -92,18 +94,48 @@ def reason(err, code):
     return line or "exit %d" % code
 
 
+def catalog_refusal(err, code):
+    if code == CATALOG_REFUSED:
+        # The root tool emits one chat-facing line. Keep the whole model list.
+        return err.partition("\n")[0].strip() or "Cannot verify the model list right now; nothing changed."
+    return None
+
+
 def plan_lines(out):
     """(header, [change lines]) from the tool's plan output."""
-    header, lines = None, []
-    for raw in (out or "").splitlines():
-        if raw.startswith("plan:") and header is None:
-            header = raw[5:].strip()
-        elif header is not None:
-            # "  <name padded to 40> <before> -> <after>[  [note]]"; values have no spaces.
-            match = PLAN_ROW.match(raw)
-            if match:
-                lines.append("%s: %s → %s%s" % (match[1].strip(), match[2], match[3], match[4].rstrip()))
-    return header, lines
+    return plan_details(out)[:2]
+
+
+def plan_details(out, effort=None):
+    """Parse the tool's plan, including any departure from an explicit effort."""
+    rows = iter((out or "").splitlines())
+    header = next((line[5:].strip() for line in rows if line.startswith("plan:")), None)
+    return header, *change_details(takewhile(lambda line: not line.startswith("applied: "), rows), effort)
+
+
+def applied_details(out, effort):
+    """Parse only changes acknowledged by the settings API."""
+    _, _, result = (out or "").partition("\napplied: ")
+    prefix = "  changed "
+    rows = ("  " + line[len(prefix):] for line in result.splitlines() if line.startswith(prefix))
+    return change_details(rows, effort)
+
+
+def change_details(rows, effort):
+    lines, ignored = [], []
+    for row in rows:
+        # "  <name padded to 40> <before> -> <after>[  [note]]"; values have no spaces.
+        match = PLAN_ROW.match(row)
+        if not match:
+            continue
+        name, before, after, note = match.groups()
+        name = name.strip()
+        lines.append("%s: %s → %s%s" % (name, before, after, note.rstrip()))
+        actual = after.rpartition("/")[2]
+        if effort and effort != "default" and actual != effort:
+            why = note.strip() if note.lstrip().startswith("[effort ") else "(the tool gave no reason)"
+            ignored.append("%s: effort %s was ignored. The tool reported %s %s." % (name, effort, actual, why))
+    return lines, ignored
 
 
 def planned_count(header):
