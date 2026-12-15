@@ -108,7 +108,7 @@ pub fn goal_blocker_line(blocker: &GoalBlocker) -> String {
 pub(super) fn TaskBlockerFields(blockers: Vec<NamedBlocker>, linked: bool) -> Element {
     rsx! {
         if !linked && !blockers.is_empty() {
-            div { dt { "Goal" } dd { "No goal" } }
+            crate::task_center_rows::Field { label: "Goal", value: Some("No goal".into()) }
         }
         for blocker in blockers {
             div { dt { "Blocker" } dd { {blocker_line(&blocker)} } }
