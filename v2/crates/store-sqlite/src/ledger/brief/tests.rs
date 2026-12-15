@@ -1,5 +1,6 @@
 use super::*;
 use crate::ledger::tests_fixture::*;
+use orkestr_v2_contracts::task_center::{GoalThreadFilter, ThreadListQuery};
 use serde_json::json;
 
 fn goal() -> LedgerGoal {
@@ -126,6 +127,70 @@ async fn scoped_views_agree_and_never_admit_work() {
             .await,
         0
     );
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn current_work_brief_survives_disabling_goal_tracking() {
+    let lab = Lab::named("sample-planning").await;
+    let store = lab.store();
+    let browser = lab.case.browser();
+    let owner = lab.case.owner();
+    store
+        .set_task_center_goals(browser, owner, &lab.c, true)
+        .await
+        .unwrap();
+    lab.agent(
+        "goal",
+        serde_json::from_value(json!({
+            "kind": "goal.update", "goal_id": Uuid::new_v4(),
+            "title": "Improve sample accuracy", "status": "active"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let task_id = lab.task("review-sample").await;
+    lab.agent(
+        "checkpoint",
+        LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+            task_id,
+            expected_revision: Some(1),
+            checkpoint: "Checked the first batch".into(),
+            next_step: Some("Check the next batch".into()),
+        }),
+    )
+    .await
+    .unwrap();
+
+    store
+        .set_task_center_goals(browser, owner, &lab.c, false)
+        .await
+        .unwrap();
+    let page = store
+        .task_center_goals(browser, owner, &lab.c)
+        .await
+        .unwrap();
+    assert!(!page.goals_enabled);
+    assert_eq!(page.goals.len(), 1);
+    let brief = page.brief.expect("enrolled thread should have a brief");
+    assert_eq!(brief.next.as_deref(), Some("Check the next batch"));
+    let catch_up = store
+        .task_center_threads(
+            browser,
+            owner,
+            &ThreadListQuery {
+                goals: Some(GoalThreadFilter::All),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|row| row.conversation.id == lab.c)
+        .unwrap();
+    assert_eq!(catch_up.brief, Some(brief));
     lab.finish().await;
 }
 

@@ -185,7 +185,7 @@ impl Store {
                     .await;
             }
         }
-        if participating && (result.goals_enabled || result.goals.is_empty()) {
+        if participating {
             result.brief = Some(
                 super::super::brief::read(&mut tx, &owner, &here, observed, &result.goals).await?,
             );
