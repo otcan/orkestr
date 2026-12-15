@@ -163,7 +163,7 @@ pub(super) fn IterationSettings(conversation: ConversationId) -> Element {
                             onclick: move |_| submit.call(Some(Change::Limits(off))), "Disable automatic follow-ups"
                         }
                     }
-                    p { "For continuous work, link an active task you created to an active goal you set. In Goal details and tasks, choose the standing task and set its lifetime follow-up limit." }
+                    p { "For continuous work, link an active task you created to an active goal you set. Choose that task under Goal details and tasks." }
                 }
                 button { r#type: "button", disabled: busy(), onclick: move |_| submit.call(None), "Refresh settings" }
             }

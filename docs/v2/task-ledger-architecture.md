@@ -1081,13 +1081,13 @@ Revoke the dedicated credential when finished.
    with the same plan on stdin. Under the writer lock Core rechecks scope and
    authority, enables Goals, sets conversation limits of three per hour,
    three per day and three consecutive hops, creates one active goal and one
-   linked active task and limits that goal to three lifetime automatic wakes.
+   linked active standing task with continuous work enabled.
    It records the owner source and separate coordinator event. A failed
    step rolls back the transaction. This command never starts a run.
 4. Use `orkestr-ledger-coordinator iteration-setup read --owner-message UUID`
    after any ambiguous response. Compare the original receipt with current
-   settings, task eligibility, hold and wake count. Repeating the same apply
-   returns its receipt without restoring settings or resetting the budget.
+   settings, task eligibility and current outcome. Repeating the same apply
+   returns its receipt without restoring settings.
    A changed plan under the same message conflicts. Use normal owner controls
    for any subsequent changes. Verify actual execution separately.
 
@@ -1206,41 +1206,38 @@ and the server's accepted-cut state.
 
 ### Continuous goals
 
-In Task Center, a browser-authenticated owner can opt an active goal into
-continuous work by selecting one active, owner-linked standing task and setting
-a lifetime follow-up limit. A limit of zero disables it. Only admitted wakes
-spend the limit, including planning recovery and cancelled or abandoned runs.
-Editing the policy never restores spent wakes. Existing supervisor limits,
-conversation grants, owner Stop, current revisions and blocking work still apply.
+An owner enables continuous work by choosing one active, owner-linked standing
+task. Task Center shows what that task is doing or waiting for.
 
-A primary Deep turn can record one iteration per goal. For a reported result,
-first run `task-checkpoint` with the result and a next step. Then use
-`work-progress task` with `--progress-kind checkpoint`, `--evidence-kind receipt`
-and the applied checkpoint receipt’s `event_sequence` as `--source-id`. Obtain
-`work.evidence_id` and the task revision from the progress receipt. A verified
-existing progress mark for the same task and turn may also be used. Core checks
-provenance. The interpretation of the result remains the agent’s report.
+- **Done.** Core has recorded goal completion under the usual evidence rules.
+- **Needs owner.** The standing task has a blocking question in Needs you. The
+  existing request path publishes the question and carries the owner's answer.
+- **Waiting.** The standing task has a scheduled check or is waiting on a durable
+  dependency. The existing timer supervisor resumes it when the trigger is met.
+- **No progress.** Two consecutive attempts add no new evidence. The goal names
+  what was tried and ends the automatic chain. New evidence resets the streak.
 
-Use `goal-iteration-result` with that evidence ID and the task, goal and policy
-revisions from the scoped ledger. Follow it with `goal-iteration-decide` using the
-same goal and evidence IDs. Choose a bounded action with its rationale and up to
-two rejected alternatives, a specific wait with its actor and trigger, an existing
-blocking request, a stop with its reason, or completion already verified by the
-canonical goal rules. A wait must name a live task dependency or use a structured
-wait already recorded on that task. A same-turn staged blocking request can be
-linked before publication. A decision grants no new authority and cannot mark
-a goal complete. Run `goal-iteration-decide --help` for JSON examples.
+A primary Deep turn can record one iteration per goal. Checkpoint the concrete
+result, including any new commit refs or check results, and record progress with
+`work-progress task --progress-kind checkpoint --evidence-kind receipt` using the
+applied `task-checkpoint` event sequence. The fingerprint of the checkpoint
+identifies repeated evidence even when its receipt or summary changes. Use
+`goal-iteration-result` with that evidence ID and the task, goal and policy
+revisions. Omit the evidence ID when the attempt produced no new evidence. Use
+the result receipt's `work.evidence_id` for `goal-iteration-decide`.
 
-Core commits the result and pending decision together. It commits a continuation
-and its decision together, then rechecks admission in the ordinary supervisor.
-If the result turn ends without deciding, that supervisor can admit one planning
-turn to decide on the recorded result. It never schedules a replay of the scored
-step. Core revalidates the exact queued input again when opening a window or
-creating a Deep run. A later ordinary wait supersedes the older automatic
-action. Temporary blocks defer recovery; a terminal follow-up with no recorded
-result is visible without replaying it. The scoped ledger and Task Center
-show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
-request lifecycle remains in effect.
+A Continue decision saves the action and continuation together. Core can admit
+one planning turn for an undecided result. For an eligible execution that ends
+without a result, Core records an inconclusive attempt with the run as its
+source. Planning never replays the underlying step. Core checks eligibility,
+Stop, enrollment, grants and existing blockers again before admitting a wake.
+
+A standing task's safety fuse parks the next follow-up if it would exceed eight
+execution follow-ups in an hour or 24 in a day. Core records one ledger alert
+and waits for an authenticated owner to reply **continue** in the same thread.
+An acknowledgement releases the parked follow-up and starts a fresh measurement.
+Older positive policy values retain the standing authorization with the same
+hidden fuse. Ordinary system continuations still use their conversation limits.
 
 Migration `0127` has a guarded inverse for an unused installation. It refuses
 when a policy, iteration or its command receipt exists. Once used, recovery

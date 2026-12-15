@@ -45,6 +45,10 @@ pub(super) fn GoalItem(
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
     let continuous_goal = goal.clone();
+    let continuous_status = goal
+        .continuous
+        .as_ref()
+        .and_then(|policy| policy.status_line.clone());
     let responsible = responsible_label(&goal.work_fields.responsible, Some(&conversation))
         .or_else(|| {
             sole_task.and_then(|task| {
@@ -103,6 +107,9 @@ pub(super) fn GoalItem(
                 Field { label: "Last verified result", value: Some(verified.unwrap_or_else(|| "No verified result recorded".into())) }
                 if let Some(disposition) = disposition {
                     Field { label: "Status detail", value: Some(disposition.into()) }
+                }
+                if continuous_status.is_some() {
+                    Field { label: "Continuous work", value: continuous_status }
                 }
                 if show_next && task_wait.is_some() {
                     Field { label: "Task waiting", value: task_wait }

@@ -8,9 +8,8 @@ DECISION_EXAMPLES = """Examples for --decision (pass one JSON object in single q
   '{"state":"continue","action":"Verify the clean sample","reason":"Its manifest matches","alternatives":[{"action":"Reuse the damaged sample","reason":"Checksum failed"}]}'
   '{"state":"wait","actor":"Reviewer","condition":"Review is recorded","reason":"The sample needs review","dependency_key":"review-ready"}'
   '{"state":"owner_request","request_id":"00000000-0000-0000-0000-000000000001"}'
-  '{"state":"stop","reason":"The follow-up limit was reached"}'
   '{"state":"complete","expected_goal_revision":4}'
-Use a live task dependency key or an existing structured task wait for a wait decision.
+Use a live task dependency key or a scheduled task check for a wait decision.
 The request ID must identify a blocking request on this task, which may be staged in the current turn.
 A complete decision requires completion already verified by Core.
 """
@@ -18,8 +17,8 @@ A complete decision requires completion already verified by Core.
 INSTRUCTIONS = """
 Continuous goals
 - When a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
-- Run goal-iteration-result GOAL_ID EVIDENCE_ID --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative. Use work.evidence_id and work.revision from the progress receipt and the current scoped goal and policy revisions.
-- Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON. A planning recovery records only a decision and never repeats the work that produced the result.
+- Run goal-iteration-result GOAL_ID [EVIDENCE_ID] --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative. Cite scoped checkpoint evidence with concrete new findings, commit refs or check results. Omit the evidence ID if there is no new evidence. Two consecutive attempts without new evidence end continuous work with a visible no-progress reason.
+- Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON with work.evidence_id from the result receipt. A planning recovery only records the decision. Report what the task is waiting for. If a safety pause applies, tell the owner they can reply “continue” in this thread.
 """ + DECISION_EXAMPLES.replace("{", "{{").replace("}", "}}")
 
 HINTS = {
@@ -31,7 +30,8 @@ HINTS = {
     'ledger_goal_run_result_unverified': 'Core has no matching terminal run result in this conversation.',
     'ledger_goal_tool_run_mismatch': 'Tool observations must belong to this authenticated run.',
     'continuous_result_requires_checkpoint_evidence': 'Use work.evidence_id from a progress receipt for this task. Reported checkpoint evidence must cite this turn’s applied task-checkpoint event.',
-    'continuous_budget_exhausted': 'The owner-authorized follow-up budget is spent. Record a stop or exact wait.',
+    'continuous_wait_requires_dependency': 'Record a dated task check or a dependency that can be satisfied.',
+    'continuous_choose_outcome': 'Choose a bounded next action, an owner request, a concrete wait, or verified completion.',
     'continuous_iteration_stale': 'The goal, task, permission or Stop boundary changed. Read snapshot before acting.',
     'ledger_goal_limit': 'This conversation has reached the goal limit.',
 }
@@ -62,7 +62,7 @@ def add_parsers(mutation):
 
     result = mutation('goal-iteration-result', 'Record a result supported by the standing task’s scoped evidence.')
     result.add_argument('goal_id')
-    result.add_argument('evidence_id')
+    result.add_argument('evidence_id', nargs='?')
     result.add_argument('--expected-goal-revision', required=True, type=int)
     result.add_argument('--expected-task-revision', required=True, type=int)
     result.add_argument('--expected-policy-revision', required=True, type=int)
@@ -80,7 +80,8 @@ def build(args, uuid_arg):
     command = {'kind': args.action.replace('-', '.'), 'goal_id': uuid_arg(args.goal_id, 'invalid_goal_id')}
     if args.action in ('goal-iteration-result', 'goal-iteration-decide'):
         command['kind'] = 'goal.' + args.action.removeprefix('goal-').replace('-', '_')
-        command['evidence_id'] = uuid_arg(args.evidence_id, 'invalid_evidence_id')
+        if args.evidence_id is not None:
+            command['evidence_id'] = uuid_arg(args.evidence_id, 'invalid_evidence_id')
     fields = {
         'goal-update': ('title', 'status', 'owner', 'as_of_ms', 'progress', 'next_step', 'evidence', 'blockers', 'linked_task_ids'),
         'goal-propose': ('objective', 'next_recommendation'),

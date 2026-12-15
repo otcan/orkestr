@@ -1,7 +1,7 @@
 use super::*;
 use orkestr_v2_contracts::ledger::{
     ContinuousGoalPolicy, IterationDecision, IterationOutcome, LedgerCommand, LedgerTaskId,
-    CONTINUOUS_MAX_WAKES,
+    CONTINUOUS_MAX_WAKES, CONTINUOUS_NO_PROGRESS,
 };
 
 #[component]
@@ -20,7 +20,6 @@ pub(super) fn ContinuousWork(
         .map(|task| (task.task_id, format!("{} · {}", task.t_ref, task.title)))
         .collect::<Vec<_>>();
     let mut task = use_signal(String::new);
-    let mut cap = use_signal(|| None::<String>);
     let initial_task = settings.map(|p| p.task_id).or({
         if let [(only, _)] = options.as_slice() {
             Some(*only)
@@ -33,42 +32,47 @@ pub(super) fn ContinuousWork(
     } else {
         task.read().parse().ok().map(LedgerTaskId)
     };
-    let default_cap = settings.map_or(0, |row| row.max_wakes);
-    let cap_input = cap
-        .read()
-        .clone()
-        .unwrap_or_else(|| default_cap.to_string());
-    let budget = cap_input
-        .parse::<u8>()
-        .ok()
-        .filter(|n| *n <= CONTINUOUS_MAX_WAKES);
     let command_key = format!("continuous:{}", goal.id);
     let busy = access.ledger.busy.read().contains(&command_key);
     let can_edit = enabled
         && goal.state.owner_authored
         && (goal.state.status == GoalStatus::Active || settings.is_some());
-    let can_save = selected.is_some()
-        && budget.is_some()
-        && !busy
-        && if budget == Some(0) {
-            settings.is_some_and(|policy| Some(policy.task_id) == selected)
-        } else {
-            selected.is_some_and(|task_id| goal.continuous_task_options.contains(&task_id))
-        };
+    let active = settings.filter(|policy| policy.max_wakes > 0);
+    let can_save = !busy
+        && selected.is_some_and(|task_id| goal.continuous_task_options.contains(&task_id))
+        && active.is_none_or(|policy| Some(policy.task_id) != selected);
     let goal_id = goal.id;
     let revision = goal.revision;
     let policy_revision = settings.map_or(0, |p| p.policy_revision);
+    let save = move |task_id, max_wakes| {
+        access.ledger.send.call((
+            Some(conversation.to_string()),
+            (
+                command_key.clone(),
+                "Continuous work".into(),
+                LedgerCommand::ContinuousGoalPolicy(ContinuousGoalPolicy {
+                    goal_id,
+                    task_id,
+                    expected_goal_revision: revision,
+                    expected_policy_revision: policy_revision,
+                    max_wakes,
+                }),
+            ),
+        ));
+    };
+    let disable = save.clone();
     rsx! {
         if let Some(policy) = settings {
             dl { class: "task-center-fields",
-                Field { label: "Automatic follow-ups used", value: Some(format!("{} / {}", policy.wakes_used, policy.max_wakes)) }
-                if let Some(hold) = &policy.hold {
+                if let Some(status) = &policy.status_line {
+                    Field { label: "Continuous work", value: Some(status.clone()) }
+                } else if let Some(hold) = &policy.hold {
                     Field { label: "Hold", value: Some(hold_label(hold).into()) }
                 }
                 if let Some(latest) = &policy.latest {
                     Field { label: "Last recorded result", value: Some(format!("{} · {} · {}", outcome_label(latest.outcome), latest.result, ledger::ago(now, latest.recorded_ms))) }
                     match &latest.decision {
-                        Some(IterationDecision::Continue { action, reason, .. }) => rsx! {
+                        Some(IterationDecision::Continue { action, reason, .. }) if policy.hold.as_deref() != Some(CONTINUOUS_NO_PROGRESS) => rsx! {
                             Field { label: "Selected next action", value: Some(action.clone()) }
                             Field { label: "Reason", value: Some(reason.clone()) }
                         },
@@ -88,9 +92,10 @@ pub(super) fn ContinuousWork(
                         Some(IterationDecision::Stop { reason }) => rsx! {
                             Field { label: "Stopped", value: Some(reason.clone()) }
                         },
-                        None => rsx! {
+                        None if policy.status_line.is_none() => rsx! {
                             Field { label: "Decision", value: Some("Open without a next action".into()) }
                         },
+                        _ => rsx! {},
                     }
                     if let Some(state) = &latest.continuation_state {
                         Field { label: "Continuation", value: Some(state.clone()) }
@@ -105,8 +110,7 @@ pub(super) fn ContinuousWork(
         }
         if can_edit && (!options.is_empty() || settings.is_some()) {
             details { class: "task-center-row-evidence",
-                summary { "Continuous work settings" }
-                p { "Allow a limited number of automatic follow-ups for one standing task. A limit of zero turns this off." }
+                summary { "Standing task for continuous work" }
                 label { "Standing task"
                     select {
                         disabled: busy,
@@ -121,25 +125,15 @@ pub(super) fn ContinuousWork(
                         }
                     }
                 }
-                label { "Lifetime follow-up limit"
-                    input {
-                        r#type: "number", min: "0", max: CONTINUOUS_MAX_WAKES.to_string(),
-                        value: cap_input,
-                        oninput: move |event| cap.set(Some(event.value())),
-                    }
-                }
                 button { disabled: !can_save,
                     onclick: move |_| {
-                        if let (Some(task_id), Some(max_wakes)) = (selected, budget) {
-                            access.ledger.send.call((Some(conversation.to_string()), (
-                                command_key.clone(), "Continuous work settings".into(),
-                                LedgerCommand::ContinuousGoalPolicy(ContinuousGoalPolicy {
-                                    goal_id, task_id, expected_goal_revision: revision,
-                                    expected_policy_revision: policy_revision, max_wakes,
-                                }),
-                            )));
+                        if let Some(task_id) = selected {
+                            save(task_id, CONTINUOUS_MAX_WAKES);
                         }
-                    }, "Save follow-up limit"
+                    }, if active.is_some() { "Change standing task" } else { "Enable continuous work" }
+                }
+                if let Some(task_id) = active.map(|policy| policy.task_id) {
+                    button { disabled: busy, onclick: move |_| disable(task_id, 0), "Disable continuous work" }
                 }
             }
         }
@@ -149,7 +143,6 @@ pub(super) fn ContinuousWork(
 fn hold_label(code: &str) -> &str {
     match code {
         "disabled" => "Automatic follow-ups are off.",
-        "continuous_budget_exhausted" => "The follow-up limit has been reached.",
         "standing_work_ineligible" | "continuous_iteration_stale" | "replaced" => {
             "The goal, task or its permission changed."
         }

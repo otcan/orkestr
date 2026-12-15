@@ -41,12 +41,11 @@ pub(super) fn projection(work: &CurrentWork, limit: usize) -> Value {
                 "task_id": continuous.task_id,
                 "policy_revision": continuous.policy_revision,
                 "goal_revision": goal.revision,
-                "wakes_used": continuous.wakes_used,
-                "max_wakes": continuous.max_wakes,
                 "hold": continuous.hold,
+                "status_line": continuous.status_line,
                 "pending_evidence_id": continuous.latest.as_ref()
                     .filter(|result| result.decision.is_none()).map(|result| result.evidence_id),
-                "guidance": (continuous.max_wakes > 0).then_some("Use the scoped ledger snapshot for details. On the standing task, checkpoint the result and next step, record checkpoint progress citing the applied event, then use goal-iteration-result and goal-iteration-decide. Stay within existing authority. A planning recovery only decides; it does not repeat the underlying task.")
+                "guidance": (continuous.max_wakes > 0).then_some("Record the standing task’s result and next step with goal-iteration-result and goal-iteration-decide. Cite new checkpoint evidence, commit refs or check results in the ledger. An attempt can have no new evidence. Report what the task is waiting for. For a safety pause, the owner can reply 'continue' in this thread. A planning recovery only records the decision.")
             });
         }
     }
