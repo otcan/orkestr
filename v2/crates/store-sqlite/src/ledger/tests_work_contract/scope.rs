@@ -64,14 +64,12 @@ async fn acknowledge_scope(lab: &Lab, key: &str) -> Uuid {
     .execute(&lab.store().pool)
     .await
     .unwrap();
-    sqlx::query(
-        "UPDATE reasoning_inbox SET state='consumed',admitted_run_id=? WHERE message_id=?",
-    )
-    .bind(lab.run.to_string())
-    .bind(message.to_string())
-    .execute(&lab.store().pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE reasoning_inbox SET state='consumed',admitted_run_id=? WHERE message_id=?")
+        .bind(lab.run.to_string())
+        .bind(message.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
     message
 }
 
@@ -198,7 +196,12 @@ async fn work_follow_on_rejects_foreign_sources_goals_and_run_identity() {
             foreign_source,
             ResourceError::Conflict("ledger_source_not_current"),
         ),
-        ("foreign-goal", foreign_goal, lab.input, ResourceError::NotFound),
+        (
+            "foreign-goal",
+            foreign_goal,
+            lab.input,
+            ResourceError::NotFound,
+        ),
     ] {
         rejected(
             &lab,

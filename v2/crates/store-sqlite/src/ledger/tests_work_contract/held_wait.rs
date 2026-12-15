@@ -175,7 +175,10 @@ async fn work_contract_held_wait_does_not_absorb_validation_scope_or_stop_errors
         .ledger_agent_command(
             &grant,
             &other,
-            &env("other-task", LedgerCommand::TaskCreate(create("other-task"))),
+            &env(
+                "other-task",
+                LedgerCommand::TaskCreate(create("other-task")),
+            ),
         )
         .await
         .unwrap()
@@ -196,7 +199,12 @@ async fn work_contract_held_wait_does_not_absorb_validation_scope_or_stop_errors
         reason: "Check the sample references.".into(),
     });
     for (id, expected, wait, error) in [
-        ("malformed-wait", revision, malformed, ResourceError::Invalid),
+        (
+            "malformed-wait",
+            revision,
+            malformed,
+            ResourceError::Invalid,
+        ),
         (
             "expired-wait",
             revision,
@@ -217,8 +225,11 @@ async fn work_contract_held_wait_does_not_absorb_validation_scope_or_stop_errors
         ),
     ] {
         assert_eq!(
-            lab.agent(id, batch(&work, vec![checkpoint(task, expected), wait], None))
-                .await,
+            lab.agent(
+                id,
+                batch(&work, vec![checkpoint(task, expected), wait], None)
+            )
+            .await,
             Err(error),
             "{id}"
         );
