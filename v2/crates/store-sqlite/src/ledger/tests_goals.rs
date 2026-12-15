@@ -438,7 +438,7 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
     assert!(footer.text.is_empty() && footer.items.is_empty());
     assert_eq!(
         footer.work.as_deref(),
-        Some("—\n*This thread*\n🟡 Waiting · Task radar-sample · Paused")
+        Some("—\n*This thread*\nPaused · Task radar-sample")
     );
     let mut forged = ask(&pending.request_key, None);
     forged.question = "Replace the unchanged scope".into();

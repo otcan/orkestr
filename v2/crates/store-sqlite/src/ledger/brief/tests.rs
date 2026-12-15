@@ -330,7 +330,7 @@ async fn issues_include_a_blocking_dependency_but_not_an_ordinary_schedule() {
 #[tokio::test]
 async fn an_idle_task_has_one_counter_one_filter_and_the_same_overview_and_footer_label() {
     use orkestr_v2_contracts::task_center::{TaskCenterState as S, TaskListQuery};
-    let lab = Lab::named("Idle sample").await;
+    let lab = Lab::named("idle-sample").await;
     let created = lab
         .owner(
             "idle-task",

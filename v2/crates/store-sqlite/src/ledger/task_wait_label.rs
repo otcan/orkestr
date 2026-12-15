@@ -1,21 +1,19 @@
 //! Recorded resume evidence shared by ledger and Task Center reads.
 
 // A later verified deliverable or blocker resolution is an outcome, not a
-// checkpoint or a rerun of an unchanged check. Do not cross task boundaries.
+// checkpoint or a rerun of an unchanged check. An upstream task outcome has
+// its own satisfaction rules and can only be cleared through that path.
 macro_rules! current_wait {
     () => {
-        "NOT EXISTS (SELECT 1 FROM ledger_progress_marks p
+        "(w.kind='task_outcome' OR (NOT EXISTS (SELECT 1 FROM ledger_progress_marks p
              WHERE p.owner_id=w.owner_id AND p.conversation_id=w.conversation_id
                AND p.subject_kind='task' AND p.subject_id=w.task_id
                AND p.verified=1 AND p.kind IN ('deliverable','blocker_resolution')
                AND p.occurred_ms>w.updated_ms)
-         AND NOT EXISTS (SELECT 1 FROM ledger_tasks upstream
-             WHERE upstream.owner_id=w.owner_id AND upstream.id=w.upstream_task_id
-               AND upstream.lifecycle='completed' AND json_array_length(upstream.completion,'$.evidence')>0)
          AND NOT EXISTS (SELECT 1 FROM ledger_goal_iterations i
              WHERE i.owner_id=w.owner_id AND i.task_id=w.task_id AND i.recorded_ms>w.updated_ms
                AND json_extract(i.outcome,'$.audit.kind')='outcome_delta'
-               AND json_extract(i.outcome,'$.no_progress_passes')=0)"
+               AND json_extract(i.outcome,'$.no_progress_passes')=0)))"
     };
 }
 pub(super) use current_wait;
