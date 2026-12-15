@@ -139,6 +139,7 @@ async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
             .await
             .unwrap();
     assert_eq!(checksum, Sha384::digest(forward).to_vec());
+    crate::model_rejection_rollback::downgrade(&mut tx).await;
     sqlx::raw_sql(ROLLBACK_0128_DDL)
         .execute(&mut *tx)
         .await
@@ -160,6 +161,20 @@ async fn populated_plan_migration_round_trips_with_the_sqlx_checksum() {
             .await
             .unwrap();
     assert_eq!(checksum, Sha384::digest(forward).to_vec());
+    let restored_tip: (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&reopened.pool)
+    .await
+    .unwrap();
+    assert_eq!(restored_tip.0, 130);
+    assert_eq!(
+        restored_tip.1,
+        Sha384::digest(include_bytes!(
+            "../../migrations/0130_model_unavailable.sql"
+        ))
+        .to_vec()
+    );
     let used: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
         .fetch_one(&reopened.pool)
         .await
