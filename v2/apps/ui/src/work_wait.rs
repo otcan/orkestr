@@ -174,10 +174,31 @@ pub fn PlanFields(plan: ActionPlan) -> Element {
 }
 
 #[component]
-pub fn GateFields(gates: Vec<ActionGate>) -> Element {
+pub fn GateFields(
+    gates: Vec<ActionGate>,
+    #[props(default)] superseded: Vec<ActionGate>,
+    #[props(default)] superseded_wait: Option<String>,
+) -> Element {
     rsx! {
         for gate in gates {
             crate::task_center_rows::Field { label: "Action blocked", value: Some(gate_line(&gate)) }
+        }
+        for gate in superseded {
+            crate::task_center_rows::Field { label: "Superseded gate", value: Some(gate_line(&gate)) }
+        }
+        if superseded_wait.is_some() {
+            crate::task_center_rows::Field { label: "Superseded wait", value: superseded_wait }
+        }
+    }
+}
+
+#[component]
+pub fn DirectionCard(proposal: String, href: String) -> Element {
+    rsx! {
+        aside { class: "ledger-status",
+            strong { "Needs you" }
+            p { "Proposed next action: {proposal}" }
+            a { href, "Give direction in the thread" }
         }
     }
 }

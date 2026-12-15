@@ -56,6 +56,21 @@ pub fn MirroredPlan(plan: Plan, now_ms: i64, #[props(default)] detail: bool) -> 
     }
 }
 
+pub fn task_activity_label(task: &Task) -> String {
+    use orkestr_v2_contracts::{
+        ledger::DisplayState,
+        task_center::{idle_task_label, TaskCenterState},
+    };
+    match task.work.display {
+        Some(DisplayState::Idle) => idle_task_label(task.work.next_action.as_deref()),
+        Some(display) => display.label().into(),
+        None if task.task_center_state == TaskCenterState::Idle => {
+            idle_task_label(task.work.next_action.as_deref())
+        }
+        None => orkestr_v2_ui::task_center::state_label(task.task_center_state).into(),
+    }
+}
+
 /// The task rows inside one goal group, including the No goal group.
 /// The goal-bar panel owns the surrounding heading and goal edit controls.
 #[component]
@@ -78,11 +93,7 @@ pub fn TaskRows(
                         },
                         strong { class: "owner-task-ref", "{task.t_ref}" }
                         span { class: "owner-task-title", "{task.title}" }
-                        if task.task_center_state == orkestr_v2_contracts::task_center::TaskCenterState::Idle {
-                            StatusPill { status: task.status, label: "Idle".to_owned() }
-                        } else {
-                            StatusPill { status: task.status }
-                        }
+                        StatusPill { status: task.status, label: task_activity_label(&task) }
                     }
                     if let Some(current) = &wait_context {
                         crate::work_wait::TaskWait { task: task.clone(), current: current.clone() }

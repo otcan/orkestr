@@ -163,7 +163,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   const unknownFields = await page.$$eval('.task-center-fields .task-center-unknown', fields =>
     fields.map(field => field.parentElement.querySelector('dt')?.textContent));
   assert.deepEqual(unknownFields, [
-    'Latest linked run', 'Waiting for', 'Responsible', 'Next action', 'Last recorded activity',
+    'Execution state', 'Waiting for', 'Responsible', 'Next action', 'Last recorded activity',
   ], 'missing runtime and work facts each retain an explicit unknown field');
   await noOverflow();
   if (phone) {

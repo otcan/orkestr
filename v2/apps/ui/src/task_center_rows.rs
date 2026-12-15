@@ -309,6 +309,7 @@ fn TaskItem(row: TaskRow) -> Element {
         .responsible
         .or_else(|| responsible_label(&row.work_fields.responsible, Some(&row.conversation)))
         .or_else(|| show_internal_work.then(|| "Thread agent".to_owned()));
+    let lifecycle = row.lifecycle.map(|state| state.as_str().to_owned());
     let wait_label = if row.state == TaskCenterState::Waiting {
         "Resume when"
     } else {
@@ -338,11 +339,7 @@ fn TaskItem(row: TaskRow) -> Element {
                 }
             }
             if let Some(proposal) = row.direction_proposal {
-                aside { class: "ledger-status",
-                    strong { "Needs you" }
-                    p { "Proposed next action: {proposal}" }
-                    a { href: thread_route(&row.conversation).hash(), "Give direction in the thread" }
-                }
+                crate::work_wait::DirectionCard { proposal, href: thread_route(&row.conversation).hash() }
             }
             if let Some(signal) = row.signals.rows.first() {
                 p { span { class: "task-center-chip", title: "{signal.rationale}", "Needs attention: {signal.reason}" } }
@@ -355,14 +352,11 @@ fn TaskItem(row: TaskRow) -> Element {
             }
             dl { class: "task-center-fields",
                 Field { label: "Goal", value: Some(goal_title) }
-                crate::work_wait::GateFields { gates: row.work_fields.gates.clone() }
-                if goal_objective.is_some() {
-                    Field { label: "Goal outcome", value: goal_objective }
-                }
-                if status_reason.is_some() {
-                    Field { label: "Status detail", value: status_reason }
-                }
-                Field { label: "Latest linked run", value: row.runtime_state }
+                crate::work_wait::GateFields { gates: row.work_fields.gates.clone(), superseded: row.work_fields.superseded_gates.clone(), superseded_wait: row.superseded_wait }
+                if goal_objective.is_some() { Field { label: "Goal objective", value: goal_objective } }
+                if status_reason.is_some() { Field { label: "Status detail", value: status_reason } }
+                if lifecycle.is_some() { Field { label: "Task lifecycle", value: lifecycle } }
+                Field { label: "Execution state", value: row.runtime_state }
                 if let Some(run) = row.active_run_id {
                     Field { label: "Active run receipt", value: Some(run.to_string()) }
                 }

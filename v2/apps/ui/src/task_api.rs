@@ -2,8 +2,8 @@
 use crate::transport::{self, Failure};
 use orkestr_v2_contracts::{
     ledger::{
-        task_ref, LedgerGoalId, LedgerTaskDetail, LedgerTaskId, OwnerTaskStatus, ProgressMark,
-        WorkFields,
+        task_ref, DisplayState, LedgerGoalId, LedgerTaskDetail, LedgerTaskId, OwnerTaskStatus,
+        ProgressMark, TaskLifecycle, WorkFields,
     },
     task_center::{
         ConversationTaskPage, TaskCenterState, TaskRow, TaskRuntimeObservation,
@@ -110,6 +110,8 @@ pub struct Task {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskOverview {
+    pub display: Option<DisplayState>,
+    pub lifecycle: Option<TaskLifecycle>,
     pub runtime: Option<TaskRuntimeObservation>,
     pub active_run_id: Option<Uuid>,
     pub reason: Option<String>,
@@ -161,6 +163,8 @@ impl From<TaskRow> for Task {
             linked_messages_truncated: row.linked_messages_truncated,
             evidence,
             work: TaskOverview {
+                display: row.display,
+                lifecycle: row.lifecycle,
                 runtime: row.linked_runtime,
                 active_run_id: row.active_run_id,
                 reason: row.status,

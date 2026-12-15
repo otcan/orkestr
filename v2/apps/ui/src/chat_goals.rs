@@ -229,6 +229,18 @@ pub fn ChatGoals(conversation: String) -> Element {
                         GoalChips { status: goal.state.status, owner_authored: goal.state.owner_authored,
                             decision: goal.pending_decision.clone() }
                     }
+                    crate::goal_answers::GoalAnswers {
+                        answers: crate::goal_answers::answers(
+                            &goal,
+                            snapshot.as_ref().and_then(|snapshot| {
+                                let linked = snapshot.for_goal(&goal.id.to_string());
+                                goal.continuous.as_ref().and_then(|status| linked.iter().find(|task| status.task_id == task.task_id))
+                                    .or_else(|| if linked.len() == 1 { linked.first() } else { None })
+                            }),
+                        ),
+                    }
+                    details {
+                        summary { "Advanced" }
                     if !work_wait::goal_wait(&goal).is_empty() {
                         dl { class: "task-center-fields",
                             WaitFields { waits: work_wait::goal_wait(&goal).to_vec(), current: conversation_id.clone() }
@@ -240,6 +252,7 @@ pub fn ChatGoals(conversation: String) -> Element {
                             Field { label: "Progress", value: goal.state.progress.clone() }
                         }
                         work_wait::PlanFields { plan: work_wait::action_plan(&goal, None) }
+                    }
                     }
                     if enrolled {
                         GoalEditor { conversation: conversation_id.clone(), goal: goal.clone(), total }

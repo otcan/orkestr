@@ -34,6 +34,7 @@ mod devices_view;
 mod enrollment_view;
 mod execution_panel;
 mod execution_poll;
+mod goal_answers;
 mod held_inputs_poll;
 mod held_inputs_view;
 mod history;

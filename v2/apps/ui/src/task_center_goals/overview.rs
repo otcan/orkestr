@@ -46,6 +46,7 @@ pub(super) fn GoalItem(
     };
     let mut dialog = tasks.dialog;
     let now = (access.ledger.clock)();
+    let answers = crate::goal_answers::answers(&goal, sole_task);
     let author = change_label(&goal, now);
     let completion = goal
         .completion_check
@@ -95,6 +96,9 @@ pub(super) fn GoalItem(
                 h4 { "{state.title}" }
                 GoalChips { status: state.status, owner_authored: state.owner_authored }
             }
+            crate::goal_answers::GoalAnswers { answers }
+            details { class: "task-center-row-evidence",
+                summary { "Advanced" }
             dl { class: "task-center-fields",
                 if state.objective.as_ref().is_some_and(|objective| objective != &state.title) {
                     Field { label: "Outcome", value: state.objective.clone() }
@@ -127,8 +131,11 @@ pub(super) fn GoalItem(
                 }
                 crate::work_wait::WaitFields { waits, current: conversation.id.clone() }
             }
-            details { class: "task-center-row-evidence",
-                summary { "Goal details and tasks" }
+                if !goal.work_fields.superseded_gates.is_empty() {
+                    dl { class: "task-center-fields",
+                        crate::work_wait::GateFields { gates: Vec::new(), superseded: goal.work_fields.superseded_gates.clone() }
+                    }
+                }
                 super::continuous::ContinuousWork { goal: continuous_goal, conversation: conversation.id.clone(), enabled: enrolled, tasks: standing_tasks }
                 if let Some(goal_tasks) = healthy_tasks {
                     div { "data-task-slot": "goal-open-tasks",
