@@ -141,7 +141,10 @@ async fn disabled_goal_tracking_preserves_scoped_work_and_exact_requests_without
         assert_eq!(view.goal.as_deref(), Some("Verify the sample report"));
         assert_eq!(view.result.as_deref(), Some("Initial sample recorded"));
         assert_eq!(view.verified_ms, None);
-        assert_eq!(view.owner_action.as_deref(), Some(expected_question.as_str()));
+        assert_eq!(
+            view.owner_action.as_deref(),
+            Some(expected_question.as_str())
+        );
         assert_eq!(view.next.as_deref(), Some(expected_next.as_str()));
         let tasks = lab
             .store()
