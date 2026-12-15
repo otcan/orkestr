@@ -168,6 +168,7 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_goal_completion_fences",
         "ledger_continuous_goals",
         "ledger_goal_iterations",
+        "ledger_run_plans",
     ] {
         expected.insert(table.into(), Vec::new());
     }

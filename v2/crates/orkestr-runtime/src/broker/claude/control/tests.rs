@@ -7,6 +7,7 @@ fn live() -> ClaudeChannel {
     ClaudeChannel {
         native: NATIVE.into(),
         handle: "owned".into(),
+        plan_snapshots: false,
         lineage: Arc::new(()),
         initialized: true,
         system_seen: true,

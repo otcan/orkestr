@@ -23,6 +23,7 @@ mod decision;
 mod disposition;
 mod goal;
 mod orientation;
+mod plan;
 #[macro_use]
 mod state;
 mod view;
@@ -39,6 +40,7 @@ pub use decision::*;
 pub use disposition::*;
 pub use goal::*;
 pub use orientation::*;
+pub use plan::*;
 pub use state::*;
 pub use view::*;
 pub use wait::*;

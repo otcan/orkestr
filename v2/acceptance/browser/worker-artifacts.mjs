@@ -9,7 +9,7 @@ const exec = promisify(execFile);
 const modules = ['owned_execution_http.py', 'owned_native_probe.py', 'worker_execution_http.py',
   'worker_control_http.py', 'worker_tasks_http.py', 'worker_execution_peer.py', 'worker_task_peer.py',
   'owned_execution_peer.py'].map(name => `v2/tests/${name}`);
-const broker = ['server.py', 'configuration.py', 'protocol.py', 'transport.py', 'codex_bootstrap.py',
+const broker = ['server.py', 'configuration.py', 'protocol.py', 'plan_projection.py', 'transport.py', 'codex_bootstrap.py',
   'reaping.py', 'codex-package.json'].map(name => `v2/provider-broker/${name}`);
 
 export async function fixtureSource(artifact) {

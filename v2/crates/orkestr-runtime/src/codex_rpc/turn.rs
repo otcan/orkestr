@@ -1,5 +1,6 @@
 //! Correlated Codex 0.163 turn evidence. Parsing never grants process authority.
 use crate::{ports::Blocker, ports::ProviderEvent};
+use orkestr_v2_contracts::ledger::LedgerAgentPlanItem;
 use serde_json::Value;
 use std::collections::VecDeque;
 #[cfg(test)]
@@ -8,6 +9,8 @@ mod clip;
 #[cfg(test)]
 mod model_tests;
 mod models;
+#[cfg(test)]
+mod plan_tests;
 mod text;
 pub use clip::CLIPPED_NOTE;
 pub use text::ASYNC_QUESTION_PREFIX;
@@ -26,6 +29,7 @@ pub struct TurnStream {
     interrupt_claimed: bool,
     text: text::TurnText,
     models: models::Models,
+    plan: Option<Vec<LedgerAgentPlanItem>>,
     /// A capacity fallback retry of the same run: Core already holds Started.
     suppress_started: bool,
     /// A capacity/overload terminal withheld from Core until Runtime decides
@@ -64,6 +68,7 @@ impl TurnStream {
             interrupt_claimed: false,
             text: text::TurnText::default(),
             models: Default::default(),
+            plan: None,
             suppress_started: false,
             capacity_hold: None,
             activity: false,
@@ -73,6 +78,10 @@ impl TurnStream {
             stop_adopted: false,
             started_at: None,
         })
+    }
+
+    pub(crate) fn take_plan(&mut self) -> Option<Vec<LedgerAgentPlanItem>> {
+        self.plan.take()
     }
     /// When the native turn started (the stall watchdog's clock).
     pub(crate) fn started_at(&self) -> Option<std::time::Instant> {
@@ -278,7 +287,7 @@ impl TurnStream {
         if line.len() > crate::broker::MAX_OUTPUT_FRAME_BYTES {
             return Err(Blocker::Protocol);
         }
-        let value: Value = serde_json::from_str(line).map_err(|_| Blocker::Protocol)?;
+        let mut value: Value = serde_json::from_str(line).map_err(|_| Blocker::Protocol)?;
         if let Some(watchdog) = self
             .watchdog
             .filter(|_| !self.watchdog_acked && !self.stop_adopted)
@@ -334,6 +343,20 @@ impl TurnStream {
             return Ok(());
         }
         let method = text(&value, "method")?;
+        if method == "turn/plan/updated" {
+            let params = &value["params"];
+            if self.terminal.is_none()
+                && !self.interrupt_claimed
+                && self.turn.is_some()
+                && params.get("threadId").and_then(Value::as_str) == Some(self.thread.as_str())
+                && params.get("turnId").and_then(Value::as_str) == self.turn.as_deref()
+            {
+                if let Some(items) = crate::agent_plan::decode(value["params"]["items"].take()) {
+                    self.plan = Some(items);
+                }
+            }
+            return Ok(());
+        }
         if method == "model/observed" {
             // Broker-normalized native settings evidence, scoped to the exact
             // owned request even when it arrives before turn/start's reply.

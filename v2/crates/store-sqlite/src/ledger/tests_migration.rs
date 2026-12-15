@@ -185,6 +185,11 @@ async fn the_0109_down_step_refuses_ledger_rows_and_round_trips_when_empty() {
     .await
     .unwrap();
     assert_eq!(tables, expected_tables);
+    let run_plans: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
+        .fetch_one(&reopened.pool)
+        .await
+        .unwrap();
+    assert_eq!(run_plans, 0);
     let conversation = case.home().clone();
     assert!(reopened
         .ledger_enroll(case.browser(), case.owner(), &conversation, true)

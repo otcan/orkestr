@@ -93,6 +93,7 @@ mod tests {
         let mut c = OwnedMetadataHandle {
             _handle: "synthetic_owned".into(),
             lineage: Some(std::sync::Arc::new(())),
+            plan_snapshots: false,
         }
         .into_channel();
         c.require_prepared().unwrap();

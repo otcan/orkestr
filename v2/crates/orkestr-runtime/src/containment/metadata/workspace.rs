@@ -67,6 +67,7 @@ impl MetadataExecutor {
                 shared: self.shared.clone(),
                 process: process.ok_or(Error::AuthorityProtocol)?,
                 broker_launcher: false,
+                broker_plan_snapshots: false,
             }),
             _ => {
                 state.phase = Phase::Revoked;

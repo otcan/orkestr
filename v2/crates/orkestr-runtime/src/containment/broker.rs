@@ -22,7 +22,13 @@ use orkestr_v2_store_sqlite::{BoundSessionMetadata, Store};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub(super) struct BrokerLaunch(());
+pub(super) struct BrokerLaunch(bool);
+
+impl BrokerLaunch {
+    pub(super) fn plan_snapshots(&self) -> bool {
+        self.0
+    }
+}
 
 pub(crate) const PROTOCOL: &str = "orkestr-v2-provider-broker-v1";
 
@@ -31,8 +37,26 @@ pub(crate) const PROTOCOL: &str = "orkestr-v2-provider-broker-v1";
 /// still require Core authority. File/UID isolation must be enforced externally.
 pub(crate) struct TrustedLauncher {
     executable: PathBuf,
+    plan_snapshots: bool,
 }
 mod workspace;
+
+fn supports_plan_snapshots(executable: &Path) -> bool {
+    let Some(directory) = executable.parent() else {
+        return false;
+    };
+    let projection = match executable.file_name().and_then(|name| name.to_str()) {
+        Some("server.py" | "claude_server.py" | "worker_server.py") => {
+            directory.join("plan_projection.py")
+        }
+        _ => directory.join("broker/plan_projection.py"),
+    };
+    // The closed package inventory introduced this module together with the
+    // open parameter. Older packages exit on unknown open fields.
+    projection
+        .symlink_metadata()
+        .is_ok_and(|info| info.is_file())
+}
 
 impl TrustedLauncher {
     /// Trusted composition only. Never call with a path from web/worker input.
@@ -47,6 +71,7 @@ impl TrustedLauncher {
             return Err(Error::InvalidPath);
         }
         Ok(Self {
+            plan_snapshots: supports_plan_snapshots(&canonical),
             executable: canonical,
         })
     }
@@ -77,7 +102,10 @@ impl TrustedLauncher {
                 bounds,
             )?
             .spawn_with_provider_fd()?;
-        Ok((authority, child.mark_broker_launcher(BrokerLaunch(()))))
+        Ok((
+            authority,
+            child.mark_broker_launcher(BrokerLaunch(self.plan_snapshots)),
+        ))
     }
 
     pub(crate) fn open_worker_metadata_fd_retained(
@@ -107,7 +135,10 @@ impl TrustedLauncher {
                 bounds,
             )?
             .spawn_with_provider_fd()?;
-        Ok((authority, child.mark_broker_launcher(BrokerLaunch(()))))
+        Ok((
+            authority,
+            child.mark_broker_launcher(BrokerLaunch(self.plan_snapshots)),
+        ))
     }
 
     pub(crate) fn open_workspace_worker_metadata_fd_retained(
@@ -137,7 +168,10 @@ impl TrustedLauncher {
                 bounds,
             )?
             .spawn_with_provider_fd()?;
-        Ok((authority, child.mark_broker_launcher(BrokerLaunch(()))))
+        Ok((
+            authority,
+            child.mark_broker_launcher(BrokerLaunch(self.plan_snapshots)),
+        ))
     }
 
     /// No client args, account ID, environment, profile directory or socket.
@@ -153,7 +187,10 @@ impl TrustedLauncher {
         let child = authority
             .issue_executor(&self.executable, &launch_arguments(), directories, bounds)?
             .spawn()?;
-        Ok((authority, child.mark_broker_launcher(BrokerLaunch(()))))
+        Ok((
+            authority,
+            child.mark_broker_launcher(BrokerLaunch(self.plan_snapshots)),
+        ))
     }
 }
 

@@ -35,8 +35,10 @@ reconnect or process replacement, and at most eight queued frames per sink.
 Oversize, truncated EOF, protocol failure or queue exhaustion closes the channel;
 a consumed turn remains delivery-unknown and must be reconciled.
 
-1. `OpenOwnedSession` is exactly Runtime's c84 codec: `{id,method,params}` where
-   params is `{protocol,identity}` and identity contains provider, role, owner_id,
+1. `OpenOwnedSession` uses `{id,method,params}` where params contains
+   `protocol`, `identity` and an optional boolean `plan_snapshots`. The
+   Codex and Claude brokers emit plan metadata only when Runtime sends
+   `plan_snapshots: true`. The identity contains provider, role, owner_id,
    session_id, namespace, incarnation. Only provider `codex` is accepted. The
    response is `{id,result:{protocol,identity,metadata_only:true,owned_handle}}`.
    The handle is metadata correlation, never dispatch authority.

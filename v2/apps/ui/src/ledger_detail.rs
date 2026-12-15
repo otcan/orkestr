@@ -81,6 +81,16 @@ pub fn TaskDetail(
             if let Some(checkpoint) = task.checkpoint.as_deref() {
                 p { class: "ledger-checkpoint", strong { "Checkpoint: " } "{checkpoint}" }
             }
+            if let Some(plan) = detail.agent_plan.as_ref() {
+                if !plan.items.is_empty() {
+                    h4 { "Agent plan" }
+                    ol {
+                        for item in plan.items.iter() {
+                            li { "{item.text} · {plan_status(item.status)}" }
+                        }
+                    }
+                }
+            }
             if !options.is_empty() {
                 div { class: "ledger-actions", role: "group", "aria-label": "Task controls",
                     for (op, label) in options {
@@ -162,5 +172,14 @@ pub fn TaskDetail(
                 }
             }
         }
+    }
+}
+
+fn plan_status(status: orkestr_v2_contracts::ledger::LedgerAgentPlanStatus) -> &'static str {
+    use orkestr_v2_contracts::ledger::LedgerAgentPlanStatus::*;
+    match status {
+        Pending => "Pending",
+        InProgress => "In progress",
+        Completed => "Completed",
     }
 }

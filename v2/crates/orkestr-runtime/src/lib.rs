@@ -16,4 +16,5 @@ pub mod store_diagnostics;
 pub mod worker_sandbox;
 pub mod workspace_exec;
 
+mod agent_plan;
 mod setup_diagnostics;

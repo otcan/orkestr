@@ -11,6 +11,7 @@ use offline::OfflineState;
 /// Private owned-pipe framing state; a handle is not an execution capability.
 pub(crate) struct BrokerChannel {
     handle: String,
+    plan_snapshots: bool,
     offline: OfflineState,
     workspace_tool: WorkspaceState,
     desk: DeskState,
@@ -52,6 +53,7 @@ impl OwnedMetadataHandle {
     pub(crate) fn into_channel(self) -> BrokerChannel {
         BrokerChannel {
             handle: self._handle,
+            plan_snapshots: self.plan_snapshots,
             offline: OfflineState::default(),
             workspace_tool: WorkspaceState::default(),
             desk: DeskState::default(),
@@ -398,6 +400,19 @@ impl BrokerChannel {
             }
             if frame.get("id").is_some() {
                 return Err(Blocker::Protocol);
+            }
+            if frame.get("method").and_then(Value::as_str) == Some("turn/plan/updated") {
+                let params = &frame["params"];
+                let turn = params.get("turnId").and_then(Value::as_str);
+                return Ok((self.plan_snapshots
+                    && !self.terminal_observed
+                    && !self.cancellation_pending
+                    && self.native.is_some()
+                    && params.get("threadId").and_then(Value::as_str) == self.native.as_deref()
+                    && self.active_turn.is_some()
+                    && turn == self.active_turn.as_deref()
+                    && turn.is_some_and(|id| !self.retired_turns.contains(id)))
+                .then(|| frame.clone()));
             }
             if frame.get("method").and_then(Value::as_str) == Some("model/observed") {
                 // Evidence only: preserve all preparation/owned-handle fences

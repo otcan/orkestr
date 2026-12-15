@@ -17,12 +17,13 @@ class WorkerEntryTests(unittest.TestCase):
             for name,digest in manifest['files'].items():
                 self.assertEqual(hashlib.sha256((source/name).read_bytes()).hexdigest(),digest)
                 shutil.copy(source/name,stage/name)
-            subprocess.run(['/usr/bin/python3','-c',
+            env={'PATH':'/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1'}
+            subprocess.run(['/usr/bin/python3','-B','-c',
                 'import worker_server,offline_route,offline_tool'],cwd=stage,
-                env={'PATH':'/usr/bin:/bin'},check=True,timeout=3,capture_output=True)
+                env=env,check=True,timeout=3,capture_output=True)
             for argv in ([],['open-owned-session','--protocol','orkestr-v2-provider-broker-v1'],
                          ['open-owned-worker-session','--protocol','orkestr-v2-provider-broker-v1','--config','synthetic']):
-                result=subprocess.run(['/usr/bin/python3',str(stage/'worker_server.py'),*argv],
-                    cwd=stage,env={'PATH':'/usr/bin:/bin'},timeout=3,capture_output=True)
+                result=subprocess.run(['/usr/bin/python3','-B',str(stage/'worker_server.py'),*argv],
+                    cwd=stage,env=env,timeout=3,capture_output=True)
                 self.assertEqual(result.returncode,2)
                 self.assertEqual(result.stdout,b'');self.assertEqual(result.stderr,b'')

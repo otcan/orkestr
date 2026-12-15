@@ -7,10 +7,10 @@ IDENTITY = {"provider": "codex", "role": "deep", "owner_id": "synthetic-owner",
             "incarnation": "synthetic-boot"}
 
 
-def opened():
+def opened(**options):
     channel = Channel(Path("/synthetic/workspace"))
     _, response = channel.client({"id": 1, "method": "OpenOwnedSession",
-        "params": {"protocol": PROTOCOL, "identity": dict(IDENTITY)}})
+        "params": {"protocol": PROTOCOL, "identity": dict(IDENTITY), **options}})
     return channel, response["result"]["owned_handle"]
 
 

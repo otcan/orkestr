@@ -1,6 +1,7 @@
 //! Bounded Claude Code stream-JSON observations for one owned print invocation.
 //! No process launch, account check, input serialization, or execution authority.
 use crate::ports::Blocker;
+use orkestr_v2_contracts::ledger::LedgerAgentPlanItem;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -43,6 +44,7 @@ pub struct ClaudeRpc {
     telemetry_ids: HashSet<String>,
     models: orkestr_v2_contracts::ExecutionModels,
     model_observation: Option<orkestr_v2_contracts::ExecutionModelObservation>,
+    plan: Option<Vec<LedgerAgentPlanItem>>,
 }
 
 impl ClaudeRpc {
@@ -67,7 +69,12 @@ impl ClaudeRpc {
             telemetry_ids: HashSet::new(),
             models: Default::default(),
             model_observation: None,
+            plan: None,
         })
+    }
+
+    pub(crate) fn take_plan(&mut self) -> Option<Vec<LedgerAgentPlanItem>> {
+        self.plan.take()
     }
 
     /// Accept one complete line without its newline delimiter. The owner must
@@ -166,7 +173,14 @@ impl ClaudeRpc {
         {
             return Err(Blocker::Protocol);
         }
-        let value: Value = serde_json::from_str(line).map_err(|_| Blocker::Protocol)?;
+        let mut value: Value = serde_json::from_str(line).map_err(|_| Blocker::Protocol)?;
+        let plan = if value.get("type").and_then(Value::as_str) == Some("assistant") {
+            // Optional metadata has its own bounds. An invalid list cannot
+            // poison the sanitized reply or affect its evidence.
+            value.as_object_mut().and_then(|frame| frame.remove("plan"))
+        } else {
+            None
+        };
         bounded(&value, 0, &mut 0)?;
         if !value.is_object() {
             return Err(Blocker::Protocol);
@@ -234,7 +248,15 @@ impl ClaudeRpc {
             }
             // Housekeeping is not evidence of semantic progress or dispatch.
             "rate_limit_event" => Ok(None),
-            "assistant" | "user" => self.message(&value),
+            "assistant" | "user" => {
+                let observation = self.message(&value)?;
+                if !nested && !self.failure_seen {
+                    if let Some(items) = plan.and_then(crate::agent_plan::decode) {
+                        self.plan = Some(items);
+                    }
+                }
+                Ok(observation)
+            }
             "result" => self.result(&value, nested),
             _ => Err(Blocker::Unsupported),
         }
@@ -436,6 +458,8 @@ mod tests;
 
 #[cfg(test)]
 mod model_policy_tests;
+#[cfg(test)]
+mod plan_tests;
 mod telemetry;
 
 /// Map the broker's closed Claude error class to the presentation class.
