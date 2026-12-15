@@ -358,12 +358,12 @@ export async function jobsDecisionCards({ page, state, origin }) {
     await text('[aria-label="Owner decisions"] [data-request="R-18"]', approval.request.question);
     assert.equal(await page.$('[aria-label="Owner decisions"] [data-request="R-10"]'), null);
     await text(`${card} [data-request="R-10"]`, 'Work can continue.');
-    await text(`${card} dl`, 'Scheduled review');
-    await text(`${card} dl`, 'Continue weekday inbox triage and source checks.');
-    await text(`${card} details`, 'Listing B');
-    await text(`${card} details dl`, 'Notes from the thread');
-    await text(`${card} details dl`, 'Verify the original listing and recruiter before drafting.');
-    assert.equal(await page.$eval(`${card} > dl`, node => node.textContent.includes('Verify the original listing')), false);
+    await text(`${card} > details`, 'Scheduled review');
+    await text(`${card} > .goal-answers`, 'Continue weekday inbox triage and source checks.');
+    await text(`${card} > details`, 'Listing B');
+    await text(`${card} > details`, 'Notes from the thread');
+    await text(`${card} > details`, 'Verify the original listing and recruiter before drafting.');
+    assert.equal(await page.$eval(`${card} > .goal-answers`, node => node.textContent.includes('Verify the original listing')), false);
     assert.equal(await page.$$eval('[aria-label="Owner decisions"] [data-request]', cards => cards.length), 1);
     assert.equal(await page.$eval(`${card} details`, details => details.open), false);
     assert.equal(await page.$(`${card} [data-request="R-18"]`), null);
