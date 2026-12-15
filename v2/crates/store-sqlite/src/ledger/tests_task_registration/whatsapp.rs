@@ -1,4 +1,142 @@
 use super::*;
+use orkestr_v2_contracts::task_center::TaskCenterState;
+
+#[tokio::test]
+async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_blocked_runs() {
+    let lab = Lab::new().await;
+    let create = owner_create(lab.c.clone(), vec![]);
+    let active = TaskOwnerCreate {
+        start_now: true,
+        ..create.clone()
+    };
+    lab.owner("planned", LedgerCommand::TaskOwnerCreate(create))
+        .await
+        .unwrap();
+    lab.owner("active", LedgerCommand::TaskOwnerCreate(active.clone()))
+        .await
+        .unwrap();
+    let waiting = lab
+        .owner(
+            "waiting",
+            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                due_ms: Some(1),
+                ..active.clone()
+            }),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    let reason = format!("Sample   review {}", "é".repeat(100));
+    lab.owner(
+        "record-wait",
+        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            subject: WorkSubject::Task { id: waiting.id },
+            expected_revision: waiting.revision,
+            responsible: None,
+            next_check: None,
+            goal: None,
+            wait: Some(RecordedWait::Conditions {
+                conditions: vec![RecordedCondition {
+                    condition: "The *sample* review\u{202e} arrives from @123".into(),
+                    actor: ResponsibleParty::External {
+                        label: "Synthetic reviewer".into(),
+                    },
+                    reason,
+                    evidence_ids: vec![],
+                }],
+            }),
+        }),
+    )
+    .await
+    .unwrap();
+    let stalled = lab.task("recover-sample").await;
+    let dependent = lab.task("check-dependency").await;
+    lab.agent("record-dependency", record(dependent, "sample", None))
+        .await
+        .unwrap();
+    let dropped = lab
+        .owner("drop-me", LedgerCommand::TaskOwnerCreate(active))
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    lab.owner(
+        "drop",
+        LedgerCommand::TaskOwnerEdit(edit(&dropped, Some(OwnerTaskStatus::Dropped))),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE production_runs SET state='blocked' WHERE id=?")
+        .bind(lab.run.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+
+    let response = lab
+        .store()
+        .ledger_whatsapp_tasks(lab.case.adapter(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            response.open_count,
+            response.waiting_count,
+            response.stalled_count,
+            response.due_count
+        ),
+        (5, 2, 1, 1)
+    );
+    let web = lab
+        .store()
+        .task_center_conversation_tasks(
+            lab.case.browser(),
+            lab.case.owner(),
+            &lab.c,
+            &TaskListQuery::default(),
+        )
+        .await
+        .unwrap();
+    assert!(web.next_cursor.is_none());
+    let rows = || web.groups.iter().flat_map(|group| &group.tasks);
+    let web_waiting = rows()
+        .filter(|row| row.state == TaskCenterState::Waiting)
+        .count();
+    assert_eq!(web_waiting as u64, response.waiting_count);
+    let dependency = rows().find(|row| row.task_id == dependent).unwrap();
+    assert_eq!(dependency.state, TaskCenterState::Waiting);
+    assert_eq!(
+        lab.detail(dependent).await.task.control,
+        TaskControl::Enabled
+    );
+    assert_eq!(
+        dependency.waiting_for.as_deref(),
+        Some("The synthetic condition sample holds")
+    );
+    assert_eq!(
+        rows().find(|row| row.task_id == stalled).unwrap().state,
+        TaskCenterState::Stalled
+    );
+    let [planned, active, due, recovery, dependent] = response.tasks.as_slice() else {
+        panic!("expected five open tasks");
+    };
+    assert_eq!(planned.state, WhatsappTaskState::Planned);
+    assert_eq!(active.state, WhatsappTaskState::Waiting);
+    assert_eq!(active.waiting_reason, None);
+    assert_eq!(due.state, WhatsappTaskState::Due);
+    assert_eq!(
+        due.waiting_reason.as_deref(),
+        Some(format!("Sample review {}…", "é".repeat(85)).as_str())
+    );
+    assert_eq!(
+        due.resume_condition.as_deref(),
+        Some("The ＊sample＊ review arrives from ＠123")
+    );
+    assert_eq!(recovery.state, WhatsappTaskState::Stalled);
+    assert_eq!(recovery.title, lab.detail(stalled).await.task.title);
+    assert_eq!(recovery.waiting_reason, None);
+    assert_eq!(dependent.waiting_reason, dependency.waiting_for);
+}
 
 #[tokio::test]
 async fn task_registration_whatsapp_requires_real_adapter_owner_command() {

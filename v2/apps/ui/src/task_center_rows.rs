@@ -1,9 +1,11 @@
 use crate::{
     ledger_card::NeedsYouCard,
     ledger_detail::TaskDetail,
+    task_api::Status,
     task_center_client::{self, BrowserTaskCenter},
     task_center_controller::{use_pages, TaskCenterAccess},
     task_center_goals::check_label,
+    task_panel::StatusPill,
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
@@ -300,10 +302,16 @@ fn TaskItem(row: TaskRow) -> Element {
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
                 if show_internal_work {
-                    span { class: "task-center-chip", "Working internally" }
+                    StatusPill { status: Status::Active, label: state_label(TaskCenterState::Working).to_owned() }
                 }
                 if !show_internal_work || !matches!(row.state, TaskCenterState::Unknown | TaskCenterState::Working) {
-                    span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
+                    match row.state {
+                        TaskCenterState::Working => rsx! { StatusPill { status: Status::Active, label: state_label(row.state).to_owned() } },
+                        TaskCenterState::Waiting => rsx! { StatusPill { status: Status::Waiting } },
+                        TaskCenterState::Stalled => rsx! { StatusPill { status: Status::Stalled } },
+                        TaskCenterState::Completed => rsx! { StatusPill { status: Status::Done, label: state_label(row.state).to_owned() } },
+                        state => rsx! { span { class: "task-center-chip", "data-state": state_slug(state), "{state_label(state)}" } },
+                    }
                 }
             }
             if let Some(signal) = row.signals.rows.first() {

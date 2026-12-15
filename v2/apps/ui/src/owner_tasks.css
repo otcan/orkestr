@@ -23,10 +23,20 @@
 .owner-task-row:hover, .owner-task-row:focus-visible { background: var(--surface-2); }
 .owner-task-ref { color: var(--accent-text); }
 .owner-task-title, .owner-task-plan li, .owner-task-dialog { overflow-wrap: anywhere; }
-.owner-task-status[data-state=active] { color: var(--accent-text); background: var(--accent-soft); }
-.owner-task-status[data-state=waiting] { color: var(--info-text); background: var(--info-soft); }
-.owner-task-status[data-state=stalled] { color: var(--warn-text); background: var(--warn-soft); }
-.owner-task-status[data-state=dropped] { color: var(--muted); }
+.owner-task-status {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    white-space: nowrap;
+}
+.owner-task-status[data-state=planned] { color: var(--task-planned-text); background: var(--task-planned-soft); }
+.owner-task-status[data-state=active] { color: var(--task-active-text); background: var(--task-active-soft); }
+.owner-task-status[data-state=waiting] { color: var(--task-waiting-text); background: var(--task-waiting-soft); }
+.owner-task-status[data-state=stalled] { color: var(--task-stalled-text); background: var(--task-stalled-soft); }
+.owner-task-status:is([data-state=done], [data-state=dropped]) { color: var(--muted); background: var(--surface-2); }
+.owner-task-counts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .15rem .4rem; }
+.owner-task-counts > .ledger-meta { color: var(--text); white-space: nowrap; }
+.choice-body > [data-task-slot="sidebar-open-task-count"]:not(:has(.owner-task-counts)) { display: none; }
 .owner-task-plan { margin: .15rem 0 .45rem; padding: .4rem; border-radius: var(--radius-sm); background: var(--surface-2); }
 .owner-task-plan p { margin: 0 0 .25rem; }
 .owner-task-plan li { display: flex; gap: .35rem; font-size: .8rem; }

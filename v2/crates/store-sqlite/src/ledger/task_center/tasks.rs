@@ -2,11 +2,14 @@ use super::{
     links::{page_links, RowLinks},
     page::Page,
     snapshot, sql,
-    state::{derive_status, owner_status, Status, Subject},
+    state::{derive_status, owner_status, Status, Subject, TaskFacts},
     unavailable, visible_conversation, Conn, ResourceError, Result,
 };
 use orkestr_v2_contracts::{
-    ledger::{task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
+    ledger::{
+        task_ref, Evidence, LedgerRequestId, LedgerTaskId, RecordedWait, TaskCompletion,
+        LEDGER_PAGE_MAX,
+    },
     task_center::{
         TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow,
         TaskRuntimeObservation,
@@ -15,6 +18,62 @@ use orkestr_v2_contracts::{
 };
 use std::{cmp::Reverse, collections::BTreeMap, fmt, str::FromStr};
 use uuid::Uuid;
+
+#[derive(sqlx::FromRow)]
+struct OpenTaskFacts {
+    number: i64,
+    #[sqlx(flatten)]
+    facts: TaskFacts,
+    dependency_description: Option<String>,
+    work_fields: Option<String>,
+}
+
+pub(in crate::ledger) struct OpenTaskStatus {
+    pub state: TaskCenterState,
+    pub wait: Option<(RecordedWait, Option<String>)>,
+}
+
+pub(in crate::ledger) async fn open_task_statuses(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    now: i64,
+) -> Result<BTreeMap<i64, OpenTaskStatus>> {
+    let rows: Vec<OpenTaskFacts> = sqlx::query_as(&sql::open_task_facts())
+        .bind(owner)
+        .bind(now)
+        .bind(conversation)
+        .fetch_all(c)
+        .await
+        .map_err(unavailable)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let status = derive_status(Subject::Task(&row.facts));
+            let wait = (status.state == TaskCenterState::Waiting).then(|| {
+                let fields = super::super::work::decode_summary_fields(row.work_fields.as_deref());
+                (
+                    fields.wait,
+                    waiting_description(status, row.dependency_description),
+                )
+            });
+            (
+                row.number,
+                OpenTaskStatus {
+                    state: status.state,
+                    wait,
+                },
+            )
+        })
+        .collect())
+}
+
+fn waiting_description(status: Status, dependency: Option<String>) -> Option<String> {
+    dependency.or_else(|| match status.state {
+        TaskCenterState::Waiting | TaskCenterState::Stalled => status.reason.map(str::to_owned),
+        _ => None,
+    })
+}
 
 /// Urgent first, then earliest deadline, then newest update and task number.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -273,15 +332,7 @@ async fn project(
     let primary_request = if asking_owner { requests.first() } else { None };
     let waiting_for = primary_request
         .map(|(_, question, _)| question.clone())
-        .or(details.dependency)
-        .or_else(|| {
-            matches!(
-                status.state,
-                TaskCenterState::Waiting | TaskCenterState::Stalled
-            )
-            .then(|| status.reason.map(str::to_owned))
-            .flatten()
-        });
+        .or_else(|| waiting_description(status, details.dependency));
     let subject = orkestr_v2_contracts::ledger::WorkSubject::Task { id: task_id };
     let work_fields = super::super::work::summary_fields(c, owner, subject).await?;
     let last_verified_progress =
