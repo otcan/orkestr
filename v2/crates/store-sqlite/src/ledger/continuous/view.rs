@@ -212,6 +212,10 @@ async fn outcome(
         }
     }
     let (reason, message) = match decision {
+        None if row.recovery_hold.as_deref() == Some("continuous_planning_stuck") => (
+            "continuous_planning_stuck",
+            "Continuous work is stuck. The planning turn ended with no next action.".into(),
+        ),
         None if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) => (
             CONTINUOUS_NO_PROGRESS,
             format!("No progress after two attempts. No authorized alternate was recorded. Last tried: {}.",

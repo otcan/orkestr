@@ -1,7 +1,16 @@
 use super::*;
 
 #[tokio::test]
-async fn continuous_missing_decision_recovers_one_planning_turn_without_replaying_work() {
+async fn continuous_planning_without_a_decision_stops_visibly_without_asking_the_owner() {
+    finish_without_decision(false).await;
+}
+
+#[tokio::test]
+async fn continuous_planning_preserves_one_existing_concrete_owner_approval() {
+    finish_without_decision(true).await;
+}
+
+async fn finish_without_decision(open_approval: bool) {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 1).await;
     let result = evidence(&lab, goal, task, "failed").await;
@@ -34,6 +43,18 @@ async fn continuous_missing_decision_recovers_one_planning_turn_without_replayin
     ).fetch_one(&lab.store().pool).await.unwrap();
     assert!(planning.contains("Do not repeat the underlying task"));
     lab.case.run_queued_turn(&lab.c, "planning").await;
+    let request = if open_approval {
+        Some(
+            lab.open(
+                "approve-source",
+                approval("approve-source", Some(task), 'c'),
+            )
+            .await
+            .id,
+        )
+    } else {
+        None
+    };
     lab.case
         .finish_turn(&lab.c, "planning-without-decision")
         .await;
@@ -58,21 +79,30 @@ async fn continuous_missing_decision_recovers_one_planning_turn_without_replayin
     );
     sup.retire_timer_supervisor().await.unwrap();
     assert_eq!(
-        lab.count(
-            "SELECT count(*) FROM ledger_requests WHERE request_key LIKE 'continuous-direction:%'"
-        )
-        .await,
+        lab.count("SELECT count(*) FROM ledger_system_continuations")
+            .await,
         1
     );
-    let page = lab
-        .store()
-        .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
-        .await
-        .unwrap();
+    let requests = lab.detail(task).await.requests;
     assert_eq!(
-        page.goals[0].continuous.as_ref().unwrap().hold.as_deref(),
-        Some("continuous_needs_owner")
+        requests
+            .iter()
+            .map(|request| request.id)
+            .collect::<Vec<_>>(),
+        request.into_iter().collect::<Vec<_>>()
     );
+    let status = super::outcomes::status(&lab).await;
+    if let Some(request_id) = request {
+        assert_eq!(status.hold.as_deref(), Some("continuous_needs_owner"));
+        assert_eq!(
+            status.latest.unwrap().decision,
+            Some(IterationDecision::OwnerRequest { request_id })
+        );
+    } else {
+        assert_eq!(status.hold.as_deref(), Some("continuous_planning_stuck"));
+        assert!(status.status_line.unwrap().contains("no next action"));
+        assert!(status.owner_question.is_none());
+    }
     lab.finish().await;
 }
 
