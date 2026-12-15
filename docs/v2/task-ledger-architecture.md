@@ -858,9 +858,16 @@ Startup reconciles legacy goal JSON `linked_task_ids` with the Tasks link table.
 An earlier `task.owner_edited` event makes a legacy-only link ambiguous.
 The event records the same history for a title, due date, or status edit and an
 unlink, so startup skips the candidate. Existing canonical links and the legacy
-JSON are preserved. The `task_links_backfilled` marker records completed
-reconciliation, even when every candidate was skipped. Its `migrated` count
-and the backfill total count only newly inserted link rows.
+JSON are preserved. Version 2 of the internal `task_links_backfilled` marker
+records each unresolved candidate's `task_id` and `ambiguous_owner_edit` reason.
+Its status is `needs_reconciliation` when unresolved candidates are recorded;
+`complete` means no ambiguous candidates were found. Canonical assignments and
+explicit `task.goal_set` or `task.not_a_task` history take precedence and are
+not unresolved candidates. The `migrated` count records inserted link rows,
+separately from unresolved candidates. Startup upgrades older markers without
+retrying their imports, preserves their recorded counts (null for an older
+boolean marker with no count), and leaves version 2 markers unchanged on
+restart. Ambiguity never authorizes an automatic relink.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
 apply installed down-steps in descending migration order. The goal guard
