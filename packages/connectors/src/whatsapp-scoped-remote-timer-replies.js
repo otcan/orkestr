@@ -231,7 +231,7 @@ export function createRemoteTimerReplies({config, api, send, formatter, env, now
     // Report the confirmed send; a failed report retries next tick without resending.
     const requestIds = chunks.map((_, i) => baseId + ':' + i).filter(id => proofs.get(id)?.state === 'sent');
     if (!requestIds.length) { await close(threadId, event, answer, 'suppressed', 'expired', 'expired'); return sent; }
-    const part = needsYouReplyPart(requestIds.map(id => decodeReplyEntry(proofs.get(id).text)), answer.text);
+    const part = needsYouReplyPart(requestIds.map(id => decodeReplyEntry(proofs.get(id).text)), answer.text, answer.remoteLedgerFooter);
     const footer = part === null ? {} : {footerMessageIds: part < 0 ? [] : proofs.receipts([requestIds[part]])};
     const deliveredAt = work ? proofs.workSentAt(requestIds.at(-1)) : at();
     if (!deliveredAt) throw new Error('work_delivery_receipt_missing');

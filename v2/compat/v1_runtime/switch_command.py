@@ -16,11 +16,12 @@ COORDINATION.md line; the adapter also logs one `SWITCH` line per call.
   /switch <model|default> [effort] [all | for claude] [from <old>]
 """
 import json
-import os
 import re
 import time
 import uuid
 
+from . import adapter_commands
+from .adapter_commands import mark, pending  # noqa: F401 (re-exported)
 from .participants import split_header
 from .switch_tool import Switcher, first_line, log, plan_lines, planned_count, reason  # noqa: F401 (re-exported)
 
@@ -66,12 +67,12 @@ class Invalid(ValueError):
     pass
 
 
-def command_text(text):
+def command_text(text, matcher=COMMAND):
     """The message without the relay's `[WhatsApp: <group>]` header, or None."""
     if not isinstance(text, str):
         return None
     body = split_header(text)[1].strip()
-    return body if COMMAND.match(body) else None
+    return body if matcher.match(body) else None
 
 
 def denied(value):
@@ -386,33 +387,6 @@ def pop_pending(ledger):
 
 # ------------------------------------------------------------------ ledger glue
 
-def pending(ledger):
-    with ledger.connect() as db:
-        rows = db.execute("SELECT data FROM inputs WHERE json_extract(data,'$.command.state') IN ('queued','started') "
-                          "ORDER BY rowid LIMIT 8").fetchall()
-    return [json.loads(row[0]) for row in rows]
-
-
-def mark(ledger, data, state, **extra):
-    with ledger.connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        data["command"].update(state=state, **extra)
-        ledger.save(data, db)
-
-
-def reply(ledger, data, text):
-    """Export the command's one reply as its final answer (the server delivers it as usual)."""
-    with ledger.connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        message = {"id": str(uuid.uuid5(NAMESPACE, data["remote_id"])), "role": "assistant", "state": "completed",
-                   "phase": "final_answer", "kind": "notice", "source": "rust-v2-adapter", "command": "switch",
-                   "parentMessageId": data["remote_id"], "text": text + FOOTER}
-        data["command"].update(state="answered", answered_at=time.time())
-        ledger.save(data, db)
-        ledger._export(db, data, "final", "final:" + data["remote_id"], message)
-    return message
-
-
 def thread_status(worker, data):
     command = data["command"]
     if ((data.get("author") or {}).get("role") != "owner" or data.get("origin")
@@ -428,33 +402,24 @@ def thread_status(worker, data):
     return "I couldn't verify this thread’s status. No work was started."
 
 
-def drive(worker, now=None):
-    """Answer this binding's stored /switch commands. True when one was handled."""
+def handle(worker, data, recovering=False, now=None):
     ledger = worker.ledger
-    if not getattr(ledger, "commands_due", True):
-        return False
-    rows = pending(ledger)
-    if not rows:
-        ledger.commands_due = False
-        return False
-    switcher = getattr(worker, "switcher", None) or Switcher()
-    for data in rows:
-        if data["command"]["text"].lower() == "/status":
-            # Safe to reread after interruption. The stable export ID deduplicates delivery.
-            reply(ledger, data, thread_status(worker, data))
-            continue
-        if data["command"].get("state") == "started":
-            # A pass (or the adapter) stopped while this command ran, before its
-            # reply was saved: never re-run an apply blindly (a second `back`
-            # would undo one more switch).
-            reply(ledger, data, "The adapter restarted while this /switch was running, so it may or may not have "
-                                "applied. Check with /switch status.")
-            continue
-        mark(ledger, data, "started", started_at=time.time(), pid=os.getpid())
+    if data["command"]["text"].lower() == "/status":
+        text = thread_status(worker, data)
+    elif recovering:
+        # Running a second /switch back could undo one more switch.
+        text = ("The adapter restarted while this /switch was running, so it may or may not have "
+                "applied. Check with /switch status.")
+    else:
+        switcher = getattr(worker, "switcher", None) or Switcher()
         try:
             text = answer(switcher, ledger, data, now)
         except Exception as error:  # A reply is owed whatever failed.
             log(data["command"]["conversation"], ["error"], type(error).__name__)
             text = "❌ /switch failed (%s). Nothing is retried; check /switch status." % type(error).__name__
-        reply(ledger, data, text)
-    return True
+    return adapter_commands.reply(ledger, data, text, NAMESPACE, FOOTER)
+
+
+def drive(worker, now=None):
+    """Answer only the switch commands of this binding."""
+    return adapter_commands.drive(worker, {"switch": lambda worker, data, recovering: handle(worker, data, recovering, now)})

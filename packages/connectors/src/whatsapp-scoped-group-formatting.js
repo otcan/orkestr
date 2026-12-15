@@ -191,18 +191,28 @@ const needsYouBlock = text => String(text || '').trim().match(
   /\n\n(—\n\*Needs you here \([1-9]\d*\)\*\n[^\n]+(?:\n[^\n]+){0,3})$/,
 )?.[1];
 
+function finalLedgerSuffix(text, footer) {
+  return typeof footer === 'string' && footer.length > 0 && footer.length <= 360
+    && !/[\r\n\u2028\u2029]/u.test(footer) && text.endsWith(`\n\n${footer}`) ? `\n\n${footer}` : '';
+}
+
 // Null means there was no footer. A missing part (-1) has no provider receipt.
-export function needsYouReplyPart(entries, text) {
-  const footer = needsYouBlock(text);
+export function needsYouReplyPart(entries, text, ledgerFooter) {
+  const body = String(text || '').trimEnd();
+  const suffix = finalLedgerSuffix(body, ledgerFooter);
+  const footer = needsYouBlock(suffix ? body.slice(0, -suffix.length) : body);
   return footer ? entries.findLastIndex(entry => typeof entry === 'string' && entry.includes(`\n\n${footer}`)) : null;
 }
 
 export function scopedGroupReplyChunks({text, message, thread, messages, config, formatter, env = process.env, deliveryType = 'final'}) {
-  const needsYou = ['final', 'timer_reply'].includes(deliveryType) ? needsYouBlock(text) : null;
-  const withoutQuestions = needsYou ? text.trim().slice(0, -needsYou.length).trimEnd() : text;
+  const final = ['final', 'timer_reply'].includes(deliveryType);
+  const ledger = final ? finalLedgerSuffix(text.trimEnd(), message?.remoteLedgerFooter) : '';
+  const bodyWithQuestions = ledger ? text.trimEnd().slice(0, -ledger.length) : text;
+  const needsYou = final ? needsYouBlock(bodyWithQuestions) : null;
+  const withoutQuestions = needsYou ? bodyWithQuestions.trim().slice(0, -needsYou.length).trimEnd() : bodyWithQuestions;
   // Keep the bounded display block on the last part, outside the body
   // budget. The separate Needs you suffix retains its own receipt identity.
-  const work = ['final', 'timer_reply'].includes(deliveryType)
+  const work = final
     ? withoutQuestions.match(/\n\n(—\n\*This thread\*(?:\n(?:🔵 Working|🟢 Verified|🟡 Waiting|🔴 Blocked|🟠 Needs you) · [^\n]{1,140}){1,5})$/u)?.[1] : null;
   const draft = work ? withoutQuestions.slice(0, -work.length).trimEnd() : withoutQuestions;
   const clean = formatter ? formatter.stripWhatsAppDebugFooter(draft) : draft;
@@ -217,6 +227,7 @@ export function scopedGroupReplyChunks({text, message, thread, messages, config,
     if (footer.length > SCOPED_FOOTER_MAX_CHARS) throw new Error('group_footer_too_large');
     suffix = `\n\n${footer}`;
   }
+  suffix = ledger + suffix;
   if (needsYou) suffix = `\n\n${needsYou}${suffix}`;
   if (work) suffix = `\n\n${work}${suffix}`;
   // Entries are exactly what is sent: the bridge trims outbound text, so an
@@ -228,9 +239,10 @@ export function scopedGroupReplyChunks({text, message, thread, messages, config,
   const marker = `\n\n${SCOPED_ATTACHED_MARKER}`;
   // A footer already embedded at the end of the reply text (a final "dbg:"
   // block of up to five lines) stays on the message too, not only in the file.
-  const embedded = suffix ? null : body.match(/\n\n((?:dbg: |🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n[^\n]+){0,4})$/);
-  if (embedded && embedded[1].length <= SCOPED_FOOTER_MAX_CHARS) suffix = `\n\n${embedded[1]}`;
-  const lead = embedded && suffix ? body.slice(0, embedded.index).trimEnd() : body;
+  const embedded = suffix === ledger ? body.match(/\n\n((?:dbg: |🤖 |⚡ Quick:|🧠 (?:Deep|Coordinator):)[^\n]*(?:\n[^\n]+){0,4})$/) : null;
+  const keepEmbedded = embedded && embedded[1].length <= SCOPED_FOOTER_MAX_CHARS;
+  if (keepEmbedded) suffix += `\n\n${embedded[1]}`;
+  const lead = keepEmbedded ? body.slice(0, embedded.index).trimEnd() : body;
   // The budget counts the reply text, not an embedded footer.
   if (lead.length <= limit) {
     // Every part carries the reply prefix; the reply's own leading prefix is

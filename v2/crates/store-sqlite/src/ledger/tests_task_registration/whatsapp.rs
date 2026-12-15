@@ -139,6 +139,58 @@ async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_block
 }
 
 #[tokio::test]
+async fn whatsapp_task_source_is_idempotent_and_retired_before_commit() {
+    let lab = Lab::new().await;
+    let store = lab.store();
+    let owner = lab.case.owner();
+    let adapter = lab.case.adapter();
+    let source = WhatsappTaskSource {
+        command_id: Uuid::new_v4(),
+        kind: WhatsappTaskCommandKind::Drop,
+        task_n: 1,
+    };
+    let register =
+        |credential| store.ledger_whatsapp_task_source(credential, owner, &lab.c, &source);
+    let (first, replay) = tokio::join!(register(adapter), register(adapter));
+    let (message, first_duplicate) = first.unwrap();
+    let (same, replay_duplicate) = replay.unwrap();
+    assert_eq!(message, same);
+    assert_ne!(first_duplicate, replay_duplicate);
+    let row: (String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT m.text,i.state,s.owner_input_source,i.admitted_run_id FROM messages m
+         JOIN message_request_sources s ON s.message_id=m.id JOIN reasoning_inbox i ON i.message_id=m.id
+         WHERE m.id=?",
+    )
+    .bind(message.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "drop T-1".into(),
+            "retired".into(),
+            "whatsapp_adapter".into(),
+            None
+        )
+    );
+    assert!(matches!(
+        store
+            .ledger_whatsapp_task_source(
+                adapter,
+                owner,
+                &lab.c,
+                &WhatsappTaskSource {
+                    task_n: 2,
+                    ..source
+                }
+            )
+            .await,
+        Err(ResourceError::Conflict("ledger_source_key_conflict"))
+    ));
+}
+
+#[tokio::test]
 async fn task_registration_whatsapp_requires_real_adapter_owner_command() {
     let lab = Lab::new().await;
     let one = lab

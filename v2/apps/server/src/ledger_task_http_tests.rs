@@ -176,6 +176,12 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
         send(&case.state, "GET", &path, &[&case.auth()], "").await.0,
         403
     );
+    let sources = format!("{path}/sources");
+    let command_id = uuid::Uuid::new_v4();
+    let registration = json!({"command_id": command_id, "kind": "done", "task_n": 1}).to_string();
+    let (status, error) = owner_post(&case, &sources, &registration).await;
+    assert_eq!(status, 403, "{error}");
+    assert_eq!(error["code"], "adapter_required");
     let service_token = "a".repeat(64);
     let adapter_cookie = "b".repeat(64);
     let store = &case.state.store;
@@ -214,26 +220,39 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
         "Waiting for the review"
     );
     assert_eq!(value["tasks"][1]["resume_condition"], "Review arrives");
-    let (status, source) = owner_post(
-        &adapter,
-        &adapter.path("/messages"),
-        &json!({
-            "client_message_id": "adapter-task-done", "author": "owner", "text": "done T-1",
-        })
-        .to_string(),
-    )
-    .await;
-    assert_eq!(status, 202, "{source}");
-    let command = json!({"command_id": "done-in-wa", "source_message_id": source["message_id"],
+    let (status, source) = owner_post(&adapter, &sources, &registration).await;
+    assert_eq!(status, 201, "{source}");
+    assert_eq!(
+        owner_post(&adapter, &sources, &registration).await,
+        (200, source.clone())
+    );
+    let commands = format!("{path}/commands");
+    let unregistered = json!({"command_id": command_id, "source_message_id": uuid::Uuid::new_v4(),
         "kind": "done", "task_n": 1})
     .to_string();
-    let (status, value) = owner_post(&adapter, &format!("{path}/commands"), &command).await;
+    let (status, error) = owner_post(&adapter, &commands, &unregistered).await;
+    assert_eq!(status, 409, "{error}");
+    assert_eq!(error["code"], "ledger_source_not_owner");
+    let command = json!({"command_id": command_id, "source_message_id": source["message_id"],
+        "kind": "done", "task_n": 1})
+    .to_string();
+    let (status, value) = owner_post(&adapter, &commands, &command).await;
     assert_eq!(status, 201, "{value}");
     assert_eq!(value["task"]["lifecycle"], "completed");
-    assert_eq!(
-        owner_post(&adapter, &format!("{path}/commands"), &command)
-            .await
-            .0,
-        200
-    );
+    let (status, replay) = owner_post(&adapter, &commands, &command).await;
+    assert_eq!(status, 200);
+    assert_eq!(replay["task"], value["task"]);
+    assert_eq!(replay["duplicate"], true);
+
+    let command_id = uuid::Uuid::new_v4();
+    let registration =
+        json!({"command_id": command_id, "kind": "drop", "task_n": 9999}).to_string();
+    let (status, source) = owner_post(&adapter, &sources, &registration).await;
+    assert_eq!(status, 201, "{source}");
+    let missing = json!({"command_id": command_id, "source_message_id": source["message_id"],
+        "kind": "drop", "task_n": 9999})
+    .to_string();
+    let (status, error) = owner_post(&adapter, &commands, &missing).await;
+    assert_eq!(status, 404, "{error}");
+    assert_eq!(error["code"], "ledger_not_found");
 }
