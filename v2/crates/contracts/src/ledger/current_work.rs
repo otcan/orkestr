@@ -7,7 +7,12 @@ pub struct CurrentWork {
     pub state: CurrentWorkState,
     pub conversation_id: uuid::Uuid,
     pub run_id: uuid::Uuid,
+    /// Current scope, including the latest acknowledged steer.
     pub input_message_id: uuid::Uuid,
+    /// Original input of this run, used by `work.commit.next`. Missing when
+    /// unavailable or read from an older projection; never infer it from scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_input_message_id: Option<uuid::Uuid>,
     pub observed_ms: Option<i64>,
     pub snapshot_sequence: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

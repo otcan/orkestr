@@ -872,9 +872,12 @@ the scoped snapshot.
 `ledger.py work-commit --file payload.json` takes the `run_id` and
 `work_revision` from the read as `source_run_id` and
 `expected_work_revision`. Send up to eight typed changes and, optionally,
-the existing turn disposition as `next`. When supplying a disposition,
-use the original input from the scoped snapshot and the read's
-`run_disposition` revision. Its task revisions describe state after the
+the existing turn disposition as `next`. The read's `input_message_id`
+tracks the acknowledged steering scope; `run_input_message_id` retains
+the original run input for `next.input_message_id`. Use the read's
+`work_revision.run_disposition` as the disposition revision. Older
+projections without the original input require the scoped snapshot;
+never infer the original input from a steer. Task revisions describe state after the
 commit's changes. Changes and disposition share a transaction. Keep the
 printed command ID for retries. After a revision conflict, read again and
 reconcile with the current work before submitting a new command.
@@ -885,6 +888,14 @@ provenance alongside the original task and goal-link authors. Existing
 admission checks continue to govern execution. A newly organized task has
 an advisory next step. A time wait returns the existing scheduler receipt
 when the wait is scheduled.
+
+If automatic continuations are disabled, a valid timed wait in a work
+commit records `ledger_system_continuations_off` in its nested receipt
+and the parent receipt. Other valid changes survive, no wait or continuation
+is created, and retries replay that recorded hold even if policy changes.
+Validation, scope, revision and Stop errors still roll back the whole batch.
+The existing versioned helper guide includes these commands, so resumed
+agents can detect an instruction change with `instructions --version`.
 
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
 apply installed down-steps in descending migration order. The goal guard

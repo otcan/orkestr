@@ -108,7 +108,21 @@ pub(super) async fn commit(
                 existing(c, &part, LedgerCommand::DependencyRecord(change.clone())).await?
             }
             WorkChange::Wait(change) => {
-                existing(c, &part, LedgerCommand::TaskWait(change.clone())).await?
+                match existing(c, &part, LedgerCommand::TaskWait(change.clone())).await {
+                    Ok(wait) => wait,
+                    Err(ResourceError::Conflict("ledger_system_continuations_off")) => {
+                        // TaskWait checked scope and range before this policy refusal,
+                        // without writing a wait. Keep valid results and record the
+                        // refusal in the immutable parent receipt; schedule nothing.
+                        let task = rows::load_task(c, &ctx.owner, change.task_id.0).await?;
+                        let mut held = part.receipt("task.wait");
+                        held.task = Some(rows::ref_of_task(&task));
+                        held.note = Some("ledger_system_continuations_off".into());
+                        receipt.note = held.note.clone();
+                        held
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             WorkChange::OpenRequest(change) => {
                 existing(c, &part, LedgerCommand::RequestOpen(change.clone())).await?
@@ -134,7 +148,7 @@ pub(super) async fn commit(
         receipt.turn_disposition = next.turn_disposition;
         receipt.applied |= next.applied;
     }
-    if !receipt.applied {
+    if !receipt.applied && receipt.note.is_none() {
         receipt.note = Some("unchanged".into());
     }
     Ok(receipt)

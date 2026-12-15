@@ -24,6 +24,17 @@ async fn read_focused(
     focus: Option<CurrentWorkFocus>,
 ) -> Result<CurrentWork> {
     let conversation_id = conversation.parse().map_err(unavailable)?;
+    // Both scoped refresh and snapshots use this projector. The current
+    // scope may be a steer; disposition identity stays with the original run.
+    let run_input: String = sqlx::query_scalar(
+        "SELECT message_id FROM production_runs WHERE owner_id=? AND conversation_id=? AND id=?",
+    )
+    .bind(owner)
+    .bind(conversation)
+    .bind(run.to_string())
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
     let source = input.to_string();
     let linked: Vec<String> = sqlx::query_scalar(
         "SELECT t.id FROM ledger_tasks t
@@ -210,6 +221,7 @@ async fn read_focused(
     unassigned_work.truncate(CONTEXT_ROWS as usize);
     Ok(CurrentWork {
         state: CurrentWorkState::Available,
+        run_input_message_id: Some(run_input.parse().map_err(unavailable)?),
         observed_ms: Some(observed_ms),
         snapshot_sequence: Some(event_sequence(c, owner).await?),
         work_revision: Some(work_contract::revision(c, owner, conversation, run, input).await?),
@@ -302,6 +314,7 @@ pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> C
         conversation_id: conversation,
         run_id: run,
         input_message_id: input,
+        run_input_message_id: None,
         observed_ms: None,
         snapshot_sequence: None,
         work_revision: None,

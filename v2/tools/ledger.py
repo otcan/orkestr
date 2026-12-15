@@ -5,7 +5,7 @@ Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
-goal-iteration-result, goal-iteration-decide, work-fields, work-evidence, work-progress, work-unassigned, instructions (see `ledger.py SUBCOMMAND
+goal-iteration-result, goal-iteration-decide, work-read, work-commit, work-fields, work-evidence, work-progress, work-unassigned, instructions [--version] (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
@@ -52,11 +52,13 @@ REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
 OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
-AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS
+AGENT_INSTRUCTIONS = (WAITS.AGENT_INSTRUCTIONS + WORK.INSTRUCTIONS
+                      + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS)
+INSTRUCTIONS_VERSION = hashlib.sha256(AGENT_INSTRUCTIONS.encode()).hexdigest()[:12]
 
 
 def agent_instructions(args):
-    return AGENT_INSTRUCTIONS.format(
+    return f'Ledger instructions v{INSTRUCTIONS_VERSION}\n\n' + AGENT_INSTRUCTIONS.format(
         grant_dir=os.environ.get('ORKESTR_V2_AGENT_TIMER_GRANT_DIR') or '<grant dir>',
         tool=os.path.abspath(__file__), url=args.v2_url or '<v2 url>',
         conversation=args.conversation or '<conversation id>')
@@ -378,7 +380,8 @@ def parser():
         return p
 
     sub.add_parser('snapshot').add_argument('--json', action='store_true', help='print the raw snapshot JSON')
-    sub.add_parser('instructions')
+    sub.add_parser('instructions').add_argument('--version', action='store_true',
+                                               help='print only the current guide revision; no grant or server needed')
     p = sub.add_parser('work-read', help='read current thread work or focus on a scoped item')
     focus = p.add_mutually_exclusive_group()
     focus.add_argument('--task')
@@ -455,6 +458,8 @@ def fail(failure, command_id=None):
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.action == 'instructions':
+        if args.version:
+            return print(INSTRUCTIONS_VERSION) or 0
         return print(agent_instructions(args), end='') or 0
     command_id = None
     try:

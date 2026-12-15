@@ -1,7 +1,33 @@
-"""Agent-side arguments for optional Task Center metadata."""
+"""Arguments and guidance for the canonical thread work helper."""
 import datetime as dt
 import json
 import sys
+
+INSTRUCTIONS = """
+
+Current thread work (primary Deep agent):
+Read bounded current work, or focus with --task, --goal or --request:
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {url} --conversation {conversation} work-read
+Commit related facts and an optional next disposition together:
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {url} --conversation {conversation} work-commit --command-id STABLE_ID --file COMMIT.json
+The JSON payload contains source_run_id, expected_work_revision, at most eight
+typed changes, and optional next. Copy run_id and the complete work_revision
+from work-read; omitted fields stay unchanged. input_message_id and
+work_revision.scope_message_id identify the acknowledged steering scope.
+Use run_input_message_id for next.input_message_id and run_id for next.run_id;
+next.expected_revision is work_revision.run_disposition. Task revisions in
+next describe the tasks after preceding changes. A full snapshot supplies the
+original input on older servers that omit run_input_message_id.
+After a lost response, retry the same payload with the same command ID. After
+a revision conflict, reread the affected work and use a new command ID for the
+revised batch. A refused timed continuation can retain valid results with a
+ledger_system_continuations_off note; inspect the receipt, never claim that a
+held step started. Validation and scope conflicts roll back the batch.
+Follow-on tasks keep agent authorship. An owner source is checked provenance,
+not approval for new methods, spending, outreach or permission changes.
+Keep routine receipts internal. Snapshot and individual commands remain
+fallbacks; there is no need to create a task for an informational exchange.
+"""
 
 ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned', 'work-commit')
 EVIDENCE_KINDS = ('message', 'run', 'pull_request', 'task', 'request', 'dependency', 'thread_ask', 'receipt')

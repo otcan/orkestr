@@ -309,6 +309,8 @@ async fn work_contract_retries_and_equivalent_keys_create_no_duplicate_task() {
     );
 }
 
+mod held_wait;
+mod scope;
 mod transaction;
 
 pub(super) async fn downgrade_empty_work_contract(c: &mut Conn) {
