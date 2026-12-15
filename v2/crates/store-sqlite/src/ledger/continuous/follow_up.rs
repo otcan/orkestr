@@ -160,7 +160,14 @@ pub(in crate::ledger) async fn decide(
     }
     let mut scheduled_wait = None;
     let continuation = match &mut decision {
-        IterationDecision::Continue { .. } => {
+        IterationDecision::Continue { action, .. } => {
+            if actions::gates(c, owner, &goal, &policy.task_id)
+                .await?
+                .iter()
+                .any(|gate| gate.blocks(action))
+            {
+                return Err(ResourceError::Conflict("continuous_action_gated"));
+            }
             Some(wake(c, &ctx.log(), &policy, &iteration, run, input, false).await?)
         }
         IterationDecision::OwnerRequest { request_id } => {

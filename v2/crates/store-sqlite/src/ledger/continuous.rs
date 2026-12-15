@@ -6,6 +6,7 @@ use super::rows::{load_task, ref_of_task};
 use super::wait::{agent, schedule_with_log, serving, Schedule};
 use super::*;
 
+mod actions;
 mod evidence;
 mod follow_up;
 pub(super) mod fuse;
@@ -29,7 +30,6 @@ struct Scope {
 
 const ELIGIBLE: &str = "json_extract(g.state,'$.status')='active'
     AND json_extract(g.state,'$.owner_authored')=1
-    AND json_array_length(g.state,'$.blockers')=0
     AND g.source_failure IS NULL AND t.created_by='owner'
     AND t.lifecycle='active' AND t.control='enabled'
     AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
@@ -211,10 +211,10 @@ pub(super) async fn result(
         return Err(ResourceError::Conflict("continuous_policy_or_work_changed"));
     }
     let cut = stop_cut(c, owner, &conversation, run).await?;
-    let mut already_held = false;
+    let mut prior_hold = None;
     if let Some(hold) = score::active_hold(c, owner, &goal, policy.revision).await? {
         if command.iteration.kind == IterationKind::Unknown {
-            already_held = true;
+            prior_hold = Some(score::Score::decode(&hold.outcome)?);
         } else if !score::resume(c, ctx, &conversation, input, &hold).await? {
             return Err(ResourceError::Conflict("continuous_no_progress_held"));
         }
@@ -227,17 +227,17 @@ pub(super) async fn result(
     }
     let evidence = evidence::for_iteration(c, ctx, command, &task, run, input).await?;
     let log = ctx.log();
-    let mut score = score::evaluate(
-        c,
-        &log,
-        &goal,
-        &policy,
-        command.outcome,
-        &command.iteration,
-        evidence,
-    )
-    .await?;
+    let mut audit = command.iteration.clone();
+    if audit.attempted_action.is_none() {
+        audit.attempted_action = actions::execution_action(c, owner, &goal, input).await?;
+    }
+    let mut score =
+        score::evaluate(c, &log, &goal, &policy, command.outcome, &audit, evidence).await?;
     score.command_digest = Some(command_digest);
+    let already_held = prior_hold.is_some();
+    if let Some(held) = prior_hold {
+        score.alternate_action = held.alternate_action;
+    }
     let (decision, hold) = score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
     let outcome = serde_json::to_string(&score).map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_goal_iterations

@@ -38,12 +38,28 @@ pub enum GoalEvidence {
     PullRequest { reference: String },
 }
 
-/// Existing recorded prose remains readable. New updates require all fields.
+/// Optional notes, including earlier records with ownership metadata.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GoalBlocker {
     Named(NamedBlocker),
     Legacy(String),
+}
+
+impl GoalBlocker {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Named(note) => &note.text,
+            Self::Legacy(text) => text,
+        }
+    }
+
+    pub(super) fn valid_list(notes: &[Self]) -> bool {
+        notes.len() <= GOAL_BLOCKERS_MAX
+            && notes.iter().all(|note| {
+                valid_ledger_text(note.text(), 200) && !note.text().contains(['\n', '\r'])
+            })
+    }
 }
 
 impl GoalEvidence {
@@ -244,7 +260,7 @@ pub struct GoalUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Vec<GoalEvidence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub blockers: Option<Vec<NamedBlocker>>,
+    pub blockers: Option<Vec<GoalBlocker>>,
     /// Accepted for older clients. Task membership is edited by `task.set_goal`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_task_ids: Option<Vec<LedgerTaskId>>,
@@ -268,10 +284,7 @@ impl GoalUpdate {
             && self.evidence.as_ref().is_none_or(|items| {
                 items.len() <= GOAL_EVIDENCE_MAX && items.iter().all(GoalEvidence::is_valid)
             })
-            && self
-                .blockers
-                .as_deref()
-                .is_none_or(NamedBlocker::valid_list)
+            && self.blockers.as_deref().is_none_or(GoalBlocker::valid_list)
             && self.linked_task_ids.as_ref().is_none_or(|items| {
                 items.len() <= GOAL_TASKS_MAX && items.iter().all(|v| !v.0.is_nil())
             })

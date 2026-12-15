@@ -159,22 +159,54 @@ pub enum RecordedWait {
 #[serde(deny_unknown_fields)]
 pub struct NamedBlocker {
     pub text: String,
-    pub since_ms: i64,
-    pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
-impl NamedBlocker {
-    pub(super) fn valid_list(blockers: &[Self]) -> bool {
-        blockers.len() <= GOAL_BLOCKERS_MAX
-            && blockers.iter().all(|blocker| {
-                blocker.since_ms > 0
-                    && valid_ledger_text(&blocker.text, 200)
-                    && !blocker.text.contains(['\n', '\r'])
-                    && valid_ledger_text(&blocker.owner, LEDGER_TITLE_MAX)
-                    && !blocker.owner.contains(['\n', '\r'])
-                    && !blocker.owner.trim().eq_ignore_ascii_case("unknown")
-            })
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionGate {
+    pub blocked_action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_policy: Option<String>,
+}
+
+impl ActionGate {
+    pub fn blocks(&self, action: &str) -> bool {
+        same_action(&self.blocked_action, action)
     }
+
+    fn is_valid(&self) -> bool {
+        let specific = |value: &str| {
+            valid_ledger_text(value, LEDGER_LINE_MAX)
+                && !value.contains(['\n', '\r'])
+                && ![
+                    "*",
+                    "all",
+                    "all actions",
+                    "goal",
+                    "whole goal",
+                    "entire goal",
+                    "unknown",
+                ]
+                .iter()
+                .any(|broad| same_action(value, broad))
+        };
+        specific(&self.blocked_action)
+            && (self.failed_action.is_some() || self.owner_policy.is_some())
+            && self.failed_action.as_deref().is_none_or(specific)
+            && self.owner_policy.as_deref().is_none_or(specific)
+    }
+}
+
+pub fn same_action(left: &str, right: &str) -> bool {
+    left.split_whitespace()
+        .map(str::to_lowercase)
+        .eq(right.split_whitespace().map(str::to_lowercase))
 }
 
 impl RecordedWait {
@@ -203,7 +235,9 @@ pub struct WorkFields {
     pub goal: GoalLink,
     pub wait: RecordedWait,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub blockers: Vec<NamedBlocker>,
+    pub blockers: Vec<GoalBlocker>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<ActionGate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +254,9 @@ pub struct WorkFieldsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<RecordedWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blockers: Option<Vec<NamedBlocker>>,
+    pub blockers: Option<Vec<GoalBlocker>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gates: Option<Vec<ActionGate>>,
 }
 
 impl WorkFieldsUpdate {
@@ -230,7 +266,8 @@ impl WorkFieldsUpdate {
                 || self.next_check.is_some()
                 || self.goal.is_some()
                 || self.wait.is_some()
-                || self.blockers.is_some())
+                || self.blockers.is_some()
+                || self.gates.is_some())
             && self
                 .responsible
                 .as_ref()
@@ -238,7 +275,10 @@ impl WorkFieldsUpdate {
             && self.next_check.as_ref().is_none_or(AdvisoryCheck::is_valid)
             && self.wait.as_ref().is_none_or(RecordedWait::is_valid)
             && self.blockers.as_deref().is_none_or(|items| {
-                matches!(self.subject, WorkSubject::Task { .. }) && NamedBlocker::valid_list(items)
+                matches!(self.subject, WorkSubject::Task { .. }) && GoalBlocker::valid_list(items)
+            })
+            && self.gates.as_ref().is_none_or(|gates| {
+                gates.len() <= GOAL_BLOCKERS_MAX && gates.iter().all(ActionGate::is_valid)
             })
             && self.goal.as_ref().is_none_or(|link| {
                 matches!(self.subject, WorkSubject::Task { .. })

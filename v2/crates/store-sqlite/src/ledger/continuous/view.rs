@@ -82,6 +82,7 @@ pub(in crate::ledger) async fn read(
         .map(|row| score::Score::decode(&row.outcome))
         .transpose()?;
     let mut status_line = None;
+    let mut held_alternate = None;
     let hold = if policy.max_wakes == 0 {
         Some("disabled".into())
     } else if policy.done {
@@ -96,7 +97,9 @@ pub(in crate::ledger) async fn read(
     {
         Some("continuous_conversation_limits_disabled".into())
     } else if let Some(active) = score::active_hold(c, owner, &goal, policy.revision).await? {
-        status_line = Some(if score::Score::decode(&active.outcome)?.unchanged {
+        let active_score = score::Score::decode(&active.outcome)?;
+        held_alternate = active_score.alternate_action;
+        status_line = Some(if active_score.unchanged {
             CONTINUOUS_NO_PROGRESS_LINE.into()
         } else {
             format!(
@@ -144,6 +147,7 @@ pub(in crate::ledger) async fn read(
                     outcome_metric: score.audit.outcome_metric,
                     priorities: score.audit.priorities,
                     no_progress_passes: score.no_progress_passes,
+                    alternate_action: held_alternate.or(score.alternate_action),
                     recorded_ms: row.recorded_ms,
                     decision,
                     continuation_id: row

@@ -20,8 +20,7 @@ pub(super) async fn blocked_except(
         EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=?1 AND task_id=?2 AND blocking=1 AND state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?3))
         OR EXISTS(SELECT 1 FROM ledger_dependencies WHERE owner_id=?1 AND task_id=?2 AND state='waiting' AND id IS NOT ?4)
         OR EXISTS(SELECT 1 FROM ledger_work_fields WHERE owner_id=?1 AND task_id=?2
-          AND (json_array_length(fields,'$.blockers')>0
-            OR (json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
+          AND ((json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
             OR json_extract(fields,'$.next_check.kind')='date'))")
         .bind(owner).bind(task.to_string()).bind(now).bind(reached).fetch_one(c).await.map_err(unavailable)
 }
@@ -42,8 +41,7 @@ pub(super) async fn validate(
     if request.is_none() && dependency.is_none() {
         let recorded: bool = sqlx::query_scalar("SELECT EXISTS(
           SELECT 1 FROM ledger_work_fields WHERE owner_id=?1 AND task_id=?2
-            AND (json_array_length(fields,'$.blockers')>0
-              OR (json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
+            AND ((json_extract(fields,'$.wait.kind')='conditions' AND json_array_length(fields,'$.wait.conditions')>0)
               OR json_extract(fields,'$.next_check.kind')='date'))")
             .bind(owner).bind(task.to_string()).fetch_one(&mut *c).await.map_err(unavailable)?;
         if !recorded {

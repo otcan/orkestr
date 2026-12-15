@@ -26,7 +26,6 @@ pub(in crate::ledger) async fn record(
            AND settings.conversation_id=g.conversation_id
          WHERE l.owner_id=?1 AND g.conversation_id=?2 AND l.task_id=?3 AND l.set_by='owner'
            AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
-           AND json_array_length(g.state,'$.blockers')=0
            AND (?4 IS NULL OR EXISTS(SELECT 1 FROM ledger_goal_events old
              WHERE old.owner_id=g.owner_id AND old.conversation_id=g.conversation_id
                AND old.goal_id=g.id AND old.goal_revision=g.revision AND old.occurred_ms<=?4))",
@@ -71,7 +70,6 @@ struct Checked {
 pub(crate) async fn attach(c: &mut Conn, owner: &str, conversation: &str, goal: &mut LedgerGoal) {
     if goal.state.status == GoalStatus::Active
         && goal.source_failure.is_none()
-        && goal.state.blockers.is_empty()
         && !matches!(goal.work_fields.wait, RecordedWait::Conditions { .. })
         && !matches!(goal.work_fields.next_check, AdvisoryCheck::Date { .. })
     {

@@ -108,10 +108,22 @@ async fn check_admission(
     {
         return Ok(Admission::Stale);
     }
-    let reached = iteration
+    let decision = iteration
         .decision
         .as_deref()
-        .and_then(|value| serde_json::from_str::<IterationDecision>(value).ok())
+        .map(serde_json::from_str::<IterationDecision>)
+        .transpose()
+        .map_err(unavailable)?;
+    if let Some(IterationDecision::Continue { action, .. }) = &decision {
+        if actions::gates(c, owner, &iteration.goal_id, &policy.task_id)
+            .await?
+            .iter()
+            .any(|gate| gate.blocks(action))
+        {
+            return Ok(Admission::Stale);
+        }
+    }
+    let reached = decision
         .filter(|decision| matches!(decision, IterationDecision::Wait { .. }))
         .and(dependency.as_deref());
     if held(c, owner, &policy, &iteration.goal_id, now, reached).await? {

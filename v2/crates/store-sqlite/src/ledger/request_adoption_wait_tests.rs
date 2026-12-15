@@ -11,7 +11,6 @@ async fn historical_answer_leaves_an_independent_task_or_goal_wait_in_control() 
         ("goal-review", "waiting_for_advisory_check"),
         ("goal-pause", "waiting_for_active_goal"),
         ("goal-opt-out", "waiting_for_active_goal"),
-        ("goal-blocker", "waiting_on_goal_blocker"),
         ("goal-failure", "waiting_for_goal_recovery"),
         ("task-center-opt-out", "waiting_for_task_ledger_enrollment"),
     ] {
@@ -108,12 +107,6 @@ async fn record_wait(lab: &Lab, source: &RequestAdoptQuestion, condition: &str) 
             );
             return 0;
         }
-        "goal-blocker" => serde_json::from_value(json!({
-            "kind": "goal.update",
-            "goal_id": source.goal_id,
-            "blockers": [{"text":"The second synthetic sample has not arrived.","since_ms":1,"owner":"agent"}]
-        }))
-        .unwrap(),
         "goal-failure" => {
             assert!(
                 lab.owner(

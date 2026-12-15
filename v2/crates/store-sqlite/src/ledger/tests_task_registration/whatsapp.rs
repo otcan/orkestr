@@ -32,6 +32,7 @@ async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_block
         "record-wait",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
             blockers: None,
+            gates: None,
             subject: WorkSubject::Task { id: waiting.id },
             expected_revision: waiting.revision,
             responsible: None,

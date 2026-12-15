@@ -115,6 +115,7 @@ async fn evidence(
             kind: IterationKind::OutcomeDelta,
             outcome_metric: Some(format!("Observed result {key}")),
             priorities: None,
+            attempted_action: None,
         },
     }
 }

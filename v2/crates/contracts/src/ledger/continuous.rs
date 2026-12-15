@@ -62,7 +62,7 @@ impl IterationKind {
     }
 }
 
-/// Comparable facts for one pass. Use a single item for one next action.
+/// Comparable facts and ordered concrete next actions for one pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IterationAudit {
@@ -71,6 +71,8 @@ pub struct IterationAudit {
     pub outcome_metric: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priorities: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempted_action: Option<String>,
 }
 
 impl IterationAudit {
@@ -78,6 +80,7 @@ impl IterationAudit {
         let line =
             |text: &str| valid_ledger_text(text, LEDGER_LINE_MAX) && !text.contains(['\n', '\r']);
         self.outcome_metric.as_deref().is_none_or(line)
+            && self.attempted_action.as_deref().is_none_or(line)
             && self
                 .priorities
                 .as_ref()
@@ -226,6 +229,8 @@ pub struct ContinuousIteration {
     pub priorities: Option<Vec<String>>,
     #[serde(default)]
     pub no_progress_passes: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_action: Option<String>,
     pub recorded_ms: i64,
     pub decision: Option<IterationDecision>,
     pub continuation_id: Option<LedgerContinuationId>,

@@ -30,16 +30,20 @@ async fn pass(
         kind,
         outcome_metric: Some(metric.into()),
         priorities: Some(priorities.iter().map(|item| (*item).to_owned()).collect()),
+        attempted_action: None,
     };
     result
 }
 
 #[tokio::test]
-async fn audit_measurements_hold_until_owner_continue_then_reset_on_deltas() {
+async fn audit_second_unchanged_pass_proposes_one_distinct_alternate() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 24).await;
-    let priorities = &["A", "B", "C"];
-    let first = pass(
+    let first_action = "Check the sample manifest";
+    let second_action = "Validate the clean synthetic dataset";
+    let alternate = "Compare against the reference run";
+    let priorities = &[first_action, second_action, alternate];
+    let mut first = pass(
         &lab,
         goal,
         task,
@@ -49,6 +53,7 @@ async fn audit_measurements_hold_until_owner_continue_then_reset_on_deltas() {
         priorities,
     )
     .await;
+    first.iteration.attempted_action = Some(first_action.into());
     let first = submit(&lab, "first", first).await;
     let first_status = status(&lab).await;
     assert_eq!(
@@ -77,11 +82,22 @@ async fn audit_measurements_hold_until_owner_continue_then_reset_on_deltas() {
         held.status_line.as_deref(),
         Some(CONTINUOUS_NO_PROGRESS_LINE)
     );
-    assert_eq!(held.latest.unwrap().no_progress_passes, 2);
+    assert_eq!(held.latest.as_ref().unwrap().no_progress_passes, 2);
     let requests = lab.detail(task).await.requests;
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request.state, RequestState::Open);
+    assert_eq!(
+        request.question,
+        format!("Same priorities twice, outcome unchanged. Proposed alternate: {alternate}")
+    );
+    assert!(!request.question.to_lowercase().contains("blocker"));
+    assert_eq!(
+        held.latest
+            .as_ref()
+            .and_then(|pass| pass.alternate_action.as_deref()),
+        Some(alternate)
+    );
     assert!(request.blocking);
     let rows = lab
         .store()
@@ -214,69 +230,79 @@ async fn audit_same_metric_and_priority_claims_do_not_count_as_progress() {
 }
 
 #[tokio::test]
-async fn audit_named_blockers_require_date_and_owner_and_project_unlinked_task() {
+async fn audit_action_gates_require_a_reason_and_leave_other_actions_available() {
     use serde_json::json;
     let lab = Lab::new().await;
-    let (goal, _) = setup(&lab, 24).await;
-    let task = lab.task("unlinked").await;
-    let since_ms = "2026-12-12T00:00:00Z"
-        .parse::<jiff::Timestamp>()
-        .unwrap()
-        .as_millisecond();
-    for blockers in [
-        json!([{"text":"adapter missing"}]),
-        json!([{"text":"adapter missing","since_ms":since_ms}]),
-        json!([{"text":"adapter missing","owner":"agent"}]),
-        json!(["adapter missing"]),
-    ] {
-        assert!(serde_json::from_value::<LedgerCommand>(
-            json!({"kind":"goal.update","goal_id":goal,"blockers":blockers})
-        )
-        .is_err());
-        assert!(
-            serde_json::from_value::<LedgerCommand>(json!({"kind":"work.fields.update",
-            "subject":{"kind":"task","id":task},"expected_revision":1,"blockers":blockers}))
-            .is_err()
-        );
-    }
-    let blocker = NamedBlocker {
-        text: "adapter missing".into(),
-        since_ms,
-        owner: "agent".into(),
+    let (goal, task) = setup(&lab, 24).await;
+    let gated_action = "Import the damaged sample";
+    let update = |gates, revision| {
+        serde_json::from_value::<LedgerCommand>(json!({
+            "kind":"work.fields.update", "subject":{"kind":"goal","id":goal},
+            "expected_revision":revision,"gates":gates
+        }))
     };
-    let update =
-        serde_json::from_value(json!({"kind":"goal.update","goal_id":goal,"blockers":[blocker]}))
-            .unwrap();
-    lab.agent("block-goal", update).await.unwrap();
+    for gates in [
+        json!([{"blocked_action":gated_action}]),
+        json!([{"failed_action":"Checksum verification failed"}]),
+        json!([{"blocked_action":"whole goal","owner_policy":"Require verified checksums"}]),
+    ] {
+        if let Ok(command) = update(gates, 1) {
+            assert_eq!(
+                lab.agent("invalid-gate", command).await,
+                Err(ResourceError::Invalid)
+            );
+        }
+    }
+    let note = serde_json::from_value(json!({
+        "kind":"goal.update","goal_id":goal,"blockers":[{"text":"Optional sample note"}],
+        "next_step":"Validate the clean synthetic dataset"
+    }))
+    .unwrap();
+    let revision = lab
+        .agent("optional-note", note)
+        .await
+        .unwrap()
+        .goal
+        .unwrap()
+        .revision;
+    let gate =
+        json!({"blocked_action":gated_action,"failed_action":"Checksum verification failed"});
+    lab.agent("specific-gate", update(json!([gate]), revision).unwrap())
+        .await
+        .unwrap();
     let page = lab
         .store()
         .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
         .await
         .unwrap();
+    let projected = &page.goals[0];
+    assert_eq!(projected.state.status, GoalStatus::Active);
+    assert_eq!(projected.work_fields.gates[0].blocked_action, gated_action);
+    assert_eq!(projected.state.blockers[0].text(), "Optional sample note");
+    let mut result = evidence(&lab, goal, task, "eligible-with-gate").await;
+    result.expected_goal_revision = projected.revision;
+    let result = submit(&lab, "eligible-with-gate", result).await;
+    let LedgerCommand::ContinuousGoalDecide(mut rejected) = next(&result) else {
+        unreachable!()
+    };
+    let IterationDecision::Continue { action, .. } = &mut rejected.decision else {
+        unreachable!()
+    };
+    *action = gated_action.into();
     assert_eq!(
-        page.goals[0].state.blockers,
-        [GoalBlocker::Named(blocker.clone())]
-    );
-    assert_eq!(page.goals[0].kind, IterationKind::Unknown);
-    let update = serde_json::from_value(
-        json!({"kind":"work.fields.update","subject":{"kind":"task","id":task},
-        "expected_revision":lab.detail(task).await.task.revision,"blockers":[blocker]}),
-    )
-    .unwrap();
-    lab.agent("block-unlinked", update).await.unwrap();
-    finish(&lab, "blocker-applied").await;
-    let tasks = lab
-        .store()
-        .task_center_tasks(
-            lab.case.browser(),
-            lab.case.owner(),
-            &TaskListQuery::default(),
+        lab.agent(
+            "gated-action",
+            LedgerCommand::ContinuousGoalDecide(rejected)
         )
-        .await
-        .unwrap();
-    let row = tasks.rows.iter().find(|row| row.task_id == task).unwrap();
-    assert_eq!(row.goal_id, None);
-    assert_eq!(row.work_fields.blockers, [blocker]);
-    assert_eq!(row.state, TaskCenterState::Waiting);
+        .await,
+        Err(ResourceError::Conflict("continuous_action_gated"))
+    );
+    assert!(
+        lab.agent("alternate-action", next(&result))
+            .await
+            .unwrap()
+            .applied
+    );
+    follow_up(&lab, "eligible-alternate").await;
     lab.finish().await;
 }

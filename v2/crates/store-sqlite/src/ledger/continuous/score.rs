@@ -11,6 +11,8 @@ pub(super) struct Score {
     pub unchanged: bool,
     pub command_digest: Option<String>,
     pub owner_continue_after: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_action: Option<String>,
 }
 
 impl Score {
@@ -30,6 +32,7 @@ impl Score {
                 unchanged: false,
                 command_digest: None,
                 owner_continue_after: None,
+                alternate_action: None,
             },
         })
     }
@@ -102,27 +105,56 @@ pub(super) async fn evaluate(
             .bind(log.owner)
             .bind(evidence.to_string())
             .bind(metric.is_some())
-            .fetch_one(c)
+            .fetch_one(&mut *c)
             .await
             .map_err(unavailable)?
         }
         _ => false,
     };
+    let priorities = priorities.or_else(|| old_priorities.cloned());
+    let attempted_action = audit
+        .attempted_action
+        .as_ref()
+        .map(|value| value.trim().to_owned());
+    let no_progress_passes = if progress {
+        0
+    } else {
+        previous
+            .as_ref()
+            .map_or(1, |row| row.no_progress_passes.saturating_add(1).min(2))
+    };
+    let mut alternate_action = None;
+    if let (2, Some(priorities), Some(current), Some(last)) = (
+        no_progress_passes,
+        &priorities,
+        &attempted_action,
+        previous
+            .as_ref()
+            .and_then(|row| row.audit.attempted_action.as_ref()),
+    ) {
+        let gates = actions::gates(c, log.owner, goal, &policy.task_id).await?;
+        alternate_action = priorities
+            .iter()
+            .find(|action| {
+                !same_action(action, current)
+                    && !same_action(action, last)
+                    && !gates.iter().any(|gate| gate.blocks(action))
+            })
+            .cloned();
+    }
     Ok(Score {
         outcome,
         audit: IterationAudit {
             kind: audit.kind,
             outcome_metric: metric.or_else(|| old_metric.cloned()),
-            priorities: priorities.or_else(|| old_priorities.cloned()),
+            priorities,
+            attempted_action,
         },
-        no_progress_passes: if progress {
-            0
-        } else {
-            previous.map_or(1, |row| row.no_progress_passes.saturating_add(1).min(2))
-        },
+        no_progress_passes,
         unchanged,
         command_digest: None,
         owner_continue_after: None,
+        alternate_action,
     })
 }
 
@@ -150,6 +182,20 @@ pub(super) async fn stop(
             .map_err(unavailable)?,
     );
     let request_key = format!("{CONTINUOUS_NO_PROGRESS_REQUEST}{evidence}");
+    let summary = if score.unchanged {
+        "Same priorities twice, outcome unchanged."
+    } else {
+        "Two passes produced no verified outcome or action change."
+    };
+    let question = score.alternate_action.as_ref().map_or_else(
+        || format!("{summary} A different authorized action is needed."),
+        |action| format!("{summary} Proposed alternate: {action}"),
+    );
+    let after_answer = if score.alternate_action.is_some() {
+        "Reply continue to authorize the proposed alternate."
+    } else {
+        "Reply continue to authorize the next pass."
+    };
     let request = insert_direction(
         c,
         log.owner,
@@ -157,13 +203,9 @@ pub(super) async fn stop(
         Some(task.id),
         &Direction {
             request_key: &request_key,
-            question: "Continue the standing task?",
-            context: if score.unchanged {
-                CONTINUOUS_NO_PROGRESS_LINE
-            } else {
-                "Two passes produced no verified outcome or action change."
-            },
-            after_answer: "Reply continue to authorize the next pass.",
+            question: &question,
+            context: "Automatic follow-ups are paused for this standing task.",
+            after_answer,
             blocking: true,
         },
         None,
