@@ -206,12 +206,16 @@ export async function allGoals({ page, state, origin, phone }) {
   await expectText(`[data-thread="${A}"] header a`, 'Assistant');
   assert.equal(await page.$(`${row(4101)} [data-priority]`), null);
   await expectText(`${row(4103)} details`, 'Finish the existing sample.');
-  await expectText(`${row(4105)} details dl`, 'Suggested next step');
-  assert.equal(await page.$eval(`${row(4105)} details dl`, n => n.textContent.includes('Last recorded next step')), false);
+  await expectText(`${row(4105)} > details`, 'Suggested next step');
+  assert.equal(await page.$eval(`${row(4105)} > details`, n => n.textContent.includes('Last recorded next step')), false);
   assert.equal(await page.$eval(`${row(4103)} dl`, n => n.textContent.includes('Compare the synthetic evidence.')), false);
   await expectText(`${row(4106)} details`, 'Three samples verified');
   assert.equal(await page.$eval(`${row(4106)} details a`, a => a.hash), `#conversation/${B}/history?input=${id(4113)}&at=17`);
   await expectText(`${row(4106)} dl`, 'Compare the final sample.');
+  assert.deepEqual(await page.$$eval(`${row(4106)} > .goal-answers dt`, nodes =>
+    nodes.map(node => node.textContent)), ['Goal', 'What changed', 'What happens next', 'Why you’re needed']);
+  await expectText(`${row(4106)} > .goal-answers`, 'Sample result verified');
+  await expectText(`${row(4106)} > .goal-answers`, 'If you do nothing');
   await expectText(`${row(4106)} small`, 'min ago');
   assert.equal(await page.$$eval(`${row(4101)} dl .task-center-unknown`, nodes => nodes.length), 0);
   assert.ok(await page.evaluate(() => {
