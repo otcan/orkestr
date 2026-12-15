@@ -187,7 +187,10 @@ async fn backfill_skips_ambiguous_owner_edit_and_preserves_canonical_link() {
     );
     assert_eq!(read_links().await, before);
     let state = stored_goal_state(&lab, legacy.id).await;
-    assert_eq!(state["linked_task_ids"], json!([skipped_task, assigned_task]));
+    assert_eq!(
+        state["linked_task_ids"],
+        json!([skipped_task, assigned_task])
+    );
     assert_eq!(
         state["task_links_backfilled"],
         json!({
@@ -233,7 +236,8 @@ async fn old_backfill_markers_retain_ambiguity_without_reimporting() {
             0
         );
         assert_eq!(
-            lab.count("SELECT count(*) FROM ledger_task_goal_links").await,
+            lab.count("SELECT count(*) FROM ledger_task_goal_links")
+                .await,
             0,
             "upgrading an old marker imported a frozen candidate"
         );
@@ -251,7 +255,8 @@ async fn old_backfill_markers_retain_ambiguity_without_reimporting() {
         restart_store(&lab).await;
         assert_eq!(stored_goal_state(&lab, legacy.id).await, state);
         assert_eq!(
-            lab.count("SELECT count(*) FROM ledger_task_goal_links").await,
+            lab.count("SELECT count(*) FROM ledger_task_goal_links")
+                .await,
             0
         );
     }
