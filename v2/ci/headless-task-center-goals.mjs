@@ -44,6 +44,8 @@ export async function taskCenterGoals({ page, state, origin }) {
   const link = item => `a[href="#conversation/${item.request.conversation_id}/request/${item.request.id}"]`;
   const posts = state.ledgerPosts.length;
   await page.goto(`${origin}/#ledger/goals`, { waitUntil: 'domcontentloaded' });
+  // Replacing the synthetic live channel requires a fresh document subscription.
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await text('.thread-overview', required.request.question);
   await text('.thread-overview', 'Some thread summaries are unavailable.');
   await text('.global-needs-you .ledger-count', '1');
@@ -99,6 +101,7 @@ export async function taskCenterGoals({ page, state, origin }) {
   state.ledgerOffline = true;
   try {
     await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
     await text('.thread-overview', 'Current questions are unavailable.');
     assert.equal(await page.$eval('.thread-overview', node => node.textContent.includes('Nothing new to show.')), false);
   } finally { state.ledgerOffline = false; delete state.ledgerLimit; }
