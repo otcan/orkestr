@@ -128,8 +128,10 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
     // request per conversation asks the owner, and this continuation is
     // closed as replaced. The owner's answer continues the work through his
     // own input (M1), never through this system continuation.
-    if needs_direction(c, &me, task.id).await?
-        || chain(c, &me, &conversation).await? >= i64::from(limits.max_hops)
+    let continuous = iteration == super::continuous::Admission::Ready;
+    if !continuous
+        && (needs_direction(c, &me, task.id).await?
+            || chain(c, &me, &conversation).await? >= i64::from(limits.max_hops))
     {
         open_direction(
             c,
@@ -146,9 +148,17 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         replace_by_direction(c, &me, due, now).await?;
         return Ok(Gate::Closed);
     }
-    let deferral = if carried(c, &me, task.id).await? {
+    let deferral = if continuous
+        && super::continuous::fuse::held(c, &me, &conversation, &due.id, now).await?
+    {
+        Some((SystemDeferral::NeedsDirection, now + 5_000))
+    } else if carried(c, &me, task.id).await? {
         Some((SystemDeferral::Carried, now + MINUTE_MS))
-    } else if let Some(retry) = limited(c, &me, &conversation, now, &limits).await? {
+    } else if let Some(retry) = if continuous {
+        None
+    } else {
+        limited(c, &me, &conversation, now, &limits).await?
+    } {
         Some(retry)
     } else if facts.queue_full {
         Some((SystemDeferral::QueueFull, now + 30_000))

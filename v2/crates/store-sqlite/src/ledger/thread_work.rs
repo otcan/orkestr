@@ -129,14 +129,20 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
     if let Some(end) = row.live_until.filter(|end| *end > now) {
         return item(Running, None, Some(end));
     }
-    if let Some(hold) = goal
+    let policy = goal
         .and_then(|g| g.continuous.as_ref())
-        .filter(|p| p.task_id.to_string() == row.id)
-        .and_then(|p| p.hold.as_deref())
-    {
+        .filter(|p| p.task_id.to_string() == row.id);
+    if let Some(detail) = policy.and_then(|p| p.status_line.clone()) {
+        return Some(ThreadWork {
+            title,
+            state: Waiting,
+            detail: Some(detail),
+            expires_ms: None,
+        });
+    }
+    if let Some(hold) = policy.and_then(|p| p.hold.as_deref()) {
         return match hold {
             "disabled" => item(Waiting, Some("Automatic follow-ups off"), None),
-            "continuous_budget_exhausted" => item(Blocked, Some("Follow-up limit reached"), None),
             "continuous_execution_result_missing" => item(Blocked, Some("Missing result"), None),
             _ => item(Waiting, Some("Automatic follow-up on hold"), None),
         };

@@ -15,6 +15,9 @@ struct Latest {
     run_state: Option<String>,
     result_missing: bool,
     request_unpublished: bool,
+    request_open: bool,
+    wait_open: bool,
+    wait_until_ms: Option<i64>,
     recovery_hold: Option<String>,
 }
 
@@ -28,9 +31,8 @@ pub(in crate::ledger) async fn read(
     let Some(policy) = scope(c, owner, &goal).await? else {
         return Ok(None);
     };
-    let count = used(c, owner, &goal).await?;
     let latest: Option<Latest> = sqlx::query_as(
-        "SELECT i.evidence_id,p.summary,i.outcome,i.recorded_ms,i.decision,
+        "SELECT i.evidence_id,coalesce(p.summary,e.reason) AS summary,i.outcome,i.recorded_ms,i.decision,
           s.id AS continuation_id,
           CASE WHEN k.state='queued' AND inbox.admitted_run_id=r.id
                 AND r.state IN ('starting','running') THEN 'started'
@@ -42,52 +44,72 @@ pub(in crate::ledger) async fn read(
               AND next.goal_id=i.goal_id AND next.result_run_id=r.id),0) AS result_missing,
           coalesce(json_extract(i.decision,'$.state')='owner_request'
             AND NOT EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=i.owner_id
-               AND q.task_id=i.task_id AND q.id=json_extract(i.decision,'$.request_id')),0) AS request_unpublished
-         FROM ledger_goal_iterations i JOIN ledger_progress_marks p
+               AND q.task_id=i.task_id AND q.id=json_extract(i.decision,'$.request_id')),0) AS request_unpublished,
+          EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=i.owner_id AND q.task_id=i.task_id
+               AND q.id=json_extract(i.decision,'$.request_id') AND q.state IN ('open','response_received')
+               AND (q.expires_ms IS NULL OR q.expires_ms>?3)) AS request_open,
+          coalesce(d.state='waiting' OR s.state='scheduled',0) AS wait_open,d.until_ms AS wait_until_ms
+         FROM ledger_goal_iterations i JOIN ledger_evidence_refs e
+              ON e.owner_id=i.owner_id AND e.id=i.evidence_id
+         LEFT JOIN ledger_progress_marks p
               ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
+         LEFT JOIN ledger_dependencies d ON d.owner_id=i.owner_id AND d.task_id=i.task_id
+              AND d.dependency_key=json_extract(i.decision,'$.dependency_key')
          LEFT JOIN ledger_system_continuations s ON s.id=coalesce(i.execution_id,i.planning_id)
          LEFT JOIN ledger_continuations k ON k.id=s.id AND k.owner_id=s.owner_id
          LEFT JOIN reasoning_inbox inbox ON inbox.message_id=s.message_id
          LEFT JOIN production_runs r ON r.id=coalesce(inbox.admitted_run_id,k.run_id)
             AND r.owner_id=i.owner_id AND r.conversation_id=i.conversation_id
             AND r.role='deep' AND r.deep_slot=0
-         WHERE i.owner_id=? AND i.goal_id=? ORDER BY i.recorded_ms DESC,i.rowid DESC LIMIT 1",
+         WHERE i.owner_id=?1 AND i.goal_id=?2 AND i.policy_revision=?4
+         ORDER BY i.recorded_ms DESC,i.rowid DESC LIMIT 1",
     )
     .bind(owner)
     .bind(&goal)
+    .bind(now)
+    .bind(policy.revision)
     .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?;
+    let decision = latest
+        .as_ref()
+        .and_then(|row| row.decision.as_deref())
+        .map(serde_json::from_str::<IterationDecision>)
+        .transpose()
+        .map_err(unavailable)?;
+    let mut status_line = None;
     let hold = if policy.max_wakes == 0 {
         Some("disabled".into())
+    } else if policy.done {
+        status_line = Some("Done. Goal completion is recorded.".into());
+        Some("continuous_done".into())
     } else if !policy.eligible || !goals::enabled(c, owner, &policy.conversation_id).await? {
         Some("standing_work_ineligible".into())
-    } else if latest.as_ref().is_some_and(|row| row.result_missing) {
-        Some("continuous_execution_result_missing".into())
-    } else if count >= i64::from(policy.max_wakes) {
-        Some("continuous_budget_exhausted".into())
     } else if super::super::system_limits::limits_in(c, owner, &policy.conversation_id)
         .await?
         .0
         .disabled()
     {
         Some("continuous_conversation_limits_disabled".into())
-    } else if follow_up::held(c, owner, &policy, &goal, now).await? {
-        Some("continuous_work_waiting".into())
     } else {
-        latest.as_ref().and_then(|row| {
-            row.recovery_hold
-                .clone()
-                .or_else(|| row.closed.clone())
-                .or_else(|| row.deferral.clone())
-        })
+        let (reason, line) = outcome(c, owner, &policy, latest.as_ref(), decision.as_ref()).await?;
+        status_line = line;
+        if reason.is_none() && follow_up::held(c, owner, &policy, &goal, now, None).await? {
+            Some("continuous_work_waiting".into())
+        } else {
+            reason
+        }
     };
     Ok(Some(ContinuousGoalStatus {
         task_id: LedgerTaskId(policy.task_id.parse().map_err(unavailable)?),
         policy_revision: policy.revision,
-        max_wakes: policy.max_wakes,
-        wakes_used: count.try_into().map_err(unavailable)?,
+        max_wakes: if policy.max_wakes == 0 {
+            0
+        } else {
+            CONTINUOUS_MAX_WAKES
+        },
         hold,
+        status_line,
         latest: latest
             .map(|row| -> Result<_> {
                 Ok(ContinuousIteration {
@@ -95,12 +117,7 @@ pub(in crate::ledger) async fn read(
                     result: row.summary,
                     outcome: serde_json::from_str(&row.outcome).map_err(unavailable)?,
                     recorded_ms: row.recorded_ms,
-                    decision: row
-                        .decision
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(unavailable)?,
+                    decision,
                     continuation_id: row
                         .continuation_id
                         .as_deref()
@@ -121,4 +138,49 @@ pub(in crate::ledger) async fn read(
             })
             .transpose()?,
     }))
+}
+
+async fn outcome(
+    c: &mut Conn,
+    owner: &str,
+    policy: &Scope,
+    latest: Option<&Latest>,
+    decision: Option<&IterationDecision>,
+) -> Result<(Option<String>, Option<String>)> {
+    let Some(row) = latest else {
+        return Ok((None, None));
+    };
+    if row.continuation_state.as_deref() == Some("scheduled") {
+        if let Some(id) = row.continuation_id.as_deref() {
+            if let Some(notice) = fuse::notice(c, owner, &policy.conversation_id, id).await? {
+                return Ok((Some(fuse::HOLD.into()), Some(notice)));
+            }
+        }
+    }
+    let (reason, message) = match decision {
+        _ if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) => (
+            CONTINUOUS_NO_PROGRESS,
+            format!("No progress after two attempts. Last tried: {}.", row.summary),
+        ),
+        Some(IterationDecision::OwnerRequest { .. }) if row.request_open || row.request_unpublished => (
+            "continuous_needs_owner",
+            if row.request_unpublished { "Waiting for the question to appear in the thread." }
+            else { "Needs you. Answer the linked question to continue." }.into(),
+        ),
+        Some(IterationDecision::Wait { actor, condition, .. }) if row.wait_open => {
+            let check = row.wait_until_ms.and_then(super::super::brief::date)
+                .map_or_else(String::new, |date| format!(" Next check {date}."));
+            ("continuous_waiting", format!("Waiting for {actor} · {condition}.{check}"))
+        }
+        _ if row.recovery_hold.as_deref() == Some("continuous_budget_exhausted") => (
+            "continuous_legacy_hold",
+            "An earlier follow-up ended under the previous policy. A new task turn can record the next step.".into(),
+        ),
+        _ => return Ok((
+            if row.result_missing { Some("continuous_execution_result_missing".into()) }
+            else { row.recovery_hold.clone().or_else(|| row.closed.clone()).or_else(|| row.deferral.clone()) },
+            None,
+        )),
+    };
+    Ok((Some(reason.into()), Some(message)))
 }

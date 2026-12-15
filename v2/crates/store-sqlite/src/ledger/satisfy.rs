@@ -14,7 +14,7 @@
 use super::command::{blockers, Ctx};
 use super::rows::{load_task, ref_of_request, ref_of_task};
 use super::system_limits::{chain, limits_in, open_direction};
-use super::wait::{agent, own_task, schedule, serving, Schedule};
+use super::wait::{agent, own_task, schedule_with_log, serving, Schedule};
 use super::*;
 
 pub(super) async fn satisfy(
@@ -83,12 +83,15 @@ pub(super) async fn satisfy(
     ctx.link(c, task.id).await?;
     receipt.applied = true;
     receipt.task = Some(ref_of_task(&task));
+    let continuous =
+        super::continuous::waiting::pending(c, &ctx.owner, task.id, &command.dependency_key)
+            .await?;
     // Still blocked: the owner's open blocking requests, other dependencies.
     receipt.remaining_blockers = blockers(c, &ctx.owner, task.id, None).await?;
     let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger_dependencies WHERE task_id=? AND owner_id=? AND state='waiting' AND kind<>'scheduled_time'")
         .bind(task.id.to_string()).bind(&ctx.owner)
         .fetch_one(&mut *c).await.map_err(unavailable)?;
-    if !receipt.remaining_blockers.is_empty() || waiting > 0 {
+    if continuous.is_none() && (!receipt.remaining_blockers.is_empty() || waiting > 0) {
         receipt.note = Some("still_waiting".into());
         return Ok(receipt);
     }
@@ -97,7 +100,7 @@ pub(super) async fn satisfy(
     let carried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ledger_continuations k WHERE k.task_id=?1 AND k.owner_id=?2 AND (k.state IN ('pending','queued') OR (k.state IN ('carried','started') AND (k.run_id=?3 OR k.message_id=?4)))) OR EXISTS(SELECT 1 FROM ledger_system_continuations s WHERE s.task_id=?1 AND s.owner_id=?2 AND s.state='scheduled' AND s.cause='dependency_satisfied')")
         .bind(task.id.to_string()).bind(&ctx.owner).bind(run.to_string()).bind(input.to_string())
         .fetch_one(&mut *c).await.map_err(unavailable)?;
-    if carried {
+    if carried && continuous.is_none() {
         receipt.note = Some("carried_by_open_continuation".into());
         return Ok(receipt);
     }
@@ -108,7 +111,7 @@ pub(super) async fn satisfy(
         return Ok(receipt);
     }
     let hop = chain(c, &ctx.owner, &conversation).await?;
-    if hop >= i64::from(limits.max_hops) {
+    if continuous.is_none() && hop >= i64::from(limits.max_hops) {
         let step = format!(
             "\"{}\" was met ({})",
             command.dependency_key, command.reason
@@ -129,9 +132,9 @@ pub(super) async fn satisfy(
         receipt.note = Some("hop_limit_direction_requested".into());
         return Ok(receipt);
     }
-    let scheduled = schedule(
+    let scheduled = schedule_with_log(
         c,
-        ctx,
+        &ctx.log(),
         Schedule {
             task: &task,
             cause: SystemCause::DependencySatisfied,
@@ -141,8 +144,12 @@ pub(super) async fn satisfy(
             due_ms: ctx.now,
             run: Some(run),
         },
+        continuous.as_ref().map(|(_, stop_cut)| *stop_cut),
     )
     .await?;
+    if let Some((evidence, _)) = continuous {
+        super::continuous::waiting::attach(c, &ctx.owner, &evidence, scheduled.id).await?;
+    }
     receipt.system_continuation = Some(scheduled);
     Ok(receipt)
 }

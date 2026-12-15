@@ -258,6 +258,12 @@ fn project(
     } else if let Some(why) = task.and_then(|t| t.dependency.as_deref()) {
         view.reason = Some(short(why));
         view.state = "Waiting".into();
+    } else if let Some(status) = active
+        .and_then(|g| g.continuous.as_ref())
+        .and_then(|s| s.status_line.as_ref())
+    {
+        view.reason = Some(short(status));
+        view.state = "Continuous work".into();
     } else if let Some(hold) = active
         .and_then(|g| g.continuous.as_ref())
         .and_then(|s| s.hold.as_ref())

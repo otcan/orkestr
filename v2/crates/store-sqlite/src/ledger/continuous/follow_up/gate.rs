@@ -26,7 +26,7 @@ pub(in crate::ledger) async fn admission(
     let Some(iteration) = iteration else {
         return Ok(Admission::Unrelated);
     };
-    check_admission(c, owner, id, now, &iteration, false).await
+    check_admission(c, owner, id, now, &iteration).await
 }
 
 /// A supervisor-admitted intent can still wait behind other inputs. Recheck
@@ -61,7 +61,7 @@ pub(crate) async fn admitted_is_current(
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
-    let ready = check_admission(c, owner, &id, now, &iteration, true).await? == Admission::Ready;
+    let ready = check_admission(c, owner, &id, now, &iteration).await? == Admission::Ready;
     let granted = super::super::super::system_gate::granted(c, owner, conversation).await?;
     let timer_pause =
         super::super::super::system_gate::timers_paused(c, owner, conversation, now).await?;
@@ -69,7 +69,11 @@ pub(crate) async fn admitted_is_current(
         .await?
         .0;
     Ok(Some(
-        ready && granted && timer_pause.is_none() && !limits.disabled(),
+        ready
+            && granted
+            && timer_pause.is_none()
+            && !limits.disabled()
+            && enrolled(c, owner, conversation).await?,
     ))
 }
 
@@ -79,7 +83,6 @@ async fn check_admission(
     id: &str,
     now: i64,
     iteration: &Iteration,
-    already_admitted: bool,
 ) -> Result<Admission> {
     let policy = scope(c, owner, &iteration.goal_id)
         .await?
@@ -88,32 +91,30 @@ async fn check_admission(
     // An ordinary scheduled wait advances eligibility_epoch without editing
     // the task revision. A newer continuation supersedes this old action;
     // reaching that wait must never make this action runnable again.
-    let epoch_matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_system_continuations s JOIN ledger_tasks t
+    let dependency: Option<String> = sqlx::query_scalar(
+        "SELECT s.dependency_id FROM ledger_system_continuations s JOIN ledger_tasks t
          ON t.id=s.task_id AND t.owner_id=s.owner_id
-         WHERE s.id=? AND s.owner_id=? AND s.task_epoch=t.eligibility_epoch)",
+         WHERE s.id=? AND s.owner_id=? AND s.task_epoch=t.eligibility_epoch",
     )
     .bind(id)
     .bind(owner)
-    .fetch_one(&mut *c)
+    .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?;
-    let maximum = i64::from(policy.max_wakes);
-    let consumed = used(c, owner, &iteration.goal_id).await?;
-    let over_budget = if already_admitted {
-        consumed > maximum
-    } else {
-        consumed >= maximum
-    };
-    if !epoch_matches
+    if dependency.is_none()
         || !iteration.current(c, owner, &policy, true).await?
         || iteration.recovery_hold.is_some()
         || planning == iteration.decision.is_some()
-        || over_budget
     {
         return Ok(Admission::Stale);
     }
-    if held(c, owner, &policy, &iteration.goal_id, now).await? {
+    let reached = iteration
+        .decision
+        .as_deref()
+        .and_then(|value| serde_json::from_str::<IterationDecision>(value).ok())
+        .filter(|decision| matches!(decision, IterationDecision::Wait { .. }))
+        .and(dependency.as_deref());
+    if held(c, owner, &policy, &iteration.goal_id, now, reached).await? {
         return Ok(Admission::Held);
     }
     Ok(Admission::Ready)

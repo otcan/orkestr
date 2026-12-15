@@ -2,6 +2,11 @@
 use super::*;
 
 pub const CONTINUOUS_MAX_WAKES: u8 = 24;
+pub const CONTINUOUS_NO_PROGRESS: &str = "continuous_no_progress";
+
+fn default_max_wakes() -> u8 {
+    CONTINUOUS_MAX_WAKES
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,7 +15,8 @@ pub struct ContinuousGoalPolicy {
     pub task_id: LedgerTaskId,
     pub expected_goal_revision: i64,
     pub expected_policy_revision: i64,
-    /// Zero disables continuous work. Increasing the cap never resets usage.
+    /// Zero disables continuous work. Positive legacy values opt in to the fixed safety fuse.
+    #[serde(default = "default_max_wakes")]
     pub max_wakes: u8,
 }
 
@@ -39,7 +45,9 @@ pub struct ContinuousGoalResult {
     pub expected_goal_revision: i64,
     pub expected_task_revision: i64,
     pub expected_policy_revision: i64,
-    /// Immutable task progress backed by a verified Core receipt or this run’s checkpoint.
+    /// Scoped task evidence. Omit it when the run produced no new evidence.
+    /// The result receipt supplies the evidence ID to use for the decision.
+    #[serde(default)]
     pub evidence_id: uuid::Uuid,
     pub outcome: IterationOutcome,
 }
@@ -47,7 +55,6 @@ pub struct ContinuousGoalResult {
 impl ContinuousGoalResult {
     pub fn is_valid(&self) -> bool {
         !self.goal_id.0.is_nil()
-            && !self.evidence_id.is_nil()
             && self.expected_goal_revision > 0
             && self.expected_task_revision > 0
             && self.expected_policy_revision > 0
@@ -66,7 +73,7 @@ pub enum IterationDecision {
         actor: String,
         condition: String,
         reason: String,
-        /// A live task dependency. Without a key, a structured task wait is required.
+        /// A live task dependency. Without a key, use the task's scheduled check.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dependency_key: Option<String>,
     },
@@ -148,8 +155,9 @@ pub struct ContinuousGoalStatus {
     pub task_id: LedgerTaskId,
     pub policy_revision: i64,
     pub max_wakes: u8,
-    pub wakes_used: u32,
     pub hold: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_line: Option<String>,
     pub latest: Option<ContinuousIteration>,
 }
 
