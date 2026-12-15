@@ -19,6 +19,7 @@ pub(super) fn GoalItem(
     let no_open_tasks =
         healthy_tasks.is_some_and(|tasks| tasks.iter().all(|task| !task.status.is_open()));
     let sole_task = sole_open_task(healthy_tasks);
+    let plan = crate::work_wait::action_plan(&goal, sole_task);
     let has_decision = goal.pending_decision.as_ref().is_some_and(|request| {
         matches!(
             request.state,
@@ -71,7 +72,6 @@ pub(super) fn GoalItem(
         .filter_map(|task| crate::work_wait::task_reason(task).map(|why| (task, why)))
         .find(|(_, why)| !waits.iter().any(|w| w.reason == *why))
         .map(|(task, why)| format!("{} · {why}", task.title));
-    let plan = crate::work_wait::action_plan(&goal, sole_task);
     let state = goal.state;
     let verified = goal
         .last_verified_progress
