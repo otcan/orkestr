@@ -179,7 +179,7 @@ def verify_routed_sequences(settings, binding, ledger_path, sequences):
 
 
 def chat_scope(only_chats):
-    if only_chats:
+    if only_chats is not None:
         return 'AND g.chat_id IN (SELECT value FROM json_each(?))', (json.dumps(sorted(only_chats)),)
     return '', ()
 
@@ -264,12 +264,15 @@ def adapter_proofs(core, by_route, routed, read_sequences, confirmed):
 
 
 def collect(settings, bindings, read_sequences, confirmed, *, now=None):
-    cutoff = ((now or datetime.now(timezone.utc)) - LOOKBACK).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     only_chats = settings.get('only_chats')
+    if only_chats is not None and not only_chats:
+        confirmed.clear()
+        return {}
+    cutoff = ((now or datetime.now(timezone.utc)) - LOOKBACK).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     adapter_chats = {b.config['chat_id'] for b in bindings if b.state == 'enabled'}
     by_route = {(b.config['chat_id'], b.config['public_thread_id']): (b.config, Path(b.ledger.path))
                 for b in bindings if b.state == 'enabled' and b.config['read_receipts']
-                and GROUP_ID.fullmatch(b.config['chat_id']) and (not only_chats or b.config['chat_id'] in only_chats)}
+                and GROUP_ID.fullmatch(b.config['chat_id']) and (only_chats is None or b.config['chat_id'] in only_chats)}
     proofs = {}
     with closing(readonly(settings['relay_db'])) as relay:
         relay.execute('ATTACH DATABASE ? AS transport', (settings['transport_db'].as_uri() + '?mode=ro',))

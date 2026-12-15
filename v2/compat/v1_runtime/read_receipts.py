@@ -4,6 +4,7 @@ from collections import defaultdict, OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
 import http.client
+from itertools import islice
 import os
 from pathlib import Path
 import sqlite3
@@ -37,14 +38,14 @@ def load(path, *, missing_ok=False):
         raise ValueError('read_receipts_config_shape') from None
     if not REQUIRED <= values.keys() <= REQUIRED | OPTIONAL:
         raise ValueError('read_receipts_config_fields')
-    chats = values.pop('only_chats', [])
-    if not isinstance(chats, list) or not all(isinstance(chat, str) and GROUP_ID.fullmatch(chat) for chat in chats):
-        raise ValueError('read_receipts_config_only_chats')
-    paths = {key: Path(value) for key, value in values.items()}
+    paths = {key: Path(value) for key, value in values.items() if key != 'only_chats'}
     if any(not path.is_absolute() or '..' in path.parts for path in paths.values()):
         raise ValueError('read_receipts_config_paths')
     config.private_directory(paths['watch_db'].parent)
-    if chats:
+    if 'only_chats' in values:
+        chats = values['only_chats']
+        if not isinstance(chats, list) or not all(isinstance(chat, str) and GROUP_ID.fullmatch(chat) for chat in chats):
+            raise ValueError('read_receipts_config_only_chats')
         paths['only_chats'] = frozenset(chats)
     return paths
 
@@ -118,9 +119,8 @@ class Receipts:
                 due.append((previous.at, chat, evidence if new_evidence else previous.evidence,
                             0 if new_evidence else previous.failures))
         due.sort(key=lambda entry: entry[0])
-        for _, chat, evidence, failures in due[:8]:
-            if not allowed(chat):
-                continue
+        eligible = (entry for entry in due if allowed(entry[1]))
+        for _, chat, evidence, failures in islice(eligible, 8):
             at = now()
             try:
                 status = transport.seen(chat, consumed=proofs[chat])
@@ -148,7 +148,7 @@ def observe(stop, registry, settings, receipts, confirmed, client):
     adapter_chats = {b.config['chat_id']: b for b in values if b.state == 'enabled'}
 
     def allowed(chat):
-        if stop.is_set() or (only_chats and chat not in only_chats):
+        if stop.is_set() or (only_chats is not None and chat not in only_chats):
             return False
         current = tuple(b for b in registry.receipt_bindings() if b.config['chat_id'] == chat and b.state == 'enabled')
         original = adapter_chats.get(chat)
@@ -258,7 +258,8 @@ def main(argv=None):
             record_read(settings, args.conversation, args.sequences)
             return 0
         chat = manual_group(settings, args.target)
-        if settings.get('only_chats') and chat not in settings['only_chats']:
+        only_chats = settings.get('only_chats')
+        if only_chats is not None and chat not in only_chats:
             raise ValueError('read_receipts_chat_outside_allowlist')
         status = Transport(settings).seen(chat, operator=True)
         print(status)

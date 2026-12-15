@@ -301,10 +301,17 @@ class ProofTests(unittest.TestCase):
         self.sql('v1_threads', 'INSERT INTO orkestr_threads VALUES (?,?)',
                  ('local-v1', json.dumps({'binding': {'chatId': OTHER, 'enabled': True}})))
         path = self.root / 'read-receipts.json'
-        self.write_settings(path, only_chats=[])
-        with patch.object(read_receipts.config, 'private_json', return_value=json.loads(path.read_text())):
-            self.assertEqual(read_receipts.load(path), self.settings)
         self.assertEqual(self.collect(), {CHAT: (WA,), OTHER: (V1_WA,)})
+        self.write_settings(path)
+        _, _, client, _ = self.run_observer([])
+        self.assertEqual({call.args[0] for call in client.return_value.seen.call_args_list}, {CHAT, OTHER})
+        self.write_settings(path, only_chats=[])
+        _, _, client, _ = self.run_observer([])
+        client.assert_called_once_with(self.settings | {'only_chats': frozenset()})
+        client.return_value.seen.assert_not_called()
+        self.settings['only_chats'] = frozenset()
+        self.assertEqual(self.collect(), {})
+        del self.settings['only_chats']
         with patch.object(proof, 'RECENT_INPUTS', 1):
             self.write_settings(path, only_chats=[CHAT])
             _, stderr, client, _ = self.run_observer([])
@@ -320,7 +327,8 @@ class ProofTests(unittest.TestCase):
 
     def test_only_chats_rejects_malformed_config(self):
         path = self.root / 'read-receipts.json'
-        for value in (None, CHAT, {}, [17], ['15550000001@c.us'], [CHAT + '\n']):
+        for value in (None, CHAT, {}, [17], ['15550000001@c.us'], [CHAT + '\n'],
+                      ['١٢٠٠@g.us'], ['1200--42@g.us'], [CHAT, 'invalid']):
             with self.subTest(value=value):
                 self.write_settings(path, only_chats=value)
                 waits, stderr, client, collect = self.run_observer([])
@@ -330,18 +338,21 @@ class ProofTests(unittest.TestCase):
                 collect.assert_not_called()
 
     def test_allowlist_is_rechecked_before_io_and_applies_to_manual_command(self):
-        self.settings['only_chats'] = frozenset({CHAT})
-        client = Mock()
-        with patch.object(read_receipts, 'collect', return_value={OTHER: (V1_WA,)}):
-            read_receipts.observe(threading.Event(), self.registry, self.settings, read_receipts.Receipts(), set(), client)
-        client.seen.assert_not_called()
-        with (patch.object(read_receipts, 'os', Mock(geteuid=lambda: 0)),
-              patch.object(read_receipts, 'load', return_value=self.settings),
-              patch.object(read_receipts, 'Transport') as transport, redirect_stderr(io.StringIO())):
-            with self.assertRaises(SystemExit) as failure:
-                read_receipts.main(['--config', 'fixture.json', 'manual', OTHER])
-            self.assertEqual(failure.exception.code, 1)
-            transport.assert_not_called()
+        for chats in (frozenset({CHAT}), frozenset()):
+            with self.subTest(chats=chats):
+                settings = self.settings | {'only_chats': chats}
+                client = Mock()
+                with patch.object(read_receipts, 'collect', return_value={OTHER: (V1_WA,)}):
+                    read_receipts.observe(threading.Event(), self.registry, settings,
+                                          read_receipts.Receipts(), set(), client)
+                client.seen.assert_not_called()
+                with (patch.object(read_receipts, 'os', Mock(geteuid=lambda: 0)),
+                      patch.object(read_receipts, 'load', return_value=settings),
+                      patch.object(read_receipts, 'Transport') as transport, redirect_stderr(io.StringIO())):
+                    with self.assertRaises(SystemExit) as failure:
+                        read_receipts.main(['--config', 'fixture.json', 'manual', OTHER])
+                    self.assertEqual(failure.exception.code, 1)
+                    transport.assert_not_called()
 
     def test_record_command_rejects_unknown_sequences_before_journaling(self):
         self.intake(intake={'message_id': MID, 'event_id': EID})
@@ -409,6 +420,21 @@ class ProofTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_denied_chats_do_not_use_the_poll_budget(self):
+        client = Mock()
+        client.seen.return_value = 'seen'
+        receipts = read_receipts.Receipts()
+        chats = [f'120000000{i:03}@g.us' for i in range(17)]
+        denied = set(chats[:8])
+        proofs = {chat: (f'false_{chat}_one',) for chat in chats}
+
+        receipts.send(client, proofs, now=lambda: 0, allowed=lambda chat: chat not in denied)
+        self.assertEqual([call.args[0] for call in client.seen.call_args_list], chats[8:16])
+        self.assertTrue(denied.isdisjoint(receipts.attempted))
+
+        receipts.send(client, proofs, now=lambda: read_receipts.POLL_S, allowed=lambda chat: chat not in denied)
+        self.assertEqual([call.args[0] for call in client.seen.call_args_list], chats[8:])
+
     def test_per_chat_backoff_caps_and_only_new_evidence_resets_it(self):
         client = Mock()
         client.seen.side_effect = [OSError(), 'unread:0', 'unavailable', 'rate_limited', 'uncertain',
