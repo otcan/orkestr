@@ -1,5 +1,21 @@
 use super::*;
 
+/// Prior approvals and refusals stay available as exact, task-scoped facts.
+pub(super) async fn owner_decisions(
+    c: &mut Conn,
+    owner: &str,
+    goal: &str,
+    task: &str,
+) -> Result<Vec<(String, String)>> {
+    sqlx::query_as("SELECT coalesce(q.action_summary,json_extract(i.outcome,'$.alternate_action')),q.state
+        FROM ledger_goal_iterations i JOIN ledger_requests q ON q.owner_id=i.owner_id
+            AND q.id=json_extract(i.decision,'$.request_id') AND q.task_id=i.task_id
+        WHERE i.owner_id=? AND i.goal_id=? AND i.task_id=?
+            AND q.request_key LIKE 'continuous-no-progress:%'
+            AND coalesce(q.action_summary,json_extract(i.outcome,'$.alternate_action')) IS NOT NULL")
+        .bind(owner).bind(goal).bind(task).fetch_all(c).await.map_err(unavailable)
+}
+
 pub(super) async fn gates(
     c: &mut Conn,
     owner: &str,

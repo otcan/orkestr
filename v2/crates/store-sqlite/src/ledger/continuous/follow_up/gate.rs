@@ -115,10 +115,11 @@ async fn check_admission(
         .transpose()
         .map_err(unavailable)?;
     if let Some(IterationDecision::Continue { action, .. }) = &decision {
-        if actions::gates(c, owner, &iteration.goal_id, &policy.task_id)
-            .await?
-            .iter()
-            .any(|gate| gate.blocks(action))
+        if iteration.needs_action_approval(c, owner, action).await?
+            || actions::gates(c, owner, &iteration.goal_id, &policy.task_id)
+                .await?
+                .iter()
+                .any(|gate| gate.blocks(action))
         {
             return Ok(Admission::Stale);
         }

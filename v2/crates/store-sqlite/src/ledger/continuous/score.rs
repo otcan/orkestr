@@ -1,5 +1,5 @@
 use super::*;
-use crate::ledger::system_limits::{insert_direction, Direction};
+use crate::ledger::system_limits::{insert_system_request, SystemRequest};
 
 const UNKNOWN: &str = "continuous_result_unknown";
 
@@ -170,6 +170,7 @@ pub(super) async fn evaluate(
             .and_then(|row| row.audit.attempted_action.as_ref()),
     ) {
         let gates = actions::gates(c, log.owner, goal, &policy.task_id).await?;
+        let decisions = actions::owner_decisions(c, log.owner, goal, &policy.task_id).await?;
         alternate_action = priorities
             .iter()
             .filter_map(|action| {
@@ -177,6 +178,10 @@ pub(super) async fn evaluate(
                 (!attempted_priorities
                     .iter()
                     .any(|tried| same_action(action, tried))
+                    && !decisions.iter().any(|(asked, state)| {
+                        matches!(state.as_str(), "satisfied" | "declined")
+                            && same_action(action, asked)
+                    })
                     && !gates.iter().any(|gate| gate.blocks(action)))
                 .then_some((action, authority))
             })
@@ -242,13 +247,19 @@ pub(super) async fn stop(
         "Two passes produced no verified outcome or action change."
     };
     let question = format!("{summary} Do you approve {category} for this next action? {action}");
-    let after_answer = "Reply continue to record your decision and resume planning.";
-    let request = insert_direction(
+    let action = ApprovalAction {
+        digest: crate::digest(action),
+        summary: action.clone(),
+    };
+    let after_answer =
+        "Proceed only with the approved action, or plan from the owner’s revised direction.";
+    let request = insert_system_request(
         c,
         log.owner,
         &here,
         Some(task.id),
-        &Direction {
+        &SystemRequest {
+            action: Some(&action),
             request_key: &request_key,
             question: &question,
             context: "Automatic follow-ups are paused for this standing task.",
@@ -296,7 +307,7 @@ pub(super) async fn active_hold(
          LEFT JOIN ledger_progress_marks p ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
          JOIN ledger_requests q ON q.owner_id=i.owner_id AND q.id=json_extract(i.decision,'$.request_id')
          WHERE i.owner_id=? AND i.goal_id=? AND i.policy_revision=? AND i.recovery_hold='continuous_no_progress'
-           AND q.request_key LIKE 'continuous-no-progress:%' AND q.state<>'satisfied'
+           AND q.request_key LIKE 'continuous-no-progress:%' AND q.state IN ('open','response_received')
          ORDER BY i.rowid DESC LIMIT 1",
     ).bind(owner).bind(goal).bind(revision).fetch_optional(c).await.map_err(unavailable)
 }
@@ -315,17 +326,24 @@ pub(super) async fn resume(
     };
     let eligible: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner'
-         WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner' AND m.sequence>?
+         WHERE m.id=?1 AND m.owner_id=?2 AND m.conversation_id=?3 AND m.actor_kind='owner' AND m.sequence>?4
            AND NOT EXISTS(SELECT 1 FROM message_retries WHERE message_id=m.id)
-           AND NOT EXISTS(SELECT 1 FROM owner_input_retirements WHERE message_id=m.id))",
-    ).bind(input.to_string()).bind(&ctx.owner).bind(here).bind(cut).fetch_one(&mut *c).await.map_err(unavailable)?;
+           AND NOT EXISTS(SELECT 1 FROM owner_input_retirements WHERE message_id=m.id)
+           AND NOT EXISTS(SELECT 1 FROM ledger_requests WHERE owner_id=?2 AND conversation_id=?3
+               AND blocking=1 AND state IN ('open','response_received') AND id<>?5))",
+    ).bind(input.to_string()).bind(&ctx.owner).bind(here).bind(cut).bind(&hold.request_id)
+        .fetch_one(&mut *c).await.map_err(unavailable)?;
     if !eligible {
         return Ok(false);
     }
     let found = super::super::source::owner_message(c, &ctx.owner, here, input).await?;
     let Some(reply) = super::super::source::task_input(c, input, &found)
         .await?
-        .filter(|reply| reply.text.trim().eq_ignore_ascii_case("continue"))
+        .filter(|reply| {
+            let words = reply.text.trim();
+            super::super::respond::refuses_action(words)
+                || words.to_ascii_lowercase().starts_with("instead:")
+        })
     else {
         return Ok(false);
     };

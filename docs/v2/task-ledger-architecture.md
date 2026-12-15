@@ -1241,6 +1241,10 @@ missing attempted action from the supervisor-admitted follow-up record.
 `new_outreach`, `credentials`, `irreversible`, or `policy`. Authority comes from
 existing permissions. The classification gives Core the input to choose an
 authorized candidate distinct from the attempted paths or ask for approval.
+Sensitive alternates use the standard approval bound to the exact action
+digest. A refusal or revised direction closes the proposal. Accepted approvals
+are carried by the owner-answer path for that action. A general `continue`
+reply can release the abnormal-rate fuse.
 
 Task Center and the goal bar show the goal, the timestamp of the last verified
 outcome, the next action and its trigger, and any decision the owner needs to
@@ -1264,8 +1268,9 @@ for the owner's decision. These labels and cards do not change task records.
 A Continue decision saves the action and continuation together. Core can admit
 one planning turn for an undecided result. For an eligible execution that ends
 without a result, Core records an inconclusive attempt with the run as its
-source. Planning never replays the underlying step. If an eligible planning
-turn ends without a decision, the standing task asks for direction once. Core checks eligibility,
+source. Planning never replays the underlying step. When that turn ends
+without a decision, Core links an existing concrete blocking owner request
+or records that planning is stuck. Core checks eligibility,
 Stop, enrollment, grants, waits and action gates again before admitting a wake.
 
 A standing task's safety fuse parks the next follow-up if it would exceed eight
@@ -1273,7 +1278,10 @@ execution follow-ups in an hour or 24 in a day. Core records one ledger alert
 and waits for an authenticated owner to reply **continue** in the same thread.
 An acknowledgement releases the parked follow-up and starts a fresh measurement.
 Older positive policy values retain the standing authorization with the same
-hidden fuse. Ordinary system continuations still use their conversation limits.
+hidden fuse. All system continuations share the Chat settings limits. At an
+hourly or daily conversation limit, the supervisor waits for a slot. At the
+consecutive-run limit, continuous work stops visibly and can pick up in a new
+task turn.
 
 Migration `0127` has a guarded inverse for an unused installation. It refuses
 when a policy, iteration or its command receipt exists. Once used, recovery

@@ -18,15 +18,35 @@ struct Iteration {
     result_run_id: String,
     result_input_id: String,
     stop_cut: i64,
+    outcome: String,
     decision: Option<String>,
     planning_id: Option<String>,
     recovery_hold: Option<String>,
 }
 
 const ITERATION: &str = "SELECT goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,
-    result_run_id,result_input_id,stop_cut,decision,planning_id,recovery_hold FROM ledger_goal_iterations";
+    result_run_id,result_input_id,stop_cut,outcome,decision,planning_id,recovery_hold FROM ledger_goal_iterations";
 
 impl Iteration {
+    async fn needs_action_approval(&self, c: &mut Conn, owner: &str, action: &str) -> Result<bool> {
+        if score::Score::decode(&self.outcome)?
+            .audit
+            .authority(action)
+            .and_then(ActionAuthority::decision)
+            .is_some()
+        {
+            return Ok(true);
+        }
+        // The normal owner approval continuation carries authorization for
+        // one exact action. Standing follow-ups cannot replay that action.
+        Ok(
+            actions::owner_decisions(c, owner, &self.goal_id, &self.task_id)
+                .await?
+                .iter()
+                .any(|(asked, _)| same_action(asked, action)),
+        )
+    }
+
     async fn lookup(c: &mut Conn, owner: &str, goal: &str, evidence: &str) -> Result<Option<Self>> {
         sqlx::query_as(&format!(
             "{ITERATION} WHERE owner_id=? AND goal_id=? AND evidence_id=?"
@@ -161,6 +181,11 @@ pub(in crate::ledger) async fn decide(
     let mut scheduled_wait = None;
     let continuation = match &mut decision {
         IterationDecision::Continue { action, .. } => {
+            if iteration.needs_action_approval(c, owner, action).await? {
+                return Err(ResourceError::Conflict(
+                    "continuous_exact_approval_required",
+                ));
+            }
             if actions::gates(c, owner, &goal, &policy.task_id)
                 .await?
                 .iter()

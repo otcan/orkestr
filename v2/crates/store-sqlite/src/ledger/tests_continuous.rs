@@ -448,6 +448,7 @@ async fn continuous_picker_lists_only_active_owner_standing_tasks() {
 }
 
 mod admission;
+mod approval;
 mod audit;
 mod lifecycle;
 mod outcomes;

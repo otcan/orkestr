@@ -4,7 +4,7 @@ use super::{
 };
 use orkestr_v2_contracts::task_center::{TaskCenterState, TaskListQuery};
 
-async fn pass(
+pub(super) async fn pass(
     lab: &Lab,
     goal: LedgerGoalId,
     task: LedgerTaskId,
@@ -105,7 +105,7 @@ async fn audit_second_unchanged_pass_schedules_the_authorized_alternate_without_
 }
 
 #[tokio::test]
-async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
+async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 24).await;
     let first_action = "Check the sample manifest";
@@ -175,6 +175,12 @@ async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
         Some(alternate)
     );
     assert!(request.blocking);
+    assert_eq!(request.kind, RequestKind::Approval);
+    let action = request.action.as_ref().unwrap();
+    assert_eq!(
+        (action.summary.as_str(), action.digest.clone()),
+        (alternate, crate::digest(alternate))
+    );
     let rows = lab
         .store()
         .task_center_tasks(
@@ -192,15 +198,38 @@ async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
     assert_eq!(task_row.request_ids, [request.id]);
     assert_eq!(
         lab.owner(
-            "not-continue",
-            respond(request.id, request.revision, text("Maybe later"))
+            "generic-continue",
+            respond(request.id, request.revision, text("continue"))
         )
         .await,
-        Err(ResourceError::Conflict("continuous_continue_required"))
+        Err(ResourceError::Conflict(
+            "continuous_exact_approval_required"
+        ))
     );
+    let wrong = lab
+        .owner(
+            "wrong-digest",
+            respond(
+                request.id,
+                request.revision,
+                ResponseValue::Approval {
+                    action_digest: "c".repeat(64),
+                    decision: ApprovalDecision::Approve,
+                    note: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wrong.response.unwrap().validation,
+        ResponseValidation::Stale
+    );
+    assert!(wrong.continuation.is_none());
     finish(&lab, "held").await;
 
-    lab.case.running_turn(&lab.c, "blocked-third").await;
+    owner_text(&lab, "continue", true).await;
+    lab.case.run_queued_turn(&lab.c, "blocked-third").await;
     let mut third = pass(
         &lab,
         goal,
@@ -231,8 +260,17 @@ async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
     assert_eq!(lab.detail(task).await.requests.len(), 1);
     finish(&lab, "unknown").await;
 
-    owner_text(&lab, "continue", true).await;
-    lab.case.run_queued_turn(&lab.c, "owner-continue").await;
+    owner_text(
+        &lab,
+        &format!(
+            "{}@{} approve: {}",
+            request.short_ref, request.revision, action.digest
+        ),
+        true,
+    )
+    .await;
+    lab.case.run_queued_turn(&lab.c, "owner-approval").await;
+    lab.store().ledger_observe(5).await.unwrap();
     let delta = pass(
         &lab,
         goal,
@@ -250,6 +288,18 @@ async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
     assert_eq!(
         lab.detail(task).await.requests[0].state,
         RequestState::Satisfied
+    );
+    let mut replay = next(&delta);
+    if let LedgerCommand::ContinuousGoalDecide(command) = &mut replay {
+        if let IterationDecision::Continue { action, .. } = &mut command.decision {
+            *action = alternate.into();
+        }
+    }
+    assert_eq!(
+        lab.agent("replay-approved-action", replay).await,
+        Err(ResourceError::Conflict(
+            "continuous_exact_approval_required"
+        ))
     );
     lab.agent("continue-delta", next(&delta)).await.unwrap();
     follow_up(&lab, "after-delta").await;

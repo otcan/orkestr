@@ -270,6 +270,16 @@ async fn decide(
                     action_digest: action.digest.clone(),
                     note: None,
                 })
+                .or_else(|| {
+                    if request
+                        .request_key
+                        .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST)
+                    {
+                        super::binding_web::explicit_text(after_leading_ref(body, named.number))
+                    } else {
+                        None
+                    }
+                })
         }
         RequestKind::Approval => None,
         RequestKind::Choice => chosen(after_leading_ref(body, named.number), &request.options)
