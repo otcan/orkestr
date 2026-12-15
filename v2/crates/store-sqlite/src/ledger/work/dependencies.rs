@@ -148,10 +148,19 @@ conditions AS (
  FROM field_subjects f JOIN json_each(CASE WHEN json_valid(f.fields) THEN f.fields END,'$.wait.conditions') j
  WHERE j.type='object' AND json_type(CASE WHEN j.type='object' THEN j.value END,'$.condition')='text'
  UNION ALL
- SELECT 'goal',s.id,s.id,j.value,'reported','Reported in goal state',0,
+ SELECT 'goal',s.id,s.id,CASE WHEN j.type='object' THEN json_extract(j.value,'$.text') ELSE j.value END,
+    'reported',CASE WHEN j.type='object' THEN 'Blocked since ' ||
+      date(json_extract(j.value,'$.since_ms')/1000,'unixepoch') || ' by ' || json_extract(j.value,'$.owner')
+      ELSE 'Reported in goal state' END,0,
     'recorded',3,j.key,NULL,NULL,NULL,NULL
  FROM subjects s JOIN ledger_goals g ON s.kind='goal' AND g.id=s.id AND g.owner_id=?1
  JOIN json_each(g.state,'$.blockers') j
+ UNION ALL
+ SELECT f.kind,f.id,f.id,json_extract(j.value,'$.text'),'waiting',
+    'Blocked since ' || date(json_extract(j.value,'$.since_ms')/1000,'unixepoch') || ' by ' || json_extract(j.value,'$.owner'),
+    1,'recorded',3,j.key,NULL,NULL,NULL,NULL
+ FROM field_subjects f JOIN json_each(CASE WHEN json_valid(f.fields) THEN f.fields END,'$.blockers') j
+ WHERE j.type='object'
 ),
 ask_evidence AS (
  SELECT e.* FROM subjects s JOIN ledger_evidence_refs e

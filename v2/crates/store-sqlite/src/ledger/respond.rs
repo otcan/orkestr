@@ -116,6 +116,13 @@ pub(super) async fn respond(
         value: recorder.value.as_ref().unwrap_or(answer.value),
         ..answer
     };
+    if request
+        .request_key
+        .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST)
+        && !matches!(answer.value, ResponseValue::Text { text } if text.trim().eq_ignore_ascii_case("continue"))
+    {
+        return Err(ResourceError::Conflict("continuous_continue_required"));
+    }
     let value = serde_json::to_string(answer.value).map_err(unavailable)?;
     if value.len() > VALUE_MAX {
         return Err(ResourceError::Invalid);

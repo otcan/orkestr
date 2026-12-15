@@ -2,7 +2,10 @@
 use crate::task_api::Task;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
-    ledger::{GoalStatus, LedgerGoal, RecordedCondition, RecordedWait, ResponsibleParty},
+    ledger::{
+        GoalBlocker, GoalStatus, LedgerGoal, NamedBlocker, RecordedCondition, RecordedWait,
+        ResponsibleParty,
+    },
     ConversationId,
 };
 
@@ -56,17 +59,61 @@ pub fn summary(goal: &LedgerGoal, tasks: &[Task]) -> Option<(&'static str, Strin
     goal_wait(goal)
         .first()
         .map(|wait| ("Goal waiting", wait.reason.clone()))
+        .or_else(|| {
+            goal.state
+                .blockers
+                .iter()
+                .find_map(|blocker| match blocker {
+                    GoalBlocker::Named(blocker) => Some(("Goal blocked", blocker_line(blocker))),
+                    GoalBlocker::Legacy(_) => None,
+                })
+        })
 }
 
 pub fn task_reason(task: &Task) -> Option<&str> {
     if !task.status.is_open() {
         return None;
     }
-    conditions(&task.work.fields.wait)
+    task.work
+        .fields
+        .blockers
         .first()
-        .map(|wait| wait.reason.as_str())
+        .map(|blocker| blocker.text.as_str())
+        .or_else(|| {
+            conditions(&task.work.fields.wait)
+                .first()
+                .map(|wait| wait.reason.as_str())
+        })
         .or(task.work.waiting_for.as_deref())
         .filter(|value| !value.trim().is_empty())
+}
+
+fn blocker_line(blocker: &NamedBlocker) -> String {
+    format!(
+        "{} · Blocked since {} by {}",
+        blocker.text,
+        crate::message_time::utc_date(blocker.since_ms),
+        blocker.owner
+    )
+}
+
+pub fn goal_blocker_line(blocker: &GoalBlocker) -> String {
+    match blocker {
+        GoalBlocker::Named(blocker) => blocker_line(blocker),
+        GoalBlocker::Legacy(text) => text.clone(),
+    }
+}
+
+#[component]
+pub(super) fn TaskBlockerFields(blockers: Vec<NamedBlocker>, linked: bool) -> Element {
+    rsx! {
+        if !linked && !blockers.is_empty() {
+            div { dt { "Goal" } dd { "No goal" } }
+        }
+        for blocker in blockers {
+            div { dt { "Blocker" } dd { {blocker_line(&blocker)} } }
+        }
+    }
 }
 
 #[component]
@@ -95,7 +142,8 @@ pub fn TaskWait(task: Task, current: ConversationId) -> Element {
     let waits = conditions(&task.work.fields.wait);
     rsx! {
         dl { class: "task-center-fields owner-task-work",
-            if waits.is_empty() {
+            TaskBlockerFields { blockers: task.work.fields.blockers.clone(), linked: task.goal_id.is_some() }
+            if waits.is_empty() && task.work.fields.blockers.is_empty() {
                 div { dt { "Waiting for" } dd { "{reason}" } }
             } else {
                 WaitFields { waits: waits.to_vec(), current }

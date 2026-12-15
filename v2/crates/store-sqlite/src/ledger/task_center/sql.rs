@@ -99,8 +99,9 @@ fn task_columns() -> String {
               ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
           (EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
               AND w.state='waiting') OR EXISTS(SELECT 1 FROM ledger_work_fields f
-                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND json_extract(f.fields,'$.wait.kind')='conditions'
-                  AND json_array_length(f.fields,'$.wait.conditions')>0)) AS dependency,
+                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND
+                  (json_array_length(f.fields,'$.blockers')>0 OR (json_extract(f.fields,'$.wait.kind')='conditions'
+                  AND json_array_length(f.fields,'$.wait.conditions')>0)))) AS dependency,
           (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
               WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
                   SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j

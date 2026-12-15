@@ -126,6 +126,10 @@ pub(in crate::ledger) async fn decide(
     }
     let mut receipt = ctx.receipt("goal.iteration_decide");
     receipt.task = Some(ref_of_task(&task));
+    if iteration.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) {
+        receipt.note = Some(CONTINUOUS_NO_PROGRESS.into());
+        return Ok(receipt);
+    }
     let mut decision = command.decision.clone();
     let value = serde_json::to_string(&decision).map_err(unavailable)?;
     if let Some(previous) = &iteration.decision {
@@ -154,17 +158,10 @@ pub(in crate::ledger) async fn decide(
     {
         return Err(ResourceError::Conflict("continuous_iteration_stale"));
     }
-    let mut hold = None;
     let mut scheduled_wait = None;
     let continuation = match &mut decision {
         IterationDecision::Continue { .. } => {
-            if evidence::stalled(c, owner, &goal, &iteration.evidence_id).await? {
-                hold = Some(CONTINUOUS_NO_PROGRESS);
-                receipt.note = Some(CONTINUOUS_NO_PROGRESS.into());
-                None
-            } else {
-                Some(wake(c, &ctx.log(), &policy, &iteration, run, input, false).await?)
-            }
+            Some(wake(c, &ctx.log(), &policy, &iteration, run, input, false).await?)
         }
         IterationDecision::OwnerRequest { request_id } => {
             super::super::disposition_wait::validate(
@@ -214,13 +211,17 @@ pub(in crate::ledger) async fn decide(
         }
     };
     sqlx::query(
-        "UPDATE ledger_goal_iterations SET decision=?,decision_run_id=?,execution_id=?,recovery_hold=?
+        "UPDATE ledger_goal_iterations SET decision=?,decision_run_id=?,execution_id=?
         WHERE owner_id=? AND goal_id=? AND evidence_id=? AND decision IS NULL",
     )
     .bind(serde_json::to_string(&decision).map_err(unavailable)?)
     .bind(run.to_string())
-    .bind(continuation.as_ref().map(|value| value.id.to_string()).or(scheduled_wait))
-    .bind(hold)
+    .bind(
+        continuation
+            .as_ref()
+            .map(|value| value.id.to_string())
+            .or(scheduled_wait),
+    )
     .bind(owner)
     .bind(&goal)
     .bind(&iteration.evidence_id)

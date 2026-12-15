@@ -77,14 +77,26 @@ async fn record_missing(c: &mut Conn, owner: &str, now: i64) -> Result<()> {
             row.action.as_deref().unwrap_or(&task.title),
         )
         .await?;
+        let mut score = score::evaluate(
+            c,
+            &log,
+            &row.goal_id,
+            &policy,
+            IterationOutcome::Inconclusive,
+            &IterationAudit::default(),
+            evidence,
+        )
+        .await?;
+        let (decision, hold) = score::stop(c, &log, &task, evidence, &mut score, false).await?;
         sqlx::query("INSERT INTO ledger_goal_iterations
             (owner_id,conversation_id,goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,
-             result_run_id,result_input_id,stop_cut,outcome,recorded_ms)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,'\"inconclusive\"',?)")
+             result_run_id,result_input_id,stop_cut,outcome,recorded_ms,decision,recovery_hold)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(owner).bind(&policy.conversation_id).bind(&row.goal_id).bind(evidence.to_string())
             .bind(&policy.task_id).bind(iteration.policy_revision).bind(iteration.goal_revision)
             .bind(iteration.task_revision).bind(&row.run).bind(&row.input).bind(iteration.stop_cut)
-            .bind(now).execute(&mut *c).await.map_err(unavailable)?;
+            .bind(serde_json::to_string(&score).map_err(unavailable)?).bind(now).bind(decision).bind(hold)
+            .execute(&mut *c).await.map_err(unavailable)?;
         log.append(
             c,
             &policy.conversation_id,
@@ -124,7 +136,8 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
                WHERE p.goal_id=i.goal_id AND p.request_id=q.id)))
            AND NOT EXISTS (SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=i.owner_id
              AND (w.goal_id=i.goal_id OR w.task_id=i.task_id)
-             AND ((json_extract(w.fields,'$.wait.kind')='conditions' AND json_array_length(w.fields,'$.wait.conditions')>0)
+             AND (json_array_length(w.fields,'$.blockers')>0
+               OR (json_extract(w.fields,'$.wait.kind')='conditions' AND json_array_length(w.fields,'$.wait.conditions')>0)
                OR json_extract(w.fields,'$.next_check.kind')='date'))
          ORDER BY i.recorded_ms,i.evidence_id LIMIT 4"))
          .bind(owner).bind(now).fetch_all(&mut *c).await.map_err(unavailable)?;
@@ -143,8 +156,6 @@ pub(crate) async fn recover(c: &mut Conn, owner: &str, now: i64) -> Result<u32> 
         };
         let outcome = if !iteration.current(c, owner, &policy, true).await? {
             Err(ResourceError::Conflict("continuous_iteration_stale"))
-        } else if evidence::stalled(c, owner, &iteration.goal_id, &iteration.evidence_id).await? {
-            Err(ResourceError::Conflict(CONTINUOUS_NO_PROGRESS))
         } else {
             wake(
                 c,

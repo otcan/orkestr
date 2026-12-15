@@ -3,6 +3,9 @@ use super::*;
 
 pub const CONTINUOUS_MAX_WAKES: u8 = 24;
 pub const CONTINUOUS_NO_PROGRESS: &str = "continuous_no_progress";
+pub const CONTINUOUS_NO_PROGRESS_LINE: &str =
+    "No progress: 2 passes, same priorities, outcome unchanged";
+pub const CONTINUOUS_NO_PROGRESS_REQUEST: &str = "continuous-no-progress:";
 
 fn default_max_wakes() -> u8 {
     CONTINUOUS_MAX_WAKES
@@ -38,6 +41,51 @@ pub enum IterationOutcome {
     Inconclusive,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IterationKind {
+    #[default]
+    Unknown,
+    Measurement,
+    OutcomeDelta,
+    ActionChanged,
+}
+
+impl IterationKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::Measurement => "Measurement only",
+            Self::OutcomeDelta => "Outcome delta",
+            Self::ActionChanged => "Action change",
+        }
+    }
+}
+
+/// Comparable facts for one pass. Use a single item for one next action.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IterationAudit {
+    pub kind: IterationKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome_metric: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priorities: Option<Vec<String>>,
+}
+
+impl IterationAudit {
+    fn is_valid(&self) -> bool {
+        let line =
+            |text: &str| valid_ledger_text(text, LEDGER_LINE_MAX) && !text.contains(['\n', '\r']);
+        self.outcome_metric.as_deref().is_none_or(line)
+            && self
+                .priorities
+                .as_ref()
+                .is_none_or(|items| items.len() <= 8 && items.iter().all(|text| line(text)))
+            && (self.kind != IterationKind::ActionChanged || self.priorities.is_some())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuousGoalResult {
@@ -50,6 +98,9 @@ pub struct ContinuousGoalResult {
     #[serde(default)]
     pub evidence_id: uuid::Uuid,
     pub outcome: IterationOutcome,
+    /// Nested because the command's own "kind" identifies the ledger operation.
+    #[serde(default)]
+    pub iteration: IterationAudit,
 }
 
 impl ContinuousGoalResult {
@@ -58,6 +109,7 @@ impl ContinuousGoalResult {
             && self.expected_goal_revision > 0
             && self.expected_task_revision > 0
             && self.expected_policy_revision > 0
+            && self.iteration.is_valid()
     }
 }
 
@@ -166,6 +218,14 @@ pub struct ContinuousIteration {
     pub evidence_id: uuid::Uuid,
     pub result: String,
     pub outcome: IterationOutcome,
+    #[serde(default)]
+    pub kind: IterationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_metric: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priorities: Option<Vec<String>>,
+    #[serde(default)]
+    pub no_progress_passes: u8,
     pub recorded_ms: i64,
     pub decision: Option<IterationDecision>,
     pub continuation_id: Option<LedgerContinuationId>,

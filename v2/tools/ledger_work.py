@@ -11,7 +11,7 @@ HINTS = {
 }
 
 
-def add_parsers(mutation):
+def add_parsers(mutation, blocker_list):
     for action in ACTIONS:
         parser = mutation(action)
         if action == 'work-unassigned':
@@ -29,6 +29,7 @@ def add_parsers(mutation):
             parser.add_argument('--timezone', help='IANA timezone for an advisory date')
             parser.add_argument('--check-note')
             parser.add_argument('--wait', metavar='UNKNOWN|NO_BLOCKER', choices=('unknown', 'no_blocker'))
+            parser.add_argument('--blockers', type=blocker_list, metavar='JSON_ARRAY', help='named task blockers')
             parser.add_argument('--condition', help='replace the entire condition list with this condition')
             parser.add_argument('--condition-actor', metavar='UNKNOWN|OWNER|AGENT:ID|THREAD:ID|EXTERNAL:LABEL')
             parser.add_argument('--condition-reason')
@@ -80,6 +81,8 @@ def fields(args, uuid_arg, error):
             values['next_check']['note'] = args.check_note
     if args.wait is not None:
         values['wait'] = {'kind': args.wait}
+    if args.blockers is not None:
+        values['blockers'] = args.blockers
     if args.condition is not None:
         if args.wait is not None or not args.condition_reason:
             raise error(0, 'condition_requires_reason_and_no_wait_override')

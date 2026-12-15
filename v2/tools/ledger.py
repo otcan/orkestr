@@ -214,7 +214,7 @@ def build_command(args):
     if action in WORK.ACTIONS:
         return WORK.build(args, uuid_arg, instant_ms, LedgerError)
     if action in GOALS.ACTIONS:
-        return GOALS.build(args, uuid_arg)
+        return GOALS.build(args, uuid_arg, LedgerError)
     if action in WAITS.ACTIONS:
         return WAITS.build(args, uuid_arg, instant_ms, parse_evidence, LedgerError)
     revision = {} if getattr(args, 'expected_revision', None) is None \
@@ -327,7 +327,7 @@ def summary_lines(args, receipt):
     if args.action == 'request-adopt-question' and req and effective:
         lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
     if receipt.get('note') == 'continuous_no_progress':
-        lines.append('Continuous work stopped after two attempts without new evidence. Report what was tried.')
+        lines.append('Two passes produced no verified outcome or action change. The standing task needs the owner to reply “continue”.')
     if receipt.get('unassigned_work') and effective:
         lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective
@@ -432,7 +432,7 @@ def parser():
         p.add_argument('--expected-revision', type=int)
     WAITS.add_parsers(mutation)
     GOALS.add_parsers(mutation)
-    WORK.add_parsers(mutation)
+    WORK.add_parsers(mutation, GOALS.blocker_list)
     DISPOSITION.add_parser(mutation)
     return root
 

@@ -111,7 +111,7 @@ async fn record_wait(lab: &Lab, source: &RequestAdoptQuestion, condition: &str) 
         "goal-blocker" => serde_json::from_value(json!({
             "kind": "goal.update",
             "goal_id": source.goal_id,
-            "blockers": ["The second synthetic sample has not arrived."]
+            "blockers": [{"text":"The second synthetic sample has not arrived.","since_ms":1,"owner":"agent"}]
         }))
         .unwrap(),
         "goal-failure" => {

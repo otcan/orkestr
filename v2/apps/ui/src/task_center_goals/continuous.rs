@@ -1,7 +1,7 @@
 use super::*;
 use orkestr_v2_contracts::ledger::{
-    ContinuousGoalPolicy, IterationDecision, IterationOutcome, LedgerCommand, LedgerTaskId,
-    CONTINUOUS_MAX_WAKES, CONTINUOUS_NO_PROGRESS,
+    ContinuousGoalPolicy, IterationDecision, IterationKind, IterationOutcome, LedgerCommand,
+    LedgerTaskId, CONTINUOUS_MAX_WAKES, CONTINUOUS_NO_PROGRESS,
 };
 
 #[component]
@@ -64,10 +64,15 @@ pub(super) fn ContinuousWork(
     rsx! {
         if let Some(policy) = settings {
             dl { class: "task-center-fields",
-                if let Some(status) = &policy.status_line {
-                    Field { label: "Continuous work", value: Some(status.clone()) }
-                } else if let Some(hold) = &policy.hold {
+                if policy.status_line.is_none() {
+                    if let Some(hold) = &policy.hold {
                     Field { label: "Hold", value: Some(hold_label(hold).into()) }
+                    }
+                }
+                OutcomeFields {
+                    status: policy.status_line.clone(),
+                    kind: policy.latest.as_ref().map(|pass| pass.kind),
+                    no_progress_passes: policy.latest.as_ref().map_or(0, |pass| pass.no_progress_passes),
                 }
                 if let Some(latest) = &policy.latest {
                     Field { label: "Last recorded result", value: Some(format!("{} · {} · {}", outcome_label(latest.outcome), latest.result, ledger::ago(now, latest.recorded_ms))) }
@@ -136,6 +141,25 @@ pub(super) fn ContinuousWork(
                     button { disabled: busy, onclick: move |_| disable(task_id, 0), "Disable continuous work" }
                 }
             }
+        }
+    }
+}
+
+#[component]
+pub(super) fn OutcomeFields(
+    status: Option<String>,
+    kind: Option<IterationKind>,
+    no_progress_passes: u8,
+) -> Element {
+    rsx! {
+        if status.is_some() {
+            Field { label: "Continuous work", value: status }
+        }
+        if let Some(kind) = kind {
+            Field { label: "Pass", value: Some(kind.label().into()) }
+        }
+        if no_progress_passes > 0 {
+            Field { label: "Passes without progress", value: Some(no_progress_passes.to_string()) }
         }
     }
 }

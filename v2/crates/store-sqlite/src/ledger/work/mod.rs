@@ -132,7 +132,18 @@ pub(super) async fn update_fields(
             .unwrap_or_else(|| old.next_check.clone()),
         goal: command.goal.clone().unwrap_or_else(|| old.goal.clone()),
         wait: command.wait.clone().unwrap_or_else(|| old.wait.clone()),
+        blockers: command
+            .blockers
+            .clone()
+            .unwrap_or_else(|| old.blockers.clone()),
     };
+    if fields
+        .blockers
+        .iter()
+        .any(|blocker| blocker.since_ms > ctx.now)
+    {
+        return Err(ResourceError::Invalid);
+    }
     if let Some(AdvisoryCheck::Date { timezone, .. }) = &command.next_check {
         jiff::tz::TimeZone::get(timezone).map_err(|_| ResourceError::Invalid)?;
     }
@@ -182,7 +193,8 @@ pub(super) async fn update_fields(
             fields.wait != old.wait && matches!(&fields.wait, RecordedWait::Conditions { .. });
         let changed_check = fields.next_check != old.next_check
             && matches!(&fields.next_check, AdvisoryCheck::Date { .. });
-        if changed_wait || changed_check {
+        let changed_blockers = fields.blockers != old.blockers && !fields.blockers.is_empty();
+        if changed_wait || changed_check || changed_blockers {
             ctx.link(c, id).await?;
         }
     }

@@ -2,6 +2,38 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn audit_task_center_renders_review_status_and_unlinked_blocker() {
+    use super::continuous::OutcomeFields;
+    use crate::work_wait::TaskBlockerFields;
+    use orkestr_v2_contracts::ledger::{IterationKind, NamedBlocker, CONTINUOUS_NO_PROGRESS_LINE};
+    let mut dom = VirtualDom::new(|| {
+        rsx! {
+            OutcomeFields {
+                status: Some(CONTINUOUS_NO_PROGRESS_LINE.into()), kind: Some(IterationKind::Unknown),
+                no_progress_passes: 2,
+            }
+            OutcomeFields { status: Some("Outcome changed".into()), kind: Some(IterationKind::OutcomeDelta), no_progress_passes: 0 }
+            OutcomeFields { status: Some("Action changed".into()), kind: Some(IterationKind::ActionChanged), no_progress_passes: 0 }
+            TaskBlockerFields { linked: false, blockers: vec![NamedBlocker {
+                text: "adapter missing".into(), since_ms: 1_797_033_600_000, owner: "agent".into(),
+            }] }
+        }
+    });
+    let output = format!("{:?}", dom.rebuild_to_vec().edits);
+    for label in [
+        CONTINUOUS_NO_PROGRESS_LINE,
+        "Unknown",
+        "Outcome changed",
+        "Action changed",
+        "Passes without progress",
+        "No goal",
+        "Blocked since 2026-12-12 by agent",
+    ] {
+        assert!(output.contains(label), "{label}: {output}");
+    }
+}
+
+#[test]
 fn completion_check_label_names_the_source_task_and_distinguishes_the_findings() {
     let mut check: GoalCompletionCheck = serde_json::from_value(json!({
         "finding": "no_matching_successor",

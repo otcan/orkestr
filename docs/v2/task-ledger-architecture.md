@@ -1214,8 +1214,9 @@ task. Task Center shows what that task is doing or waiting for.
   existing request path publishes the question and carries the owner's answer.
 - **Waiting.** The standing task has a scheduled check or is waiting on a durable
   dependency. The existing timer supervisor resumes it when the trigger is met.
-- **No progress.** Two consecutive attempts add no new evidence. The goal names
-  what was tried and ends the automatic chain. New evidence resets the streak.
+- **No progress.** Two consecutive passes without a verified outcome or action
+  change end the automatic chain and open one Needs you card. The owner can
+  reply **continue** in the thread or on the card to authorize another pass.
 
 A primary Deep turn can record one iteration per goal. Checkpoint the concrete
 result, including any new commit refs or check results, and record progress with
@@ -1223,8 +1224,16 @@ result, including any new commit refs or check results, and record progress with
 applied `task-checkpoint` event sequence. The fingerprint of the checkpoint
 identifies repeated evidence even when its receipt or summary changes. Use
 `goal-iteration-result` with that evidence ID and the task, goal and policy
-revisions. Omit the evidence ID when the attempt produced no new evidence. Use
-the result receipt's `work.evidence_id` for `goal-iteration-decide`.
+revisions. Label the pass `measurement`, `outcome_delta`, or `action_changed`
+with `--kind`. A changed metric with new scoped evidence or a changed ordered
+`--priorities` list resets the streak. Measurement and repeated checks do
+not reset it even when the prose changes. An omitted kind is unknown. Use
+the result receipt's `work.evidence_id` for `goal-iteration-decide` when the
+receipt leaves a decision pending.
+
+Goal and task blockers record `text`, `since_ms` in UTC epoch milliseconds,
+and `owner` as owner, agent or a named third party. A blocked task without
+a goal link is labeled **No goal**.
 
 A Continue decision saves the action and continuation together. Core can admit
 one planning turn for an undecided result. For an eligible execution that ends

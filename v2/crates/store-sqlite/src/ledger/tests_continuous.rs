@@ -111,6 +111,11 @@ async fn evidence(
         expected_policy_revision: 1,
         evidence_id: marked.evidence_id.unwrap(),
         outcome: IterationOutcome::Negative,
+        iteration: IterationAudit {
+            kind: IterationKind::OutcomeDelta,
+            outcome_metric: Some(format!("Observed result {key}")),
+            priorities: None,
+        },
     }
 }
 
@@ -441,5 +446,6 @@ async fn continuous_picker_lists_only_active_owner_standing_tasks() {
 }
 
 mod admission;
+mod audit;
 mod lifecycle;
 mod outcomes;

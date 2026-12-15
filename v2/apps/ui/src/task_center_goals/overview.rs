@@ -45,6 +45,7 @@ pub(super) fn GoalItem(
         .map(|check| completion_label(check, now));
     let editor = enrolled.then(|| goal.clone());
     let continuous_goal = goal.clone();
+    let has_task = !goal.state.linked_task_ids.is_empty();
     let continuous_status = goal
         .continuous
         .as_ref()
@@ -110,6 +111,11 @@ pub(super) fn GoalItem(
                 }
                 if continuous_status.is_some() {
                     Field { label: "Continuous work", value: continuous_status }
+                } else if state.progress.is_some() {
+                    Field { label: "Pass", value: Some(goal.kind.label().into()) }
+                }
+                if !has_task {
+                    Field { label: "Standing work", value: Some("No task".into()) }
                 }
                 if show_next && task_wait.is_some() {
                     Field { label: "Task waiting", value: task_wait }
@@ -164,7 +170,7 @@ pub(super) fn GoalItem(
                             dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.iter().enumerate() {
-                                    li { key: "{index}", "{blocker}" }
+                                    li { key: "{index}", {crate::work_wait::goal_blocker_line(blocker)} }
                                 }
                             } }
                         }

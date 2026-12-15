@@ -155,6 +155,28 @@ pub enum RecordedWait {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedBlocker {
+    pub text: String,
+    pub since_ms: i64,
+    pub owner: String,
+}
+
+impl NamedBlocker {
+    pub(super) fn valid_list(blockers: &[Self]) -> bool {
+        blockers.len() <= GOAL_BLOCKERS_MAX
+            && blockers.iter().all(|blocker| {
+                blocker.since_ms > 0
+                    && valid_ledger_text(&blocker.text, 200)
+                    && !blocker.text.contains(['\n', '\r'])
+                    && valid_ledger_text(&blocker.owner, LEDGER_TITLE_MAX)
+                    && !blocker.owner.contains(['\n', '\r'])
+                    && !blocker.owner.trim().eq_ignore_ascii_case("unknown")
+            })
+    }
+}
+
 impl RecordedWait {
     fn is_valid(&self) -> bool {
         match self {
@@ -180,6 +202,8 @@ pub struct WorkFields {
     pub next_check: AdvisoryCheck,
     pub goal: GoalLink,
     pub wait: RecordedWait,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<NamedBlocker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +219,8 @@ pub struct WorkFieldsUpdate {
     pub goal: Option<GoalLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<RecordedWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockers: Option<Vec<NamedBlocker>>,
 }
 
 impl WorkFieldsUpdate {
@@ -203,13 +229,17 @@ impl WorkFieldsUpdate {
             && (self.responsible.is_some()
                 || self.next_check.is_some()
                 || self.goal.is_some()
-                || self.wait.is_some())
+                || self.wait.is_some()
+                || self.blockers.is_some())
             && self
                 .responsible
                 .as_ref()
                 .is_none_or(ResponsibleParty::is_valid)
             && self.next_check.as_ref().is_none_or(AdvisoryCheck::is_valid)
             && self.wait.as_ref().is_none_or(RecordedWait::is_valid)
+            && self.blockers.as_deref().is_none_or(|items| {
+                matches!(self.subject, WorkSubject::Task { .. }) && NamedBlocker::valid_list(items)
+            })
             && self.goal.as_ref().is_none_or(|link| {
                 matches!(self.subject, WorkSubject::Task { .. })
                     && match link {

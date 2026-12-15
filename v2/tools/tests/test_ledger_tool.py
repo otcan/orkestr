@@ -118,6 +118,23 @@ class LedgerCli(unittest.TestCase):
             'expected_policy_revision': 4, 'outcome': 'negative',
         }})
 
+    def test_audit_agent_tool_rejects_incomplete_blockers_and_formats_the_snapshot(self):
+        complete = {'text': 'adapter missing', 'since_ms': 1797033600000, 'owner': 'agent'}
+        for prefix in [('goal-update', TASK), ('work-fields', 'task', TASK, '--expected-revision', '1')]:
+            for missing in ('since_ms', 'owner'):
+                data = [{key: value for key, value in complete.items() if key != missing}]
+                with self.subTest(prefix=prefix, missing=missing), self.assertRaises(SystemExit) as error:
+                    self.run_cli(*prefix, '--blockers', json.dumps(data))
+                self.assertEqual(error.exception.code, LEDGER.ERROR_EXIT)
+        self.assertEqual(FakeV2.calls, [])
+        scoped = dict(snapshot(), goals_enabled=True, goals=[{
+            'id': REQUEST, 'title': 'Verify the sample', 'status': 'active', 'owner': 'owner',
+            'blockers': [complete], 'linked_task_ids': [],
+        }])
+        snapshot_text = '\n'.join(LEDGER.snapshot_text(scoped))
+        self.assertIn('Blocked since 2026-12-12 by agent', snapshot_text)
+        self.assertIn('No task', snapshot_text)
+
     def test_unassigned_uses_original_source_key_and_scoped_readback(self):
         state = {'run_id': TASK, 'source_message_id': MESSAGE, 'source_sequence': 8, 'declared_ms': 1000,
                  'next_action': 'Verify the synthetic task link'}

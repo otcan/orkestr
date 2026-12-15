@@ -77,6 +77,10 @@ pub(in crate::ledger) async fn read(
         .map(serde_json::from_str::<IterationDecision>)
         .transpose()
         .map_err(unavailable)?;
+    let score = latest
+        .as_ref()
+        .map(|row| score::Score::decode(&row.outcome))
+        .transpose()?;
     let mut status_line = None;
     let hold = if policy.max_wakes == 0 {
         Some("disabled".into())
@@ -91,9 +95,28 @@ pub(in crate::ledger) async fn read(
         .disabled()
     {
         Some("continuous_conversation_limits_disabled".into())
+    } else if let Some(active) = score::active_hold(c, owner, &goal, policy.revision).await? {
+        status_line = Some(if score::Score::decode(&active.outcome)?.unchanged {
+            CONTINUOUS_NO_PROGRESS_LINE.into()
+        } else {
+            format!(
+                "No progress after two attempts. Last tried: {}.",
+                active.summary
+            )
+        });
+        Some(CONTINUOUS_NO_PROGRESS.into())
     } else {
         let (reason, line) = outcome(c, owner, &policy, latest.as_ref(), decision.as_ref()).await?;
-        status_line = line;
+        status_line = line.or_else(|| {
+            Some(if latest.as_ref().is_some_and(|row| row.result_missing) {
+                "Unknown".into()
+            } else {
+                score
+                    .as_ref()
+                    .map_or("Unknown", score::Score::status)
+                    .into()
+            })
+        });
         if reason.is_none() && follow_up::held(c, owner, &policy, &goal, now, None).await? {
             Some("continuous_work_waiting".into())
         } else {
@@ -111,11 +134,16 @@ pub(in crate::ledger) async fn read(
         hold,
         status_line,
         latest: latest
-            .map(|row| -> Result<_> {
+            .zip(score)
+            .map(|(row, score)| -> Result<_> {
                 Ok(ContinuousIteration {
                     evidence_id: row.evidence_id.parse().map_err(unavailable)?,
                     result: row.summary,
-                    outcome: serde_json::from_str(&row.outcome).map_err(unavailable)?,
+                    outcome: score.outcome,
+                    kind: score.audit.kind,
+                    outcome_metric: score.audit.outcome_metric,
+                    priorities: score.audit.priorities,
+                    no_progress_passes: score.no_progress_passes,
                     recorded_ms: row.recorded_ms,
                     decision,
                     continuation_id: row
@@ -158,7 +186,8 @@ async fn outcome(
         }
     }
     let (reason, message) = match decision {
-        _ if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) => (
+        _ if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) && row.decision.is_some()
+            && matches!(decision, Some(IterationDecision::Continue { .. })) => (
             CONTINUOUS_NO_PROGRESS,
             format!("No progress after two attempts. Last tried: {}.", row.summary),
         ),
@@ -178,7 +207,8 @@ async fn outcome(
         ),
         _ => return Ok((
             if row.result_missing { Some("continuous_execution_result_missing".into()) }
-            else { row.recovery_hold.clone().or_else(|| row.closed.clone()).or_else(|| row.deferral.clone()) },
+            else { row.recovery_hold.clone().filter(|reason| reason != CONTINUOUS_NO_PROGRESS && reason != "continuous_result_unknown")
+                .or_else(|| row.closed.clone()).or_else(|| row.deferral.clone()) },
             None,
         )),
     };

@@ -1,0 +1,259 @@
+use super::*;
+use crate::ledger::system_limits::{insert_direction, Direction};
+
+const UNKNOWN: &str = "continuous_result_unknown";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Score {
+    pub outcome: IterationOutcome,
+    pub audit: IterationAudit,
+    pub no_progress_passes: u8,
+    pub unchanged: bool,
+    pub command_digest: Option<String>,
+    pub owner_continue_after: Option<i64>,
+}
+
+impl Score {
+    pub fn decode(value: &str) -> Result<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Audited(Score),
+            Legacy(IterationOutcome),
+        }
+        Ok(match serde_json::from_str(value).map_err(unavailable)? {
+            Stored::Audited(score) => score,
+            Stored::Legacy(outcome) => Self {
+                outcome,
+                audit: IterationAudit::default(),
+                no_progress_passes: 0,
+                unchanged: false,
+                command_digest: None,
+                owner_continue_after: None,
+            },
+        })
+    }
+
+    pub fn status(&self) -> &'static str {
+        match (self.audit.kind, self.no_progress_passes) {
+            (IterationKind::OutcomeDelta, 0) => "Outcome changed",
+            (IterationKind::ActionChanged, 0) => "Action changed",
+            (IterationKind::Unknown, _) => "Unknown",
+            (IterationKind::Measurement, _) => "Measurement only",
+            _ => "No verified change",
+        }
+    }
+}
+
+pub(super) async fn evaluate(
+    c: &mut Conn,
+    log: &Log<'_>,
+    goal: &str,
+    policy: &Scope,
+    outcome: IterationOutcome,
+    audit: &IterationAudit,
+    evidence: Uuid,
+) -> Result<Score> {
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT outcome FROM ledger_goal_iterations WHERE owner_id=? AND goal_id=? AND policy_revision=?
+         ORDER BY rowid DESC LIMIT 1",
+    ).bind(log.owner).bind(goal).bind(policy.revision).fetch_optional(&mut *c).await.map_err(unavailable)?;
+    let previous = previous.as_deref().map(Score::decode).transpose()?;
+    let old_metric = previous
+        .as_ref()
+        .and_then(|row| row.audit.outcome_metric.as_ref());
+    let old_priorities = previous
+        .as_ref()
+        .and_then(|row| row.audit.priorities.as_ref());
+    let metric = audit
+        .outcome_metric
+        .as_ref()
+        .filter(|_| audit.kind != IterationKind::Unknown)
+        .map(|value| value.trim().to_owned());
+    let priorities = audit
+        .priorities
+        .as_ref()
+        .filter(|_| audit.kind != IterationKind::Unknown)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.trim().to_owned())
+                .collect::<Vec<_>>()
+        });
+    let unchanged = old_metric.is_some()
+        && old_priorities.is_some()
+        && metric.as_ref().or(old_metric) == old_metric
+        && priorities.as_ref().or(old_priorities) == old_priorities;
+    let progress = match audit.kind {
+        IterationKind::ActionChanged => {
+            old_priorities.is_some() && priorities.as_ref() != old_priorities
+        }
+        IterationKind::OutcomeDelta
+            if metric
+                .as_ref()
+                .is_none_or(|value| Some(value) != old_metric) =>
+        {
+            // Reported checkpoint prose alone cannot establish an outcome
+            // delta. A concrete changed metric needs a fresh scoped mark.
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks
+                WHERE owner_id=? AND evidence_id=? AND (? OR verified=1))",
+            )
+            .bind(log.owner)
+            .bind(evidence.to_string())
+            .bind(metric.is_some())
+            .fetch_one(c)
+            .await
+            .map_err(unavailable)?
+        }
+        _ => false,
+    };
+    Ok(Score {
+        outcome,
+        audit: IterationAudit {
+            kind: audit.kind,
+            outcome_metric: metric.or_else(|| old_metric.cloned()),
+            priorities: priorities.or_else(|| old_priorities.cloned()),
+        },
+        no_progress_passes: if progress {
+            0
+        } else {
+            previous.map_or(1, |row| row.no_progress_passes.saturating_add(1).min(2))
+        },
+        unchanged,
+        command_digest: None,
+        owner_continue_after: None,
+    })
+}
+
+pub(super) async fn stop(
+    c: &mut Conn,
+    log: &Log<'_>,
+    task: &LedgerTask,
+    evidence: Uuid,
+    score: &mut Score,
+    already_held: bool,
+) -> Result<(Option<String>, Option<&'static str>)> {
+    if already_held {
+        return Ok((None, Some(UNKNOWN)));
+    }
+    if score.no_progress_passes < 2 {
+        return Ok((None, None));
+    }
+    let here = task.conversation_id.to_string();
+    score.owner_continue_after = Some(
+        sqlx::query_scalar("SELECT sequence FROM conversations WHERE owner_id=? AND id=?")
+            .bind(log.owner)
+            .bind(&here)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?,
+    );
+    let request_key = format!("{CONTINUOUS_NO_PROGRESS_REQUEST}{evidence}");
+    let request = insert_direction(
+        c,
+        log.owner,
+        &here,
+        Some(task.id),
+        &Direction {
+            request_key: &request_key,
+            question: "Continue the standing task?",
+            context: if score.unchanged {
+                CONTINUOUS_NO_PROGRESS_LINE
+            } else {
+                "Two passes produced no verified outcome or action change."
+            },
+            after_answer: "Reply continue to authorize the next pass.",
+            blocking: true,
+        },
+        None,
+        Some(log.command_id),
+        log.now,
+    )
+    .await?;
+    let decision = serde_json::to_string(&IterationDecision::OwnerRequest {
+        request_id: request.id,
+    })
+    .map_err(unavailable)?;
+    Ok((Some(decision), Some(CONTINUOUS_NO_PROGRESS)))
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Hold {
+    pub outcome: String,
+    pub summary: String,
+    request_id: String,
+    revision: i64,
+}
+
+pub(super) async fn active_hold(
+    c: &mut Conn,
+    owner: &str,
+    goal: &str,
+    revision: i64,
+) -> Result<Option<Hold>> {
+    sqlx::query_as(
+        "SELECT i.outcome,coalesce(p.summary,e.reason) AS summary,q.id AS request_id,q.revision
+         FROM ledger_goal_iterations i JOIN ledger_evidence_refs e ON e.owner_id=i.owner_id AND e.id=i.evidence_id
+         LEFT JOIN ledger_progress_marks p ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
+         JOIN ledger_requests q ON q.owner_id=i.owner_id AND q.id=json_extract(i.decision,'$.request_id')
+         WHERE i.owner_id=? AND i.goal_id=? AND i.policy_revision=? AND i.recovery_hold='continuous_no_progress'
+           AND q.request_key LIKE 'continuous-no-progress:%' AND q.state<>'satisfied'
+         ORDER BY i.rowid DESC LIMIT 1",
+    ).bind(owner).bind(goal).bind(revision).fetch_optional(c).await.map_err(unavailable)
+}
+
+/// Bind only an authenticated owner's current input to the card. Ordinary
+/// web replies to the card use the same canonical response path.
+pub(super) async fn resume(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    here: &str,
+    input: Uuid,
+    hold: &Hold,
+) -> Result<bool> {
+    let Some(cut) = Score::decode(&hold.outcome)?.owner_continue_after else {
+        return Ok(false);
+    };
+    let eligible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner'
+         WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner' AND m.sequence>?
+           AND NOT EXISTS(SELECT 1 FROM message_retries WHERE message_id=m.id)
+           AND NOT EXISTS(SELECT 1 FROM owner_input_retirements WHERE message_id=m.id))",
+    ).bind(input.to_string()).bind(&ctx.owner).bind(here).bind(cut).fetch_one(&mut *c).await.map_err(unavailable)?;
+    if !eligible {
+        return Ok(false);
+    }
+    let found = super::super::source::owner_message(c, &ctx.owner, here, input).await?;
+    let Some(reply) = super::super::source::task_input(c, input, &found)
+        .await?
+        .filter(|reply| reply.text.trim().eq_ignore_ascii_case("continue"))
+    else {
+        return Ok(false);
+    };
+    let caller = Caller::Owner {
+        owner: ctx.caller.owner().clone(),
+        channel: reply.channel,
+        source_message: Some(input),
+        binding: None,
+    };
+    let owner_ctx = Ctx {
+        caller: &caller,
+        owner: ctx.owner.clone(),
+        command_id: ctx.command_id,
+        now: ctx.now,
+    };
+    let receipt = super::super::respond::respond(
+        c,
+        &owner_ctx,
+        super::super::respond::Answer {
+            request: LedgerRequestId(hold.request_id.parse().map_err(unavailable)?),
+            expected_revision: hold.revision,
+            value: &ResponseValue::Text { text: reply.text },
+            source: None,
+            bound_message: None,
+        },
+    )
+    .await?;
+    Ok(receipt.applied)
+}

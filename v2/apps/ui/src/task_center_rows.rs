@@ -339,7 +339,10 @@ fn TaskItem(row: TaskRow) -> Element {
                 "{conversation_title(&row.conversation)}"
             }
             dl { class: "task-center-fields",
-                Field { label: "Goal", value: Some(goal_title) }
+                if row.goal_id.is_some() || row.work_fields.blockers.is_empty() {
+                    Field { label: "Goal", value: Some(goal_title) }
+                }
+                crate::work_wait::TaskBlockerFields { blockers: row.work_fields.blockers.clone(), linked: row.goal_id.is_some() }
                 if goal_objective.is_some() {
                     Field { label: "Goal outcome", value: goal_objective }
                 }

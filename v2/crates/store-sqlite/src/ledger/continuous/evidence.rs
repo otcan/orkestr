@@ -98,17 +98,3 @@ pub(super) async fn record_attempt(
         .execute(c).await.map_err(unavailable)?;
     Ok(id)
 }
-
-pub(super) async fn stalled(c: &mut Conn, owner: &str, goal: &str, evidence: &str) -> Result<bool> {
-    // A changed goal or standing task starts a fresh sequence of attempts.
-    sqlx::query_scalar(
-        "SELECT coalesce((SELECT current_empty AND previous_empty FROM (
-           SELECT NOT EXISTS(SELECT 1 FROM ledger_progress_marks p WHERE p.evidence_id=i.evidence_id) AS current_empty,
-             (SELECT NOT EXISTS(SELECT 1 FROM ledger_progress_marks p WHERE p.evidence_id=old.evidence_id)
-              FROM ledger_goal_iterations old WHERE old.owner_id=i.owner_id AND old.goal_id=i.goal_id
-                AND old.rowid<i.rowid AND old.policy_revision=i.policy_revision
-                AND old.goal_revision=i.goal_revision ORDER BY old.rowid DESC LIMIT 1) AS previous_empty
-           FROM ledger_goal_iterations i WHERE i.owner_id=? AND i.goal_id=? AND i.evidence_id=?
-         )),0)",
-    ).bind(owner).bind(goal).bind(evidence).fetch_one(c).await.map_err(unavailable)
-}

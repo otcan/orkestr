@@ -9,6 +9,7 @@ use super::*;
 mod evidence;
 mod follow_up;
 pub(super) mod fuse;
+mod score;
 mod view;
 pub(super) mod waiting;
 pub(super) use follow_up::{admission, decide, render, Admission};
@@ -170,7 +171,7 @@ pub(super) async fn result(
         .ok_or(ResourceError::NotFound)?;
     let task = policy.task(c, owner).await?;
     ctx.enter(c, &conversation).await?;
-    let outcome = serde_json::to_string(&command.outcome).map_err(unavailable)?;
+    let command_digest = crate::digest(&serde_json::to_string(command).map_err(unavailable)?);
     let mut receipt = ctx.receipt("goal.iteration_result");
     receipt.task = Some(ref_of_task(&task));
     let old: Option<(String, String, i64, i64, i64)> = sqlx::query_as(
@@ -178,13 +179,18 @@ pub(super) async fn result(
          WHERE owner_id=? AND goal_id=? AND result_run_id=?",
     ).bind(owner).bind(&goal).bind(run.to_string()).fetch_optional(&mut *c).await.map_err(unavailable)?;
     if let Some((id, previous, policy_rev, goal_rev, task_rev)) = old {
-        if (previous, policy_rev, goal_rev, task_rev)
+        let previous = score::Score::decode(&previous)?;
+        if (previous.outcome, policy_rev, goal_rev, task_rev)
             != (
-                outcome,
+                command.outcome,
                 command.expected_policy_revision,
                 command.expected_goal_revision,
                 command.expected_task_revision,
             )
+            || previous
+                .command_digest
+                .as_ref()
+                .is_some_and(|digest| digest != &command_digest)
         {
             return Err(ResourceError::Conflict("continuous_result_conflict"));
         }
@@ -205,6 +211,14 @@ pub(super) async fn result(
         return Err(ResourceError::Conflict("continuous_policy_or_work_changed"));
     }
     let cut = stop_cut(c, owner, &conversation, run).await?;
+    let mut already_held = false;
+    if let Some(hold) = score::active_hold(c, owner, &goal, policy.revision).await? {
+        if command.iteration.kind == IterationKind::Unknown {
+            already_held = true;
+        } else if !score::resume(c, ctx, &conversation, input, &hold).await? {
+            return Err(ResourceError::Conflict("continuous_no_progress_held"));
+        }
+    }
     // A previous decision that is still actionable belongs to its original
     // iteration. A second result must not displace its scheduled work.
     let pending = follow_up::pending(c, owner, &goal, run, input).await?;
@@ -212,12 +226,26 @@ pub(super) async fn result(
         return Err(ResourceError::Conflict("continuous_iteration_pending"));
     }
     let evidence = evidence::for_iteration(c, ctx, command, &task, run, input).await?;
+    let log = ctx.log();
+    let mut score = score::evaluate(
+        c,
+        &log,
+        &goal,
+        &policy,
+        command.outcome,
+        &command.iteration,
+        evidence,
+    )
+    .await?;
+    score.command_digest = Some(command_digest);
+    let (decision, hold) = score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
+    let outcome = serde_json::to_string(&score).map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_goal_iterations
         (owner_id,conversation_id,goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,
-         result_run_id,result_input_id,stop_cut,outcome,recorded_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+         result_run_id,result_input_id,stop_cut,outcome,recorded_ms,decision,recovery_hold) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(owner).bind(&conversation).bind(&goal).bind(evidence.to_string()).bind(&policy.task_id)
         .bind(policy.revision).bind(policy.goal_revision).bind(task.revision).bind(run.to_string())
-        .bind(input.to_string()).bind(cut).bind(outcome).bind(ctx.now)
+        .bind(input.to_string()).bind(cut).bind(outcome).bind(ctx.now).bind(decision).bind(hold)
         .execute(&mut *c).await.map_err(|error| {
             if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
                 ResourceError::Conflict("continuous_iteration_pending")
@@ -238,7 +266,7 @@ pub(super) async fn result(
         .await?;
     receipt.applied = true;
     receipt.work = Some(evidence::result_ref(task.id, task.revision, evidence));
-    receipt.note = Some("continuous_decision_pending".into());
+    receipt.note = Some(hold.unwrap_or("continuous_decision_pending").into());
     Ok(receipt)
 }
 

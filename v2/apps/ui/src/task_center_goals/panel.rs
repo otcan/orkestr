@@ -75,7 +75,7 @@ pub(super) fn GoalPanel(
                             dt { "Notes from the thread" }
                             dd { ul {
                                 for (index, blocker) in state.blockers.into_iter().enumerate() {
-                                    li { key: "{index}", "{blocker}" }
+                                    li { key: "{index}", {crate::work_wait::goal_blocker_line(&blocker)} }
                                 }
                             } }
                         }

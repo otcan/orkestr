@@ -149,6 +149,7 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
     .unwrap();
     snapshot.goals.push(LedgerGoal {
         id: goal_id,
+        kind: Default::default(),
         state: GoalState {
             title: "Synthetic goal without an accepted success condition".into(),
             linked_task_ids: vec![task_id],

@@ -149,7 +149,13 @@ pub(super) async fn update(c: &mut Conn, ctx: &Ctx<'_>, cmd: &GoalUpdate) -> Res
         state.next_recommendation = Some(step.clone());
     }
     if let Some(blockers) = &cmd.blockers {
-        state.blockers = canonical(blockers);
+        if blockers.iter().any(|blocker| blocker.since_ms > ctx.now) {
+            return Err(ResourceError::Invalid);
+        }
+        state.blockers = canonical(blockers)
+            .into_iter()
+            .map(GoalBlocker::Named)
+            .collect();
     }
     if let Some(evidence) = &cmd.evidence {
         state.evidence = canonical(evidence);

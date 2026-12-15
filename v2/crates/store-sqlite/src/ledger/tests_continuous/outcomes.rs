@@ -1,7 +1,7 @@
 use super::*;
 use orkestr_v2_contracts::{InputAuthor, MessageRequest, OwnerInputSource};
 
-async fn status(lab: &Lab) -> ContinuousGoalStatus {
+pub(super) async fn status(lab: &Lab) -> ContinuousGoalStatus {
     lab.store()
         .task_center_goals(lab.case.browser(), lab.case.owner(), &lab.c)
         .await
@@ -12,7 +12,11 @@ async fn status(lab: &Lab) -> ContinuousGoalStatus {
         .unwrap()
 }
 
-async fn submit(lab: &Lab, key: &str, mut result: ContinuousGoalResult) -> ContinuousGoalResult {
+pub(super) async fn submit(
+    lab: &Lab,
+    key: &str,
+    mut result: ContinuousGoalResult,
+) -> ContinuousGoalResult {
     let receipt = lab
         .agent(key, LedgerCommand::ContinuousGoalResult(result.clone()))
         .await
@@ -32,12 +36,12 @@ async fn advance(lab: &Lab) {
     sup.retire_timer_supervisor().await.unwrap();
 }
 
-async fn finish(lab: &Lab, key: &str) {
+pub(super) async fn finish(lab: &Lab, key: &str) {
     lab.case.finish_turn(&lab.c, key).await;
     lab.store().ledger_observe(5).await.unwrap();
 }
 
-async fn follow_up(lab: &Lab, key: &str) {
+pub(super) async fn follow_up(lab: &Lab, key: &str) {
     finish(lab, key).await;
     advance(lab).await;
     lab.case.run_queued_turn(&lab.c, key).await;
@@ -64,6 +68,14 @@ async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
             ContinuousGoalResult {
                 evidence_id: id,
                 expected_task_revision: lab.detail(task).await.task.revision,
+                iteration: if index == 0 {
+                    first.iteration.clone()
+                } else {
+                    IterationAudit {
+                        kind: IterationKind::Measurement,
+                        ..IterationAudit::default()
+                    }
+                },
                 ..first.clone()
             }
         } else {
@@ -236,7 +248,7 @@ async fn done_uses_canonical_completion_evidence() {
     lab.finish().await;
 }
 
-async fn owner_text(lab: &Lab, text: &str, native: bool) {
+pub(super) async fn owner_text(lab: &Lab, text: &str, native: bool) {
     lab.store()
         .admit_message_request(
             lab.case.browser(),
@@ -325,7 +337,10 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
         .await,
         1
     );
-    assert!(status(&lab).await.status_line.is_none());
+    assert_eq!(
+        status(&lab).await.status_line.as_deref(),
+        Some("Outcome changed")
+    );
     sup.retire_timer_supervisor().await.unwrap();
     lab.finish().await;
 }

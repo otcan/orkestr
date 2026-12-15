@@ -334,6 +334,7 @@ async fn task_center_fields_inverse_preserves_legacy_rows_and_refuses_used_state
     migrated.close().await;
 
     let command = LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+        blockers: None,
         subject,
         expected_revision: 1,
         responsible: None,
