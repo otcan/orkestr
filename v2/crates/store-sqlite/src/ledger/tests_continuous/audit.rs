@@ -317,8 +317,8 @@ async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
     action.evidence_id = Uuid::nil();
     submit(&lab, "action-delta", action).await;
     let changed = status(&lab).await;
-    assert_eq!(changed.status_line.as_deref(), Some("Action changed"));
-    assert_eq!(changed.latest.unwrap().no_progress_passes, 0);
+    assert_eq!(changed.status_line.as_deref(), Some("No verified change"));
+    assert_eq!(changed.latest.unwrap().no_progress_passes, 1);
     lab.finish().await;
 }
 

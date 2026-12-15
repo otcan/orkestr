@@ -98,8 +98,31 @@ pub(super) async fn evaluate(
         && metric.as_ref().or(old_metric) == old_metric
         && priorities.as_ref().or(old_priorities) == old_priorities;
     let progress = match audit.kind {
-        IterationKind::ActionChanged => {
-            old_priorities.is_some() && priorities.as_ref() != old_priorities
+        IterationKind::ActionChanged
+            if audit
+                .attempted_action
+                .as_deref()
+                .zip(
+                    previous
+                        .as_ref()
+                        .and_then(|row| row.audit.attempted_action.as_deref()),
+                )
+                .is_some_and(|(action, previous)| !same_action(action, previous)) =>
+        {
+            // A new plan is not performed work. The iteration evidence path
+            // already checked scope, freshness and duplicate fingerprints.
+            // A recorded attempt without a progress mark cannot reset this.
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks
+                 WHERE owner_id=? AND subject_kind='task' AND subject_id=?
+                   AND evidence_id=?)",
+            )
+            .bind(log.owner)
+            .bind(&policy.task_id)
+            .bind(evidence.to_string())
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?
         }
         IterationKind::OutcomeDelta
             if metric

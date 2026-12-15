@@ -212,6 +212,10 @@ async fn outcome(
         }
     }
     let (reason, message) = match decision {
+        Some(IterationDecision::Stop { reason }) => (
+            "continuous_stopped",
+            format!("Stopped: {reason}"),
+        ),
         None if row.recovery_hold.as_deref() == Some("continuous_planning_stuck") => (
             "continuous_planning_stuck",
             "Continuous work is stuck. The planning turn ended with no next action.".into(),

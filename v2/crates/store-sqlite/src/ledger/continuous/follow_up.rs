@@ -146,7 +146,8 @@ pub(in crate::ledger) async fn decide(
     }
     let mut receipt = ctx.receipt("goal.iteration_decide");
     receipt.task = Some(ref_of_task(&task));
-    if iteration.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) {
+    let stopping = matches!(command.decision, IterationDecision::Stop { .. });
+    if iteration.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) && !stopping {
         receipt.note = Some(CONTINUOUS_NO_PROGRESS.into());
         return Ok(receipt);
     }
@@ -172,7 +173,10 @@ pub(in crate::ledger) async fn decide(
         }
         return Err(ResourceError::Conflict("continuous_decision_conflict"));
     }
-    if iteration.recovery_hold.is_some()
+    if iteration
+        .recovery_hold
+        .as_deref()
+        .is_some_and(|hold| hold != CONTINUOUS_NO_PROGRESS || !stopping)
         || (!matches!(command.decision, IterationDecision::Complete { .. })
             && !iteration.current(c, owner, &policy, true).await?)
     {
@@ -239,7 +243,8 @@ pub(in crate::ledger) async fn decide(
             None
         }
         IterationDecision::Stop { .. } => {
-            return Err(ResourceError::Conflict("continuous_choose_outcome"))
+            receipt.note = Some("continuous_stopped".into());
+            None
         }
     };
     sqlx::query(
