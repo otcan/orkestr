@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::task_wait_label::current_wait;
 
 #[derive(sqlx::FromRow)]
 struct Latest {
@@ -16,6 +17,7 @@ struct Latest {
     result_missing: bool,
     request_unpublished: bool,
     request_open: bool,
+    owner_question: Option<String>,
     wait_open: bool,
     wait_until_ms: Option<i64>,
     recovery_hold: Option<String>,
@@ -31,7 +33,7 @@ pub(in crate::ledger) async fn read(
     let Some(policy) = scope(c, owner, &goal).await? else {
         return Ok(None);
     };
-    let latest: Option<Latest> = sqlx::query_as(
+    let latest: Option<Latest> = sqlx::query_as(concat!(
         "SELECT i.evidence_id,coalesce(p.summary,e.reason) AS summary,i.outcome,i.recorded_ms,i.decision,
           s.id AS continuation_id,
           CASE WHEN k.state='queued' AND inbox.admitted_run_id=r.id
@@ -48,13 +50,17 @@ pub(in crate::ledger) async fn read(
           EXISTS(SELECT 1 FROM ledger_requests q WHERE q.owner_id=i.owner_id AND q.task_id=i.task_id
                AND q.id=json_extract(i.decision,'$.request_id') AND q.state IN ('open','response_received')
                AND (q.expires_ms IS NULL OR q.expires_ms>?3)) AS request_open,
-          coalesce(d.state='waiting' OR s.state='scheduled',0) AS wait_open,d.until_ms AS wait_until_ms
+          (SELECT q.question FROM ledger_requests q WHERE q.owner_id=i.owner_id AND q.task_id=i.task_id
+               AND q.id=json_extract(i.decision,'$.request_id') AND q.state='open'
+               AND (q.expires_ms IS NULL OR q.expires_ms>?3)) AS owner_question,
+          coalesce((w.state='waiting' OR s.state='scheduled') AND (", current_wait!(), "),0) AS wait_open,
+          w.until_ms AS wait_until_ms
          FROM ledger_goal_iterations i JOIN ledger_evidence_refs e
               ON e.owner_id=i.owner_id AND e.id=i.evidence_id
          LEFT JOIN ledger_progress_marks p
               ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
-         LEFT JOIN ledger_dependencies d ON d.owner_id=i.owner_id AND d.task_id=i.task_id
-              AND d.dependency_key=json_extract(i.decision,'$.dependency_key')
+         LEFT JOIN ledger_dependencies w ON w.owner_id=i.owner_id AND w.task_id=i.task_id
+              AND w.dependency_key=json_extract(i.decision,'$.dependency_key')
          LEFT JOIN ledger_system_continuations s ON s.id=coalesce(i.execution_id,i.planning_id)
          LEFT JOIN ledger_continuations k ON k.id=s.id AND k.owner_id=s.owner_id
          LEFT JOIN reasoning_inbox inbox ON inbox.message_id=s.message_id
@@ -63,7 +69,7 @@ pub(in crate::ledger) async fn read(
             AND r.role='deep' AND r.deep_slot=0
          WHERE i.owner_id=?1 AND i.goal_id=?2 AND i.policy_revision=?4
          ORDER BY i.recorded_ms DESC,i.rowid DESC LIMIT 1",
-    )
+    ))
     .bind(owner)
     .bind(&goal)
     .bind(now)
@@ -136,6 +142,7 @@ pub(in crate::ledger) async fn read(
         },
         hold,
         status_line,
+        owner_question: latest.as_ref().and_then(|row| row.owner_question.clone()),
         latest: latest
             .zip(score)
             .map(|(row, score)| -> Result<_> {
@@ -190,11 +197,15 @@ async fn outcome(
         }
     }
     let (reason, message) = match decision {
-        _ if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) && row.decision.is_some()
-            && matches!(decision, Some(IterationDecision::Continue { .. })) => (
+        None if row.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) => (
             CONTINUOUS_NO_PROGRESS,
-            format!("No progress after two attempts. Last tried: {}.", row.summary),
+            format!("No progress after two attempts. No authorized alternate was recorded. Last tried: {}.", row.summary),
         ),
+        Some(IterationDecision::Continue { action, .. })
+            if score::Score::decode(&row.outcome)?.automatic_alternate() == Some(action.as_str()) =>
+        {
+            return Ok((None, Some(format!("Two passes without progress. Continuing with {action}."))));
+        }
         Some(IterationDecision::OwnerRequest { .. }) if row.request_open || row.request_unpublished => (
             "continuous_needs_owner",
             if row.request_unpublished { "Waiting for the question to appear in the thread." }

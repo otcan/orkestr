@@ -23,7 +23,87 @@ pub(in crate::ledger) async fn summary_fields(
 ) -> Result<WorkFields> {
     let fields = stored_fields(c, owner, subject).await?;
     let fields = decode_summary_fields(fields.as_deref());
-    with_task_goal(c, owner, subject, fields).await
+    let fields = with_task_goal(c, owner, subject, fields).await?;
+    reconcile_gates(c, owner, subject, fields).await
+}
+
+pub(in crate::ledger) async fn effective_fields(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+) -> Result<WorkFields> {
+    let fields = load_fields(c, owner, subject).await?;
+    reconcile_gates(c, owner, subject, fields).await
+}
+
+async fn reconcile_gates(
+    c: &mut Conn,
+    owner: &str,
+    subject: WorkSubject,
+    mut fields: WorkFields,
+) -> Result<WorkFields> {
+    if fields.gates.is_empty() {
+        return Ok(fields);
+    }
+    let id = subject.id().to_string();
+    let last_delta: Option<i64> = sqlx::query_scalar(
+        "SELECT max(at) FROM (
+            SELECT occurred_ms AS at FROM ledger_progress_marks
+             WHERE owner_id=?1 AND subject_kind=?2 AND subject_id=?3
+               AND verified=1 AND kind IN ('deliverable','blocker_resolution')
+            UNION ALL
+            SELECT recorded_ms AS at FROM ledger_goal_iterations
+             WHERE owner_id=?1 AND (CASE ?2 WHEN 'goal' THEN goal_id ELSE task_id END)=?3
+               AND json_extract(outcome,'$.audit.kind')='outcome_delta'
+               AND json_extract(outcome,'$.no_progress_passes')=0
+        )",
+    )
+    .bind(owner)
+    .bind(subject.kind())
+    .bind(&id)
+    .fetch_one(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    let legacy: Option<i64> = if fields.gates.iter().any(|gate| gate.recorded_ms.is_none()) {
+        sqlx::query_scalar(
+            "SELECT max(occurred_ms) FROM ledger_events
+            WHERE owner_id=?1 AND entity=?2 AND entity_id=?3 AND event='work.fields.update'",
+        )
+        .bind(owner)
+        .bind(subject.kind())
+        .bind(&id)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(unavailable)?
+    } else {
+        None
+    };
+    for gate in std::mem::take(&mut fields.gates) {
+        let mut superseded = gate.owner_policy.is_none()
+            && last_delta
+                .zip(gate.recorded_ms.or(legacy))
+                .is_some_and(|(newer, recorded)| newer > recorded);
+        if gate.owner_policy.is_none() && !superseded {
+            if let Some(work) = gate.work_task_id {
+                superseded = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM ledger_tasks
+                    WHERE id=? AND owner_id=? AND lifecycle='completed'
+                      AND json_array_length(completion,'$.evidence')>0)",
+                )
+                .bind(work.to_string())
+                .bind(owner)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(unavailable)?;
+            }
+        }
+        if superseded {
+            fields.superseded_gates.push(gate);
+        } else {
+            fields.gates.push(gate);
+        }
+    }
+    Ok(fields)
 }
 
 pub(in crate::ledger) fn decode_summary_fields(fields: Option<&str>) -> WorkFields {

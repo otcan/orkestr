@@ -62,6 +62,39 @@ impl IterationKind {
     }
 }
 
+/// A recommendation's scope within the current standing task. A continuation
+/// never grants new permissions or substitutes for an existing approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionAuthority {
+    InScope,
+    Money,
+    NewOutreach,
+    Credentials,
+    Irreversible,
+    Policy,
+}
+
+impl ActionAuthority {
+    pub fn decision(self) -> Option<&'static str> {
+        match self {
+            Self::InScope => None,
+            Self::Money => Some("spending"),
+            Self::NewOutreach => Some("outreach to a new party"),
+            Self::Credentials => Some("credential use"),
+            Self::Irreversible => Some("an irreversible action"),
+            Self::Policy => Some("an owner policy decision"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RankedActionAuthority {
+    pub action: String,
+    pub authority: ActionAuthority,
+}
+
 /// Comparable facts and ordered concrete next actions for one pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -73,9 +106,18 @@ pub struct IterationAudit {
     pub priorities: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempted_action: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub action_authority: Vec<RankedActionAuthority>,
 }
 
 impl IterationAudit {
+    pub fn authority(&self, action: &str) -> Option<ActionAuthority> {
+        self.action_authority
+            .iter()
+            .find(|item| same_action(&item.action, action))
+            .map(|item| item.authority)
+    }
+
     fn is_valid(&self) -> bool {
         let line =
             |text: &str| valid_ledger_text(text, LEDGER_LINE_MAX) && !text.contains(['\n', '\r']);
@@ -85,6 +127,20 @@ impl IterationAudit {
                 .priorities
                 .as_ref()
                 .is_none_or(|items| items.len() <= 8 && items.iter().all(|text| line(text)))
+            && self.action_authority.len() <= 8
+            && self
+                .action_authority
+                .iter()
+                .enumerate()
+                .all(|(index, item)| {
+                    line(&item.action)
+                        && self.priorities.as_ref().is_some_and(|items| {
+                            items.iter().any(|action| same_action(action, &item.action))
+                        })
+                        && !self.action_authority[..index]
+                            .iter()
+                            .any(|other| same_action(&item.action, &other.action))
+                })
             && (self.kind != IterationKind::ActionChanged || self.priorities.is_some())
     }
 }
@@ -213,6 +269,8 @@ pub struct ContinuousGoalStatus {
     pub hold: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_question: Option<String>,
     pub latest: Option<ContinuousIteration>,
 }
 

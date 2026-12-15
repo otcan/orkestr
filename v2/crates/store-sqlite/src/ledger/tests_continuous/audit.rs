@@ -31,17 +31,86 @@ async fn pass(
         outcome_metric: Some(metric.into()),
         priorities: Some(priorities.iter().map(|item| (*item).to_owned()).collect()),
         attempted_action: None,
+        action_authority: Vec::new(),
     };
     result
 }
 
 #[tokio::test]
-async fn audit_second_unchanged_pass_proposes_one_distinct_alternate() {
+async fn audit_second_unchanged_pass_schedules_the_authorized_alternate_without_an_owner_card() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 24).await;
     let first_action = "Check the sample manifest";
     let second_action = "Validate the clean synthetic dataset";
-    let alternate = "Compare against the reference run";
+    let sensitive = "Buy access to the reference run";
+    let alternate = "Compare the local reference run";
+    let priorities = &[first_action, second_action, sensitive, alternate];
+    let mut first = pass(
+        &lab,
+        goal,
+        task,
+        "baseline",
+        IterationKind::Measurement,
+        "O",
+        priorities,
+    )
+    .await;
+    first.iteration.attempted_action = Some(first_action.into());
+    let first = submit(&lab, "first", first).await;
+    lab.agent("continue-first", next(&first)).await.unwrap();
+    follow_up(&lab, "after-first").await;
+
+    let mut second = pass(
+        &lab,
+        goal,
+        task,
+        "repeat",
+        IterationKind::Measurement,
+        "O",
+        priorities,
+    )
+    .await;
+    second.iteration.action_authority = vec![
+        RankedActionAuthority {
+            action: sensitive.into(),
+            authority: ActionAuthority::Money,
+        },
+        RankedActionAuthority {
+            action: alternate.into(),
+            authority: ActionAuthority::InScope,
+        },
+    ];
+    let receipt = lab
+        .agent("second", LedgerCommand::ContinuousGoalResult(second))
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt.note.as_deref(),
+        Some("continuous_alternate_scheduled")
+    );
+    assert!(receipt.system_continuation.is_some());
+    let status = status(&lab).await;
+    assert!(status.status_line.unwrap().contains(alternate));
+    assert!(
+        matches!(status.latest.unwrap().decision, Some(IterationDecision::Continue { action, .. }) if action == alternate)
+    );
+    assert!(lab.detail(task).await.requests.is_empty());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_goal_iterations WHERE execution_id IS NOT NULL")
+            .await,
+        2
+    );
+    follow_up(&lab, "authorized-alternate").await;
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn audit_second_unchanged_pass_asks_once_for_a_spending_decision() {
+    let lab = Lab::new().await;
+    let (goal, task) = setup(&lab, 24).await;
+    let first_action = "Check the sample manifest";
+    let second_action = "Validate the clean synthetic dataset";
+    let alternate = "Buy access to the reference run";
     let priorities = &[first_action, second_action, alternate];
     let mut first = pass(
         &lab,
@@ -64,7 +133,7 @@ async fn audit_second_unchanged_pass_proposes_one_distinct_alternate() {
     lab.agent("continue-first", next(&first)).await.unwrap();
     follow_up(&lab, "after-first").await;
 
-    let second = pass(
+    let mut second = pass(
         &lab,
         goal,
         task,
@@ -74,6 +143,13 @@ async fn audit_second_unchanged_pass_proposes_one_distinct_alternate() {
         priorities,
     )
     .await;
+    second
+        .iteration
+        .action_authority
+        .push(RankedActionAuthority {
+            action: alternate.into(),
+            authority: ActionAuthority::Money,
+        });
     assert_ne!(first.evidence_id, second.evidence_id);
     submit(&lab, "second", second).await;
     let held = status(&lab).await;
@@ -89,7 +165,7 @@ async fn audit_second_unchanged_pass_proposes_one_distinct_alternate() {
     assert_eq!(request.state, RequestState::Open);
     assert_eq!(
         request.question,
-        format!("Same priorities twice, outcome unchanged. Proposed alternate: {alternate}")
+        format!("Same priorities twice, outcome unchanged. Do you approve spending for this next action? {alternate}")
     );
     assert!(!request.question.to_lowercase().contains("blocker"));
     assert_eq!(

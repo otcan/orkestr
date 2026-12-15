@@ -35,10 +35,7 @@ async fn a_dropped_intent_holds_the_continuation_and_the_owner_retry_replaces_it
             Some(first)
         )
     );
-    assert_eq!(
-        lab.detail(task).await.task.display,
-        DisplayState::NeedsRecovery
-    );
+    assert_eq!(lab.detail(task).await.task.display, DisplayState::Working);
     // The owner's resume retries: the stale input is retired, a fresh one queued.
     let retried = lab
         .owner("r1", control(task, TaskControlOp::Resume, None))

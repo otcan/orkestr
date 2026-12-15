@@ -13,6 +13,10 @@ pub(super) struct Score {
     pub owner_continue_after: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate_action: Option<String>,
+    #[serde(default)]
+    rerouted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attempted_priorities: Vec<String>,
 }
 
 impl Score {
@@ -33,8 +37,14 @@ impl Score {
                 command_digest: None,
                 owner_continue_after: None,
                 alternate_action: None,
+                rerouted: false,
+                attempted_priorities: Vec::new(),
             },
         })
+    }
+
+    pub fn automatic_alternate(&self) -> Option<&str> {
+        self.alternate_action.as_deref().filter(|_| self.rerouted)
     }
 
     pub fn status(&self) -> &'static str {
@@ -116,15 +126,42 @@ pub(super) async fn evaluate(
         .attempted_action
         .as_ref()
         .map(|value| value.trim().to_owned());
+    let mut attempted_priorities = Vec::new();
+    if let Some(priorities) = &priorities {
+        let previously_tried = |action: &str| {
+            previous.as_ref().is_some_and(|row| {
+                row.audit
+                    .attempted_action
+                    .as_ref()
+                    .is_some_and(|old| same_action(action, old))
+                    || row
+                        .attempted_priorities
+                        .iter()
+                        .any(|old| same_action(action, old))
+            })
+        };
+        attempted_priorities.extend(
+            priorities
+                .iter()
+                .filter(|action| {
+                    attempted_action
+                        .as_ref()
+                        .is_some_and(|current| same_action(action, current))
+                        || !progress && previously_tried(action)
+                })
+                .cloned(),
+        );
+    }
     let no_progress_passes = if progress {
         0
     } else {
         previous
             .as_ref()
+            .filter(|row| !row.rerouted)
             .map_or(1, |row| row.no_progress_passes.saturating_add(1).min(2))
     };
     let mut alternate_action = None;
-    if let (2, Some(priorities), Some(current), Some(last)) = (
+    if let (2, Some(priorities), Some(_), Some(_)) = (
         no_progress_passes,
         &priorities,
         &attempted_action,
@@ -135,12 +172,16 @@ pub(super) async fn evaluate(
         let gates = actions::gates(c, log.owner, goal, &policy.task_id).await?;
         alternate_action = priorities
             .iter()
-            .find(|action| {
-                !same_action(action, current)
-                    && !same_action(action, last)
-                    && !gates.iter().any(|gate| gate.blocks(action))
+            .filter_map(|action| {
+                let authority = audit.authority(action)?;
+                (!attempted_priorities
+                    .iter()
+                    .any(|tried| same_action(action, tried))
+                    && !gates.iter().any(|gate| gate.blocks(action)))
+                .then_some((action, authority))
             })
-            .cloned();
+            .min_by_key(|(_, authority)| authority.decision().is_some())
+            .map(|(action, _)| action.clone());
     }
     Ok(Score {
         outcome,
@@ -149,12 +190,15 @@ pub(super) async fn evaluate(
             outcome_metric: metric.or_else(|| old_metric.cloned()),
             priorities,
             attempted_action,
+            action_authority: audit.action_authority.clone(),
         },
         no_progress_passes,
         unchanged,
         command_digest: None,
         owner_continue_after: None,
         alternate_action,
+        rerouted: false,
+        attempted_priorities,
     })
 }
 
@@ -172,6 +216,16 @@ pub(super) async fn stop(
     if score.no_progress_passes < 2 {
         return Ok((None, None));
     }
+    let Some(action) = score.alternate_action.as_ref() else {
+        return Ok((None, Some(CONTINUOUS_NO_PROGRESS)));
+    };
+    let Some(authority) = score.audit.authority(action) else {
+        return Ok((None, Some(CONTINUOUS_NO_PROGRESS)));
+    };
+    let Some(category) = authority.decision() else {
+        score.rerouted = true;
+        return Ok((None, None));
+    };
     let here = task.conversation_id.to_string();
     score.owner_continue_after = Some(
         sqlx::query_scalar("SELECT sequence FROM conversations WHERE owner_id=? AND id=?")
@@ -187,15 +241,8 @@ pub(super) async fn stop(
     } else {
         "Two passes produced no verified outcome or action change."
     };
-    let question = score.alternate_action.as_ref().map_or_else(
-        || format!("{summary} A different authorized action is needed."),
-        |action| format!("{summary} Proposed alternate: {action}"),
-    );
-    let after_answer = if score.alternate_action.is_some() {
-        "Reply continue to authorize the proposed alternate."
-    } else {
-        "Reply continue to authorize the next pass."
-    };
+    let question = format!("{summary} Do you approve {category} for this next action? {action}");
+    let after_answer = "Reply continue to record your decision and resume planning.";
     let request = insert_direction(
         c,
         log.owner,

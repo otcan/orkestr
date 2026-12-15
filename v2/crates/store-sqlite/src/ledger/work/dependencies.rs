@@ -1,4 +1,5 @@
 use super::*;
+use crate::ledger::task_wait_label::current_wait;
 use sqlx::Row;
 
 mod scope;
@@ -49,7 +50,8 @@ async fn project(
     scope: &scope::Scope,
     limit: i64,
 ) -> Result<WorkDependencies> {
-    let with = format!("WITH {} {SOURCES}", scope.ctes);
+    let sources = SOURCES.replace("/* CURRENT_WAIT */", current_wait!());
+    let with = format!("WITH {} {sources}", scope.ctes);
     let counts = format!("{with} SELECT count(*), coalesce(max(blocking),0) FROM candidates");
     let (total, blocking): (i64, bool) = sqlx::query_as(&counts)
         .bind(owner)
@@ -92,15 +94,21 @@ async fn project(
 // Common owner-scoped sources. Thread summaries display live edges and
 // inferred edges for review. Detail also includes historical dispositions.
 const SOURCES: &str = r#",
+m2_edges AS (
+ SELECT w.*, (/* CURRENT_WAIT */) AS current
+ FROM ledger_dependencies w JOIN subjects s ON s.kind='task' AND s.id=w.task_id
+ WHERE w.owner_id=?1
+),
 m2 AS (
  SELECT 'task' AS subject_kind,d.task_id AS subject_id,d.id,d.description AS condition,
-   d.state, d.satisfied_reason AS reason, (d.state='waiting') AS blocking,
+   CASE WHEN d.state='waiting' AND NOT d.current THEN 'superseded' ELSE d.state END AS state,
+   d.satisfied_reason AS reason, (d.state='waiting' AND d.current) AS blocking,
    'm2' AS source,0 AS rank,0 AS sort_key,up.conversation_id AS actor_id,
    NULL AS aux,NULL AS marker,NULL AS other
- FROM ledger_dependencies d JOIN subjects s ON s.kind='task' AND s.id=d.task_id
+ FROM m2_edges d
  LEFT JOIN ledger_tasks up ON up.owner_id=d.owner_id AND up.id=d.upstream_task_id
  WHERE d.owner_id=?1 AND (d.upstream_task_id IS NULL OR up.id IS NOT NULL)
-   AND ((SELECT detail FROM mode) OR d.state='waiting')
+   AND ((SELECT detail FROM mode) OR (d.state='waiting' AND d.current))
 ),
 requests AS (
  SELECT s.kind,s.id,r.id,r.question,
@@ -242,8 +250,12 @@ async fn decode(
                     .fetch_one(&mut *c)
                     .await
                     .map_err(unavailable)?;
+            let mut dependency = rows::dependency(&dependency)?;
+            if get("state")? == "superseded" {
+                dependency.state = DependencyState::Superseded;
+            }
             WorkDependencySource::M2 {
-                dependency: Box::new(rows::dependency(&dependency)?),
+                dependency: Box::new(dependency),
             }
         }
         "request" => {

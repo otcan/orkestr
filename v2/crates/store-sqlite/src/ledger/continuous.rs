@@ -266,6 +266,27 @@ pub(super) async fn result(
         .await?;
     receipt.applied = true;
     receipt.work = Some(evidence::result_ref(task.id, task.revision, evidence));
+    if let Some(action) = score.automatic_alternate() {
+        let decision = follow_up::decide(
+            c,
+            ctx,
+            &ContinuousGoalDecide {
+                goal_id: command.goal_id,
+                evidence_id: evidence,
+                decision: IterationDecision::Continue {
+                    action: action.to_owned(),
+                    reason:
+                        "Two passes left the outcome unchanged. Trying the next authorized action."
+                            .into(),
+                    alternatives: Vec::new(),
+                },
+            },
+        )
+        .await?;
+        receipt.system_continuation = decision.system_continuation;
+        receipt.note = Some("continuous_alternate_scheduled".into());
+        return Ok(receipt);
+    }
     receipt.note = Some(hold.unwrap_or("continuous_decision_pending").into());
     Ok(receipt)
 }

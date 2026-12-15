@@ -157,9 +157,28 @@ str_enum!(
     DisplayState {
         NeedsYou = "needs_you", Working = "working", Queued = "queued", Waiting = "waiting",
         Paused = "paused", NeedsRecovery = "needs_recovery", Planned = "planned", Idle = "idle",
-        Completed = "completed", Cancelled = "cancelled"
+        Completed = "completed", Cancelled = "cancelled", ReadyForReview = "ready_for_review", Unknown = "unknown"
     }
 );
+
+impl DisplayState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::Queued => "Queued",
+            Self::Waiting => "Waiting",
+            Self::Paused => "Paused",
+            Self::NeedsRecovery => "Needs recovery",
+            Self::Planned => "Planned",
+            Self::Idle => "Idle",
+            Self::Completed => "Completed",
+            Self::Cancelled => "Cancelled",
+            Self::ReadyForReview => "Ready for review",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
 
 str_enum!(
     /// How an owner message was bound to a request.

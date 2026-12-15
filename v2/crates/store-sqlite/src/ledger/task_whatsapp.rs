@@ -9,7 +9,10 @@ use crate::{
         retire_if_unstarted, InputRetirement, WHATSAPP_TASK_SOURCE,
     },
 };
-use orkestr_v2_contracts::{task_center::{idle_task_label, TaskCenterState}, InputAuthor, MessageId, MessageInput};
+use orkestr_v2_contracts::{
+    task_center::{idle_task_label, TaskCenterState},
+    InputAuthor, MessageId, MessageInput,
+};
 use sqlx::Row;
 
 mod wait_text;

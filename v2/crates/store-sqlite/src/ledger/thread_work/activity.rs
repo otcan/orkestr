@@ -16,8 +16,8 @@ fn responsible(row: &Row, goals: &[LedgerGoal], work: &ThreadWork) -> Option<Str
     use ThreadWorkState::*;
     match work.state {
         Decision => return Some("You".into()),
-        Running | Verified => return None,
         Waiting | Blocked => {}
+        _ => return None,
     }
     let fields = row
         .fields

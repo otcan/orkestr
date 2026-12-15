@@ -51,8 +51,13 @@ impl ThreadBrief {
 pub enum ThreadWorkState {
     Decision,
     Blocked,
+    Unknown,
     Running,
     Waiting,
+    Idle,
+    Paused,
+    Planned,
+    Unverified,
     Verified,
 }
 
@@ -64,6 +69,11 @@ impl ThreadWorkState {
             Self::Running => "🔵 Working",
             Self::Waiting => "🟡 Waiting",
             Self::Verified => "🟢 Verified",
+            Self::Idle => "Idle",
+            Self::Paused => "Paused",
+            Self::Planned => "Planned",
+            Self::Unknown => "Unknown",
+            Self::Unverified => "Verification pending",
         }
     }
 }
@@ -79,6 +89,13 @@ pub struct ThreadWork {
 
 impl ThreadWork {
     pub fn line(&self) -> String {
+        if self.state == ThreadWorkState::Idle {
+            return format!(
+                "{} · {}",
+                crate::task_center::idle_task_label(self.detail.as_deref()),
+                self.title
+            );
+        }
         let detail = self
             .detail
             .as_ref()

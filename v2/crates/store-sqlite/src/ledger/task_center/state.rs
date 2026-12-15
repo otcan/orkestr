@@ -8,22 +8,7 @@ pub(super) struct Status {
     pub reason: Option<&'static str>,
 }
 
-#[derive(Clone, Default, sqlx::FromRow)]
-pub(super) struct TaskFacts {
-    pub lifecycle: String,
-    pub has_completion: bool,
-    pub paused: bool,
-    pub ordinary_request: bool,
-    pub review_with_result: bool,
-    pub review_without_result: bool,
-    pub validating_answer: bool,
-    pub active_run_id: Option<String>,
-    pub queued: bool,
-    pub latest_run: Option<String>,
-    pub hold: Option<String>,
-    pub wait_label: Option<String>,
-}
-
+pub(in crate::ledger) use super::super::task_status::TaskFacts;
 pub(super) enum Subject<'a> {
     Task(&'a TaskFacts),
     Request { state: RequestState, expired: bool },
@@ -58,62 +43,25 @@ pub(super) fn derive_status(subject: Subject<'_>) -> Status {
             RequestState::Cancelled => (Unknown, Some("Request cancelled")),
             RequestState::Superseded => (Unknown, Some("Request superseded")),
         },
-        Subject::Task(facts) => match facts.lifecycle.as_str() {
-            "completed" if facts.has_completion => (Completed, Some("Completion recorded")),
-            "completed" => (Unknown, Some("Completion evidence unavailable")),
-            "cancelled" => (Unknown, Some("Task cancelled")),
-            "active" | "planned" => derive_open_task(facts),
-            _ => (Unknown, None),
-        },
+        Subject::Task(facts) => {
+            let (display, reason) = super::super::task_status::derive(facts);
+            (project(display), reason)
+        }
     };
     Status { state, reason }
 }
 
-fn derive_open_task(facts: &TaskFacts) -> (TaskCenterState, Option<&'static str>) {
-    if facts.paused {
-        return (Idle, Some("Task paused"));
-    }
-    if facts.ordinary_request {
-        return (NeedsYou, Some("Owner response requested"));
-    }
-    if facts.review_with_result {
-        return (ReadyForReview, Some("Owner review requested"));
-    }
-    if facts.review_without_result {
-        return (NeedsYou, Some("Review requested, result unavailable"));
-    }
-
-    if facts.active_run_id.is_some() {
-        return (Working, Some("Linked run is starting or running"));
-    }
-    if facts.wait_label.is_some() {
-        return (Waiting, None);
-    }
-    if matches!(
-        facts.hold.as_deref(),
-        Some("source_superseded" | "no_source_run")
-    ) {
-        return (Stalled, Some("Continuation needs recovery"));
-    }
-    if matches!(
-        facts.hold.as_deref(),
-        Some("conversation_unavailable" | "needs_owner_session")
-    ) {
-        return (Stalled, Some("Continuation cannot resume"));
-    }
-    if facts.validating_answer {
-        return (Idle, Some("Answer under validation"));
-    }
-    if facts.latest_run.as_deref() == Some("awaiting_acceptance") {
-        return (Idle, Some("Run result awaiting Core acceptance"));
-    }
-    if !facts.queued && matches!(facts.latest_run.as_deref(), Some("failed" | "blocked")) {
-        return (Stalled, Some("Latest linked run failed or was blocked"));
-    }
-    if facts.lifecycle == "planned" {
-        (Unknown, Some("Task planned"))
-    } else {
-        (Idle, None)
+fn project(display: orkestr_v2_contracts::ledger::DisplayState) -> TaskCenterState {
+    use orkestr_v2_contracts::ledger::DisplayState as D;
+    match display {
+        D::NeedsYou => NeedsYou,
+        D::Working => Working,
+        D::Waiting => Waiting,
+        D::Idle | D::Paused | D::Queued => Idle,
+        D::ReadyForReview => ReadyForReview,
+        D::NeedsRecovery => Stalled,
+        D::Completed => Completed,
+        D::Planned | D::Cancelled | D::Unknown => Unknown,
     }
 }
 

@@ -1,9 +1,9 @@
 //! Owner-facing Task Center read models and enrollment control contracts.
 use crate::{
     ledger::{
-        AdvisoryCheck, Evidence, GoalFields, LedgerGoal, LedgerGoalId, LedgerRequestId,
-        LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView, UnassignedWork,
-        WorkDependencies, WorkFields,
+        AdvisoryCheck, DisplayState, Evidence, GoalFields, LedgerGoal, LedgerGoalId,
+        LedgerRequestId, LedgerTaskId, OwnerTaskStatus, ProgressMark, TaskDispositionView,
+        TaskLifecycle, UnassignedWork, WorkDependencies, WorkFields,
     },
     ConversationId,
 };
@@ -109,6 +109,10 @@ pub struct TaskRow {
     pub task_id: LedgerTaskId,
     pub task_number: i64,
     pub state: TaskCenterState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DisplayState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<TaskLifecycle>,
     pub request_ids: Vec<LedgerRequestId>,
     pub revision: i64,
     pub objective: Option<String>,
@@ -124,6 +128,8 @@ pub struct TaskRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_disposition: Option<TaskDispositionView>,
     pub waiting_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_wait: Option<String>,
     pub responsible: Option<String>,
     pub next_action: Option<String>,
     /// A read-only direction card for an idle task without a next action.

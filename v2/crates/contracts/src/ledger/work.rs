@@ -173,6 +173,11 @@ pub struct ActionGate {
     pub failed_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_policy: Option<String>,
+    /// Optional canonical work whose completion resolves this failed-action gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_task_id: Option<LedgerTaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_ms: Option<i64>,
 }
 
 impl ActionGate {
@@ -196,7 +201,8 @@ impl ActionGate {
                 .iter()
                 .any(|broad| same_action(value, broad))
         };
-        specific(&self.blocked_action)
+        self.work_task_id.is_none_or(|id| !id.0.is_nil())
+            && specific(&self.blocked_action)
             && (self.failed_action.is_some() || self.owner_policy.is_some())
             && self.failed_action.as_deref().is_none_or(specific)
             && self.owner_policy.as_deref().is_none_or(specific)
@@ -238,6 +244,8 @@ pub struct WorkFields {
     pub blockers: Vec<GoalBlocker>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<ActionGate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub superseded_gates: Vec<ActionGate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

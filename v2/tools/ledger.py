@@ -327,7 +327,10 @@ def summary_lines(args, receipt):
     if args.action == 'request-adopt-question' and req and effective:
         lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
     if receipt.get('note') == 'continuous_no_progress':
-        lines.append('Two passes produced no verified outcome or action change. The standing task needs the owner to reply “continue”.')
+        if req:
+            lines.append('Two passes produced no verified outcome or action change. The decision card names the approval needed.')
+        else:
+            lines.append('Two passes produced no verified outcome or action change. No further authorized alternative was recorded.')
     if receipt.get('unassigned_work') and effective:
         lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective

@@ -238,7 +238,7 @@ fn internal_wait_is_visible_behind_task_or_goal_external_conditions() {
 }
 
 #[tokio::test]
-async fn newer_vendor_wait_does_not_hide_another_tasks_repair_or_override_an_owner_decision() {
+async fn advisory_waits_do_not_override_a_linked_run_or_an_owner_decision() {
     let lab = Lab::named("two-waits").await;
     let repair = lab.task("repair").await;
     let supplier = lab.task("supplier").await;
@@ -279,8 +279,11 @@ async fn newer_vendor_wait_does_not_hide_another_tasks_repair_or_override_an_own
             .unwrap()
     };
     let view = snapshot().await;
-    assert!(view.attention);
-    assert_eq!(view.reason.as_deref(), Some("repair-wait"));
+    assert_eq!(view.state, "Working");
+    assert_eq!(
+        view.reason.as_deref(),
+        Some("Linked run is starting or running")
+    );
     lab.open("required", ask("decision", Some(supplier))).await;
     assert!(snapshot().await.owner_action.is_some());
     lab.finish().await;
@@ -301,15 +304,135 @@ async fn issues_include_a_blocking_dependency_but_not_an_ordinary_schedule() {
     lab.agent("scheduled-check", wait(scheduled, lab_now() + 3_600_000))
         .await
         .unwrap();
+    lab.case.finish_turn(&lab.c, "scheduled").await;
     let before = snapshot().await;
     assert!(!before.attention);
     assert_eq!(before.work[0].state, ThreadWorkState::Waiting);
+    lab.case.running_turn(&lab.c, "blocked-turn").await;
     let blocked = lab.task("blocked").await;
     lab.agent("missing-data", record(blocked, "missing-input", None))
         .await
         .unwrap();
+    lab.case.finish_turn(&lab.c, "blocked").await;
     let after = snapshot().await;
-    assert_eq!(after.work[0].state, ThreadWorkState::Blocked);
+    assert!(after
+        .work
+        .iter()
+        .any(|work| work.state == ThreadWorkState::Waiting
+            && work
+                .detail
+                .as_deref()
+                .is_some_and(|text| text.contains("missing-input"))));
     assert!(after.attention);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn an_idle_task_has_one_counter_one_filter_and_the_same_overview_and_footer_label() {
+    use orkestr_v2_contracts::task_center::{TaskCenterState as S, TaskListQuery};
+    let lab = Lab::named("Idle sample").await;
+    let created = lab
+        .owner(
+            "idle-task",
+            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
+                conversation_id: lab.c.clone(),
+                title: "Check sample".into(),
+                done_when: "Record the sample result".into(),
+                due_ms: None,
+                goal_id: None,
+                source_message_ids: vec![],
+                origin: TaskLinkOrigin::Owner,
+                start_now: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap();
+    sqlx::query("UPDATE ledger_tasks SET next_step='Check page two' WHERE id=?")
+        .bind(created.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let (store, owner) = (lab.store(), lab.case.owner());
+    let browser = lab.case.browser();
+    let label = "Idle · next: Check page two";
+    let counts = store
+        .task_center_counters(browser, owner)
+        .await
+        .unwrap()
+        .counters;
+    assert_eq!(
+        (
+            counts.idle,
+            counts.total,
+            counts.waiting,
+            counts.working,
+            counts.unknown
+        ),
+        (1, 1, 0, 0, 0)
+    );
+    for state in [
+        S::NeedsYou,
+        S::Working,
+        S::Waiting,
+        S::Idle,
+        S::ReadyForReview,
+        S::Stalled,
+        S::Completed,
+        S::Unknown,
+    ] {
+        let page = store
+            .task_center_tasks(
+                browser,
+                owner,
+                &TaskListQuery {
+                    status: Some(state),
+                    conversation: Some(lab.c.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total, u64::from(state == S::Idle), "{state:?}");
+        if let Some(row) = page.rows.first() {
+            assert_eq!(row.display, Some(DisplayState::Idle));
+            assert_eq!(
+                orkestr_v2_contracts::task_center::idle_task_label(row.next_action.as_deref()),
+                label
+            );
+        }
+    }
+    let snapshot = || async {
+        store
+            .task_center_goals(browser, owner, &lab.c)
+            .await
+            .unwrap()
+            .brief
+            .unwrap()
+    };
+    let overview = snapshot().await;
+    assert_eq!(overview.state, label);
+    assert!(overview.attention);
+    let tasks = store
+        .ledger_whatsapp_tasks(lab.case.adapter(), owner, &lab.c)
+        .await
+        .unwrap();
+    assert_eq!(tasks.idle_count, 1);
+    assert_eq!(tasks.tasks[0].status_label.as_deref(), Some(label));
+    let footer = store
+        .ledger_whatsapp_status(lab.case.adapter(), owner, &lab.c)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(footer.contains(label));
+    sqlx::query("UPDATE ledger_tasks SET next_step=NULL WHERE id=?")
+        .bind(created.id.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let missing = snapshot().await;
+    assert!(missing.attention);
+    assert_eq!(missing.state, "Idle · no next action recorded");
     lab.finish().await;
 }

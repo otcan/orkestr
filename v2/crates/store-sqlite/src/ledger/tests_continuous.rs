@@ -116,6 +116,7 @@ async fn evidence(
             outcome_metric: Some(format!("Observed result {key}")),
             priorities: None,
             attempted_action: None,
+            action_authority: Vec::new(),
         },
     }
 }
@@ -450,3 +451,5 @@ mod admission;
 mod audit;
 mod lifecycle;
 mod outcomes;
+#[path = "tests_continuous/stale_evidence.rs"]
+mod stale_evidence;

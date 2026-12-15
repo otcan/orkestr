@@ -12,8 +12,14 @@ pub(super) async fn gates(
     let task = WorkSubject::Task {
         id: LedgerTaskId(task.parse().map_err(unavailable)?),
     };
-    let mut gates = super::super::work::load_fields(c, owner, goal).await?.gates;
-    gates.extend(super::super::work::load_fields(c, owner, task).await?.gates);
+    let mut gates = super::super::work::effective_fields(c, owner, goal)
+        .await?
+        .gates;
+    gates.extend(
+        super::super::work::effective_fields(c, owner, task)
+            .await?
+            .gates,
+    );
     Ok(gates)
 }
 

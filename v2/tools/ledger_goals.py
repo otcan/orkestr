@@ -17,8 +17,8 @@ A complete decision requires completion already verified by Core.
 INSTRUCTIONS = """
 Continuous goals
 - When a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
-- Run goal-iteration-result GOAL_ID [EVIDENCE_ID] --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative --kind measurement. Use measurement for repeat checks, outcome_delta for a changed metric with new scoped evidence, or action_changed for a different ordered --priorities JSON array. Use --outcome-metric for the comparable observed outcome. A missing kind is unknown. Two passes without a verified outcome or action change open one Needs you card. The owner can reply “continue”.
-- Take the authorized action most likely to change the outcome. If it fails, try a useful authorized alternative. Supply concrete ranked actions in --priorities and the action actually tried in --attempted-action. When a Needs you card proposes an alternate, use the authorized alternate after the owner replies “continue”.
+- Run goal-iteration-result GOAL_ID [EVIDENCE_ID] --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative --kind measurement. Use measurement for repeat checks, outcome_delta for a changed metric with new scoped evidence, or action_changed for a different ordered --priorities JSON array. Use --outcome-metric for the comparable observed outcome. A missing kind is unknown. Two passes without verified progress use the highest-ranked in-scope alternate.
+- Take the authorized action most likely to change the outcome. If it fails, try a useful authorized alternative. Supply concrete ranked actions in --priorities and the action actually tried in --attempted-action. Classify ranked actions with --action-authority, an array of objects with action and authority. Use in_scope only within existing authorization. Use money, new_outreach, credentials, irreversible, or policy for a decision that needs the owner. Core schedules the in-scope alternate or opens one decision card.
 - Record a gate only for a specific action. With work-fields --gates, give blocked_action and the specific failed_action or owner_policy. Keep the rest of the goal moving.
 - Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON with work.evidence_id from the result receipt. A planning recovery only records the decision. If the task must wait, record the observable condition that will let it resume. If a safety pause applies, tell the owner they can reply “continue” in this thread.
 """ + DECISION_EXAMPLES.replace("{", "{{").replace("}", "}}")
@@ -36,7 +36,7 @@ HINTS = {
     'continuous_choose_outcome': 'Choose a bounded next action, an owner request, a concrete wait, or verified completion.',
     'continuous_action_gated': 'This action has a recorded gate. Choose a useful authorized alternative.',
     'continuous_iteration_stale': 'The goal, task, permission or Stop boundary changed. Read snapshot before acting.',
-    'continuous_no_progress_held': 'The owner must reply “continue” before another classified pass can be recorded.',
+    'continuous_no_progress_held': 'The standing task stopped after two unchanged passes. Check the recorded next action and any specific owner decision.',
     'continuous_continue_required': 'Reply “continue” to authorize the next pass.',
     'ledger_goal_limit': 'This conversation has reached the goal limit.',
 }
@@ -88,6 +88,7 @@ def add_parsers(mutation):
     result.add_argument('--outcome-metric')
     result.add_argument('--attempted-action')
     result.add_argument('--priorities', type=json.loads, metavar='JSON_ARRAY')
+    result.add_argument('--action-authority', type=json.loads, metavar='JSON_ARRAY')
     decide = mutation('goal-iteration-decide', 'Record one decision for an existing iteration.')
     decide.add_argument('goal_id')
     decide.add_argument('evidence_id')
@@ -119,7 +120,7 @@ def build(args, uuid_arg, error):
                                             any(not isinstance(item, str) or not item.strip() for item in args.priorities)):
             raise error(0, 'invalid_iteration_priorities')
         audit = {field: getattr(args, field) for field in
-                 ('kind', 'outcome_metric', 'priorities', 'attempted_action')
+                 ('kind', 'outcome_metric', 'priorities', 'attempted_action', 'action_authority')
                  if getattr(args, field) is not None}
         if audit:
             command['iteration'] = audit

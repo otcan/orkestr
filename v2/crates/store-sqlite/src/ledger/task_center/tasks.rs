@@ -6,7 +6,10 @@ use super::{
     unavailable, visible_conversation, Conn, ResourceError, Result,
 };
 use orkestr_v2_contracts::{
-    ledger::{task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, LEDGER_PAGE_MAX},
+    ledger::{
+        task_ref, Evidence, LedgerRequestId, LedgerTaskId, TaskCompletion, TaskLifecycle,
+        LEDGER_PAGE_MAX,
+    },
     task_center::{
         TaskCenterConversation, TaskCenterState, TaskListPage, TaskListQuery, TaskRow,
         TaskRuntimeObservation,
@@ -263,6 +266,7 @@ struct Details {
     acceptance: String,
     next_step: Option<String>,
     completion: Option<String>,
+    superseded_wait: Option<String>,
     next_check_ms: Option<i64>,
     dependency_evidence: Option<String>,
     conversation_title: String,
@@ -380,10 +384,8 @@ async fn project(
     } else if task.facts.latest_run.as_deref() == Some("awaiting_acceptance") {
         Some(TaskRuntimeObservation::AwaitingAcceptance)
     } else {
-        work_turn
-            .continuing
-            .as_ref()
-            .map(|_| TaskRuntimeObservation::Idle)
+        (status.state == TaskCenterState::Idle || work_turn.continuing.is_some())
+            .then_some(TaskRuntimeObservation::Idle)
     };
     Ok((
         TaskRow {
@@ -394,6 +396,8 @@ async fn project(
             task_id,
             task_number: task.number,
             state: status.state,
+            display: Some(super::super::task_status::derive(&task.facts).0),
+            lifecycle: TaskLifecycle::parse(&task.facts.lifecycle),
             request_ids,
             revision: task.revision,
             objective: Some(details.outcome),
@@ -403,6 +407,7 @@ async fn project(
             active_run_id,
             work_disposition,
             waiting_for,
+            superseded_wait: details.superseded_wait,
             responsible,
             next_action,
             direction_proposal,
