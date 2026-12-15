@@ -97,6 +97,7 @@ pub struct Task {
     pub t_ref: String,
     pub title: String,
     pub status: Status,
+    pub task_center_state: TaskCenterState,
     pub revision: i64,
     pub goal_id: Option<String>,
     pub done_when: String,
@@ -147,6 +148,7 @@ impl From<TaskRow> for Task {
             t_ref,
             title: row.current_task.unwrap_or_default(),
             status,
+            task_center_state: row.state,
             revision: row.revision,
             goal_id: row.goal_id.map(|id| id.to_string()),
             done_when: row.completion_criteria.unwrap_or_default(),
@@ -192,6 +194,12 @@ pub struct ThreadTasks {
     pub no_goal: Vec<Task>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskCounts {
+    pub open: usize,
+    pub waiting: usize,
+}
+
 impl ThreadTasks {
     pub fn for_goal(&self, goal_id: &str) -> &[Task] {
         self.goals
@@ -200,8 +208,13 @@ impl ThreadTasks {
             .map_or(&[], |group| group.tasks.as_slice())
     }
 
-    pub fn open_count(&self) -> usize {
-        self.tasks().filter(|task| task.status.is_open()).count()
+    pub fn counts(&self) -> TaskCounts {
+        let mut counts = TaskCounts::default();
+        for task in self.tasks() {
+            counts.open += usize::from(task.status.is_open());
+            counts.waiting += usize::from(task.task_center_state == TaskCenterState::Waiting);
+        }
+        counts
     }
 
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {

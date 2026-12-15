@@ -36,6 +36,9 @@ impl TrustedLauncher {
                 bounds,
             )?
             .spawn_workspace(credential, launch)?;
-        Ok((authority, child.mark_broker_launcher(BrokerLaunch(()))))
+        Ok((
+            authority,
+            child.mark_broker_launcher(BrokerLaunch(self.plan_snapshots)),
+        ))
     }
 }

@@ -1,4 +1,4 @@
-//! DDL-only down-steps of the task ledger migrations. The
+//! Down-steps of the task ledger migrations. The
 //! operator's rollback tool owns them; this crate never runs them.
 
 /// Down-step of migration 0109 for the DDL-only rollback path (the operator's
@@ -139,6 +139,7 @@ DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_run_plans(c).await;
     downgrade_continuous_goals(c).await;
     crate::steering_rollback::downgrade_steering_context_limit(c).await;
     use sha2::{Digest, Sha384};
@@ -196,4 +197,32 @@ async fn downgrade_continuous_goals(c: &mut sqlx::SqliteConnection) {
         "historical fixture must preserve continuous goal records"
     );
     sqlx::raw_sql(ROLLBACK_0127_DDL).execute(c).await.unwrap();
+}
+
+/// Count disposable snapshots before the inverse, in the same transaction.
+pub const ROLLBACK_0128_CHECK: &str = "SELECT count(*) FROM ledger_run_plans";
+/// After verifying the applied migration checksum, discard derived snapshots
+/// and remove the table in a single `BEGIN IMMEDIATE` transaction.
+pub const ROLLBACK_0128_DDL: &str = "DELETE FROM ledger_run_plans;
+DROP TABLE ledger_run_plans;
+DELETE FROM _sqlx_migrations WHERE version=128;";
+
+#[cfg(test)]
+async fn downgrade_run_plans(c: &mut sqlx::SqliteConnection) {
+    use sha2::{Digest, Sha384};
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(version, 128, "undo later migrations first");
+    let expected = Sha384::digest(include_bytes!("../../migrations/0128_ledger_run_plans.sql"));
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let rows: i64 = sqlx::query_scalar(ROLLBACK_0128_CHECK)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "historical fixture must not erase run plans");
+    sqlx::raw_sql(ROLLBACK_0128_DDL).execute(c).await.unwrap();
 }

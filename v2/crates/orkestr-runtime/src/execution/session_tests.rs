@@ -27,6 +27,7 @@ def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
  r=json.loads(line)
  if r['method']=='OpenOwnedSession':
+  assert set(r['params'])=={'protocol','identity'}
   emit({'id':r['id'],'result':{'protocol':r['params']['protocol'],'identity':r['params']['identity'],'metadata_only':True,'owned_handle':handle}});continue
  assert r['params']['owned_handle']==handle
  f=r['params']['frame'];m=f['method'];reply=None
@@ -58,6 +59,14 @@ for line in sys.stdin:
             .replace(" emit({'id':r['id'],'result':{'owned_handle':handle,'frame':reply}})"," if reply is not None: emit(reply)")
             .replace("emit({'method':'BrokerOutput','params':{'owned_handle':handle,'frame':frame}})","emit(frame)");
         let source = source.replace(" r=json.loads(line)", " r=json.loads(line)\n with open('native-methods.log','a') as log: log.write(r['method']+'\\n')");
+        let source = if stop_mode == 0 {
+            source.replace(
+                "   {'method':'item/agentMessage/delta'",
+                "   {'method':'turn/plan/updated','params':{'threadId':'synthetic-native','turnId':'t1','plan':[{'step':'Review sample','status':'inProgress'}]}},\n   {'method':'item/agentMessage/delta'",
+            )
+        } else {
+            source
+        };
         let source = source.replace(
             "for line in sys.stdin:",
             r#"def frames():
@@ -97,7 +106,9 @@ for line in frames():"#,
             .join("../../provider-broker")
             .canonicalize()
             .unwrap();
-        let wrapper=format!("#!/usr/bin/python3\nimport sys\nsys.path.insert(0,{})\nfrom server import main\nraise SystemExit(main({}))\n",serde_json::to_string(&modules).unwrap(),serde_json::to_string(&config).unwrap());
+        let packaged_modules = root.join("broker");
+        std::os::unix::fs::symlink(modules, &packaged_modules).unwrap();
+        let wrapper=format!("#!/usr/bin/python3\nimport sys\nsys.path.insert(0,{})\nfrom server import main\nraise SystemExit(main({}))\n",serde_json::to_string(&packaged_modules).unwrap(),serde_json::to_string(&config).unwrap());
         std::fs::write(&launcher, wrapper).unwrap();
     }
     let store = Store::open(&root.join("state.sqlite3")).await.unwrap();
@@ -594,6 +605,12 @@ for line in frames():"#,
             .as_deref(),
         Some("synthetic durable progress")
     );
+    if stop_mode == 0 {
+        assert_eq!(
+            bound.run_plan_high_water(&result.provider).await.unwrap(),
+            i64::from(real_broker)
+        );
+    }
     authority.revoke().unwrap();
     drop(pump);
     drop(authority);

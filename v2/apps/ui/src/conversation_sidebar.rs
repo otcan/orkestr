@@ -484,7 +484,7 @@ fn SidebarRow(
                     }
                     span { "data-task-slot": "sidebar-open-task-count",
                         if let Some(id) = entry.conversation_id.as_ref() {
-                            crate::task_panel::SidebarOpenTaskCount { conversation: id.to_string() }
+                            crate::task_panel::SidebarTaskCounts { conversation: id.to_string() }
                         }
                     }
                     span { class: "choice-bottom",

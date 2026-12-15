@@ -34,6 +34,7 @@ pub struct BrokerOpen {
     identity: Value,
     lineage: Option<std::sync::Arc<()>>,
     submitted: bool,
+    plan_snapshots: bool,
     finished: bool,
     poisoned: bool,
 }
@@ -59,6 +60,7 @@ impl BrokerOpen {
             identity,
             lineage: None,
             submitted: false,
+            plan_snapshots: false,
             finished: false,
             poisoned: false,
         }
@@ -74,15 +76,25 @@ impl BrokerOpen {
     /// Wire metadata only. The returned bytes are not admitted to containment's
     /// setup whitelist yet: that integration needs a separately reviewed hook.
     pub fn request(&mut self) -> Result<Vec<u8>, Blocker> {
+        self.request_with_plan_snapshots(false)
+    }
+
+    pub(crate) fn request_with_plan_snapshots(
+        &mut self,
+        plan_snapshots: bool,
+    ) -> Result<Vec<u8>, Blocker> {
         if self.submitted || self.poisoned || self.finished {
             return Err(Blocker::Protocol);
         }
         self.submitted = true;
-        Ok(json!({"id":1,"method":"OpenOwnedSession","params":{
-            "protocol":PROTOCOL,"identity":self.identity,
-        }})
-        .to_string()
-        .into_bytes())
+        self.plan_snapshots = plan_snapshots;
+        let mut params = json!({"protocol":PROTOCOL,"identity":self.identity});
+        if plan_snapshots {
+            params["plan_snapshots"] = json!(true);
+        }
+        Ok(json!({"id":1,"method":"OpenOwnedSession","params":params})
+            .to_string()
+            .into_bytes())
     }
     /// Validates only metadata ownership/correlation. Does not confirm provider
     /// readiness, create a turn or yield a reusable inference locator.
@@ -135,6 +147,7 @@ impl BrokerOpen {
         Ok(OwnedMetadataHandle {
             _handle: handle.into(),
             lineage: self.lineage.clone(),
+            plan_snapshots: self.plan_snapshots,
         })
     }
 }
@@ -143,6 +156,7 @@ impl BrokerOpen {
 pub struct OwnedMetadataHandle {
     _handle: String,
     lineage: Option<std::sync::Arc<()>>,
+    plan_snapshots: bool,
 }
 
 #[cfg(test)]
@@ -159,12 +173,25 @@ mod tests {
     #[test]
     fn correlated_metadata_open_is_once_only_and_not_inference() {
         let mut client = client();
-        let request: Value = serde_json::from_slice(&client.request().unwrap()).unwrap();
+        let request: Value =
+            serde_json::from_slice(&client.request_with_plan_snapshots(true).unwrap()).unwrap();
         assert_eq!(request["method"], "OpenOwnedSession");
+        assert_eq!(request["params"]["plan_snapshots"], true);
         assert!(client.request().is_err());
         let response = reply(&client).to_string();
-        client.receive(response.as_bytes()).unwrap();
+        assert!(client.receive(response.as_bytes()).unwrap().plan_snapshots);
         assert!(client.receive(response.as_bytes()).is_err());
+    }
+    #[test]
+    fn legacy_broker_reply_opens_without_plan_support() {
+        let mut client = client();
+        let request: Value = serde_json::from_slice(&client.request().unwrap()).unwrap();
+        assert_eq!(
+            request["params"],
+            json!({"protocol":PROTOCOL,"identity":client.identity})
+        );
+        let response = reply(&client).to_string();
+        assert!(!client.receive(response.as_bytes()).unwrap().plan_snapshots);
     }
     #[test]
     fn foreign_identity_credentials_unknown_fields_and_inference_refused() {

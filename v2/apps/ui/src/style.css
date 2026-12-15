@@ -8,6 +8,10 @@
  --info-soft: #e7eef9; --info-text: #284776; --info-border: #b3c4de;
  --warn-soft: #f6f0dc; --warn-text: #5b4b12; --warn-border: #dccd92;
  --danger-soft: #fbe9e4; --danger-text: #7a2c17; --danger-border: #e3ad9c;
+ --task-planned-soft: #eeeeeb; --task-planned-text: #4a4a45;
+ --task-active-soft: #e6f2ea; --task-active-text: #1f6f43;
+ --task-waiting-soft: #e8eefb; --task-waiting-text: #1a3f91;
+ --task-stalled-soft: #fbeedd; --task-stalled-text: #8a4200;
  --avatar: #3f7a6a; --avatar-v1: #687c89; --scrim: #0f1b2266; --shadow: 0 1px 2px #10202a14, 0 6px 20px #10202a0f;
  --radius: .9rem; --radius-sm: .55rem;
  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -23,6 +27,10 @@
   --info-soft: #1b2a40; --info-text: #a9c2ea; --info-border: #2f4767;
   --warn-soft: #33300f; --warn-text: #e8d98e; --warn-border: #5a5320;
   --danger-soft: #3a1f19; --danger-text: #f2b7a6; --danger-border: #6b3427;
+  --task-planned-soft: var(--surface-3); --task-planned-text: var(--text);
+  --task-active-soft: var(--accent-soft); --task-active-text: var(--accent-text);
+  --task-waiting-soft: var(--info-soft); --task-waiting-text: var(--info-text);
+  --task-stalled-soft: var(--warn-soft); --task-stalled-text: var(--warn-text);
   --avatar: #2f7c68; --avatar-v1: #4f626e; --scrim: #00000099; --shadow: 0 1px 2px #0006, 0 8px 24px #0005;
  }
 }

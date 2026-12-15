@@ -119,6 +119,18 @@ pub async fn step<S: RuntimeStore, P: Provider>(
     admission: &ProviderAdmission,
     cursor: &mut PendingObservation,
 ) -> std::result::Result<bool, Error> {
+    step_before_append(store, provider, admission, cursor, async |_, _| {}).await
+}
+
+/// A separate metadata flush can precede canonical observation append. It
+/// cannot change the event, advance the observation cursor or report progress.
+pub(crate) async fn step_before_append<S: RuntimeStore, P: Provider>(
+    store: &S,
+    provider: &mut P,
+    admission: &ProviderAdmission,
+    cursor: &mut PendingObservation,
+    before_append: impl AsyncFnOnce(&mut P, Option<&ProviderEvent>),
+) -> std::result::Result<bool, Error> {
     let run = &admission.run;
     let binding = &admission.binding;
     if run.purpose != AdmissionPurpose::Execution
@@ -145,22 +157,23 @@ pub async fn step<S: RuntimeStore, P: Provider>(
         .checked_add(1)
         .ok_or(Error::Store(RuntimeStoreError::InvalidInput))?;
     if cursor.pending.is_none() {
-        let Some(event) = provider.poll(run).map_err(Error::Provider)? else {
-            return Ok(false);
-        };
-        cursor.pending = Some(ProviderEventInput {
-            run_id: run.run_id.clone(),
-            session_id: run.session_id.clone(),
-            lease_generation: run.lease_generation,
-            dispatch_fence: run.dispatch_fence,
-            sequence: cursor.next_sequence,
-            event,
-        });
+        cursor.pending =
+            provider
+                .poll(run)
+                .map_err(Error::Provider)?
+                .map(|event| ProviderEventInput {
+                    run_id: run.run_id.clone(),
+                    session_id: run.session_id.clone(),
+                    lease_generation: run.lease_generation,
+                    dispatch_fence: run.dispatch_fence,
+                    sequence: cursor.next_sequence,
+                    event,
+                });
+        before_append(provider, cursor.pending.as_ref().map(|input| &input.event)).await;
     }
-    let observation = cursor
-        .pending
-        .as_ref()
-        .expect("pending observation set above");
+    let Some(observation) = cursor.pending.as_ref() else {
+        return Ok(false);
+    };
     if !observation.is_bounded() {
         cursor.refused = Some(RuntimeStoreError::InvalidInput);
         return Err(Error::Store(RuntimeStoreError::InvalidInput));

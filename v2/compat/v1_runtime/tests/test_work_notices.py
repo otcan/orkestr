@@ -112,6 +112,26 @@ class WorkNotices(Base):
             watch.drive(self.worker)
             call.assert_not_called()
 
+    def test_capacity_refusal_retries_soon_and_other_errors_log_code(self):
+        from v2.compat.v1_runtime.rust_client import ClientError
+        self.worker.work_notices = True
+        self.worker.deep_heartbeat = True
+        self.peer.features = {watch.FEATURE}
+        with patch.object(self.worker, "call", side_effect=ClientError("outbound_capacity_refused", outcome="refused")), \
+                patch("sys.stderr") as err:
+            self.worker._next_work_notice = 0
+            before = watch.time.monotonic()
+            watch.drive(self.worker)
+            # Retried within a few seconds, not after the full poll interval, and no warning logged.
+            self.assertLessEqual(self.worker._next_work_notice - before, 6)
+            err.write.assert_not_called()
+        with patch.object(self.worker, "call", side_effect=ClientError("unexpected_status", 503)), patch("sys.stderr") as err:
+            self.worker._next_work_notice = 0
+            watch.drive(self.worker)
+            logged = "".join(c.args[0] for c in err.write.call_args_list)
+            self.assertIn("code=unexpected_status", logged)
+            self.assertIn("status=503", logged)
+
     def test_scope_and_malformed_snapshot_fail_closed(self):
         for bad in [page(work()) | {"conversation_id":"other"}, page(work(),work()),
                     page(work(expires_ms=None)), page(work(title="unexpected\nquestion")),

@@ -180,6 +180,20 @@ pub(super) fn latest_activity() -> String {
     )
 }
 
+const WAITING_DEPENDENCY: &str =
+    "(SELECT w.description FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
+      AND w.state='waiting' ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1)";
+
+pub(super) fn open_task_facts() -> String {
+    format!(
+        "SELECT {},{WAITING_DEPENDENCY} AS dependency_description,w.fields AS work_fields
+         FROM ledger_tasks t LEFT JOIN ledger_work_fields w ON w.owner_id=t.owner_id AND w.task_id=t.id
+         WHERE t.owner_id=?1 AND t.conversation_id=?3
+         AND t.lifecycle IN ('planned','active')",
+        task_columns()
+    )
+}
+
 pub(super) fn card_count() -> String {
     format!(
         "SELECT count(*) FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?3
@@ -212,8 +226,7 @@ pub(super) fn task_requests() -> String {
 pub(super) fn task_details() -> String {
     format!("SELECT t.title,t.outcome,t.acceptance,t.next_step,t.completion,d.name AS conversation_title,
         {TASK_ACTIVITY} AS last_progress_ms,
-        (SELECT w.description FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-            AND w.state='waiting' ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1) AS dependency,
+        {WAITING_DEPENDENCY} AS dependency,
         (SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
             AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_ms,
         (SELECT w.evidence FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id

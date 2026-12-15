@@ -1,9 +1,11 @@
 use crate::{
     ledger_card::NeedsYouCard,
     ledger_detail::TaskDetail,
+    task_api::Status,
     task_center_client::{self, BrowserTaskCenter},
     task_center_controller::{use_pages, TaskCenterAccess},
     task_center_goals::check_label,
+    task_panel::StatusPill,
 };
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
@@ -198,7 +200,8 @@ fn TaskItem(row: TaskRow) -> Element {
     ));
     let task_path = format!("/api/v2/ledger/tasks/{}", row.task_id);
     let _load = use_resource(move || {
-        let fetch = needs_fetch() || show_detail();
+        let open = show_detail();
+        let fetch = needs_fetch() || open;
         let _ = retry();
         if fetch {
             let _ = (access.revision)();
@@ -209,18 +212,32 @@ fn TaskItem(row: TaskRow) -> Element {
             if !fetch {
                 return;
             }
-            let result = task_center_client::get(&task_path).await;
-            if access.current(session) {
-                match result {
+            loop {
+                let result = task_center_client::get(&task_path).await;
+                if !access.current(session) {
+                    return;
+                }
+                let live = match result {
                     Ok(value) => {
-                        fallback.set(Some(value));
+                        let detail: LedgerTaskDetail = value;
+                        let live = detail.runs.last().is_some_and(|run| {
+                            matches!(run.run_state.as_deref(), Some("starting" | "running"))
+                        });
+                        fallback.set(Some(detail));
                         detail_error.set(None);
+                        live
                     }
                     Err(error) => {
                         fallback.set(None);
                         detail_error.set(access.read_error(error));
+                        false
                     }
+                };
+                if !open || !live {
+                    return;
                 }
+                // Plan updates do not advance the Task Center counters revision.
+                crate::transport::sleep(5_000).await;
             }
         }
     });
@@ -300,10 +317,16 @@ fn TaskItem(row: TaskRow) -> Element {
                     "{short_ref} {row.current_task.as_deref().unwrap_or(\"unknown\")}"
                 }
                 if show_internal_work {
-                    span { class: "task-center-chip", "Working internally" }
+                    StatusPill { status: Status::Active, label: state_label(TaskCenterState::Working).to_owned() }
                 }
                 if !show_internal_work || !matches!(row.state, TaskCenterState::Unknown | TaskCenterState::Working) {
-                    span { class: "task-center-chip", "data-state": state_slug(row.state), "{state_label(row.state)}" }
+                    match row.state {
+                        TaskCenterState::Working => rsx! { StatusPill { status: Status::Active, label: state_label(row.state).to_owned() } },
+                        TaskCenterState::Waiting => rsx! { StatusPill { status: Status::Waiting } },
+                        TaskCenterState::Stalled => rsx! { StatusPill { status: Status::Stalled } },
+                        TaskCenterState::Completed => rsx! { StatusPill { status: Status::Done, label: state_label(row.state).to_owned() } },
+                        state => rsx! { span { class: "task-center-chip", "data-state": state_slug(state), "{state_label(state)}" } },
+                    }
                 }
             }
             if let Some(signal) = row.signals.rows.first() {

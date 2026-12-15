@@ -1,7 +1,7 @@
 use crate::{
     ledger_controller::LedgerState,
     ledger_post::Pending,
-    task_api::{self, BrowserTasks, Command, Task, ThreadTasks},
+    task_api::{self, BrowserTasks, Command, Task, TaskCounts, ThreadTasks},
     task_center_controller::TaskCenterAccess,
     transport::{self, Failure},
 };
@@ -16,7 +16,7 @@ pub struct TaskAccess {
     generation: u64,
     pub revision: Signal<u64>,
     pending: Pending,
-    pub active_open_count: Signal<Option<(String, usize)>>,
+    pub active_task_counts: Signal<Option<(String, TaskCounts)>>,
     onexpired: EventHandler<()>,
 }
 
@@ -70,7 +70,7 @@ pub fn provide_task_access(
 ) {
     let token = use_signal(|| csrf);
     let pending = use_signal(Default::default);
-    let active_open_count = use_signal(|| None);
+    let active_task_counts = use_signal(|| None);
     let generation = scope.peek().generation();
     use_context_provider(|| TaskAccess {
         csrf: token,
@@ -78,7 +78,7 @@ pub fn provide_task_access(
         generation,
         revision: ledger.write_revision,
         pending,
-        active_open_count,
+        active_task_counts,
         onexpired,
     });
 }
@@ -162,7 +162,7 @@ pub fn use_thread_tasks(conversation: String, updates: Option<Signal<i64>>) -> T
         }
     });
     // The sidebar shares the open conversation's snapshot.
-    let mut active = access.active_open_count;
+    let mut active = access.active_task_counts;
     let active_id = conversation.clone();
     use_drop(move || {
         if updates.is_some()
@@ -187,9 +187,9 @@ pub fn use_thread_tasks(conversation: String, updates: Option<Signal<i64>>) -> T
             match result {
                 Ok(data) => {
                     if updates.is_some() {
-                        let count = (conversation, data.open_count());
-                        if active.peek().as_ref() != Some(&count) {
-                            active.set(Some(count));
+                        let counts = (conversation, data.counts());
+                        if active.peek().as_ref() != Some(&counts) {
+                            active.set(Some(counts));
                         }
                     }
                     if snapshot.peek().as_ref() != Some(&data) {

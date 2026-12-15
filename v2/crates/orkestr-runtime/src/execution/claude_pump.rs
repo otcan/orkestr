@@ -31,6 +31,7 @@ struct ClaudeOutput {
     correlation: super::claude_lifecycle::ClaudeInputCorrelation,
     completed: bool,
     models: super::model_evidence::ModelEvidence,
+    plans: super::plan_evidence::PlanEvidence,
     policy_refused: bool,
 }
 impl ClaudeOutput {
@@ -98,6 +99,11 @@ impl ClaudeOutput {
         }
         if !self.started && !matches!(observation, Some(ClaudeObservation::Failed) | None) {
             return Err(Blocker::Protocol);
+        }
+        if let Some(items) = self.rpc.take_plan() {
+            if self.started && self.correlation.input().is_some() {
+                self.plans.observe(items);
+            }
         }
         match observation {
             Some(ClaudeObservation::PolicyRefusal) => {
@@ -206,6 +212,7 @@ impl ClaudePump {
                 correlation,
                 completed: false,
                 models: Default::default(),
+                plans: Default::default(),
                 policy_refused: false,
             },
             cursor: PendingObservation::default(),
@@ -271,7 +278,15 @@ impl ClaudePump {
                 return Err(supervisor::Error::Store(error));
             }
         }
-        supervisor::step(store, &mut self.source, &self.admission, &mut self.cursor).await
+        let admission = &self.admission;
+        supervisor::step_before_append(
+            store,
+            &mut self.source,
+            admission,
+            &mut self.cursor,
+            async |source, event| source.plans.flush(store, admission, event).await,
+        )
+        .await
     }
     pub fn pending(&self) -> Option<&orkestr_v2_application::runtime::ProviderEventInput> {
         self.cursor.pending()

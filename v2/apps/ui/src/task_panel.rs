@@ -1,5 +1,5 @@
 use crate::{
-    task_api::{Plan, Status, StepStatus, Task},
+    task_api::{Plan, Status, StepStatus, Task, TaskCounts},
     task_center_goals::{check_label, VerifiedEvidence},
     task_center_rows::{responsible_label, Field, RecordedConditions},
     task_controller::{Dialog, TaskAccess, ThreadTaskState},
@@ -9,8 +9,21 @@ use dioxus::prelude::*;
 use orkestr_v2_contracts::task_center::{TaskCenterConversation, TaskRuntimeObservation};
 
 #[component]
-pub fn StatusPill(status: Status) -> Element {
-    rsx! { span { class: "task-center-chip owner-task-status", "data-state": status.slug(), "{status.label()}" } }
+pub fn StatusPill(status: Status, #[props(default)] label: Option<String>) -> Element {
+    let icon = match status {
+        Status::Planned => "○",
+        Status::Active => "▶",
+        Status::Waiting => "⏸",
+        Status::Stalled => "!",
+        Status::Done => "✓",
+        Status::Dropped => "×",
+    };
+    rsx! {
+        span { class: "task-center-chip owner-task-status", "data-state": status.slug(),
+            span { "aria-hidden": "true", "{icon}" }
+            "{label.as_deref().unwrap_or(status.label())}"
+        }
+    }
 }
 
 #[component]
@@ -156,12 +169,24 @@ pub fn OpenTaskCount(count: usize) -> Element {
 }
 
 #[component]
-pub fn SidebarOpenTaskCount(conversation: String) -> Element {
-    let access = use_context::<TaskAccess>();
-    let active = access.active_open_count.read();
+pub fn PendingTaskCount(counts: TaskCounts) -> Element {
     rsx! {
-        if let Some((_, count)) = active.as_ref().filter(|(id, _)| id == &conversation) {
-            OpenTaskCount { count: *count }
+        span { class: "owner-task-counts",
+            OpenTaskCount { count: counts.open }
+            if counts.waiting > 0 {
+                StatusPill { status: Status::Waiting, label: format!("{} waiting", counts.waiting) }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn SidebarTaskCounts(conversation: String) -> Element {
+    let access = use_context::<TaskAccess>();
+    let active = access.active_task_counts.read();
+    rsx! {
+        if let Some((_, counts)) = active.as_ref().filter(|(id, _)| id == &conversation) {
+            PendingTaskCount { counts: *counts }
         }
     }
 }

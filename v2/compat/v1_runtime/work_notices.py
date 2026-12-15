@@ -6,11 +6,13 @@ keys enter its cursor. Delivery uses the existing transactional status export.
 """
 import hashlib
 import json
+import random
 import sys
 import time
 import uuid
 
 from . import activity
+from .rust_client import ClientError
 from .work_delivery import KEY, receipt
 
 FEATURE = "whatsapp_activity_v1"
@@ -201,7 +203,12 @@ def drive(worker):
         if worker.work_notices and worker.deep_heartbeat:
             observe(worker, page, time.time())
     except Exception as error:
-        # The foreground and delivery paths remain available, including
-        # against an older server. Never infer a transition from a bad read.
+        code = error.code if isinstance(error, ClientError) else None
+        if code == "outbound_capacity_refused":
+            # This background read was refused before any bytes were sent.
+            worker._next_work_notice = time.monotonic() + random.uniform(1, 5)
+            return
+        # Never infer a transition from a bad read.
+        status = error.status if isinstance(error, ClientError) else None
         print("orkestr-v2-wa-adapter work_notice_unavailable", type(error).__name__,
-              file=sys.stderr, flush=True)
+              f"code={code}", f"status={status}", file=sys.stderr, flush=True)

@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub(crate) struct ClaudeChannel {
     native: String,
     handle: String,
+    plan_snapshots: bool,
     lineage: Arc<()>,
     initialized: bool,
     system_seen: bool,
@@ -53,6 +54,7 @@ impl ClaudeChannel {
         Ok(Self {
             native,
             handle: handle._handle,
+            plan_snapshots: handle.plan_snapshots,
             lineage: handle.lineage.ok_or(Blocker::Protocol)?,
             initialized: false,
             system_seen: false,
@@ -166,7 +168,16 @@ impl ClaudeChannel {
                 {
                     return Err(Blocker::Protocol);
                 }
-                Ok(Some(frame.clone()))
+                let mut frame = frame.clone();
+                if !self.plan_snapshots
+                    && frame.get("type").and_then(Value::as_str) == Some("assistant")
+                {
+                    // This is optional evidence. Preserve the assistant reply.
+                    if let Some(fields) = frame.as_object_mut() {
+                        fields.remove("plan");
+                    }
+                }
+                Ok(Some(frame))
             }
             _ => Err(Blocker::Protocol),
         }
@@ -176,11 +187,11 @@ impl ClaudeChannel {
 mod tests {
     use super::*;
     use serde_json::json;
-    fn channel() -> ClaudeChannel {
+    fn channel(plan_snapshots: bool) -> ClaudeChannel {
         let identity = json!({"provider":"claude"});
         let mut open = BrokerOpen::new(identity.clone());
         open.bind_lineage(Arc::new(())).unwrap();
-        open.request().unwrap();
+        open.request_with_plan_snapshots(plan_snapshots).unwrap();
         ClaudeChannel::open(
             open,
             &serde_json::to_vec(&json!({"id":1,"result":{
@@ -211,7 +222,7 @@ mod tests {
     }
     #[test]
     fn setup_is_required_once_and_does_not_grant_authentication() {
-        let mut c = channel();
+        let mut c = channel(false);
         assert!(c.reserve().is_err());
         initialize(&mut c);
         let duplicate = serde_json::to_vec(&json!({"method":"BrokerOutput","params":{
@@ -227,7 +238,7 @@ mod tests {
     }
     #[test]
     fn first_turn_requires_preparation_and_actual_write_no_continuation() {
-        let mut c = channel();
+        let mut c = channel(false);
         initialize(&mut c);
         let envelope = c.reserve().unwrap();
         assert!(Arc::ptr_eq(&envelope.lineage(), &c.lineage));
@@ -244,14 +255,32 @@ mod tests {
         assert_eq!(wrapped["params"]["message_id"], "message:1");
     }
     #[test]
+    fn claude_channel_keeps_reply_text_with_or_without_plan_support() {
+        for enabled in [false, true] {
+            let mut c = channel(enabled);
+            initialize(&mut c);
+            c.reserve().unwrap();
+            c.receive(br#"{"method":"BrokerPrepared","params":{"owned_handle":"synthetic","request_id":3}}"#).unwrap();
+            c.begin_write().unwrap();
+            c.finish_write().unwrap();
+            let frame = json!({"type":"assistant","session_id":c.native(),"plan":[],
+                "message":{"content":[{"type":"text","text":"Synthetic reply"}]}});
+            let packet = json!({"method":"BrokerOutput","params":{
+                "owned_handle":"synthetic","request_id":3,"frame":frame}});
+            let received = c.receive(packet.to_string().as_bytes()).unwrap().unwrap();
+            assert_eq!(received["message"], frame["message"]);
+            assert_eq!(received.get("plan").is_some(), enabled);
+        }
+    }
+    #[test]
     fn output_before_write_or_foreign_correlation_poison_channel() {
-        let mut c = channel();
+        let mut c = channel(false);
         initialize(&mut c);
         c.reserve().unwrap();
         let frame = output(&c, json!(3));
         assert!(c.receive(&frame).is_err());
         assert!(c.reserve().is_err());
-        let mut c = channel();
+        let mut c = channel(false);
         let frame = output(&c, json!(4));
         assert!(c.receive(&frame).is_err());
     }
