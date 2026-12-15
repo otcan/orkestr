@@ -11,6 +11,18 @@ pub(crate) async fn read(
     input: Uuid,
     observed_ms: i64,
 ) -> Result<CurrentWork> {
+    read_focused(c, owner, conversation, run, input, observed_ms, None).await
+}
+
+async fn read_focused(
+    c: &mut Conn,
+    owner: &str,
+    conversation: &str,
+    run: Uuid,
+    input: Uuid,
+    observed_ms: i64,
+    focus: Option<CurrentWorkFocus>,
+) -> Result<CurrentWork> {
     let conversation_id = conversation.parse().map_err(unavailable)?;
     let source = input.to_string();
     let linked: Vec<String> = sqlx::query_scalar(
@@ -60,6 +72,11 @@ pub(crate) async fn read(
         [one] => Some(one.as_str()),
         _ => None,
     };
+    let task_focus = match focus {
+        Some(CurrentWorkFocus::Task(id)) => Some(id.to_string()),
+        _ => None,
+    };
+    let task_first = task_focus.as_deref().or(current);
     let task_rows = sqlx::query(&format!(
         "{} WHERE t.owner_id=? AND t.conversation_id=?
          AND (t.id=? OR t.lifecycle NOT IN ('completed','cancelled'))
@@ -68,8 +85,8 @@ pub(crate) async fn read(
     ))
     .bind(owner)
     .bind(conversation)
-    .bind(current)
-    .bind(current)
+    .bind(task_first)
+    .bind(task_first)
     .bind(CONTEXT_ROWS + 1)
     .fetch_all(&mut *c)
     .await
@@ -95,6 +112,9 @@ pub(crate) async fn read(
             next_step: bounded(task.next_step.as_deref(), 200),
             next_check_ms: task.next_check_ms,
             goal_id,
+            authority_source: work_contract::authority_source(c, owner, task.id)
+                .await?
+                .filter(|source| Some(source.goal_id) == goal_id),
             dependencies,
             reconciliation: repair,
             work: fields,
@@ -107,8 +127,11 @@ pub(crate) async fn read(
         None => None,
     };
     let mut ordered_goals = goals.goals;
-    // Keep an explicitly linked goal in the first page even when it is below other priorities.
-    ordered_goals.sort_by_key(|goal| Some(goal.id) != selected);
+    let goal_first = match focus {
+        Some(CurrentWorkFocus::Goal(id)) => Some(id),
+        _ => selected,
+    };
+    ordered_goals.sort_by_key(|goal| Some(goal.id) != goal_first);
     let goal_summaries: Vec<_> = ordered_goals
         .iter()
         .take(CONTEXT_ROWS as usize)
@@ -130,13 +153,18 @@ pub(crate) async fn read(
             }
         })
         .collect();
+    let request_focus = match focus {
+        Some(CurrentWorkFocus::Request(id)) => Some(id.to_string()),
+        _ => None,
+    };
     let request_rows = sqlx::query(
-        "SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=?
-         AND state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?)
-         ORDER BY (task_id = ?) IS TRUE DESC, blocking DESC, number DESC LIMIT ?",
+        "SELECT * FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2
+         AND (id=?3 OR (state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?4)))
+         ORDER BY id IS ?3 DESC, (task_id = ?5) IS TRUE DESC, blocking DESC, number DESC LIMIT ?6",
     )
     .bind(owner)
     .bind(conversation)
+    .bind(request_focus)
     .bind(observed_ms)
     .bind(current)
     .bind(CONTEXT_ROWS + 1)
@@ -146,6 +174,8 @@ pub(crate) async fn read(
     let mut requests = Vec::new();
     for row in request_rows.iter().take(CONTEXT_ROWS as usize) {
         let request = rows::request(row)?;
+        let attention = work_contract::attention(c, owner, &request).await?;
+        let source = request_source::source(c, &request, owner).await?;
         requests.push(CurrentWorkRequest {
             id: request.id,
             short_ref: request.short_ref,
@@ -156,7 +186,23 @@ pub(crate) async fn read(
             revision: request.revision,
             question: compact(&request.question, 240),
             after_answer: compact(&request.after_answer, 160),
+            attention,
+            delivery: Some(request.delivery),
+            source,
         });
+    }
+    let focus_found = match focus {
+        Some(CurrentWorkFocus::Task(id)) => tasks.first().is_some_and(|task| task.id == id),
+        Some(CurrentWorkFocus::Goal(id)) => {
+            goal_summaries.first().is_some_and(|goal| goal.id == id)
+        }
+        Some(CurrentWorkFocus::Request(id)) => {
+            requests.first().is_some_and(|request| request.id == id)
+        }
+        None => true,
+    };
+    if !focus_found {
+        return Err(ResourceError::NotFound);
     }
     let mut unassigned_work =
         unassigned_work::unresolved(c, owner, conversation, CONTEXT_ROWS + 1).await?;
@@ -166,6 +212,8 @@ pub(crate) async fn read(
         state: CurrentWorkState::Available,
         observed_ms: Some(observed_ms),
         snapshot_sequence: Some(event_sequence(c, owner).await?),
+        work_revision: Some(work_contract::revision(c, owner, conversation, run, input).await?),
+        brief: work_contract::brief(c, owner, conversation).await?,
         current_task_id: current
             .map(|id| id.parse().map(LedgerTaskId))
             .transpose()
@@ -256,6 +304,8 @@ pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> C
         input_message_id: input,
         observed_ms: None,
         snapshot_sequence: None,
+        work_revision: None,
+        brief: None,
         current_task_id: None,
         current_task_ambiguous: false,
         selected_goal_id: None,
@@ -266,6 +316,36 @@ pub(super) fn unavailable_state(conversation: Uuid, run: Uuid, input: Uuid) -> C
         unpublished_questions: vec![],
         unassigned_work: vec![],
         more_rows: false,
+    }
+}
+
+impl Store {
+    /// The same current-work projection used by native dispatch and snapshot.
+    pub async fn ledger_agent_work(
+        &self,
+        grant: &str,
+        conversation: &ConversationId,
+        focus: Option<CurrentWorkFocus>,
+    ) -> Result<CurrentWork> {
+        let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, false).await?;
+        let Caller::Agent {
+            owner,
+            run_id,
+            input,
+            ..
+        } = caller
+        else {
+            return Err(ResourceError::Unauthorized);
+        };
+        let owner = owner.to_string();
+        let here = conversation.to_string();
+        if !enrolled(&mut tx, &owner, &here).await? {
+            return Err(ResourceError::Conflict("ledger_not_enrolled"));
+        }
+        let source = refresh_scope(&mut tx, &owner, &here, run_id, input).await?;
+        let work = read_focused(&mut tx, &owner, &here, run_id, source, now_ms(), focus).await?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(work)
     }
 }
 

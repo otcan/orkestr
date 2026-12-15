@@ -1,7 +1,9 @@
 """Agent-side arguments for optional Task Center metadata."""
 import datetime as dt
+import json
+import sys
 
-ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned')
+ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned', 'work-commit')
 EVIDENCE_KINDS = ('message', 'run', 'pull_request', 'task', 'request', 'dependency', 'thread_ask', 'receipt')
 PROGRESS_KINDS = ('checkpoint', 'deliverable', 'blocker_resolution')
 HINTS = {
@@ -14,6 +16,10 @@ HINTS = {
 def add_parsers(mutation):
     for action in ACTIONS:
         parser = mutation(action)
+        if action == 'work-commit':
+            parser.add_argument('--file', default='-',
+                                help='JSON payload for work.commit (default stdin)')
+            continue
         if action == 'work-unassigned':
             parser.add_argument('--run', required=True, metavar='RUN_ID')
             parser.add_argument('--source-message', required=True, metavar='MESSAGE_ID')
@@ -96,6 +102,8 @@ def fields(args, uuid_arg, error):
 
 
 def build(args, uuid_arg, instant_ms, error):
+    if args.action == 'work-commit':
+        return commit_payload(args.file, error)
     if args.action == 'work-unassigned':
         return {'kind': 'work.unassigned', 'run_id': uuid_arg(args.run, 'invalid_run_id'),
                 'source_message_id': uuid_arg(args.source_message, 'invalid_message_id'),
@@ -116,3 +124,20 @@ def build(args, uuid_arg, instant_ms, error):
         return {'kind': 'work.evidence.record', **command}
     return {'kind': 'work.progress.record', **command, 'progress_kind': args.progress_kind,
             'summary': args.summary}
+
+
+def commit_payload(path, error):
+    try:
+        if path == '-':
+            raw = sys.stdin.read(65537)
+        else:
+            with open(path, encoding='utf-8') as source:
+                raw = source.read(65537)
+        if len(raw.encode('utf-8')) > 65536:
+            raise ValueError()
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or 'kind' in payload:
+            raise ValueError()
+    except (OSError, ValueError, RecursionError):
+        raise error(0, 'invalid_work_commit_json') from None
+    return {'kind': 'work.commit', **payload}

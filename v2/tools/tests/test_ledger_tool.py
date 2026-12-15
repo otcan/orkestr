@@ -70,6 +70,8 @@ class FakeV2(http.server.BaseHTTPRequestHandler):
         FakeV2.calls.append((self.command, self.path, body))
         if self.path == PREFIX + '/snapshot' and self.command == 'GET':
             return self._reply(200, snapshot())
+        if self.path == PREFIX + '/work?task=' + TASK and self.command == 'GET':
+            return self._reply(200, {'tasks': [{'id': TASK}], 'run_id': MESSAGE})
         if self.path == PREFIX + '/commands' and self.command == 'POST':
             return self._reply(*FakeV2.answer)
         return self._reply(404, {'code': 'ledger_not_found'})
@@ -102,6 +104,23 @@ class LedgerCli(unittest.TestCase):
         method, path, body = FakeV2.calls[0]
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
+
+    def test_work_read_focus_and_atomic_commit_use_the_scoped_agent_api(self):
+        code, result, _ = self.run_cli('work-read', '--task', TASK)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result)['tasks'], [{'id': TASK}])
+        self.assertEqual(FakeV2.calls, [('GET', PREFIX + '/work?task=' + TASK, None)])
+
+        FakeV2.calls = []
+        FakeV2.answer = (201, receipt(kind='work.commit'))
+        payload = {'source_run_id': MESSAGE, 'expected_work_revision': {'ledger': 7},
+                   'changes': [{'kind': 'brief', 'approach': 'Check the sample data.'}]}
+        with unittest.mock.patch('sys.stdin', io.StringIO(json.dumps(payload))):
+            code, result, _ = self.run_cli('work-commit', '--command-id', 'stable-commit')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result)['kind'], 'work.commit')
+        self.assertEqual(self.sent(), {'command_id': 'stable-commit',
+                                      'command': {'kind': 'work.commit', **payload}})
 
     def test_goal_iteration_uses_exact_evidence_and_scoped_command(self):
         FakeV2.answer = (200, receipt(kind='goal.iteration_result', applied=False,

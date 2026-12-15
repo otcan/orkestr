@@ -29,6 +29,7 @@ mod state;
 mod view;
 mod wait;
 mod work;
+mod work_contract;
 mod work_dependencies;
 mod work_evidence;
 pub use brief::*;
@@ -46,6 +47,7 @@ pub use state::*;
 pub use view::*;
 pub use wait::*;
 pub use work::*;
+pub use work_contract::*;
 pub use work_dependencies::*;
 pub use work_evidence::*;
 

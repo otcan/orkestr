@@ -170,6 +170,8 @@ mod tests_wait;
 mod tests_whatsapp;
 #[cfg(test)]
 mod tests_work;
+#[cfg(test)]
+mod tests_work_contract;
 mod unassigned_work;
 mod wait;
 mod whatsapp;
@@ -177,6 +179,7 @@ mod whatsapp_binding;
 mod whatsapp_goals;
 pub(crate) mod whatsapp_turn;
 mod work;
+mod work_contract;
 pub(crate) mod work_turn;
 pub use thread_work::activity::WhatsappActivity;
 pub use whatsapp::WhatsappLedgerFooter;
@@ -513,8 +516,10 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
-        if self.goal_completion_pilot.as_deref() == Some(conversation) {
-            goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
+        if self.goal_completion_pilot.as_deref() == Some(conversation) && !receipt.duplicate {
+            for completion in std::iter::once(&receipt).chain(&receipt.changes) {
+                goal_completion::follow_up(&mut tx, &caller, conversation, completion).await?;
+            }
         }
         tx.commit().await.map_err(unavailable)?;
         Ok(receipt)

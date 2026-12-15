@@ -379,6 +379,11 @@ def parser():
 
     sub.add_parser('snapshot').add_argument('--json', action='store_true', help='print the raw snapshot JSON')
     sub.add_parser('instructions')
+    p = sub.add_parser('work-read', help='read current thread work or focus on a scoped item')
+    focus = p.add_mutually_exclusive_group()
+    focus.add_argument('--task')
+    focus.add_argument('--goal')
+    focus.add_argument('--request')
 
     p = mutation('task-create')
     p.add_argument('--key', required=True, help='stable task key (printable ASCII, no spaces)')
@@ -461,6 +466,12 @@ def main(argv=None):
         if args.action == 'snapshot':
             snap = client.call('GET', '/snapshot')
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
+            return 0
+        if args.action == 'work-read':
+            query = {key: uuid_arg(value, f'invalid_{key}_id') for key in ('task', 'goal', 'request')
+                     if (value := getattr(args, key)) is not None}
+            target = '/work' + ('?' + parse.urlencode(query) if query else '')
+            print(json.dumps(client.call('GET', target), indent=2, sort_keys=True))
             return 0
         command = build_command(args)
         fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'

@@ -862,6 +862,30 @@ JSON are preserved. The `task_links_backfilled` marker records completed
 reconciliation, even when every candidate was skipped. Its `migrated` count
 and the backfill total count only newly inserted link rows.
 
+### Scoped work commands
+
+`ledger.py work-read` returns the current-work projection used by native
+dispatch. Use `--task`, `--goal`, or `--request` with a scoped ID to bring
+that record into the bounded view. The complete lists remain available in
+the scoped snapshot.
+
+`ledger.py work-commit --file payload.json` takes the `run_id` and
+`work_revision` from the read as `source_run_id` and
+`expected_work_revision`. Send up to eight typed changes and, optionally,
+the existing turn disposition as `next`. When supplying a disposition,
+use the original input from the scoped snapshot and the read's
+`run_disposition` revision. Its task revisions describe state after the
+commit's changes. Changes and disposition share a transaction. Keep the
+printed command ID for retries. After a revision conflict, read again and
+reconcile with the current work before submitting a new command.
+
+Follow-on tasks use a stable task key, a same-thread goal, and a checked
+owner instruction from the current input. The source reference records
+provenance alongside the original task and goal-link authors. Existing
+admission checks continue to govern execution. A newly organized task has
+an advisory next step. A time wait returns the existing scheduler receipt
+when the wait is scheduled.
+
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
 apply installed down-steps in descending migration order. The goal guard
 requires 0129, 0121 and 0120 to be removed first. Verify the pinned migration
