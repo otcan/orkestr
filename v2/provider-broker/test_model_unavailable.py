@@ -31,6 +31,42 @@ class ModelRejectionTests(unittest.TestCase):
                       {"message": "The 'other-model' model is not supported"}, {"code": "insufficient_quota"}):
             self.assertFalse(unavailable_model_error(error, MODEL), error)
 
+    def test_code_and_model_name_must_agree_at_every_error_level(self):
+        for error in (
+            {"code": "model_not_found", "model": MODEL.upper()},
+            {"message": "Model gpt-example is not supported", "data": {"codexErrorInfo": "modelNotFound"}},
+            {"data": {"error": {"code": "model_not_found", "message": "Unknown model: 'gpt-example'."}}},
+            {"data": {"codexErrorInfo": "model_not_found", "model": MODEL}},
+            {"code": "model_not_found", "message": "The model `gpt-example` does not exist"},
+        ):
+            with self.subTest(error=error):
+                self.assertTrue(unavailable_model_error(error, MODEL))
+        for error in (
+            {"code": "model_not_found", "message": "The 'other-model' model is not supported"},
+            {"code": "model_not_found", "model": "other-model"},
+            {"codexErrorInfo": "modelNotFound", "data": {"model": "other-model"}},
+            {"model": MODEL, "data": {"error": {"code": "model_not_found", "model": "other-model"}}},
+            {"code": "model_not_found", "data": {"error": {"message": "Unknown model other-model."}}},
+            {"code": "model_not_found", "message": "The model `other-model` does not exist"},
+            {"message": "The model `gpt-example` does not exist"},
+            {"message": "Unknown model other-model"},
+        ):
+            with self.subTest(error=error):
+                self.assertFalse(unavailable_model_error(error, MODEL))
+
+    def test_mismatching_code_does_not_make_another_models_turn_recoverable(self):
+        error = {"code": "model_not_found", "model": "other-model"}
+        channel = started(ack=False)
+        with self.assertRaises(Refused):
+            channel.provider({"id": 4, "error": error})
+        channel = started()
+        channel.provider({"method": "error", "params": {"threadId": "synthetic-native", "turnId": "t1",
+                                                        "willRetry": False, "error": error}})
+        self.assertNotIn("error", failed(channel, error))
+        channel = started()
+        channel.requested_model, channel.reported_model = None, MODEL
+        self.assertNotIn("error", failed(channel, error))
+
     def test_immediate_rpc_error_preserves_only_closed_evidence(self):
         channel = started(ack=False)
         with self.assertRaises(Refused):

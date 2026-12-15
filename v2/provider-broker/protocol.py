@@ -237,10 +237,17 @@ def capacity_error(error):
 
 # Match provider errors, never arbitrary mentions of unsupported features.
 _MODEL_TOKEN = r"[a-z0-9._:/-]+"
+_MODEL_QUOTE = r"""['"`]"""
 _UNAVAILABLE_MODEL = re.compile(
-    rf"^(?:the\s+)?['\"]?(?P<leading>{_MODEL_TOKEN})['\"]?\s+model is not supported\b|"
-    rf"^(?:the\s+)?model ['\"]?(?P<trailing>{_MODEL_TOKEN})['\"]? is not supported\b|"
+    rf"^(?:the\s+)?{_MODEL_QUOTE}?({_MODEL_TOKEN}){_MODEL_QUOTE}?\s+model is not supported\b|"
+    rf"^(?:the\s+)?model {_MODEL_QUOTE}?({_MODEL_TOKEN}){_MODEL_QUOTE}? is not supported\b|"
+    rf"^unknown model(?:\s*:\s*|\s+){_MODEL_QUOTE}?({_MODEL_TOKEN}?)(?=$|[\s'\",;!?\x60]|\.(?:\s|$))|"
     r"^(?:unknown model|model[_ ]not[_ ](?:found|supported)|model is not supported)\b",
+    re.IGNORECASE,
+)
+_MISSING_NAMED_MODEL = re.compile(
+    rf"^(?:the\s+)?model\s+{_MODEL_QUOTE}?({_MODEL_TOKEN}){_MODEL_QUOTE}?\s+"
+    r"(?:does not exist|(?:(?:was|is) )?not found)\b",
     re.IGNORECASE,
 )
 
@@ -249,18 +256,26 @@ def unavailable_model_error(error, requested):
     if not isinstance(error, dict):
         return False
     data = error.get("data")
+    classified = False
     for value in (error, data, data.get("error") if isinstance(data, dict) else None):
         if not isinstance(value, dict):
             continue
+        message = value.get("message")
+        message = message.strip() if isinstance(message, str) else ""
+        match = _UNAVAILABLE_MODEL.match(message)
+        models = [value.get("model")]
+        named = match or _MISSING_NAMED_MODEL.match(message)
+        if named:
+            models.extend(named.groups())
+        if requested and any(isinstance(model, str) and model and model.lower() != requested.lower()
+                             for model in models):
+            return False
+        if value is error and match:
+            classified = True
         if value.get("code") == "model_not_found" or value.get("codexErrorInfo") in (
                 "modelNotFound", "model_not_found"):
-            return True
-    message = error.get("message")
-    match = _UNAVAILABLE_MODEL.match(message.strip()) if isinstance(message, str) else None
-    if not match:
-        return False
-    model = match["leading"] or match["trailing"]
-    return not model or not requested or model.lower() == requested.lower()
+            classified = True
+    return classified
 
 
 def policy_error(error):
@@ -775,7 +790,7 @@ class Channel:
                 if capacity_error(error):
                     self.capacity = True
                 if (thread == self.native and identifier(params.get("turnId"))
-                        and unavailable_model_error(error, self.requested_model)):
+                        and unavailable_model_error(error, self.requested_model or self.reported_model)):
                     self.unavailable_turn = params["turnId"]
             return
         if side_effect(method, params):
@@ -912,7 +927,7 @@ class Channel:
                         if policy_error(error):
                             clean["turn"]["error"] = {"class": "policy"}
                         elif (self.unavailable_turn == turn_id
-                              or unavailable_model_error(error, self.requested_model)):
+                              or unavailable_model_error(error, self.requested_model or self.reported_model)):
                             clean["turn"]["error"] = self.model_rejection(turn.get("items", ()))
                         elif self.capacity or capacity_error(error):
                             clean["turn"]["error"] = {"class": "capacity"}
@@ -947,7 +962,7 @@ class Channel:
             return {"id": outer, "result": {"owned_handle": self.handle, "frame": {
                 "id": inner, "error": {"code": code if type(code) is int else 0}}}}
         if (kind == "turn/start" and set(frame) == {"id", "error"}
-                and unavailable_model_error(frame["error"], self.requested_model)):
+                and unavailable_model_error(frame["error"], self.requested_model or self.reported_model)):
             require(type(frame["id"]) is type(inner) and frame["id"] == inner,
                     Failure.RESPONSE_CORRELATION)
             require(self.turn is None and not self.terminal, Failure.TURN_SCHEMA)

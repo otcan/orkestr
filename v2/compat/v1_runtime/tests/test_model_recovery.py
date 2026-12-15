@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v2.compat.v1_runtime import model_recovery as recovery
 from v2.compat.v1_runtime.ledger import Ledger
@@ -124,7 +125,8 @@ class ModelRecoveryTests(unittest.TestCase):
         self.advance(1)
         self.assertEqual(self.peer.settings["model"], LAST)
         self.assertEqual(len(self.tool.calls), 1)
-        self.assertIn("Model %s is not available for chats; switched back to %s and retried" % (BAD, LAST),
+        self.assertIn("Model %s is unavailable. I switched this whole chat to %s and retried your message. "
+                      "The chat will keep this model setting until you change it." % (BAD, LAST),
                       [item.get("text") for item in self.ledger.messages()])
         self.peer.kind = None
         self.advance()
@@ -170,6 +172,32 @@ class ModelRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.posts()), 2)
         self.assertEqual(len(self.alerts()), 1)
         self.assertIn("cause=retry_rejected", self.alerts()[0])
+
+    def test_window_close_deadline_settles_without_reset_or_retry(self):
+        original = self.enqueue()
+        now = original["queued_at"]
+        handle = recovery.handle
+
+        def observe(*args):
+            return handle(*args, now=now)
+
+        with patch.object(recovery, "handle", side_effect=observe):
+            self.advance(3)
+            self.assertEqual(self.ledger.next_input()["model_failure_seen_at"], now)
+            now += 149
+            self.advance(1)
+            self.assertIsNotNone(self.ledger.next_input())
+            self.assertEqual(self.alerts(), [])
+            now += 1
+            self.advance(1)
+
+        self.assertIsNone(self.ledger.next_input())
+        self.assertEqual(self.tool.calls, [])
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual(self.peer.settings["model"], BAD)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertIn("cause=window_close_unconfirmed", self.alerts()[0])
+        self.assertEqual(self.ledger.input(original["remote_id"])["stalled"]["failed"], recovery.KIND + ":" + BAD)
 
     def test_same_chat_and_model_cooldown_survives_restart(self):
         self.peer.settings["default_model"] = BAD

@@ -155,12 +155,14 @@ def retry(worker, data, deep, rejected, window):
     data.update(phase="queued", queued_at=now, intake_text=text, continuation_guard=guard,
                 continued={"cause": KIND, "at": now, "previous_message_id": prior_message},
                 model_recovery_target=target, model_recovery_revision=settings["revision"])
-    worker.ledger.continue_notice(data, "Model %s is not available for chats; switched back to %s and retried" %
-                                  (rejected, target))
+    worker.ledger.continue_notice(
+        data, "Model %s is unavailable. I switched this whole chat to %s and retried your message. "
+        "The chat will keep this model setting until you change it." % (rejected, target))
     return True
 
 
 def handle(worker, data, deep, ids, caught_up, now=None):
+    """Settle a model rejection. Tests can pass the observation time to drive the close deadline."""
     if (not deep or deep.get("run_id") not in ids or deep.get("phase") not in ("failed", "cancelled")
             or (deep.get("failure") or {}).get("class") != KIND):
         return False
