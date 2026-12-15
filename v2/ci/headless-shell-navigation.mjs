@@ -1,5 +1,5 @@
 // ORK-786 application shell against the synthetic API, in the real WASM
-// bundle: the compact global header, Chat / Work / Files with the rest under
+// bundle: the compact global header, Chat / Files with the rest under
 // More, global Virtual desks, Apps, host and Orkestr settings views (ORK-789), quota
 // and host states, and the collapsible, resizable conversation list. Five
 // widths plus 200% zoom (1280 x 860 at 2x = 640 x 430 CSS px). Synthetic data
@@ -11,8 +11,7 @@ import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
 import { taskCenter } from './headless-task-center.mjs';
-import { goalEditorOpens } from './headless-task-center-goal-authoring.mjs';
-import { ownerTasks } from './headless-owner-tasks.mjs';
+import { currentWork } from './headless-thread-goals.mjs';
 import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
@@ -23,8 +22,8 @@ let browser, page, stage = 'startup';
 const failing = new Set();
 let historyUnavailable = false;
 
-const MORE = ['History', 'Projects', 'Timers', 'Job tracker', 'Memory', 'Live map', 'Chat settings'];
-const SLUGS = { Chat: '', Work: '/work', Files: '/files', History: '/history', Projects: '/projects', Timers: '/timers',
+const MORE = ['Current work', 'Schedules', 'Execution details', 'History', 'Projects', 'Job tracker', 'Memory', 'Live map', 'Chat settings'];
+const SLUGS = { Chat: '', 'Current work': '/current-work', 'Execution details': '/work', Files: '/files', History: '/history', Projects: '/projects', Schedules: '/timers',
   'Job tracker': '/tracker', Memory: '/memory', 'Live map': '/live-map', 'Chat settings': '/settings' };
 // Account and server-wide panels: only in Orkestr settings, never under a chat (ORK-789).
 const OWNER_PANELS = '.owner-password, .credentials-entry, .provider-sign-in, [aria-label="Account settings"], [aria-label="About Orkestr"]';
@@ -161,7 +160,7 @@ async function quotasAndHost(label) {
 async function conversationNavigation(label, phone) {
   await page.waitForSelector('#composer');
   let nav = await navState();
-  assert.deepEqual(nav.primary, ['Chat', 'Work', 'Files'], 'Chat, Work and Files are primary');
+  assert.deepEqual(nav.primary, ['Chat', 'Files'], 'only Chat and Files are primary');
   assert.equal(nav.toggle, 'More', 'everything else is under More');
   assert.deepEqual(nav.current, ['Chat']);
   assert.deepEqual(nav.more, MORE);
@@ -173,7 +172,7 @@ async function conversationNavigation(label, phone) {
   assert.equal((await navState()).listShown, true);
   await page.keyboard.press('Tab');
   const focused = await page.evaluate(() => ({ text: document.activeElement?.textContent.trim(), outline: getComputedStyle(document.activeElement).outlineStyle }));
-  assert.equal(focused.text, 'History', 'Tab moves into the More list');
+  assert.equal(focused.text, 'Current work', 'Tab moves into the More list');
   assert.notEqual(focused.outline, 'none', 'visible keyboard focus');
   const list = await page.$eval('#more-tabs-list', n => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom }; });
   assert.ok(list.left >= 0 && list.right <= await page.evaluate(() => innerWidth), 'More list on screen');
@@ -204,11 +203,11 @@ async function conversationNavigation(label, phone) {
   await screenshot(label, 'files');
   await noHorizontalScroll();
   // A More destination: the toggle names it, back returns.
-  await pickMore('Timers');
+  await pickMore('Schedules');
   await waitHash(`#conversation/${A}/timers`);
   nav = await navState();
-  assert.deepEqual(nav.current.map(t => t.replace('▾', '')), ['More: Timers', 'Timers'], 'More is current and names the open view');
-  assert.equal(nav.toggle, phone && label !== '768' ? 'More' : 'More: Timers');
+  assert.deepEqual(nav.current.map(t => t.replace('▾', '')), ['More: Schedules', 'Schedules'], 'More is current and names the open view');
+  assert.equal(nav.toggle, phone && label !== '768' ? 'More' : 'More: Schedules');
   await page.goBack();
   await waitHash(`#conversation/${A}/files`);
   await page.waitForFunction(() => [...document.querySelectorAll('nav[aria-label="Conversation"] button[aria-current=page]')].map(b => b.textContent.trim()).join() === 'Files');
@@ -399,7 +398,8 @@ async function unavailableHistory() {
 async function noNewPolling() {
   const reads = () => ({ quotas: count('GET /api/v2/provider-quotas'), host: count('GET /api/v2/host-metrics'), sidebar: count('GET /api/v2/sidebar') });
   const started = Date.now(), before = reads();
-  for (const name of ['Work', 'Files', 'Chat']) { await clickVisible(name); await page.waitForFunction(n => [...document.querySelectorAll('nav[aria-label="Conversation"] button[aria-current=page]')].some(b => b.textContent.trim() === n), {}, name); }
+  await pickMore('Execution details');
+  for (const name of ['Files', 'Chat']) { await clickVisible(name); await page.waitForFunction(n => [...document.querySelectorAll('nav[aria-label="Conversation"] button[aria-current=page]')].some(b => b.textContent.trim() === n), {}, name); }
   await pickMore('Memory');
   await clickVisible('Chat');
   await page.waitForSelector('#composer');
@@ -469,12 +469,8 @@ try {
       await needsYouTablet({ page, state, origin });
     }
     if (label === '768' || label === 'zoom200') {
-      stage = `${label}:task-center-goal-editor`;
-      await goalEditorOpens({ page, state, origin });
-    }
-    if (['1280', '768', '390', 'zoom200'].includes(label)) {
-      stage = `${label}:owner-tasks`;
-      await ownerTasks({ page, state, origin, phone: label === '390', compact: phone });
+      stage = `${label}:current-work`;
+      await currentWork({ page, state, origin, phone });
     }
     await page.close();
   }

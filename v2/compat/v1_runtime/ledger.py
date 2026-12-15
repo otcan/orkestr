@@ -165,7 +165,7 @@ class Ledger:
         self.owner_only = False
         # Stored adapter commands may wait (a restart re-checks them once).
         self.commands_due = True
-        self.goal_footer = True
+        self.goal_footer = False
         self.goal_footer_cache = None
         # Set by the registry (`registry.scrubs_paths`) for every chat not marked
         # `owner_only_verified`: it never sees server-local paths. The owner
@@ -473,7 +473,7 @@ class Ledger:
             label = (record.get("label") or "Coordinator")[:TIMER_TEXT_LIMIT]
             reply = {"id": str(uuid.uuid5(POST_NAMESPACE, "reply:" + post_id)), "role": "assistant", "state": "completed",
                      "phase": "final_answer", "source": "rust-v2-pilot", "parentMessageId": remote_id, "text": record["text"]}
-            reply.update(post_identity(db, record, identity))
+            reply.update(post_identity(db, record, identity, include_work=self.goal_footer))
             data = {"remote_id": remote_id, "public_id": public_id, "origin": "timer", "text": label,
                     "public_thread_id": self.scope.get("public_thread_id"), "chat_id": self.scope.get("chat_id"),
                     "account_id": self.scope.get("account_id"),
@@ -617,7 +617,7 @@ class Ledger:
                  "state": "completed", "phase": "final_answer", "source": "rust-v2-pilot",
                  "parentMessageId": remote_id, "text": text}
         from . import needs_you
-        needs_you.append(reply, footer)
+        needs_you.append(reply, footer, include_work=self.goal_footer)
         reply.update({k: v for k, v in (identity or {}).items() if k in IDENTITY_FIELDS and v})
         if attachments:
             reply["attachments"] = attachments

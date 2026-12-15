@@ -20,6 +20,7 @@ mod renewal_refusal;
 mod reuse;
 mod session;
 mod steering;
+mod thread_work;
 mod window_deadline;
 mod work_context;
 mod workspace_pump;

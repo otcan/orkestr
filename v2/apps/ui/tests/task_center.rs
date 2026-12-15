@@ -1,9 +1,46 @@
 use orkestr_v2_contracts::task_center::{Counters, TaskCenterState::*, TaskRow};
 use orkestr_v2_ui::{
     route::Route,
-    task_center::{counter_unit, counts, groups, Page, TaskFilters},
+    task_center::{counter_unit, counts, groups, requires_owner, Page, TaskFilters},
 };
 use serde_json::json;
+
+#[test]
+fn reminders_follow_required_question_state_not_the_goal_category() {
+    use orkestr_v2_contracts::ledger::{NeedsYouRequest, RequestState};
+    let mut item: NeedsYouRequest = serde_json::from_value(json!({
+        "request": {
+            "id": "00000000-0000-4000-8000-000000000001", "short_ref": "R-1",
+            "conversation_id": "00000000-0000-4000-8000-00000000000a", "request_key": "scope-review",
+            "kind": "choice", "question": "Approve the scope?", "after_answer": "Continue the work",
+            "blocking": true, "state": "open", "revision": 1, "delivery": "web_only",
+            "created_ms": 1, "updated_ms": 1, "expires_ms": 200
+        },
+        "goal_review": { "goal_id": "00000000-0000-4000-8000-000000000002" }
+    })).unwrap();
+    assert!(
+        requires_owner(&item, 100),
+        "required goal decisions remain visible"
+    );
+    item.request.blocking = false;
+    assert!(
+        !requires_owner(&item, 100),
+        "a suggestion has no attention badge"
+    );
+    item.request.blocking = true;
+    assert!(
+        !requires_owner(&item, 200),
+        "expired questions do not keep asking"
+    );
+    for state in [
+        RequestState::ResponseReceived,
+        RequestState::Satisfied,
+        RequestState::Cancelled,
+    ] {
+        item.request.state = state;
+        assert!(!requires_owner(&item, 100), "{state:?}");
+    }
+}
 
 fn row(number: i64, state: orkestr_v2_contracts::task_center::TaskCenterState) -> TaskRow {
     serde_json::from_value(json!({

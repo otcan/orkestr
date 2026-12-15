@@ -34,9 +34,12 @@ def prepare(worker, reply_id, text):
     return None
 
 
-def append(reply, footer):
+def append(reply, footer, *, include_work=False):
+    """Keep exact questions and answer binding; routine work summaries opt in."""
     if not footer:
         return
+    if not include_work:
+        footer = {key: value for key, value in footer.items() if key != "work"}
     work = footer.get("work")
     if isinstance(work, str) and work:
         reply["text"] = reply["text"].rstrip() + "\n\n" + work
@@ -48,12 +51,12 @@ def append(reply, footer):
         reply[KEY] = footer
 
 
-def post_fields(record):
+def post_fields(record, *, include_work=False):
     """Export a pending coordinator post through the same footer format as a final."""
     if record.get("author") != "coordinator":
         return {}
     if record.get("include_needs_you_footer") is not True:
-        work = record.get("thread_work")
+        work = record.get("thread_work") if include_work else None
         if isinstance(work, str) and work:
             return {"text": record["text"].rstrip() + "\n\n" + work}
         return {}
@@ -62,7 +65,7 @@ def post_fields(record):
             and isinstance(footer.get("items"), list)):
         return {}
     reply = {"text": record["text"]}
-    append(reply, footer)
+    append(reply, footer, include_work=include_work)
     return reply
 
 

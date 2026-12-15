@@ -13,7 +13,6 @@ use std::{future::Future, hash::Hash};
 pub struct TaskCenterAccess {
     pub ledger: LedgerState,
     pub revision: Signal<u64>,
-    pub csrf: Signal<String>,
     pub onexpired: EventHandler<()>,
 }
 
@@ -40,26 +39,13 @@ impl TaskCenterAccess {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct TaskCenterTotals {
-    pub snapshot: Signal<Option<TaskCenterSnapshot>>,
     pub error: Signal<Option<String>>,
     pub retry: Callback<()>,
 }
 
-pub fn use_task_center_csrf(csrf: String) -> Signal<String> {
-    let mut current = use_signal(|| csrf.clone());
-    use_effect(use_reactive((&csrf,), move |(csrf,)| {
-        if *current.peek() != csrf {
-            current.set(csrf);
-        }
-    }));
-    current
-}
-
-pub fn provide_task_center(ledger: LedgerState, csrf: String, onexpired: EventHandler<()>) {
+pub fn provide_task_center(ledger: LedgerState, onexpired: EventHandler<()>) {
     let revision = use_signal(|| 0_u64);
-    let csrf = use_task_center_csrf(csrf);
     use_context_provider(|| TaskCenterAccess {
-        csrf,
         ledger,
         revision,
         onexpired,
@@ -131,7 +117,6 @@ pub fn use_task_center() -> TaskCenterTotals {
         }
     });
     TaskCenterTotals {
-        snapshot,
         error,
         retry: use_callback(move |()| retry += 1),
     }

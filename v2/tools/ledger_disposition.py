@@ -12,7 +12,8 @@ Work turn disposition
   affected_task_ids lists the exact coverage required, including Core follow-ups.
 - An informational reply may use no_change=true and tasks=[] without creating
   a task or inventing progress. Include every task you actually changed,
-  not every task present in the snapshot.
+  not every task present in the snapshot. Keep routine disposition receipts
+  internal; the owner does not need to maintain this bookkeeping.
 - Each task has task_id, expected_revision, state, summary, next_action and
   responsible. States: working_internally, waiting, completed, paused,
   cancelled, unreconciled. responsible uses the existing work-fields format.
@@ -38,7 +39,7 @@ Work turn disposition
   The disposition neither queues work nor grants new authority.
 - Reconcile an earlier unreconciled run only after checking its affected work;
   include all those tasks and its run_id/expected_revision in reconciles.
-- Core preserves a visible agent-owned unreconciled record if the disposition is
+- Core preserves an agent-owned unreconciled record if the disposition is
   missing, stale, or the run fails. Do not retry in a loop or invent an update
   to make the check pass. Your final reply is still delivered.
 """

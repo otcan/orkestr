@@ -1,6 +1,8 @@
 use super::*;
 use uuid::Uuid;
 
+mod policy;
+
 fn context() -> AgentWorkContext {
     let id = Uuid::from_u128(1);
     AgentWorkContext {
@@ -30,6 +32,11 @@ fn rules() -> DeepHouseRules {
     }
 }
 
+fn assert_policy_once(text: &str) {
+    assert_eq!(text.matches("[Orkestr thread work v1.").count(), 1);
+    assert!(text.contains(thread_work::POLICY) || text.contains(thread_work::COMPACT));
+}
+
 #[test]
 fn actual_identity_and_scoped_refresh_precede_unchanged_input() {
     let context = context();
@@ -42,6 +49,7 @@ fn actual_identity_and_scoped_refresh_precede_unchanged_input() {
     assert!(rendered.contains("\"sampled_ms\":123"));
     assert!(rendered.contains("\"current_task_selection\":\"unassigned\""));
     assert!(!rendered.contains("Task T-"));
+    assert_policy_once(&rendered);
 }
 
 #[test]
@@ -65,14 +73,9 @@ fn compact_context_keeps_the_current_obligation_and_exposes_coverage_limits() {
         .unwrap(),
     );
     let rendered = projection(&context, Role::Deep, 0);
+    // Operating policy is separate from the recorded facts, including compact views.
     assert!(rendered.get("goal_review").is_none());
-    assert!(projection(&context, Role::Deep, 2)["goal_review"].is_object());
-    assert!(projection(&context, Role::Worker, 2)
-        .get("goal_review")
-        .is_none());
-    let mut scoped = context.clone();
-    scoped.read_only = true;
-    assert!(projection(&scoped, Role::Deep, 2)
+    assert!(projection(&context, Role::Deep, 2)
         .get("goal_review")
         .is_none());
     assert_eq!(rendered["current_turn"]["revision"], 3);
@@ -95,10 +98,10 @@ fn input_budget_falls_back_without_truncating_the_owner_message() {
     let context = context();
     let raw = "x".repeat(MAX_INPUT_BYTES - 850);
     let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    assert_eq!(delivery, Delivery::RefreshOnly);
-    assert!(rendered.contains("state omitted by input budget"));
-    assert!(rendered.ends_with(&raw));
-    assert!(rendered.len() <= MAX_INPUT_BYTES);
+    // A policy and useful context need their own block rather than taking
+    // the remaining bytes from the accepted input.
+    assert_eq!(delivery, Delivery::SeparateContext);
+    assert_eq!(rendered, raw);
     // At the exact bound, a separate native text block carries the observation
     // under the same consumed input identity. The owner block is byte-exact.
     let raw = "x".repeat(MAX_INPUT_BYTES);
@@ -112,6 +115,7 @@ fn input_budget_falls_back_without_truncating_the_owner_message() {
     assert_eq!(claude[1]["text"], raw);
     assert_eq!(codex[0]["text"], claude[0]["text"]);
     let note = codex[0]["text"].as_str().unwrap();
+    assert_policy_once(note);
     assert!(note.contains("\"sampled_ms\":123"));
     assert!(note.contains("snapshot --json"));
     assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
@@ -306,6 +310,7 @@ fn fast_worker_and_parallel_inputs_keep_their_existing_role_and_native_shape() {
         assert_eq!(input.claude(), json!(decorated));
         assert!(input.supplement.is_none());
         assert!(!rendered.contains("[Orkestr current work"));
+        assert!(!rendered.contains("[Orkestr thread work"));
         assert!(rendered.ends_with(raw));
         if role == Role::Fast {
             assert!(rendered.starts_with(FAST_TURN_NOTE));

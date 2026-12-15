@@ -31,7 +31,8 @@ Core handles task registration and reversal.
 
 ## Final reply footer
 
-A final group answer can end with a line such as `Open: 4 tasks`. The Goals
+Routine goal and task summaries are off by default. An opted-in final group
+answer can end with a line such as `Open: 4 tasks`. The Goals
 API can also supply the main goal, additional goals and open decisions. When
 the Goals route is missing or the conversation is unenrolled, the adapter
 uses the task count. Empty summaries omit the line. The scoped relay keeps it
@@ -40,14 +41,21 @@ it attaches the full reply.
 Existing Needs you questions retain their delivery receipt. Progress, initial
 web mirrors and adapter command answers omit the count.
 
-Set `"goal_footer": false` in the adapter binding JSON to disable this line for
-one conversation. The default is enabled. The registry reloads the boolean
-with other mutable settings.
+Set `"goal_footer": true` in the adapter binding JSON to enable routine
+summaries for one conversation. This also enables the `This thread` work
+block on ordinary answers, web/local reply mirrors, and coordinator posts.
+Existing explicit `true` settings are preserved. Set it to `false` or omit it
+to keep those summaries off. The registry reloads the boolean with other
+mutable settings.
 
-Each binding caches successful reads for 45 seconds. The optional background
+When enabled, each binding caches successful reads for 45 seconds. The optional background
 refresh has a 1.5-second budget and uses the existing verified Core session.
 Replies omit the line while the cache is cold or expired and after a failed
-refresh.
+refresh. Disabled summaries do not warm or refresh that cache. Explicit
+`/tasks` and `/goal` commands still work, and necessary Needs you questions
+keep their text, exact request references, and delivery receipts regardless
+of this setting. The existing footer request is still read for those questions.
+Replies already journaled retain their original text and binding on replay.
 
 ## Tasks API
 

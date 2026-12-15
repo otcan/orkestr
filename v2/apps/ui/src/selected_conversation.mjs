@@ -1,6 +1,6 @@
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const seq = '[1-9][0-9]{0,18}';
-const pattern = new RegExp(`^#conversation/(${uuid})(?:(?:\\?question|/history\\?input)=(${uuid})&at=(${seq})|/(?:chat|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|/request/(${uuid}))?$`, 'i');
+const pattern = new RegExp(`^#conversation/(${uuid})(?:(?:\\?question|/history\\?input)=(${uuid})&at=(${seq})|/(?:chat|current-work|work|files|history|projects|timers|tracker|memory|live-map|virtual-desks|settings)|/request/(${uuid}))?$`, 'i');
 const nil = '00000000-0000-0000-0000-000000000000';
 // This is a presentation pointer. Owner-authenticated discovery still gates mounting.
 export function selectedConversation(hash) {
@@ -28,7 +28,7 @@ export function conversationFragment(id) {
 export function keepsFragment(hash, id) {
  if (typeof hash !== 'string') return false;
  if (hash === '#settings' || hash === '#virtual-desks' || hash === '#sites' || hash === '#apps') return true;
- if (/^#ledger(?:\/(?:all|threads))?(?:\?.*)?$/.test(hash)) return true;
+ if (/^#ledger(?:\/(?:overview|all|threads|alerts|goals|coverage))?(?:\?.*)?$/.test(hash)) return true;
  if (/^#host(?:[/?]|$)/.test(hash) || /^#v1\//.test(hash)) return true;
  return id !== null && selectedConversation(hash) === selectedConversation(`#conversation/${id}`) && hash.length > `#conversation/${id}`.length;
 }

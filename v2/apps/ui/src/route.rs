@@ -15,9 +15,10 @@
 //!   opened from Orkestr settings.
 //! - `#sites`: the sites and apps the owner's chats published (ORK-834),
 //!   opened from Orkestr settings, a chat's Site link or the Apps page.
-//! - Task Center views opened from the header start at `#ledger`. The other
-//!   views are `#ledger/overview`, `#ledger/all`, `#ledger/threads`, `#ledger/alerts`, `#ledger/goals` and
-//!   `#ledger/coverage`. All tasks supports status and conversation filters.
+//! - Task Center starts at `#ledger`, a compact thread catch-up. Legacy
+//!   overview/all/threads/goals/coverage links remain readable there; a
+//!   conversation-filtered task link opens Current work. `#ledger/alerts`
+//!   remains an on-demand system inspector.
 //! - `#apps`: the owner's tools and apps the host lists (for example the
 //!   credential store's own UI) and his live sites, opened from the header.
 //!
@@ -30,6 +31,7 @@ use orkestr_v2_contracts::{ledger::QuestionAnchor, EventId, HostMetricsRange};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Chat,
+    CurrentWork,
     Work,
     Files,
     History,
@@ -49,8 +51,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 17] = [
+    pub const ALL: [Tab; 18] = [
         Tab::Chat,
+        Tab::CurrentWork,
         Tab::Work,
         Tab::Files,
         Tab::History,
@@ -69,12 +72,14 @@ impl Tab {
         Tab::Ledger,
     ];
     /// Always visible in a conversation's heading.
-    pub const PRIMARY: [Tab; 3] = [Tab::Chat, Tab::Work, Tab::Files];
+    pub const PRIMARY: [Tab; 2] = [Tab::Chat, Tab::Files];
     /// A conversation's other destinations, listed under "More".
-    pub const MORE: [Tab; 7] = [
+    pub const MORE: [Tab; 9] = [
+        Tab::CurrentWork,
+        Tab::Timers,
+        Tab::Work,
         Tab::History,
         Tab::Projects,
-        Tab::Timers,
         Tab::Tracker,
         Tab::Memory,
         Tab::LiveMap,
@@ -107,11 +112,12 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Tab::Chat => "Chat",
-            Tab::Work => "Work",
+            Tab::CurrentWork => "Current work",
+            Tab::Work => "Execution details",
             Tab::Files => "Files",
             Tab::History => "History",
             Tab::Projects => "Projects",
-            Tab::Timers => "Timers",
+            Tab::Timers => "Schedules",
             Tab::Tracker => "Job tracker",
             Tab::Memory => "Memory",
             Tab::LiveMap => "Live map",
@@ -128,6 +134,7 @@ impl Tab {
     pub fn slug(self) -> &'static str {
         match self {
             Tab::Chat => "chat",
+            Tab::CurrentWork => "current-work",
             Tab::Work => "work",
             Tab::Files => "files",
             Tab::History => "history",

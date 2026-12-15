@@ -16,9 +16,11 @@ A complete decision requires completion already verified by Core.
 """
 
 INSTRUCTIONS = """
-Continuous goals
-- When a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
-- Run goal-iteration-result GOAL_ID EVIDENCE_ID --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome negative. Use work.evidence_id and work.revision from the progress receipt and the current scoped goal and policy revisions.
+Goals and continuous work
+- Reuse relevant recorded goals. Preserve the owner's accepted objective and done condition. Use goal-update for changed progress, specific blockers and next recommendation, and goal-propose for a proposed objective change. Reuse an existing pending decision.
+- goal-event records a verified run or tool outcome; it does not prove the goal is complete. Keep routine checks internal and distinguish useful output or learning from a measured goal outcome.
+- At a meaningful work boundary, when a linked standing task has continuous work enabled, checkpoint the result and next step. Record work-progress for the task with checkpoint evidence citing the applied task-checkpoint event sequence.
+- Run goal-iteration-result GOAL_ID EVIDENCE_ID --expected-goal-revision REV --expected-task-revision REV --expected-policy-revision REV --outcome OUTCOME. Choose progress, negative or inconclusive from the actual evidence. Use work.evidence_id and work.revision from the progress receipt and the current scoped goal and policy revisions.
 - Run goal-iteration-decide GOAL_ID EVIDENCE_ID --decision JSON. A planning recovery records only a decision and never repeats the work that produced the result.
 """ + DECISION_EXAMPLES.replace("{", "{{").replace("}", "}}")
 

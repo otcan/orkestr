@@ -23,8 +23,8 @@ pub fn WorkView(
     let workers = use_signal(Workers::default);
     let worker_execution = use_signal(Execution::default);
     rsx! {
-        section { class: "work-view", "aria-label": "Work",
-            h2 { "Work" }
+        section { class: "work-view", "aria-label": "Execution details",
+            h2 { "Execution details" }
             section { class: "conversation-controls", "aria-label": "Conversation controls",
                 h3 { "Controls" }
                 if let Some(value) = discovery() {

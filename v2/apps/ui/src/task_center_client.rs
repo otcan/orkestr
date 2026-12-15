@@ -28,13 +28,13 @@ impl TaskCenterRead for BrowserTaskCenter {
             status: query.status,
             conversation: query.conversation,
         };
-        let path = page_path(
+        get(&page_path(
             "tasks",
             filters.query(),
             query.cursor.as_deref(),
             query.limit,
-        );
-        get(&path).await
+        ))
+        .await
     }
 
     async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
@@ -98,28 +98,6 @@ fn page_path(route: &str, filters: String, cursor: Option<&str>, limit: Option<u
     path
 }
 
-pub async fn tasks(
-    client: &impl TaskCenterRead,
-    filters: TaskFilters,
-    cursor: Option<String>,
-) -> Result<Page<orkestr_v2_contracts::task_center::TaskRow>, Failure> {
-    let page = client
-        .tasks(TaskListQuery {
-            status: filters.status,
-            conversation: filters.conversation,
-            cursor,
-            limit: Some(50),
-        })
-        .await?;
-    Ok(Page {
-        goal_counts: None,
-        rows: page.rows,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        truncated: page.truncated,
-    })
-}
-
 pub async fn threads(
     client: &impl TaskCenterRead,
     query: ThreadListQuery,
@@ -134,10 +112,32 @@ pub async fn threads(
     })
 }
 
+pub async fn tasks(
+    client: &impl TaskCenterRead,
+    conversation: orkestr_v2_contracts::ConversationId,
+    cursor: Option<String>,
+) -> Result<Page<orkestr_v2_contracts::task_center::TaskRow>, Failure> {
+    let page = client
+        .tasks(TaskListQuery {
+            conversation: Some(conversation),
+            cursor,
+            limit: Some(100),
+            ..Default::default()
+        })
+        .await?;
+    Ok(Page {
+        goal_counts: None,
+        rows: page.rows,
+        next_cursor: page.next_cursor,
+        total: page.total,
+        truncated: page.truncated,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orkestr_v2_contracts::task_center::TaskCenterState;
+    use orkestr_v2_contracts::task_center::GoalThreadFilter;
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -146,21 +146,7 @@ mod tests {
     struct Fixture;
 
     impl TaskCenterRead for Fixture {
-        async fn counters(&self) -> Result<TaskCenterSnapshot, Failure> {
-            Ok(TaskCenterSnapshot {
-                counters: orkestr_v2_contracts::task_center::Counters {
-                    exact: true,
-                    ..Default::default()
-                },
-                snapshot_revision: "fixture".into(),
-            })
-        }
-
-        async fn tasks(&self, query: TaskListQuery) -> Result<TaskListPage, Failure> {
-            assert_eq!(query.status, Some(TaskCenterState::Unknown));
-            assert!(query.conversation.is_some());
-            assert_eq!(query.cursor.as_deref(), Some("old+cursor&value"));
-            assert_eq!(query.limit, Some(50));
+        async fn tasks(&self, _: TaskListQuery) -> Result<TaskListPage, Failure> {
             Ok(TaskListPage {
                 rows: vec![],
                 next_cursor: None,
@@ -168,9 +154,17 @@ mod tests {
                 truncated: false,
             })
         }
-
+        async fn counters(&self) -> Result<TaskCenterSnapshot, Failure> {
+            Ok(TaskCenterSnapshot {
+                counters: Default::default(),
+                snapshot_revision: "fixture".into(),
+            })
+        }
         async fn threads(&self, query: ThreadListQuery) -> Result<ThreadListPage, Failure> {
-            assert!(query.cursor.is_none());
+            assert_eq!(query.goals, Some(GoalThreadFilter::All));
+            assert_eq!(query.search.as_deref(), Some("sample + α&"));
+            assert_eq!(query.cursor.as_deref(), Some("old+cursor&value"));
+            assert_eq!(query.limit, Some(100));
             Ok(ThreadListPage {
                 goal_counts: None,
                 rows: vec![],
@@ -182,26 +176,27 @@ mod tests {
     }
 
     #[test]
-    fn typed_filters_and_opaque_cursor_reach_the_client() {
-        let filters = TaskFilters::from_query(
-            "status=unknown&conversation=00000000-0000-4000-8000-00000000000a",
-        );
+    fn typed_thread_scope_and_opaque_cursor_reach_the_client() {
         let fixture = Fixture;
-        let mut future = std::pin::pin!(tasks(
+        let mut future = std::pin::pin!(threads(
             &fixture,
-            filters.clone(),
-            Some("old+cursor&value".into())
+            ThreadListQuery {
+                goals: Some(GoalThreadFilter::All),
+                search: Some("sample + α&".into()),
+                cursor: Some("old+cursor&value".into()),
+                limit: Some(100),
+                ..Default::default()
+            }
         ));
         let Poll::Ready(Ok(page)) = future
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
         else {
-            panic!("fixture should return the filtered page immediately");
+            panic!("fixture should return the thread page immediately");
         };
         assert_eq!(page.total, 0);
-        assert_eq!(
-            page_path("tasks", filters.query(), Some("old+cursor&value"), Some(50)),
-            "/api/v2/task-center/tasks?status=unknown&conversation=00000000-0000-4000-8000-00000000000a&cursor=old%2Bcursor%26value&limit=50"
-        );
+        assert_eq!(page_path("threads", format!("goals=all&search={}", escaped("sample + α&")),
+            Some("old+cursor&value"), Some(100)),
+            "/api/v2/task-center/threads?goals=all&search=sample%20%2B%20%CE%B1%26&cursor=old%2Bcursor%26value&limit=100");
     }
 }

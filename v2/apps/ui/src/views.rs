@@ -122,7 +122,6 @@ pub fn Auth(onlogin: EventHandler<transport::BrowserSession>) -> Element {
 #[component]
 pub fn Conversation(
     id: String,
-    thread_name: String,
     csrf: String,
     session_scope: Signal<SessionScope>,
     execution: Signal<orkestr_v2_ui::execution::Execution>,
@@ -147,8 +146,6 @@ pub fn Conversation(
     let mut opened = use_signal(|| false);
     let mut status = use_signal(|| "Loading history…".to_string());
     let mut accepted_revision = use_signal(|| 0_i64);
-    let task_state = crate::task_controller::use_thread_tasks(id.clone(), Some(accepted_revision));
-    use_context_provider(|| task_state);
     // Default auto-accept (V1): no Accept prompt unless the owner asked to review.
     let mut auto_accept = use_signal(|| false);
     let settings_path = format!("/api/v2/conversations/{id}/settings");
@@ -339,7 +336,6 @@ pub fn Conversation(
             style { "{include_str!(\"conversation_layout.css\")}" }
             crate::execution_poll::ExecutionPoll { key: "{id}-{generation}", id: id.clone(), csrf: csrf.clone(), session_scope, execution, worker_tasks: false, headless: true, clock: Some(now), onexpired }
             if !files_open {
-                crate::chat_goals::ChatGoals { key: "{id}", conversation: id.clone() }
                 crate::ledger_strip::NeedsYouStrip { thread: id.clone(), viewer, source_focused: question_anchor.is_some() }
             }
             div { class: "conversation-scroll", tabindex: "0", "aria-label": "Conversation transcript",
@@ -409,7 +405,6 @@ pub fn Conversation(
                     }
                 }
             }
-            crate::task_dialogs::TaskDialogs { state: task_state, conversation: id.clone(), thread_name }
             div { class: "composer-dock",
                 div { class: "composer-toolbar",
                     crate::execution_panel::ExecutionPanel { execution, now_ms: now(), parent_tasks: false, csrf: csrf.clone(), session_scope, onexpired, compact: true, auto_accept: auto_accept(), onaccepted: Some(EventHandler::new(move |_revision| { let next = *accepted_revision.peek() + 1; accepted_revision.set(next); })) }

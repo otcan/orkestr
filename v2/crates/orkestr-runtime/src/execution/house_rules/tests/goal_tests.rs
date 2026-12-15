@@ -29,21 +29,8 @@ fn the_goal_note_is_inside_the_ledger_note_before_the_turn() {
     let prefix = ledger.strip_suffix(']').unwrap();
     let turn = deep_text(Some(&rules), CONVERSATION, &input, true, true, false);
     assert_eq!(turn, format!("{prefix}{GOAL_NOTE}]\n\n{input}"));
-    let (note, _) = turn.split_once("\n\n").unwrap();
-    for instruction in [
-        "BIG-PICTURE outcome this thread exists to achieve over the coming months",
-        "not a near-term milestone or fix",
-        "Its title names the outcome",
-        "The owner sets the done condition",
-        "progress is where it stands today",
-        "next step is the current milestone",
-        "update the existing Goal 1",
-        "goal-event for a verified run or tool outcome",
-        "goal-propose only to propose an objective change",
-        "Goal decisions appear in the web Task Center",
-    ] {
-        assert!(note.contains(instruction), "{instruction}: {note}");
-    }
+    assert!(!turn.contains("Goal 1"));
+    assert!(!turn.contains("Task Center"));
 }
 
 #[test]

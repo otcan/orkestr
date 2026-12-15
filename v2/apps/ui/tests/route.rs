@@ -196,9 +196,9 @@ fn desks_are_global_and_old_links_remain_compatible() {
 
 #[test]
 fn every_destination_has_exactly_one_place_in_the_navigation() {
-    // Chat, Work and Files first; the conversation's other views under More;
+    // Chat and Files first; inspection stays on demand under More;
     // owner-wide views in the app header. Nothing is lost or listed twice.
-    assert_eq!(Tab::PRIMARY, [Tab::Chat, Tab::Work, Tab::Files]);
+    assert_eq!(Tab::PRIMARY, [Tab::Chat, Tab::Files]);
     let mut placed: Vec<Tab> = Tab::PRIMARY
         .into_iter()
         .chain(Tab::MORE)
@@ -219,16 +219,19 @@ fn every_destination_has_exactly_one_place_in_the_navigation() {
     assert_eq!(
         more,
         [
+            "Current work",
+            "Schedules",
+            "Execution details",
             "History",
             "Projects",
-            "Timers",
             "Job tracker",
             "Memory",
             "Live map",
             "Chat settings"
         ]
     );
-    assert!(Tab::Timers.in_more() && !Tab::Files.in_more() && !Tab::Host.in_more());
+    assert!(Tab::CurrentWork.in_more() && Tab::Work.in_more() && Tab::Timers.in_more());
+    assert!(!Tab::Files.in_more() && !Tab::Host.in_more());
 }
 
 #[test]

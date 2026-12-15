@@ -19,7 +19,7 @@ OPTIONAL_BINDING_FIELDS = {"max_input_age_seconds": 30 * 60, "participants": [],
                            "instructions_path": None, "fast_reply_policy": "legacy",
                            "auto_steer": None, "owner_only_verified": False, "deep_heartbeat": True,
                            "local_reply_mirror": True, "connected_assistant_label": None, "deep_updates": None,
-                           "read_receipts": True, "goal_footer": True}
+                           "read_receipts": True, "goal_footer": False}
 # Group participants other than the owner. The owner is only ever the verified
 # `allowed_principals`; a participant can never hold the owner role.
 PARTICIPANT_ROLES = ("member", "none")

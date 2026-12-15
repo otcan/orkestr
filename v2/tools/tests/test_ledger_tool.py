@@ -452,21 +452,39 @@ class LedgerCli(unittest.TestCase):
                              {'kind': 'task.' + action.removeprefix('task-').replace('-', '_'),
                               'task_id': TASK, 'expected_revision': 2, **suffix})
 
+    def test_instruction_revision_is_available_without_scope_or_network(self):
+        version = io.StringIO()
+        with contextlib.redirect_stdout(version):
+            self.assertEqual(LEDGER.main(['instructions', '--version']), 0)
+        revision = version.getvalue().strip()
+        self.assertRegex(revision, r'^[0-9a-f]{12}$')
+        guide = io.StringIO()
+        with contextlib.redirect_stdout(guide):
+            self.assertEqual(LEDGER.main(['--v2-url', self.url, '--conversation', CONVERSATION,
+                                         'instructions']), 0)
+        self.assertTrue(guide.getvalue().startswith(f'Ledger instructions v{revision}\n'))
+        self.assertIn('task-create --register', guide.getvalue())
+        self.assertEqual(FakeV2.calls, [])
+
     def test_instructions_and_help_text(self):
         self.assertIn('never ask it again', LEDGER.AGENT_INSTRUCTIONS)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(LEDGER.main(['--v2-url', 'http://x', '--conversation', CONVERSATION,
                                           'instructions']), 0)
+        self.assertRegex(out.getvalue(), r'^Ledger instructions v[0-9a-f]{12}\n')
         flat = ' '.join(out.getvalue().split())
-        for text in ('When an owner request needs more than one reply', 'Start your reply with the registration_confirmation',
-                     "Reply 'Not a task' to undo.", 'task-link-message', 'R-4', 'Never claim an owner approval',
+        for text in ('task-create --register', 'task-not-a-task',
+                     'task-link-message', 'R-4', 'Never claim an owner approval',
                      'only with evidence', 'A successful run is not a completed task',
                      'Approvals belong to the owner only', 'R-<n> approve|decline', 'serving in this turn',
                      'replays the earlier result; add --expected-revision or --command-id for a new attempt',
                      f'python3 -I -S -B {ROOT / "ledger.py"} --v2-url http://x --conversation {CONVERSATION} '
                      'snapshot', 'ORKESTR_V2_AGENT_TIMER_GRANT_DIR='):
             self.assertIn(text, flat)
+        self.assertNotIn('Start your reply with the registration_confirmation', flat)
+        self.assertNotIn('after any task registration line', flat)
+        self.assertNotIn('Task Center', flat)
         self.assertIn('Exit status: 0 applied', LEDGER.__doc__)
         bind_help = LEDGER.parser()._subparsers._group_actions[0].choices['bind'].format_help()
         self.assertIn("never answers on the owner's behalf", ' '.join(bind_help.split()))
@@ -538,7 +556,8 @@ class LedgerWaits(unittest.TestCase):
         for text in ('[Automatic continuation by the system, not an owner message]',
                      "standing authority of this chat's scheduled timers", 'approves nothing',
                      'Sends or outreach to third parties, money, production changes, credentials and deletions',
-                     'request-publish --kind approval', 'stop after 3 in a row', 'never invent evidence'):
+                     'request-publish --kind approval', 'Current server limits, pause and Stop',
+                     'never invent evidence'):
             self.assertIn(text, flat)
         for code in ('ledger_wait_out_of_range', 'ledger_dependency_cycle', 'ledger_run_budget_spent',
                      'ledger_upstream_not_completed', 'ledger_dependency_is_wait'):

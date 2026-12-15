@@ -1,4 +1,4 @@
-//! Operator alerts and the owner-wide live snapshot used by both counters.
+//! System diagnostics, read and watched only while the inspector is open.
 use crate::{
     ledger_controller::{LedgerRequests, LedgerState},
     live, transport,
@@ -70,10 +70,6 @@ pub fn use_alerts(
     use_callback(move |()| stop_wait())
 }
 
-pub fn needs_you_count(requests: u64, alerts: Option<&AlertSnapshot>) -> u64 {
-    requests.saturating_add(alerts.map_or(0, |snapshot| u64::from(snapshot.totals.firing_action)))
-}
-
 fn groups(alerts: &[OperatorAlert], state: AlertState) -> Vec<(&str, Vec<&OperatorAlert>)> {
     let mut by_source = BTreeMap::<&str, Vec<&OperatorAlert>>::new();
     for alert in alerts.iter().filter(|alert| alert.state == state) {
@@ -91,6 +87,8 @@ fn groups(alerts: &[OperatorAlert], state: AlertState) -> Vec<(&str, Vec<&Operat
 pub fn Alerts(now_ms: i64) -> Element {
     let ledger = use_context::<LedgerState>();
     let requests = ledger.requests;
+    let access = use_context::<crate::task_center_controller::TaskCenterAccess>();
+    let retry = use_alerts(requests, ledger.scope, access.onexpired);
     let snapshot = requests.alerts.read();
     let error = requests.alerts_error.read();
     rsx! {
@@ -99,7 +97,7 @@ pub fn Alerts(now_ms: i64) -> Element {
             if !error.is_empty() {
                 p { class: "ledger-error", role: "alert", "{error}" }
                 button { r#type: "button", class: "task-center-more",
-                    onclick: move |_| ledger.retry_alerts.call(()), "Retry alerts" }
+                    onclick: move |_| retry.call(()), "Retry alerts" }
             }
             if let Some(snapshot) = snapshot.as_ref() {
                 ul { class: "operator-alert-totals task-center-thread-counts", "aria-label": "Alert totals",
@@ -171,26 +169,5 @@ fn render_groups(alerts: &[OperatorAlert], state: AlertState, now_ms: i64) -> El
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use orkestr_v2_contracts::operator_alerts::AlertTotals;
-
-    #[test]
-    fn needs_you_uses_exact_firing_action_total_even_with_a_truncated_list() {
-        let snapshot = AlertSnapshot {
-            alerts: Vec::new(),
-            totals: AlertTotals {
-                firing_action: 4,
-                firing: 350,
-                resolved: 90,
-            },
-            truncated: true,
-        };
-        assert_eq!(needs_you_count(3, Some(&snapshot)), 7);
-        assert_eq!(needs_you_count(3, None), 3);
     }
 }

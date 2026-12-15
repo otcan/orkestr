@@ -9,7 +9,7 @@ publish = false
 default = []
 # Candidate-only: coordinator registers matching reviewed server composition before use.
 execution-controls = []
-# The goal editor opens its native dialog in an onmounted handler.
+# Native dialogs and focus callbacks use mounted element handles.
 web = ["dioxus/web", "dioxus/mounted", "dep:web-sys"]
 mobile = ["dioxus/mobile"]
 

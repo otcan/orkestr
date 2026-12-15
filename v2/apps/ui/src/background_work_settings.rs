@@ -1,7 +1,9 @@
 //! Owner settings for one enrolled thread. Each write changes one existing
 //! control. Enabling the thread never selects a standing task or spends a wake.
-use super::*;
+use crate::{task_center_client, task_center_controller::TaskCenterAccess, transport};
+use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{GoalPage, LedgerSystemLimits, LedgerSystemLimitsView};
+use orkestr_v2_contracts::ConversationId;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,20 +79,21 @@ async fn update(
 }
 
 #[component]
-pub(super) fn IterationSettings(conversation: ConversationId) -> Element {
+pub fn BackgroundWorkSettings(conversation: ConversationId, csrf: String) -> Element {
     let mut access = use_context::<TaskCenterAccess>();
     let mut open = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut current = use_signal(|| None::<Settings>);
     let mut error = use_signal(|| None::<String>);
+    let target = conversation.clone();
     let submit = use_callback(move |change: Option<Change>| {
         if busy() {
             return;
         }
         let prior = current();
-        let id = conversation.clone();
+        let id = target.clone();
         let session = access.session();
-        let csrf = (access.csrf)();
+        let csrf = csrf.clone();
         error.set(None);
         busy.set(true);
         spawn(async move {
@@ -122,7 +125,7 @@ pub(super) fn IterationSettings(conversation: ConversationId) -> Element {
         max_hops: 0,
     };
     rsx! {
-        div { class: "iteration-settings",
+        section { class: "background-work-settings", "aria-label": "Background work settings",
             button { r#type: "button", "aria-expanded": open(), disabled: busy(),
                 onclick: move |_| {
                     open.toggle();
@@ -130,20 +133,21 @@ pub(super) fn IterationSettings(conversation: ConversationId) -> Element {
                         current.set(None);
                         submit.call(None);
                     }
-                }, "Iteration settings"
+                }, "Background work"
             }
             if open() {
                 if busy() { p { role: "status", "Checking settings…" } }
                 if let Some(message) = error() { p { role: "alert", "{message}" } }
                 if let Some(settings) = current() {
                     div { role: "status",
-                        if settings.goals { "Agent goal updates on" } else { "Agent goal updates off" }
+                        if settings.goals { "Goal tracking on" } else { "Goal tracking off" }
                     }
+                    p { "Goal tracking lets the agent update thread goals and is required to enable continuous work." }
                     button { r#type: "button", disabled: busy(), "data-goal-updates": "true",
                         onclick: move |_| submit.call(Some(Change::Goals(!settings.goals))),
-                        if settings.goals { "Disable goal updates" } else { "Enable goal updates" }
+                        if settings.goals { "Disable goal tracking" } else { "Enable goal tracking" }
                     }
-                    p { "Automatic follow-ups apply to all eligible work in this thread. Existing waits may resume." }
+                    p { "These limits apply to automatic follow-ups in this thread. Disabling them does not stop a running reply; use Stop for that." }
                     if settings.limits.limits.disabled() {
                         {
                             let cap = bounded(settings.limits.limits);
@@ -163,8 +167,9 @@ pub(super) fn IterationSettings(conversation: ConversationId) -> Element {
                             onclick: move |_| submit.call(Some(Change::Limits(off))), "Disable automatic follow-ups"
                         }
                     }
-                    p { "For continuous work, link an active task you created to an active goal you set. In Goal details and tasks, choose the standing task and set its lifetime follow-up limit." }
+                    crate::background_work_policy::ContinuousPolicies { conversation: conversation.clone(), enabled: settings.goals }
                 }
+                crate::ledger_controller::LedgerFeedback { thread: Some(conversation.to_string()) }
                 button { r#type: "button", disabled: busy(), onclick: move |_| submit.call(None), "Refresh settings" }
             }
         }

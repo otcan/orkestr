@@ -20,7 +20,7 @@ def attach_scope(message, data):
         message['sourceInputId'] = original
 
 
-def post_identity(db, record, identity=None):
+def post_identity(db, record, identity=None, *, include_work=False):
     # A native question is already pinned to its exact producing run. External
     # posts instead name their own provider/model; never borrow the native Deep.
     if record.get('author') == 'assistant_question':
@@ -38,7 +38,7 @@ def post_identity(db, record, identity=None):
         result['layer'] = 'coordinator'
         # The pending export carries footer text and evidence into the same
         # durable final reply as its coordinator identity.
-        result.update(post_fields(record))
+        result.update(post_fields(record, include_work=include_work))
     match = re.fullmatch(r'coordinator-input:([0-9a-f-]{36}):answer', record.get('request_key') or '')
     if match and canonical_uuid(match[1]):
         row = db.execute('SELECT remote_id FROM inputs WHERE public_id=?', (match[1],)).fetchone()
