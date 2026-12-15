@@ -27,6 +27,15 @@ async fn restart_store(lab: &Lab) {
         .await;
 }
 
+async fn stored_goal_state(lab: &Lab, goal: LedgerGoalId) -> Value {
+    let state: String = sqlx::query_scalar("SELECT state FROM ledger_goals WHERE id=?")
+        .bind(goal.to_string())
+        .fetch_one(&lab.store().pool)
+        .await
+        .unwrap();
+    serde_json::from_str(&state).unwrap()
+}
+
 #[tokio::test]
 async fn pre_cutover_owner_edit_unlink_survives_backfill() {
     let lab = Lab::new().await;
@@ -131,22 +140,27 @@ async fn backfill_skips_ambiguous_owner_edit_and_preserves_canonical_link() {
     .execute(&lab.store().pool)
     .await
     .unwrap();
-    let receipt = lab
-        .owner(
-            "rename-legacy-only-task",
-            LedgerCommand::TaskOwnerEdit(TaskOwnerEdit {
-                task_id: skipped_task,
-                expected_revision: lab.detail(skipped_task).await.task.revision,
-                title: Some("Renamed synthetic task".into()),
-                goal_id: None,
-                status: None,
-                done_when: None,
-                due_ms: None,
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(receipt.applied);
+    for (key, task) in [
+        ("rename-legacy-only-task", skipped_task),
+        ("rename-canonical-task", assigned_task),
+    ] {
+        let receipt = lab
+            .owner(
+                key,
+                LedgerCommand::TaskOwnerEdit(TaskOwnerEdit {
+                    task_id: task,
+                    expected_revision: lab.detail(task).await.task.revision,
+                    title: Some("Renamed synthetic task".into()),
+                    goal_id: None,
+                    status: None,
+                    done_when: None,
+                    due_ms: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(receipt.applied);
+    }
     let event: String = sqlx::query_scalar(
         "SELECT event FROM ledger_events WHERE entity_id=? ORDER BY sequence DESC LIMIT 1",
     )
@@ -172,16 +186,75 @@ async fn backfill_skips_ambiguous_owner_edit_and_preserves_canonical_link() {
         0
     );
     assert_eq!(read_links().await, before);
-    let migrated: i64 = sqlx::query_scalar(
-        "SELECT json_extract(state,'$.task_links_backfilled.migrated') FROM ledger_goals WHERE id=?",
-    )
-    .bind(legacy.id.to_string())
-    .fetch_one(&lab.store().pool)
-    .await
-    .unwrap();
-    assert_eq!(migrated, 0);
+    let state = stored_goal_state(&lab, legacy.id).await;
+    assert_eq!(state["linked_task_ids"], json!([skipped_task, assigned_task]));
+    assert_eq!(
+        state["task_links_backfilled"],
+        json!({
+            "version": 2,
+            "status": "needs_reconciliation",
+            "migrated": 0,
+            "unresolved": [{"task_id": skipped_task, "reason": "ambiguous_owner_edit"}],
+        })
+    );
     restart_store(&lab).await;
     assert_eq!(read_links().await, before);
+    assert_eq!(stored_goal_state(&lab, legacy.id).await, state);
+    lab.finish().await;
+}
+
+#[tokio::test]
+async fn old_backfill_markers_retain_ambiguity_without_reimporting() {
+    let lab = Lab::new().await;
+    let legacy = authored(&lab, "previously-processed-goal").await;
+    let unlinked = lab.task("owner-edit-unlinked-task").await;
+    let frozen = lab.task("frozen-unassigned-task").await;
+    let explicit = lab.task("explicitly-unlinked-task").await;
+    let legacy_ids = [unlinked, frozen, explicit];
+    write_legacy_list(&lab, legacy.id, &legacy_ids).await;
+    owner_edit_goal(&lab, "owner-links-ambiguous", unlinked, Some(legacy.id)).await;
+    owner_edit_goal(&lab, "owner-unlinks-ambiguous", unlinked, None).await;
+    owner_edit_goal(&lab, "owner-links-explicit", explicit, Some(legacy.id)).await;
+    assign(&lab, "owner-unlinks-explicit", explicit, None).await;
+
+    // Both counted markers and the earlier boolean marker have already run
+    // their import. Upgrading their diagnostics must never import again.
+    for old_marker in [json!({"migrated": 0}), json!({"migrated": 1}), json!(true)] {
+        sqlx::query(
+            "UPDATE ledger_goals SET state=json_set(state,'$.task_links_backfilled',json(?)) WHERE id=?",
+        )
+        .bind(old_marker.to_string())
+        .bind(legacy.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            Store::backfill_task_links(&lab.store().pool).await.unwrap(),
+            0
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_task_goal_links").await,
+            0,
+            "upgrading an old marker imported a frozen candidate"
+        );
+        let state = stored_goal_state(&lab, legacy.id).await;
+        assert_eq!(state["linked_task_ids"], json!(legacy_ids));
+        assert_eq!(
+            state["task_links_backfilled"],
+            json!({
+                "version": 2,
+                "status": "needs_reconciliation",
+                "migrated": old_marker.get("migrated"),
+                "unresolved": [{"task_id": unlinked, "reason": "ambiguous_owner_edit"}],
+            })
+        );
+        restart_store(&lab).await;
+        assert_eq!(stored_goal_state(&lab, legacy.id).await, state);
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_task_goal_links").await,
+            0
+        );
+    }
     lab.finish().await;
 }
 
