@@ -89,6 +89,7 @@ pub(in crate::ledger) async fn read(
         .transpose()?;
     let mut status_line = None;
     let mut held_alternate = None;
+    let mut owner_question = latest.as_ref().and_then(|row| row.owner_question.clone());
     let hold = if policy.max_wakes == 0 {
         Some("disabled".into())
     } else if policy.done {
@@ -105,6 +106,7 @@ pub(in crate::ledger) async fn read(
     } else if let Some(active) = score::active_hold(c, owner, &goal, policy.revision).await? {
         let active_score = score::Score::decode(&active.outcome)?;
         held_alternate = active_score.alternate_action;
+        owner_question = active.question;
         status_line = Some(if active_score.unchanged {
             CONTINUOUS_NO_PROGRESS_LINE.into()
         } else {
@@ -142,7 +144,7 @@ pub(in crate::ledger) async fn read(
         },
         hold,
         status_line,
-        owner_question: latest.as_ref().and_then(|row| row.owner_question.clone()),
+        owner_question,
         latest: latest
             .zip(score)
             .map(|(row, score)| -> Result<_> {

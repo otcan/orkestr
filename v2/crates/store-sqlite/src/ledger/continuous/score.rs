@@ -263,10 +263,22 @@ pub(super) async fn stop(
     Ok((Some(request), Some(CONTINUOUS_NO_PROGRESS)))
 }
 
+pub(super) fn owner_decision(request: Option<&LedgerRequest>) -> Result<Option<String>> {
+    request
+        .map(|request| {
+            serde_json::to_string(&IterationDecision::OwnerRequest {
+                request_id: request.id,
+            })
+        })
+        .transpose()
+        .map_err(unavailable)
+}
+
 #[derive(sqlx::FromRow)]
 pub(super) struct Hold {
     pub outcome: String,
     pub summary: String,
+    pub question: Option<String>,
     request_id: String,
     revision: i64,
 }
@@ -278,7 +290,8 @@ pub(super) async fn active_hold(
     revision: i64,
 ) -> Result<Option<Hold>> {
     sqlx::query_as(
-        "SELECT i.outcome,coalesce(p.summary,e.reason) AS summary,q.id AS request_id,q.revision
+        "SELECT i.outcome,coalesce(p.summary,e.reason) AS summary,q.id AS request_id,q.revision,
+          CASE WHEN q.state='open' THEN q.question END AS question
          FROM ledger_goal_iterations i JOIN ledger_evidence_refs e ON e.owner_id=i.owner_id AND e.id=i.evidence_id
          LEFT JOIN ledger_progress_marks p ON p.owner_id=i.owner_id AND p.evidence_id=i.evidence_id
          JOIN ledger_requests q ON q.owner_id=i.owner_id AND q.id=json_extract(i.decision,'$.request_id')

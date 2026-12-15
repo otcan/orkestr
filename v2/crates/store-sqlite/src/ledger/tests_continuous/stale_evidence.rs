@@ -87,6 +87,8 @@ async fn a_fresh_review_supersedes_a_failed_action_gate_until_it_is_reasserted()
     lab.agent("record-gates", gate(goal_page(&lab).await.revision))
         .await
         .unwrap();
+    sqlx::query("UPDATE ledger_work_fields SET fields=json_remove(fields,'$.gates[0].recorded_ms') WHERE goal_id=?")
+        .bind(goal.to_string()).execute(&lab.store().pool).await.unwrap();
     let result = evidence(&lab, goal, task, "new-qualification").await;
     let mut result = ContinuousGoalResult {
         expected_goal_revision: goal_page(&lab).await.revision,

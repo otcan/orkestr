@@ -240,15 +240,7 @@ pub(super) async fn result(
     }
     let (decision_request, hold) =
         score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
-    let decision = decision_request
-        .as_ref()
-        .map(|request| {
-            serde_json::to_string(&IterationDecision::OwnerRequest {
-                request_id: request.id,
-            })
-        })
-        .transpose()
-        .map_err(unavailable)?;
+    let decision = score::owner_decision(decision_request.as_ref())?;
     receipt.request = decision_request.as_ref().map(ref_of_request);
     let outcome = serde_json::to_string(&score).map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_goal_iterations

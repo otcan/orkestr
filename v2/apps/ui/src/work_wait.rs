@@ -265,6 +265,7 @@ mod tests {
             "conversation":{"id":THREAD}, "task_id":"00000000-0000-4000-8000-000000000002",
             "task_number": 2, "state":"waiting", "request_ids":[], "revision":1,
             "current_task":"Check the sender", "owner_status":"active",
+            "waiting_for":"The account menu changed",
             "work_fields": {"wait":{"kind":"conditions","conditions":[{
                 "condition":"The sender check passes", "reason":"The account menu changed",
                 "actor":{"kind":"agent","conversation_id":THREAD}
@@ -276,7 +277,7 @@ mod tests {
     #[test]
     fn one_wait_does_not_block_the_whole_goal_or_require_an_owner() {
         let mut other = sample();
-        other.work.fields.wait = RecordedWait::NoBlocker;
+        other.work.waiting_for = None;
         assert_eq!(task_reason(&other), None);
         assert_eq!(
             summary(&goal(), &[other, sample()]),

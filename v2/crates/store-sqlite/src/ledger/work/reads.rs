@@ -66,16 +66,22 @@ async fn reconcile_gates(
     .await
     .map_err(unavailable)?;
     let legacy: Option<i64> = if fields.gates.iter().any(|gate| gate.recorded_ms.is_none()) {
-        sqlx::query_scalar(
-            "SELECT max(occurred_ms) FROM ledger_events
-            WHERE owner_id=?1 AND entity=?2 AND entity_id=?3 AND event='work.fields.update'",
-        )
-        .bind(owner)
-        .bind(subject.kind())
-        .bind(&id)
-        .fetch_one(&mut *c)
-        .await
-        .map_err(unavailable)?
+        let query = match subject {
+            WorkSubject::Task { .. } => {
+                "SELECT max(occurred_ms) FROM ledger_events
+                WHERE owner_id=? AND entity='task' AND entity_id=? AND event='work.fields.update'"
+            }
+            WorkSubject::Goal { .. } => {
+                "SELECT max(occurred_ms) FROM ledger_goal_events
+                WHERE owner_id=? AND goal_id=? AND event='work.fields.update'"
+            }
+        };
+        sqlx::query_scalar(query)
+            .bind(owner)
+            .bind(&id)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?
     } else {
         None
     };
@@ -84,19 +90,20 @@ async fn reconcile_gates(
             && last_delta
                 .zip(gate.recorded_ms.or(legacy))
                 .is_some_and(|(newer, recorded)| newer > recorded);
-        if gate.owner_policy.is_none() && !superseded {
-            if let Some(work) = gate.work_task_id {
-                superseded = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM ledger_tasks
+        if let Some(work) = gate
+            .work_task_id
+            .filter(|_| gate.owner_policy.is_none() && !superseded)
+        {
+            superseded = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_tasks
                     WHERE id=? AND owner_id=? AND lifecycle='completed'
                       AND json_array_length(completion,'$.evidence')>0)",
-                )
-                .bind(work.to_string())
-                .bind(owner)
-                .fetch_one(&mut *c)
-                .await
-                .map_err(unavailable)?;
-            }
+            )
+            .bind(work.to_string())
+            .bind(owner)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(unavailable)?;
         }
         if superseded {
             fields.superseded_gates.push(gate);

@@ -21,8 +21,10 @@ macro_rules! task_facts {
 pub(super) const TASK_SELECT: &str = concat!(
     "SELECT t.*,",
     task_facts!(),
-    ",(SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_ms,
- (SELECT w.timezone FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_timezone",
+    ",(SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting' AND ",
+    current_wait!(), ") AS next_check_ms,
+ (SELECT w.timezone FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting' AND ",
+    current_wait!(), ") AS next_check_timezone",
     " FROM ledger_tasks t"
 );
 /// Only what the display state needs (for counting many tasks).
