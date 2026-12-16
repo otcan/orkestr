@@ -137,62 +137,65 @@ async fn verified_evidence(
         outcome: IterationOutcome::Progress,
         iteration: IterationAudit {
             kind: IterationKind::OutcomeDelta,
-            outcome_metric: Some(format!("Required value confirmed for {key}")),
+            outcome_metric: Some(format!("Verified deliverable for {key}")),
             ..IterationAudit::default()
         },
     }
 }
 
 async fn outcome_mark(lab: &Lab, task: LedgerTaskId, key: &str) -> WorkRevision {
-    let request = lab
-        .open(
-            &format!("{key}-request"),
-            RequestOpen {
-                blocking: false,
-                ..ask(key, Some(task))
-            },
-        )
-        .await;
-    resolved_request_mark(lab, task, request, key).await
+    deliverable_mark(lab, &lab.c, &lab.grant, task, key).await
 }
 
-async fn resolved_request_mark(
+async fn deliverable_mark(
     lab: &Lab,
+    conversation: &ConversationId,
+    grant: &str,
     task: LedgerTaskId,
-    request: RequestRef,
     key: &str,
 ) -> WorkRevision {
-    let resolve = format!("{key}-resolve");
-    lab.owner(
-        &resolve,
-        respond(request.id, request.revision, text("Ready")),
-    )
-    .await
-    .unwrap();
-    let sequence = sqlx::query_scalar(
-        "SELECT sequence FROM ledger_events WHERE owner_id=? AND command_id=?
-         AND event='request.satisfied'",
-    )
-    .bind(lab.case.owner().to_string())
-    .bind(&resolve)
-    .fetch_one(&lab.store().pool)
-    .await
-    .unwrap();
+    let deliverable = format!("{key}-deliverable");
+    let source = lab
+        .store()
+        .ledger_agent_command(
+            grant,
+            conversation,
+            &env(
+                &deliverable,
+                LedgerCommand::TaskCreate(create(&deliverable)),
+            ),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap()
+        .id;
+    let completed = lab
+        .store()
+        .ledger_agent_command(
+            grant,
+            conversation,
+            &env(&format!("{key}-complete"), complete(source)),
+        )
+        .await
+        .unwrap();
     lab.owner(
         &format!("{key}-verify"),
         LedgerCommand::WorkProgressRecord(WorkProgressRecord {
             subject: WorkSubject::Task { id: task },
             expected_revision: lab.detail(task).await.task.revision,
-            progress_kind: ProgressKind::BlockerResolution,
-            summary: "The required sample value is available.".into(),
+            progress_kind: ProgressKind::Deliverable,
+            summary: "The synthetic check report is complete.".into(),
             evidence: EvidenceInput {
-                kind: WorkEvidenceKind::Request,
-                source_id: request.id.to_string(),
+                kind: WorkEvidenceKind::Task,
+                source_id: source.to_string(),
                 source_ms: now_ms(),
                 verification: Verification::Verified {
-                    receipt: EvidenceReceipt::LedgerEvent { sequence },
+                    receipt: EvidenceReceipt::LedgerEvent {
+                        sequence: completed.event_sequence,
+                    },
                 },
-                reason: "The accepted answer supplies the sample value.".into(),
+                reason: "The completion receipt records the synthetic report.".into(),
             },
         }),
     )
@@ -375,7 +378,7 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
     );
     // The new run can report its own result immediately, even before the
     // asynchronous observer updates the ledger's queue marker.
-    let next_result = evidence(&lab, goal, task, "clean-sample").await;
+    let next_result = verified_evidence(&lab, goal, task, "clean-sample").await;
     assert!(
         lab.agent(
             "second-result",
@@ -444,7 +447,7 @@ async fn recovery_waits_for_temporary_limits_and_plans_once_after_they_clear() {
 async fn execution_without_an_iteration_result_recovers_planning_without_replay() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 2).await;
-    let result = evidence(&lab, goal, task, "failed").await;
+    let result = verified_evidence(&lab, goal, task, "failed").await;
     lab.agent(
         "result",
         LedgerCommand::ContinuousGoalResult(result.clone()),

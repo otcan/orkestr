@@ -67,6 +67,7 @@ async fn execution_result_credits_verified_evidence_once() {
         .unwrap();
     follow_up(&lab, "repeat").await;
     let mut repeated = result.clone();
+    repeated.expected_task_revision = lab.detail(task).await.task.revision;
     repeated.iteration.outcome_metric = Some("A new claim with the same evidence".into());
     let replay_command = LedgerCommand::ContinuousGoalResult(repeated.clone());
     let repeated = submit(&lab, "repeat-evidence", repeated).await;
@@ -98,7 +99,10 @@ async fn execution_result_credits_verified_evidence_once() {
     let latest = status(&lab).await.latest.unwrap();
     assert!(!stored_verification);
     assert_eq!(latest.verified_outcome_change, Some(stored_verification));
-    assert_eq!(latest.source_continuation_id.unwrap().to_string(), stored_source);
+    assert_eq!(
+        latest.source_continuation_id.unwrap().to_string(),
+        stored_source
+    );
     assert_eq!(latest.no_progress_passes, 1);
     assert_eq!(
         lab.count("SELECT count(*) FROM ledger_goal_iterations")
@@ -238,7 +242,7 @@ async fn verified_outcome_from_another_task_or_conversation_is_rejected() {
     let other_task = lab.task("another-sample").await;
     let local_mark = outcome_mark(&lab, other_task, "another-sample").await;
 
-    let elsewhere = lab.case.conversation("Other ledger thread").await;
+    let elsewhere = lab.case.conversation("Other-ledger-thread").await;
     let grant = lab.case.grant(&elsewhere).await;
     lab.case.running_turn(&elsewhere, "other-thread").await;
     lab.store()
@@ -260,24 +264,7 @@ async fn verified_outcome_from_another_task_or_conversation_is_rejected() {
         .task
         .unwrap()
         .id;
-    let request = lab
-        .store()
-        .ledger_agent_command(
-            &grant,
-            &elsewhere,
-            &env(
-                "other-thread-request",
-                LedgerCommand::RequestOpen(RequestOpen {
-                    blocking: false,
-                    ..ask("other-thread", Some(other_task))
-                }),
-            ),
-        )
-        .await
-        .unwrap()
-        .request
-        .unwrap();
-    let remote_mark = resolved_request_mark(&lab, other_task, request, "other-thread").await;
+    let remote_mark = deliverable_mark(&lab, &elsewhere, &grant, other_task, "other-thread").await;
 
     let result = evidence(&lab, goal, task, "local").await;
     for mark in [local_mark, remote_mark] {
