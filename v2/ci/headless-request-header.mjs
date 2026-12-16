@@ -21,6 +21,8 @@ const viewports = [
   ['desktop', { width: 1280, height: 860 }],
   ['phone', { width: 390, height: 844, isMobile: true, hasTouch: true }],
 ];
+const cases = viewports.flatMap(([label, viewport]) =>
+  ['clip', 'hidden'].map(overflow => ({ label, viewport, overflow })));
 
 const layout = page => page.evaluate(() => {
   const app = document.querySelector('.app-heading').getBoundingClientRect();
@@ -42,11 +44,24 @@ const layout = page => page.evaluate(() => {
 let browser;
 try {
   browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] });
-  for (const [label, viewport] of viewports) {
-    await test(`request deep link keeps the chat header visible on ${label}`, async () => {
+  for (const { label, viewport, overflow } of cases) {
+    await test(`request deep link keeps the chat header visible on ${label} with overflow ${overflow}`, async () => {
       const page = await browser.newPage();
       try {
         await page.setViewport(viewport);
+        if (overflow === 'hidden') {
+          await page.evaluateOnNewDocument(() => {
+            // Model a browser that ignores the clip declaration before request focus.
+            const clip = /(\.app-shell \{[^}]*?)overflow: clip;/;
+            const styles = new MutationObserver(() => {
+              const style = Array.from(document.querySelectorAll('style')).find(node => clip.test(node.textContent));
+              if (!style) return;
+              style.textContent = style.textContent.replace(clip, '$1');
+              styles.disconnect();
+            });
+            styles.observe(document, { childList: true, subtree: true, characterData: true });
+          });
+        }
         const hash = `#conversation/${A}/request/${question.request.id}`;
         await page.goto(`${origin}/${hash}`, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('.request-thread-context .request-original-question');
@@ -55,6 +70,7 @@ try {
         // Let the transcript's resize observer react to the loaded request.
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         assert.equal(await page.evaluate(() => location.hash), hash);
+        assert.equal(await page.$eval('.app-shell', shell => getComputedStyle(shell).overflow), overflow);
 
         const before = await layout(page);
         assert.ok(before.appTop >= 0 && before.headerTop >= before.appBottom && before.headerReceivesPointer,
