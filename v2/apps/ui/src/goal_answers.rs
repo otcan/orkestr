@@ -126,7 +126,7 @@ mod tests {
         );
         assert_eq!(view.decision, "Nothing");
         goal.continuous = Some(serde_json::from_value(json!({
-            "task_id":"00000000-0000-4000-8000-000000000003", "policy_revision":1,"max_wakes":24,
+            "task_id":"00000000-0000-4000-8000-000000000003", "policy_revision":1,"max_wakes":24,"wakes_used":0,
             "owner_question":"Approve $10 to acquire the reference sample?"
         })).unwrap());
         let view = answers(&goal, None);

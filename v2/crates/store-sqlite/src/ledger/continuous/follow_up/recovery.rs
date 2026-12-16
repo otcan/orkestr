@@ -89,7 +89,12 @@ async fn record_missing(c: &mut Conn, owner: &str, now: i64) -> Result<()> {
             evidence,
         )
         .await?;
-        let (request, hold) = score::stop(c, &log, &task, evidence, &mut score, false).await?;
+        let (request, hold) =
+            if used(c, owner, &row.goal_id).await? >= i64::from(policy.max_wakes) {
+                (None, Some(BUDGET_EXHAUSTED))
+            } else {
+                score::stop(c, &log, &task, evidence, &mut score, false).await?
+            };
         let decision = score::owner_decision(request.as_ref())?;
         sqlx::query("INSERT INTO ledger_goal_iterations
             (owner_id,conversation_id,goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,

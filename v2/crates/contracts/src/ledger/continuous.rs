@@ -7,10 +7,6 @@ pub const CONTINUOUS_NO_PROGRESS_LINE: &str =
     "No progress: 2 passes, same priorities, outcome unchanged";
 pub const CONTINUOUS_NO_PROGRESS_REQUEST: &str = "continuous-no-progress:";
 
-fn default_max_wakes() -> u8 {
-    CONTINUOUS_MAX_WAKES
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuousGoalPolicy {
@@ -18,8 +14,7 @@ pub struct ContinuousGoalPolicy {
     pub task_id: LedgerTaskId,
     pub expected_goal_revision: i64,
     pub expected_policy_revision: i64,
-    /// Zero disables continuous work. Positive legacy values opt in to the fixed safety fuse.
-    #[serde(default = "default_max_wakes")]
+    /// Lifetime allowance for this goal. Zero disables it; edits never reset usage.
     pub max_wakes: u8,
 }
 
@@ -266,6 +261,7 @@ pub struct ContinuousGoalStatus {
     pub task_id: LedgerTaskId,
     pub policy_revision: i64,
     pub max_wakes: u8,
+    pub wakes_used: u32,
     pub hold: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_line: Option<String>,

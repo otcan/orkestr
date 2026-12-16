@@ -147,6 +147,7 @@ pub(in crate::ledger) async fn decide(
     let mut receipt = ctx.receipt("goal.iteration_decide");
     receipt.task = Some(ref_of_task(&task));
     let stopping = matches!(command.decision, IterationDecision::Stop { .. });
+    let completing = matches!(command.decision, IterationDecision::Complete { .. });
     if iteration.recovery_hold.as_deref() == Some(CONTINUOUS_NO_PROGRESS) && !stopping {
         receipt.note = Some(CONTINUOUS_NO_PROGRESS.into());
         return Ok(receipt);
@@ -173,12 +174,18 @@ pub(in crate::ledger) async fn decide(
         }
         return Err(ResourceError::Conflict("continuous_decision_conflict"));
     }
+    if iteration.recovery_hold.as_deref() == Some(BUDGET_EXHAUSTED) && !stopping && !completing {
+        receipt.note = Some(BUDGET_EXHAUSTED.into());
+        return Ok(receipt);
+    }
     if iteration
         .recovery_hold
         .as_deref()
-        .is_some_and(|hold| hold != CONTINUOUS_NO_PROGRESS || !stopping)
-        || (!matches!(command.decision, IterationDecision::Complete { .. })
-            && !iteration.current(c, owner, &policy, true).await?)
+        .is_some_and(|hold| {
+            !(hold == CONTINUOUS_NO_PROGRESS && stopping
+                || hold == BUDGET_EXHAUSTED && (stopping || completing))
+        })
+        || (!completing && !iteration.current(c, owner, &policy, true).await?)
     {
         return Err(ResourceError::Conflict("continuous_iteration_stale"));
     }
@@ -315,6 +322,9 @@ async fn wake(
 ) -> Result<SystemContinuationRef> {
     let owner = log.owner;
     let task = policy.task(c, owner).await?;
+    if used(c, owner, &iteration.goal_id).await? >= i64::from(policy.max_wakes) {
+        return Err(ResourceError::Conflict(BUDGET_EXHAUSTED));
+    }
     if held(c, owner, policy, &iteration.goal_id, log.now, None).await?
         || super::super::system_limits::limits_in(c, owner, &policy.conversation_id)
             .await?

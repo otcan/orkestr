@@ -20,7 +20,7 @@ pub(super) async fn submit(
     let receipt = lab
         .agent(key, LedgerCommand::ContinuousGoalResult(result.clone()))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("iteration result {key}: {error:?}"));
     result.evidence_id = receipt.work.unwrap().evidence_id.unwrap();
     result
 }
@@ -59,7 +59,7 @@ async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
         },
     )
     .await;
-    let (goal, task) = setup(&lab, 3).await;
+    let (goal, task) = setup(&lab, 5).await;
     let first = evidence(&lab, goal, task, "baseline").await;
     for (index, input) in [
         Some(first.evidence_id),
@@ -318,7 +318,7 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
         },
     )
     .await;
-    let (goal, task) = setup(&lab, 3).await;
+    let (goal, task) = setup(&lab, 9).await;
     for index in 0..=8 {
         let key = format!("rate-{index}");
         let result = evidence(&lab, goal, task, &key).await;
@@ -347,6 +347,7 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
         .status_line
         .unwrap()
         .contains("8 follow-ups in 60 minutes"));
+    assert_eq!(status(&lab).await.wakes_used, 8);
     owner_text(&lab, "continue", false).await; // Generic API without native provenance.
     owner_text(&lab, "continue only if the check passes", true).await;
     retry_now(&lab).await;
@@ -374,16 +375,15 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
         .await,
         1
     );
-    assert_eq!(
-        status(&lab).await.status_line.as_deref(),
-        Some("Outcome changed")
-    );
+    let resumed = status(&lab).await;
+    assert_eq!((resumed.max_wakes, resumed.wakes_used), (9, 9));
+    assert_eq!(resumed.hold.as_deref(), Some("continuous_budget_exhausted"));
     sup.retire_timer_supervisor().await.unwrap();
     lab.finish().await;
 }
 
 #[tokio::test]
-async fn daily_fuse_layers_over_owner_limits_and_old_held_rows_stay_closed() {
+async fn legacy_lifetime_cap_and_old_held_rows_are_retained() {
     let lab = Lab::new().await;
     set_limits(
         &lab,
@@ -399,7 +399,7 @@ async fn daily_fuse_layers_over_owner_limits_and_old_held_rows_stay_closed() {
         .execute(&lab.store().pool)
         .await
         .unwrap();
-    assert_eq!(status(&lab).await.max_wakes, 24);
+    assert_eq!(status(&lab).await.max_wakes, 13);
     let held = evidence(&lab, goal, task, "legacy-closed").await;
     submit(&lab, "legacy-result", held).await;
     sqlx::query("UPDATE ledger_goal_iterations SET recovery_hold='continuous_budget_exhausted'")
@@ -422,14 +422,16 @@ async fn daily_fuse_layers_over_owner_limits_and_old_held_rows_stay_closed() {
     )
     .await;
     lab.case.run_queued_turn(&lab.c, "after-legacy").await;
-    for index in 0..=24 {
+    for index in 0..=13 {
         let key = format!("legacy-{index}");
         let result = evidence(&lab, goal, task, &key).await;
         let result = submit(&lab, &key, result).await;
-        lab.agent(&format!("{key}-decide"), next(&result))
+        let decision = lab.agent(&format!("{key}-decide"), next(&result))
             .await
             .unwrap();
-        if index == 24 {
+        if index == 13 {
+            assert!(decision.system_continuation.is_none());
+            assert_eq!(decision.note.as_deref(), Some("continuous_budget_exhausted"));
             finish(&lab, &key).await;
             break;
         }
@@ -445,15 +447,15 @@ async fn daily_fuse_layers_over_owner_limits_and_old_held_rows_stay_closed() {
         .authorize_timer_supervisor(lab.case.token())
         .await
         .unwrap();
-    assert_eq!(
-        sup.advance_ledger_system(true, &[]).await.unwrap().deferred,
-        1
-    );
-    assert!(status(&lab)
-        .await
-        .status_line
-        .unwrap()
-        .contains("24 follow-ups in 24 hours"));
+    for _ in 0..3 {
+        let tick = sup.advance_ledger_system(true, &[]).await.unwrap();
+        assert_eq!((tick.recovered, tick.admitted, tick.deferred), (0, 0, 0));
+    }
+    let exhausted = status(&lab).await;
+    assert_eq!((exhausted.max_wakes, exhausted.wakes_used), (13, 13));
+    assert_eq!(exhausted.hold.as_deref(), Some("continuous_budget_exhausted"));
+    assert!(exhausted.owner_question.is_none());
+    assert!(lab.detail(task).await.requests.is_empty());
     sup.retire_timer_supervisor().await.unwrap();
     lab.finish().await;
 }

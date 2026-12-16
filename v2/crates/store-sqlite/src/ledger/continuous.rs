@@ -17,6 +17,8 @@ pub(super) use follow_up::{admission, decide, render, Admission};
 pub(crate) use follow_up::{admitted_is_current, recover, recovery_needed};
 pub(super) use view::read;
 
+const BUDGET_EXHAUSTED: &str = "continuous_budget_exhausted";
+
 #[derive(sqlx::FromRow)]
 struct Scope {
     conversation_id: String,
@@ -56,6 +58,22 @@ impl Scope {
     async fn task(&self, c: &mut Conn, owner: &str) -> Result<LedgerTask> {
         load_task(c, owner, self.task_id.parse().map_err(unavailable)?).await
     }
+}
+
+async fn used(c: &mut Conn, owner: &str, goal: &str) -> Result<i64> {
+    // Admission spends the goal's allowance, including cancelled or abandoned
+    // runs. Policy edits, replacement tasks and fuse resets retain that history.
+    sqlx::query_scalar(
+        "SELECT count(DISTINCT s.id) FROM ledger_goal_iterations i
+         JOIN ledger_system_continuations s ON s.owner_id=i.owner_id
+           AND s.id IN (i.planning_id,i.execution_id)
+         WHERE i.owner_id=? AND i.goal_id=? AND s.state='admitted'",
+    )
+    .bind(owner)
+    .bind(goal)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 /// Authoritative choices for the owner control. Agent-created or paused
@@ -128,21 +146,16 @@ pub(super) async fn configure(
     let mut receipt = ctx.receipt("goal.continuous_policy");
     if previous
         .as_ref()
-        .is_some_and(|row| (row.max_wakes > 0) == (command.max_wakes > 0) && row.task_id == task)
+        .is_some_and(|row| row.max_wakes == command.max_wakes && row.task_id == task)
     {
         return Ok(receipt);
     }
     let rev = command.expected_policy_revision + 1;
-    let max_wakes = if command.max_wakes == 0 {
-        0
-    } else {
-        CONTINUOUS_MAX_WAKES
-    };
     sqlx::query("INSERT INTO ledger_continuous_goals VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(owner_id,goal_id) DO UPDATE SET task_id=excluded.task_id,revision=excluded.revision,
         max_wakes=excluded.max_wakes,updated_ms=excluded.updated_ms")
         .bind(owner).bind(&conversation).bind(&goal).bind(&task).bind(rev)
-        .bind(max_wakes).bind(ctx.now).execute(&mut *c).await.map_err(unavailable)?;
+        .bind(command.max_wakes).bind(ctx.now).execute(&mut *c).await.map_err(unavailable)?;
     ctx.log()
         .append(
             c,
@@ -238,8 +251,11 @@ pub(super) async fn result(
     if let Some(held) = prior_hold {
         score.alternate_action = held.alternate_action;
     }
-    let (decision_request, hold) =
-        score::stop(c, &log, &task, evidence, &mut score, already_held).await?;
+    let (decision_request, hold) = if used(c, owner, &goal).await? >= i64::from(policy.max_wakes) {
+        (None, Some(BUDGET_EXHAUSTED))
+    } else {
+        score::stop(c, &log, &task, evidence, &mut score, already_held).await?
+    };
     let decision = score::owner_decision(decision_request.as_ref())?;
     receipt.request = decision_request.as_ref().map(ref_of_request);
     let outcome = serde_json::to_string(&score).map_err(unavailable)?;

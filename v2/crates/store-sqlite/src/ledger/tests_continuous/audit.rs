@@ -269,6 +269,13 @@ async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
         true,
     )
     .await;
+    // The production binder consumes explicit web approvals independently
+    // of run observation. Exercise it before using the approved action.
+    lab.store().ledger_bind_owner_messages(50).await.unwrap();
+    assert_eq!(
+        lab.detail(task).await.requests[0].state,
+        RequestState::Satisfied
+    );
     lab.case.run_queued_turn(&lab.c, "owner-approval").await;
     lab.store().ledger_observe(5).await.unwrap();
     let delta = pass(

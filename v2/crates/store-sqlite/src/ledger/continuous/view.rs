@@ -33,6 +33,7 @@ pub(in crate::ledger) async fn read(
     let Some(policy) = scope(c, owner, &goal).await? else {
         return Ok(None);
     };
+    let wakes_used = used(c, owner, &goal).await?;
     let latest: Option<Latest> = sqlx::query_as(concat!(
         "SELECT i.evidence_id,coalesce(p.summary,e.reason) AS summary,i.outcome,i.recorded_ms,i.decision,
           s.id AS continuation_id,
@@ -128,7 +129,10 @@ pub(in crate::ledger) async fn read(
                     .into()
             })
         });
-        if reason.is_none() && follow_up::held(c, owner, &policy, &goal, now, None).await? {
+        if reason.is_none() && wakes_used >= i64::from(policy.max_wakes) {
+            status_line = Some("The goal's authorized follow-up allowance is exhausted.".into());
+            Some(BUDGET_EXHAUSTED.into())
+        } else if reason.is_none() && follow_up::held(c, owner, &policy, &goal, now, None).await? {
             Some("continuous_work_waiting".into())
         } else {
             reason
@@ -137,11 +141,8 @@ pub(in crate::ledger) async fn read(
     Ok(Some(ContinuousGoalStatus {
         task_id: LedgerTaskId(policy.task_id.parse().map_err(unavailable)?),
         policy_revision: policy.revision,
-        max_wakes: if policy.max_wakes == 0 {
-            0
-        } else {
-            CONTINUOUS_MAX_WAKES
-        },
+        max_wakes: policy.max_wakes,
+        wakes_used: wakes_used.min(i64::from(u32::MAX)) as u32,
         hold,
         status_line,
         owner_question,
@@ -240,9 +241,9 @@ async fn outcome(
                 .map_or_else(String::new, |date| format!(" Next check {date}."));
             ("continuous_waiting", format!("Waiting for {actor} · {condition}.{check}"))
         }
-        _ if row.recovery_hold.as_deref() == Some("continuous_budget_exhausted") => (
-            "continuous_legacy_hold",
-            "An earlier follow-up ended under the previous policy. A new task turn can record the next step.".into(),
+        _ if row.recovery_hold.as_deref() == Some(BUDGET_EXHAUSTED) => (
+            BUDGET_EXHAUSTED,
+            "The goal's authorized follow-up allowance is exhausted.".into(),
         ),
         _ => return Ok((
             if row.result_missing { Some("continuous_execution_result_missing".into()) }

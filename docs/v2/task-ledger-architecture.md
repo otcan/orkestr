@@ -1273,12 +1273,20 @@ without a decision, Core links an existing concrete blocking owner request
 or records that planning is stuck. Core checks eligibility,
 Stop, enrollment, grants, waits and action gates again before admitting a wake.
 
+The owner's exact per-goal `max_wakes` remains a lifetime allowance, including
+both admitted planning and execution continuations. Readback includes that
+allowance and `wakes_used`. Policy edits, disabling and re-enabling, replacement
+tasks, goal reordering, recovery and process restarts retain all consumed usage.
+Exhaustion preserves the latest result without scheduling another wake or
+opening an owner question. Only an explicit owner policy edit increases the
+allowance; a missing numeric cap is not treated as an extension.
+
 A standing task's safety fuse parks the next follow-up if it would exceed eight
 execution follow-ups in an hour or 24 in a day. Core records one ledger alert
 and waits for an authenticated owner to reply **continue** in the same thread.
-An acknowledgement releases the parked follow-up and starts a fresh measurement.
-Older positive policy values retain the standing authorization with the same
-hidden fuse. All system continuations share the Chat settings limits. At an
+An acknowledgement releases the parked follow-up and starts a fresh fuse
+measurement, while retaining the goal's lifetime allowance and consumed usage.
+All system continuations share the Chat settings limits. At an
 hourly or daily conversation limit, the supervisor waits for a slot. At the
 consecutive-run limit, continuous work stops visibly and can pick up in a new
 task turn.

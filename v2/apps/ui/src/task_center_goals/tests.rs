@@ -31,7 +31,7 @@ fn audit_goal_plan_shows_next_without_blockers_and_scopes_gates() {
     let mut goal = gated;
     goal.continuous = Some(serde_json::from_value(json!({
         "task_id": "00000000-0000-4000-8000-000000000002",
-        "policy_revision": 1, "max_wakes": 24, "latest": {
+        "policy_revision": 1, "max_wakes": 24, "wakes_used": 0, "latest": {
             "evidence_id": "00000000-0000-4000-8000-000000000003",
             "result": "Checks unchanged", "outcome": "negative", "kind": "measurement",
             "recorded_ms": 1000, "no_progress_passes": 2, "outcome_metric": "Checksum matches",

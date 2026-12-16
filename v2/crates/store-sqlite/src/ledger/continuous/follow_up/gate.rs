@@ -26,7 +26,7 @@ pub(in crate::ledger) async fn admission(
     let Some(iteration) = iteration else {
         return Ok(Admission::Unrelated);
     };
-    check_admission(c, owner, id, now, &iteration).await
+    check_admission(c, owner, id, now, &iteration, false).await
 }
 
 /// A supervisor-admitted intent can still wait behind other inputs. Recheck
@@ -61,7 +61,7 @@ pub(crate) async fn admitted_is_current(
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;
-    let ready = check_admission(c, owner, &id, now, &iteration).await? == Admission::Ready;
+    let ready = check_admission(c, owner, &id, now, &iteration, true).await? == Admission::Ready;
     let granted = super::super::super::system_gate::granted(c, owner, conversation).await?;
     let timer_pause =
         super::super::super::system_gate::timers_paused(c, owner, conversation, now).await?;
@@ -83,11 +83,19 @@ async fn check_admission(
     id: &str,
     now: i64,
     iteration: &Iteration,
+    already_admitted: bool,
 ) -> Result<Admission> {
     let policy = scope(c, owner, &iteration.goal_id)
         .await?
         .ok_or(ResourceError::NotFound)?;
     let planning = iteration.planning_id.as_deref() == Some(id);
+    let consumed = used(c, owner, &iteration.goal_id).await?;
+    let maximum = i64::from(policy.max_wakes);
+    let over_budget = if already_admitted {
+        consumed > maximum
+    } else {
+        consumed >= maximum
+    };
     // An ordinary scheduled wait advances eligibility_epoch without editing
     // the task revision. A newer continuation supersedes this old action;
     // reaching that wait must never make this action runnable again.
@@ -105,6 +113,7 @@ async fn check_admission(
         || !iteration.current(c, owner, &policy, true).await?
         || iteration.recovery_hold.is_some()
         || planning == iteration.decision.is_some()
+        || over_budget
     {
         return Ok(Admission::Stale);
     }
