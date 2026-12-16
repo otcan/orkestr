@@ -276,13 +276,17 @@ pub(in crate::ledger) async fn progress_in_thread(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
+    outcome_since_ms: Option<i64>,
 ) -> Result<Option<ProgressMark>> {
     let row = sqlx::query(&format!(
         "{PROGRESS} WHERE p.owner_id=? AND p.conversation_id=?
-        AND p.verified=1 ORDER BY p.occurred_ms DESC,p.sequence DESC LIMIT 1"
+        AND p.verified=1 AND p.occurred_ms>=?3 AND (?4 OR p.kind<>'checkpoint')
+        ORDER BY p.occurred_ms DESC,p.sequence DESC LIMIT 1"
     ))
     .bind(owner)
     .bind(conversation)
+    .bind(outcome_since_ms.unwrap_or(i64::MIN))
+    .bind(outcome_since_ms.is_none())
     .fetch_optional(c)
     .await
     .map_err(unavailable)?;

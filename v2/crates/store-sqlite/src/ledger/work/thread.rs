@@ -4,6 +4,7 @@ pub(in crate::ledger) struct ThreadWork {
     pub dependencies: WorkDependencies,
     pub next_check: AdvisoryCheck,
     pub last_verified_progress: Option<ProgressMark>,
+    pub outcome_before_checkpoint: Option<ProgressMark>,
 }
 
 pub(in crate::ledger) async fn summary(
@@ -32,10 +33,20 @@ pub(in crate::ledger) async fn summary(
         None if subjects > 0 && subjects == no_check => AdvisoryCheck::NoCheckNeeded,
         None => AdvisoryCheck::Unknown,
     };
+    let last_verified_progress = reads::progress_in_thread(c, owner, conversation, None).await?;
+    let since = now.saturating_sub(RECENT_VERIFIED_WORK_MS - 1);
+    let outcome_before_checkpoint = if last_verified_progress.as_ref().is_some_and(|mark| {
+        mark.progress_kind == ProgressKind::Checkpoint && mark.occurred_ms >= since
+    }) {
+        reads::progress_in_thread(c, owner, conversation, Some(since)).await?
+    } else {
+        None
+    };
     Ok(ThreadWork {
         dependencies,
         next_check,
-        last_verified_progress: reads::progress_in_thread(c, owner, conversation).await?,
+        last_verified_progress,
+        outcome_before_checkpoint,
     })
 }
 

@@ -194,13 +194,17 @@ impl CatchUpRow {
 fn recent_outcome(row: &ThreadSummary, now: i64) -> Option<(i64, String)> {
     // Progress is dated by its verified receipt. Rechecks and advisory dates
     // cannot move it into this window.
-    let progress = row.last_verified_progress.as_ref().filter(|mark| {
-        mark.progress_kind != ProgressKind::Checkpoint
-            && matches!(
-                mark.evidence.evidence.verification,
-                Verification::Verified { .. }
-            )
-    });
+    let progress = row
+        .outcome_before_checkpoint
+        .as_ref()
+        .or(row.last_verified_progress.as_ref())
+        .filter(|mark| {
+            mark.progress_kind != ProgressKind::Checkpoint
+                && matches!(
+                    mark.evidence.evidence.verification,
+                    Verification::Verified { .. }
+                )
+        });
     let completions = row
         .brief
         .iter()
@@ -212,10 +216,8 @@ fn recent_outcome(row: &ThreadSummary, now: i64) -> Option<(i64, String)> {
                 work.title.as_str(),
             ))
         });
-    progress
-        .map(|mark| (mark.occurred_ms, mark.summary.as_str()))
-        .into_iter()
-        .chain(completions)
+    completions
+        .chain(progress.map(|mark| (mark.occurred_ms, mark.summary.as_str())))
         .filter(|(at, text)| {
             *at > 0 && *at <= now && now - *at < RECENT_VERIFIED_WORK_MS && !text.trim().is_empty()
         })

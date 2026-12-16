@@ -200,6 +200,7 @@ async fn project(
             goals: Vec::new(),
             dependencies: Default::default(),
             last_verified_progress: None,
+            outcome_before_checkpoint: None,
             next_check: Default::default(),
             unassigned_work: row
                 .unassigned_work
@@ -299,6 +300,7 @@ async fn with_goals(
     let work = super::super::work::thread_summary(c, owner, &conversation_id, now).await?;
     summary.dependencies = work.dependencies;
     summary.last_verified_progress = work.last_verified_progress;
+    summary.outcome_before_checkpoint = work.outcome_before_checkpoint;
     summary.next_check = work.next_check;
     Ok(summary)
 }

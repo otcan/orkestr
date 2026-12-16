@@ -46,7 +46,8 @@ export async function taskCenter({ page, state, origin, phone }) {
     threads: [
       thread(A, 'Assistant', brief({ goal: 'Build a sample' })),
       { ...thread(C, 'Sample export', brief({ next: 'Compare the final sample', check: 'Tomorrow' })),
-        last_verified_progress: progress('deliverable', outcome, verifiedAt),
+        last_verified_progress: progress('checkpoint', 'The routine check passed.', verifiedAt + 1000),
+        outcome_before_checkpoint: progress('deliverable', outcome, verifiedAt),
         unassigned_work: { run_id: id(3200), source_message_id: source, source_sequence: 37,
           declared_ms: verifiedAt, next_action: 'Prepare the sample export' } },
       thread(quiet, 'Quiet thread', brief({ goal: 'Keep a catalog' })),
@@ -94,8 +95,8 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(await page.$eval(`${other} > summary`, node => node.textContent), 'Everything else');
   assert.equal(await page.$eval(other, node => node.open), false);
   assert.equal(await page.$(`${top} ${row(quiet)}`), null);
-  await page.waitForSelector(`${other} ${row(quiet)}`, { hidden: true });
-  assert.equal(await page.$eval(`${other} ${row(quiet)}`, node => node.textContent), 'Quiet thread');
+  assert.deepEqual(await page.$eval(`${other} ${row(quiet)}`, node =>
+    [node.textContent, node.checkVisibility()]), ['Quiet thread', false]);
   assert.equal(await page.$('.task-center-views, .task-center-counters, .task-center-row, .task-center-goals'), null);
   assert.equal(await page.$('.task-center textarea, .task-center input, .task-center select, .task-center .ledger-actions'), null);
   assert.equal(await page.$$eval(row(B), nodes => nodes.length), 1,
@@ -111,7 +112,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   assert.equal(await page.$eval(other, node => node.open), false, 'loading more leaves the disclosure closed');
   assert.ok(await page.$(`${other} ${row(old)}`), 'the expired outcome stays in Everything else');
   await page.click(`${other} > summary`);
-  await page.waitForSelector(`${other} ${row(quiet)}`, { visible: true });
+  assert.equal(await page.$eval(`${other} ${row(quiet)}`, node => node.checkVisibility()), true);
   assert.equal(await page.$eval(`${other} ${row(checkpoint)}`, node => node.querySelectorAll('p').length), 1);
   assert.doesNotMatch(await page.$eval('.thread-overview', node => node.textContent),
     /Planned review|has not recorded how|Waiting for your answer|Current work summary unavailable|No next step is recorded|verification time unavailable/i);
