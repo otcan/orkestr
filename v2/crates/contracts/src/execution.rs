@@ -50,6 +50,8 @@ pub enum ExecutionFailureClass {
     Quota,
     /// The account's billing does not permit the request.
     Billing,
+    /// The provider rejected the selected model as unavailable.
+    ModelUnavailable,
     /// The provider rejected or failed the request for another stated reason.
     Provider,
     /// The provider reported failure without a recognized class.
@@ -142,7 +144,10 @@ impl ExecutionStatus {
             && self.failure.as_ref().is_none_or(|failure| {
                 self.phase == ExecutionPhase::Failed
                     || (self.phase == ExecutionPhase::Cancelled
-                        && failure.class == ExecutionFailureClass::Policy)
+                        && matches!(
+                            failure.class,
+                            ExecutionFailureClass::Policy | ExecutionFailureClass::ModelUnavailable
+                        ))
             })
             && self
                 .models

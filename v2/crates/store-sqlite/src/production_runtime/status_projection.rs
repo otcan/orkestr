@@ -37,7 +37,7 @@ const PENDING_COMPLETIONS: &str = "SELECT o.event_id FROM production_observation
 /// order (the run's few classes, then each one's observation by key): left to
 /// choose, the planner walks every observation of every run, once per read of
 /// a failed or cancelled conversation.
-const FAILURE_CLASS: &str = "SELECT f.class FROM production_failure_classes f CROSS JOIN production_observations o ON o.event_id=f.event_id WHERE f.run_id=? AND o.kind='failed' AND (? OR f.class='policy') ORDER BY o.run_sequence DESC LIMIT 1";
+const FAILURE_CLASS: &str = "SELECT f.class FROM production_failure_classes f CROSS JOIN production_observations o ON o.event_id=f.event_id WHERE f.run_id=? AND o.kind='failed' AND (? OR f.class IN ('policy','model_unavailable')) ORDER BY o.run_sequence DESC LIMIT 1";
 
 impl Store {
     #[allow(

@@ -8,6 +8,7 @@ pub fn failure_label(class: orkestr_v2_contracts::ExecutionFailureClass) -> &'st
         Class::Quota => "provider usage limit reached",
         Class::Billing => "provider billing problem",
         Class::Provider => "provider rejected the request",
+        Class::ModelUnavailable => "model unavailable",
         Class::Unknown => "provider reported an error",
     }
 }
