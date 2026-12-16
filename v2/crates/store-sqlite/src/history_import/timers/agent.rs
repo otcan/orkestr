@@ -9,10 +9,10 @@
 //! any other.
 use super::authority::{enable_durable_in, store_clock, DurableTimerEnable};
 use super::calendar_timer::{preview_schedule, CALENDAR_SOURCE};
-use super::instruction_update;
 use super::policy::{read_in, write_in, TimerPolicy, FOREVER_MS};
 use super::target::{import_for_in, listings_in};
 use super::*;
+use super::{input::stop_current, instruction_update};
 use orkestr_v2_contracts::{
     AgentTimerOperation, AgentTimerSchedule, AGENT_TIMER_MAX_HORIZON_MS, AGENT_TIMER_MAX_PAUSE_MS,
     AGENT_TIMER_MIN_INTERVAL_MS, AGENT_TIMER_MIN_LEAD_MS,
@@ -234,7 +234,18 @@ pub(crate) async fn agent_timer_create(
             Err(AgentTimerRefusal::Conflict)
         };
     }
-    owner_stop::check_replacement(tx, owner, conversation, new).await?;
+    owner_stop::check(
+        tx,
+        owner,
+        conversation,
+        None,
+        Some(owner_stop::Replacement {
+            label: new.label,
+            instruction: &new.instruction,
+            run: new.run_id,
+        }),
+    )
+    .await?;
     let now_ms = store_clock(tx).await?;
     let receipt = import_for_in(
         tx,
@@ -309,34 +320,53 @@ pub(crate) async fn agent_timer_by_label(
     }
 }
 
+pub(crate) struct AgentTimerEdit<'a> {
+    pub namespace: Uuid,
+    pub label: &'a str,
+    pub schedule: &'a TimerSchedule,
+    pub instruction: &'a str,
+    pub request_key: &'a str,
+    pub run_id: &'a str,
+}
+
 /// Move one agent timer of this conversation (found by
 /// `agent_timer_by_label`) to a new schedule and instruction. Returns whether
 /// anything changed. No new timer and no new provenance row: an upsert is
 /// not a create.
 ///
-/// The instruction of a timer generation is immutable, and a new generation
-/// fences every unfinished input of the old one (`ordinary_input_holds`), so:
-/// - no owner Stop since the timer was enabled (a runtime, release-train or
-///   operator Stop does not count, ORK-878) and the instruction is unchanged: the
-///   schedule is edited in place in the same generation (a fired one-shot is
-///   armed again). This is safe from the timer's own running turn.
-/// - no owner Stop since then and a new instruction while one of the timer's runs
-///   is still queued or running: the same in-place edit, and the new text is
-///   recorded for this generation's next firing (`instruction_update`). That
-///   admitted run is untouched. Unstarted old inputs are retired; a text-only
-///   edit schedules one replacement through the existing timer supervisor.
-/// - otherwise a current timer can be disabled, edited and enabled under a
-///   new generation if none of its runs is unfinished.
-/// An owner Stop requires the owner to restore authority before an agent edit.
+/// A new generation fences unfinished inputs of the old one. Keep the
+/// generation when the instruction is unchanged, a run is unfinished, or
+/// a conversation Stop still holds its scheduler authority. An in-place
+/// text edit retires unstarted inputs and leaves admitted runs alone.
+/// Otherwise, the timer can be disabled, edited and enabled anew.
+///
+/// A targeted owner Stop requires fresh owner authority for any edit.
 pub(crate) async fn agent_timer_reschedule(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
     conversation: &ConversationId,
-    namespace: Uuid,
-    schedule: &TimerSchedule,
-    instruction: &str,
-    request_key: &str,
+    edit: AgentTimerEdit<'_>,
 ) -> Step<bool> {
+    let AgentTimerEdit {
+        namespace,
+        label,
+        schedule,
+        instruction,
+        request_key,
+        run_id,
+    } = edit;
+    owner_stop::check(
+        tx,
+        owner,
+        conversation,
+        Some(namespace),
+        Some(owner_stop::Replacement {
+            label,
+            instruction,
+            run: run_id,
+        }),
+    )
+    .await?;
     let now_ms = store_clock(tx).await?;
     let current = row(tx, owner, namespace).await?;
     let state = TimerState::parse(current.get("state"))?;
@@ -348,7 +378,6 @@ pub(crate) async fn agent_timer_reschedule(
         return Err(AgentTimerRefusal::Ended);
     }
     let generation: i64 = current.get("generation");
-    owner_stop::check_generation(tx, owner, conversation, namespace, generation).await?;
     let encoded = schedule::encode(schedule)?;
     let digest = super::timer_source_digest(&TimerImportRequest {
         namespace,
@@ -385,7 +414,8 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
-    if same_instruction || (unfinished && has_authority) {
+    let can_renew = stop_current(tx, owner, namespace, generation, conversation).await?;
+    if same_instruction || (has_authority && (unfinished || !can_renew)) {
         let schedule_unchanged =
             state == TimerState::Enabled && current.get::<String, _>("schedule_json") == encoded;
         if same_instruction && schedule_unchanged {
@@ -441,7 +471,10 @@ pub(crate) async fn agent_timer_reschedule(
             .execute(&mut **tx).await.map_err(db)?;
         return Ok(true);
     }
-    // A new generation: never while one of this timer's runs is unfinished.
+    // A new generation needs live scheduler authority and no unfinished runs.
+    if !can_renew {
+        return Err(AgentTimerRefusal::Ended);
+    }
     if unfinished {
         return Err(AgentTimerRefusal::Busy);
     }
@@ -534,20 +567,14 @@ pub(crate) async fn agent_timer_control(
     }
     let now_ms = store_clock(tx).await?;
     let live = receipt.state == TimerState::Enabled;
+    let cleanup = facts.created_by_agent && operation == AgentTimerOperation::Cancel;
+    if !cleanup {
+        owner_stop::check(tx, owner, conversation, Some(namespace), None).await?;
+    }
     match operation {
         AgentTimerOperation::Cancel => {
-            if !live {
+            if !(live || cleanup && receipt.state == TimerState::Exhausted) {
                 return Ok(false);
-            }
-            if facts.created_by_agent {
-                owner_stop::check_generation(
-                    tx,
-                    owner,
-                    conversation,
-                    namespace,
-                    receipt.generation,
-                )
-                .await?;
             }
             super::control::control_in_transaction(
                 tx,

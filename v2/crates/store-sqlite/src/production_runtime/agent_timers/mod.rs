@@ -33,7 +33,7 @@ use crate::history_import::timers::{
         agent_namespace, agent_schedule, agent_timer_by_label, agent_timer_control,
         agent_timer_create, agent_timer_instruction as instruction, agent_timer_list,
         agent_timer_one, agent_timer_reschedule, agent_timers_created_since, agent_timers_live,
-        AgentTimerFacts, AgentTimerNew,
+        AgentTimerEdit, AgentTimerFacts, AgentTimerNew,
     },
     authority::store_clock,
     local_time_label,
@@ -601,10 +601,14 @@ impl Store {
                 &mut savepoint,
                 &owner,
                 conversation,
-                namespace,
-                &schedule,
-                &text,
-                &request.request_key,
+                AgentTimerEdit {
+                    namespace,
+                    label: &stored,
+                    schedule: &schedule,
+                    instruction: &text,
+                    request_key: &request.request_key,
+                    run_id: run,
+                },
             )
             .await
             .map_err(|r| r.code())?;

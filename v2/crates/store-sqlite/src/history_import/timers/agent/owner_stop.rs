@@ -1,5 +1,8 @@
+//! Targeted owner stops for agent timer mutations. Scheduler admission keeps its own cut.
 use super::*;
-use crate::history_import::timers::input::{stop_current, stop_revoked};
+use crate::{
+    production_runtime::stop_origin::PLATFORM_CUT_SQL, source_context::NOT_OWNER_STOP_SQL,
+};
 use unicase::UniCase;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -35,62 +38,153 @@ async fn run_work(tx: &mut Transaction<'_, Sqlite>, run: &str) -> Step<WorkKeys>
         .map_err(db)
 }
 
-pub(super) async fn check_replacement(
+#[derive(sqlx::FromRow)]
+struct Timer {
+    namespace: String,
+    state: String,
+    label: String,
+    instruction: Option<String>,
+    created_run: Option<String>,
+    stop_cut: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Cut {
+    sequence: i64,
+    run: String,
+    namespace: Option<String>,
+}
+
+async fn owner_cuts(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
     conversation: &ConversationId,
-    new: &AgentTimerNew<'_>,
-) -> Step<()> {
-    let revoked = stop_revoked("t.owner_id", "t.conversation_id", "g.stop_sequence");
-    let stopped: Vec<(String, Option<String>, String)> = sqlx::query_as(&format!(
-        "SELECT target.label,
-            COALESCE((SELECT u.instruction FROM agent_timer_instruction_updates u
-                      WHERE u.owner_id=t.owner_id AND u.namespace=t.namespace AND u.generation=d.generation
-                      ORDER BY u.sequence DESC LIMIT 1), d.instruction),
-            a.created_run_id
-         FROM agent_timers a
-         JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace
-         JOIN dormant_timer_targets target ON target.owner_id=t.owner_id AND target.namespace=t.namespace
-         LEFT JOIN dormant_timer_input_guards g ON g.owner_id=t.owner_id AND g.namespace=t.namespace
-            AND g.generation=t.generation AND g.conversation_id=t.conversation_id
-         LEFT JOIN durable_timer_authorities d ON d.owner_id=t.owner_id AND d.namespace=t.namespace
-            AND d.generation=(SELECT max(x.generation) FROM durable_timer_authorities x
-                              WHERE x.owner_id=t.owner_id AND x.namespace=t.namespace)
-         WHERE a.owner_id=? AND a.conversation_id=? AND t.conversation_id=a.conversation_id
-           AND (t.state='stopped' OR (t.state IN ('enabled','exhausted') AND {revoked}))"
+    after: i64,
+) -> Step<Vec<(Cut, WorkKeys)>> {
+    let cuts: Vec<Cut> = sqlx::query_as(&format!(
+        "SELECT e.sequence, r.id AS run, i.namespace
+         FROM production_stop_boundaries b
+         JOIN events e ON e.id=b.event_id
+         JOIN production_cancellations sc ON sc.event_id=b.event_id
+         JOIN production_runs r ON r.id=b.run_id
+         LEFT JOIN dormant_timer_inputs i ON i.message_id=r.message_id AND i.owner_id=b.owner_id
+         WHERE b.owner_id=? AND b.conversation_id=? AND e.sequence>?
+           AND NOT ({PLATFORM_CUT_SQL} OR {NOT_OWNER_STOP_SQL})"
     ))
     .bind(owner.to_string())
     .bind(conversation.to_string())
+    .bind(after)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let label = label_key(new.label);
-    let instruction = instruction_key(&new.instruction);
-    let work = run_work(tx, new.run_id).await?;
-    for (old_label, old_instruction, created_run) in stopped {
-        if label == label_key(&old_label)
-            || old_instruction.is_some_and(|text| instruction == instruction_key(&text))
-            || (!work.is_empty()
-                && run_work(tx, &created_run)
-                    .await?
-                    .iter()
-                    .any(|key| work.contains(key)))
-        {
-            return Err(AgentTimerRefusal::OwnerStopped);
+    let mut scoped = Vec::with_capacity(cuts.len());
+    for cut in cuts {
+        let work = run_work(tx, &cut.run).await?;
+        if cut.namespace.is_some() || !work.is_empty() {
+            scoped.push((cut, work));
         }
     }
-    Ok(())
+    Ok(scoped)
 }
 
-pub(super) async fn check_generation(
+fn same_work(left: &WorkKeys, right: &WorkKeys) -> bool {
+    left.iter().any(|key| right.contains(key))
+}
+
+pub(super) struct Replacement<'a> {
+    pub label: &'a str,
+    pub instruction: &'a str,
+    pub run: &'a str,
+}
+
+/// Agent edits are scoped to the timer or ledger work the owner stopped.
+/// A disable keeps the last enable cut, while a fresh owner enable advances it.
+pub(super) async fn check(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
     conversation: &ConversationId,
-    namespace: Uuid,
-    generation: i64,
+    namespace: Option<Uuid>,
+    replacement: Option<Replacement<'_>>,
 ) -> Step<()> {
-    if !stop_current(tx, owner, namespace, generation, conversation).await? {
-        return Err(AgentTimerRefusal::OwnerStopped);
+    let timers: Vec<Timer> = sqlx::query_as(
+        "SELECT t.namespace, t.state, target.label, a.created_run_id AS created_run,
+            COALESCE((SELECT u.instruction FROM agent_timer_instruction_updates u
+                      WHERE u.owner_id=t.owner_id AND u.namespace=t.namespace AND u.generation=d.generation
+                      ORDER BY u.sequence DESC LIMIT 1), d.instruction) AS instruction,
+            g.stop_sequence AS stop_cut
+         FROM dormant_timer_targets target
+         JOIN dormant_timers t ON t.owner_id=target.owner_id AND t.namespace=target.namespace
+         LEFT JOIN agent_timers a ON a.owner_id=t.owner_id AND a.namespace=t.namespace
+         LEFT JOIN dormant_timer_input_guards g ON g.owner_id=t.owner_id AND g.namespace=t.namespace
+            AND g.conversation_id=target.conversation_id
+            AND g.generation=(SELECT max(x.generation) FROM dormant_timer_input_guards x
+                              WHERE x.owner_id=t.owner_id AND x.namespace=t.namespace
+                                AND x.conversation_id=target.conversation_id)
+         LEFT JOIN durable_timer_authorities d ON d.owner_id=g.owner_id AND d.namespace=g.namespace
+            AND d.generation=g.generation
+         WHERE target.owner_id=?1 AND target.conversation_id=?2
+           AND t.state IN ('enabled','exhausted','disabled','stopped')
+           AND (?3 IS NULL OR t.namespace=?3 OR ?4)"
+    )
+    .bind(owner.to_string())
+    .bind(conversation.to_string())
+    .bind(namespace.map(|id| id.to_string()))
+    .bind(replacement.is_some())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    if timers.is_empty() {
+        return Ok(());
+    }
+
+    let cuts = match timers.iter().filter_map(|timer| timer.stop_cut).min() {
+        Some(after) => owner_cuts(tx, owner, conversation, after).await?,
+        None => Vec::new(),
+    };
+    let replacement = match replacement {
+        Some(change) => Some((
+            label_key(change.label),
+            instruction_key(change.instruction),
+            run_work(tx, change.run).await?,
+        )),
+        None => None,
+    };
+    let namespace = namespace.map(|id| id.to_string());
+    let needs_work = cuts.iter().any(|(_, work)| !work.is_empty())
+        || replacement
+            .as_ref()
+            .is_some_and(|(_, _, work)| !work.is_empty());
+
+    for timer in timers {
+        let work = match timer.created_run {
+            Some(run) if needs_work => run_work(tx, &run).await?,
+            _ => Vec::new(),
+        };
+        let matching_cut = |cut: &Cut, cut_work: &WorkKeys| {
+            timer
+                .stop_cut
+                .is_some_and(|boundary| cut.sequence > boundary)
+                && (cut.namespace.as_deref() == Some(timer.namespace.as_str())
+                    || same_work(&work, cut_work))
+        };
+        if timer.state != "stopped" && !cuts.iter().any(|(cut, keys)| matching_cut(cut, keys)) {
+            continue;
+        }
+        let equivalent = replacement
+            .as_ref()
+            .is_some_and(|(label, instruction, incoming)| {
+                *label == label_key(&timer.label)
+                    || timer
+                        .instruction
+                        .is_some_and(|text| *instruction == instruction_key(&text))
+                    || same_work(&work, incoming)
+                    || cuts
+                        .iter()
+                        .any(|(cut, keys)| matching_cut(cut, keys) && same_work(keys, incoming))
+            });
+        if namespace.as_ref() == Some(&timer.namespace) || equivalent {
+            return Err(AgentTimerRefusal::OwnerStopped);
+        }
     }
     Ok(())
 }

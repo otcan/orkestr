@@ -382,7 +382,8 @@ async fn owner_stop_fences_agent_timer_replacement_even_with_a_new_key() {
     let g = grant(&f, &c).await;
     let watcher = armed_watcher(&f, &c, &g).await;
     let original = generation(&f, watcher).await;
-    let busy = owner_turn(&f, &c, "before-stop").await;
+    fire(&f, watcher, 1).await;
+    let busy = next_turn(&f, &c, "watcher-firing").await;
     let status = f
         .handle
         .execution_run_status_authenticated(&f.token, &c, &busy.run.run_id)
@@ -423,23 +424,24 @@ async fn owner_stop_fences_agent_timer_replacement_even_with_a_new_key() {
         f.store.upsert_agent_timer(&g, &c, &replacement).await,
         refused("agent_timer_owner_stopped")
     );
-    assert_eq!(
+    assert!(
         f.store
             .control_agent_timer(
                 &g,
                 &c,
                 watcher,
-                &control("cancel", AgentTimerOperation::Cancel, None)
+                &control("cancel", AgentTimerOperation::Cancel, None),
             )
-            .await,
-        refused("agent_timer_owner_stopped")
+            .await
+            .unwrap()
+            .changed
     );
     assert_eq!(
         f.store.create_agent_timer(&g, &c, &replacement).await,
         refused("agent_timer_owner_stopped")
     );
     assert_eq!(agent_rows(&f, &c).await, 1);
-    assert_eq!(generation(&f, watcher).await, original);
+    assert!(generation(&f, watcher).await > original);
     assert_eq!(updates(&f, watcher).await, 0);
     let independent = upsert(
         "independent",

@@ -17,7 +17,7 @@ SELECT 'task',t.id FROM tasks
  JOIN ledger_tasks t ON t.id=tasks.task_id
  JOIN run r ON t.owner_id=r.owner_id AND t.conversation_id=r.conversation_id
 UNION
-SELECT 'mandate',s.message_id FROM tasks
+SELECT 'mandate',s.goal_id || ':' || s.message_id FROM tasks
  JOIN ledger_work_authority_sources s ON s.task_id=tasks.task_id
  JOIN run r ON s.owner_id=r.owner_id AND s.conversation_id=r.conversation_id
 UNION
