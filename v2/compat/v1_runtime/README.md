@@ -613,9 +613,10 @@ Ship the Codex, Claude and Worker broker packages together. Each package
 pins `v2/provider-broker/protocol.py` in its `codex-package.json`,
 `claude-package.json` or `worker-package.json`. Deploy those packages, Core
 and its Rust Runtime, UI, and the `v2/compat/v1_runtime` adapter in the same
-V2 release train. Apply migration `0130_model_unavailable.sql` before Core
-starts writing the new failure class. The adapter needs Core to expose that
-class and the broker to supply correlated rejection evidence. Merge the
+V2 release train. Apply migration `0135_model_unavailable.sql` after the
+earlier train migrations and before Core starts writing the new failure class.
+The adapter needs Core to expose that class and the broker to supply correlated
+rejection evidence. Merge the
 checksum-pinned down-step before release preparation. Use it only while
 there are zero `model_unavailable` rows.
 Once any such row exists, use the train rollback and its retained snapshot.

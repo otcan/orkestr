@@ -40,7 +40,7 @@ async fn rejected_model_survives_settlement_and_the_window_closes_before_its_dea
     let window = w.status.window_id;
     let store = &w.f.store;
     assert_eq!(
-        count(store, crate::model_rejection_rollback::ROLLBACK_0130_CHECK).await,
+        count(store, crate::model_rejection_rollback::ROLLBACK_0135_CHECK).await,
         1,
         "used model-rejection evidence blocks the inverse"
     );

@@ -1,4 +1,4 @@
--- Retain a closed model-rejection class without keeping provider error text.
+-- Migration 0135 retains a closed model-rejection class without keeping provider error text.
 ALTER TABLE production_failure_classes RENAME TO production_failure_classes_previous;
 CREATE TABLE production_failure_classes (
  event_id TEXT PRIMARY KEY REFERENCES production_observations(event_id),

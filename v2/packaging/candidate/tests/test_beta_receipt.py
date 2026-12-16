@@ -1,4 +1,5 @@
 """Real local Git provenance and synthetic artifacts; no build or executable run."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,12 @@ class BetaReceiptTests(unittest.TestCase):
         self.checkout.mkdir()
         migrations = self.checkout / 'v2/crates/store-sqlite/migrations'
         migrations.mkdir(parents=True)
-        (migrations / '0001_fixture.sql').write_text('CREATE TABLE fixture (id INTEGER);\n')
+        self.migration_hashes = {}
+        for version in (1, 129, 131, 132, 133, 134, 135):
+            name = f'{version:04}_fixture.sql'
+            sql = f'CREATE TABLE fixture_{version} (id INTEGER);\n'.encode()
+            (migrations / name).write_bytes(sql)
+            self.migration_hashes[name] = hashlib.sha256(sql).hexdigest()
         (self.checkout / 'v2/rust-toolchain.toml').write_text('[toolchain]\nchannel = "stable"\n')
         environment = {'PATH': os.defpath, 'HOME': str(self.root),
                        'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'}
@@ -89,6 +95,8 @@ class BetaReceiptTests(unittest.TestCase):
 
     def test_beta_round_trips_through_native_and_docker_candidate_metadata(self):
         paired = self.seal()
+        self.assertEqual(paired['schema']['migrations'], self.migration_hashes)
+        self.assertEqual(list(paired['schema']['migrations']), list(self.migration_hashes))
         self.assemble(paired)
         candidate = package.verify(self.output)
         self.assertEqual(candidate['version'], '2.0.0-beta.1')
@@ -98,6 +106,7 @@ class BetaReceiptTests(unittest.TestCase):
             metadata = json.loads((self.output / name).read_text())['release_metadata']
             self.assertEqual(metadata['version'], '2.0.0-beta.1')
             self.assertEqual(metadata['source_commit'], self.source)
+            self.assertEqual(metadata['schema']['migrations'], self.migration_hashes)
         self.assertIn('unexecuted', candidate['acceptance'])
 
     def test_unsupported_receipt_relabel_is_refused_before_assembly(self):
