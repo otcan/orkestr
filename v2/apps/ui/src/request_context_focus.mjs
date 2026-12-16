@@ -8,6 +8,14 @@ export function focusRequestContext(id, env = globalThis, block = 'start') {
         active?.matches?.('input, textarea, select') ||
         active?.closest?.('.message-composer')) return;
     target.focus({preventScroll: true});
-    target.scrollIntoView({block});
+    const transcript = block === 'start' && target.closest('.conversation-scroll');
+    if (transcript) {
+      // Scrolling into view would also move an overflow:hidden app shell.
+      const padding = Number.parseFloat(env.getComputedStyle(transcript).scrollPaddingTop) || 0;
+      transcript.scrollTop += target.getBoundingClientRect().top -
+        transcript.getBoundingClientRect().top - transcript.clientTop - padding;
+    } else {
+      target.scrollIntoView({block});
+    }
   });
 }

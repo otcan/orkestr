@@ -4,7 +4,7 @@ import {focusRequestContext} from '../src/request_context_focus.mjs';
 
 function fixture() {
   const calls = [], frames = [];
-  const target = {focus: options => calls.push(['focus', options]),
+  const target = {closest: () => null, focus: options => calls.push(['focus', options]),
     scrollIntoView: options => calls.push(['scroll', options])};
   const env = {document: {activeElement: {}, getElementById: () => target},
     requestAnimationFrame: callback => frames.push(callback)};

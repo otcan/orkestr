@@ -57,7 +57,8 @@ details[open] > summary { margin-bottom: .4rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Shell */
-.app-shell { height: 100vh; height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* Keep focus-driven scrolling inside the shell's individual scroll areas. */
+.app-shell { height: 100vh; height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden; overflow: clip; }
 .app-heading { flex: none; height: 3.25rem; display: flex; align-items: center; gap: .8rem; padding: .5rem 7rem .5rem 1.1rem; border-bottom: 1px solid var(--border); background: var(--surface); }
 .build-badge { position: relative; flex-shrink: 0; font-size: .75rem; color: var(--muted); }
 .build-badge > button { cursor: pointer; padding: .3rem .4rem; border: 1px solid var(--border); border-radius: .4rem; background: transparent; color: inherit; font-size: inherit; }
