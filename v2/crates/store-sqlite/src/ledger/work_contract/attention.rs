@@ -4,6 +4,13 @@ use super::*;
 
 mod basis;
 
+/// Use on routine request lists before paging. Focused reads retain access to
+/// the original revision so an agent can verify an explicit resurfacing basis.
+pub(in crate::ledger) const VISIBLE_REQUEST: &str =
+    "NOT (r.blocking=0 AND EXISTS(SELECT 1 FROM ledger_work_attention a
+      WHERE a.owner_id=r.owner_id AND a.request_id=r.id AND a.request_revision=r.revision
+        AND a.dormant_ms IS NOT NULL))";
+
 type AttentionRow = (Option<String>, Option<String>, Option<i64>, Option<i64>);
 
 pub(in crate::ledger) async fn read(

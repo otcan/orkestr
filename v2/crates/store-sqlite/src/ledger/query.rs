@@ -5,16 +5,14 @@ use super::rows::{
     continuation, display_of, event, load_task, request, requests_with_answers, response,
     system_continuation, task, DISPLAY_SELECT, TASK_SELECT,
 };
+use super::work_contract::attention::VISIBLE_REQUEST;
 use super::*;
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 use sqlx::{sqlite::SqliteRow, Row};
 
 /// Every Needs You projection counts the same visible requests before paging.
 const NEEDS_YOU: &str = "WHERE r.owner_id=?1 AND r.state IN ('open','response_received')
- AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)
- AND NOT (r.blocking=0 AND EXISTS(SELECT 1 FROM ledger_work_attention a
-  WHERE a.owner_id=r.owner_id AND a.request_id=r.id AND a.request_revision=r.revision
-   AND a.dormant_ms IS NOT NULL))";
+ AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)";
 const OLDEST_FIRST: &str = "r.created_ms, r.number";
 const PRIORITY_FIRST: &str =
     "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";
@@ -77,7 +75,7 @@ async fn needs_you(
          LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
          LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id
          {GOAL_REVIEW_JOIN}
-         {NEEDS_YOU} AND {reminder} ORDER BY {order} LIMIT ?2"
+         {NEEDS_YOU} AND {VISIBLE_REQUEST} AND {reminder} ORDER BY {order} LIMIT ?2"
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
@@ -196,7 +194,7 @@ impl Store {
             "{UNLISTED_CONVERSATIONS}
              SELECT r.conversation_id,count(*),count(g.id) FILTER (WHERE r.blocking=0)
              FROM ledger_requests r {GOAL_REVIEW_JOIN}
-             {NEEDS_YOU} AND {reminder} GROUP BY r.conversation_id"
+             {NEEDS_YOU} AND {VISIBLE_REQUEST} AND {reminder} GROUP BY r.conversation_id"
         ))
         .bind(&me)
         .bind(&chat_answers)
@@ -267,7 +265,7 @@ impl Store {
         }
         let reminder = super::needs_you_chat::reminder_needed("?2");
         let open_requests: i64 = sqlx::query_scalar(&format!(
-            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU} AND {reminder}"
+            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU} AND {VISIBLE_REQUEST} AND {reminder}"
         ))
         .bind(&me)
         .bind(&chat_answers)

@@ -1,6 +1,9 @@
 use super::super::tests_request_sources::{context, publish};
 use super::*;
 
+#[path = "attention_timer.rs"]
+mod timer;
+
 async fn attention(lab: &Lab, request: LedgerRequestId) -> WorkAttention {
     lab.store()
         .ledger_agent_work(&lab.grant, &lab.c, Some(CurrentWorkFocus::Request(request)))

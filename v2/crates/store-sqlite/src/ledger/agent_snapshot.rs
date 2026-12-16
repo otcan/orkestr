@@ -1,6 +1,7 @@
 //! One canonical read for the scoped snapshot endpoint and turn orientation.
 //! The caller establishes the conversation scope before entering this helper.
 use super::rows::{requests_with_answers, task, TASK_SELECT};
+use super::work_contract::attention::VISIBLE_REQUEST;
 use super::*;
 
 const REQUEST_WINDOW_MS: i64 = 86_400_000;
@@ -21,9 +22,19 @@ pub(crate) async fn read(
     let tasks = rows.iter().map(task).collect::<Result<Vec<_>>>()?;
     // Identical ordering to the agent API: unresolved requests precede the
     // recently resolved ones. Reading is never a request acknowledgement.
-    let rows = sqlx::query("SELECT * FROM ledger_requests WHERE owner_id=? AND conversation_id=? AND (state IN ('open','response_received') OR updated_ms>=?) ORDER BY state IN ('open','response_received') DESC, number DESC LIMIT ?")
-        .bind(owner).bind(&here).bind(now - REQUEST_WINDOW_MS)
-        .bind(i64::from(LEDGER_PAGE_MAX)).fetch_all(&mut *c).await.map_err(unavailable)?;
+    let rows = sqlx::query(&format!(
+        "SELECT r.* FROM ledger_requests r WHERE r.owner_id=? AND r.conversation_id=?
+         AND (r.state IN ('open','response_received') OR r.updated_ms>=?)
+         AND (r.state<>'open' OR {VISIBLE_REQUEST})
+         ORDER BY r.state IN ('open','response_received') DESC, r.number DESC LIMIT ?"
+    ))
+    .bind(owner)
+    .bind(&here)
+    .bind(now - REQUEST_WINDOW_MS)
+    .bind(i64::from(LEDGER_PAGE_MAX))
+    .fetch_all(&mut *c)
+    .await
+    .map_err(unavailable)?;
     let requests = requests_with_answers(c, owner, &rows).await?;
     let goals = super::goals::list(c, owner, &here, now).await?;
     let turn_dispositions = super::disposition::snapshot(c, owner, &here).await?;

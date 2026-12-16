@@ -1,4 +1,5 @@
 //! Compact, conversation-scoped work facts for dispatch and agent refresh.
+use super::work_contract::attention::VISIBLE_REQUEST;
 use super::*;
 
 const CONTEXT_ROWS: i64 = 3;
@@ -168,11 +169,12 @@ async fn read_focused(
         Some(CurrentWorkFocus::Request(id)) => Some(id.to_string()),
         _ => None,
     };
-    let request_rows = sqlx::query(
-        "SELECT * FROM ledger_requests WHERE owner_id=?1 AND conversation_id=?2
-         AND (id=?3 OR (state IN ('open','response_received') AND (expires_ms IS NULL OR expires_ms>?4)))
-         ORDER BY id IS ?3 DESC, (task_id = ?5) IS TRUE DESC, blocking DESC, number DESC LIMIT ?6",
-    )
+    let request_rows = sqlx::query(&format!(
+        "SELECT r.* FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?2
+         AND (r.id=?3 OR (r.state IN ('open','response_received') AND (r.expires_ms IS NULL OR r.expires_ms>?4)
+                         AND (r.state<>'open' OR {VISIBLE_REQUEST})))
+         ORDER BY r.id IS ?3 DESC, (r.task_id = ?5) IS TRUE DESC, r.blocking DESC, r.number DESC LIMIT ?6"
+    ))
     .bind(owner)
     .bind(conversation)
     .bind(request_focus)
