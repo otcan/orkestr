@@ -148,7 +148,7 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
         .create_agent_timer(
             &g,
             &c,
-            &upsert("initial", "Straße Café", due, "Check the report."),
+            &upsert("initial", "Straße Café", due, "Check the café report."),
         )
         .await
         .unwrap();
@@ -159,10 +159,15 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
         "stopped"
     );
 
-    let renamed = upsert("renamed", "Fresh title", due + 60_000, "Check the report.");
+    let renamed = upsert(
+        "renamed",
+        "Fresh title",
+        due + 60_000,
+        "CHECK THE CAFE REPORT.",
+    );
     let unicode = upsert(
         "unicode",
-        "STRASSE CAFE\u{301}",
+        "STRASSE CAFE",
         due + 120_000,
         "Rewritten instruction.",
     );
@@ -172,7 +177,8 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
         due + 180_000,
         "Different text.",
     );
-    for request in [&renamed, &unicode, &punctuation] {
+    let same_schedule = upsert("same-schedule", "New title", due, "Entirely new text.");
+    for request in [&renamed, &unicode, &punctuation, &same_schedule] {
         assert_eq!(
             f.store.create_agent_timer(&g, &c, request).await,
             refused("agent_timer_owner_stopped"),
@@ -181,6 +187,9 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
         );
     }
     assert_eq!(agent_rows(&f, &c).await, 1);
+    finish(&f, &c, &turn, "Done.", "terminal").await;
+
+    let next = owner_turn(&f, &c, "independent-work").await;
     let independent = upsert(
         "independent",
         "Independent review",
@@ -194,6 +203,7 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
             .unwrap()
             .changed
     );
+    finish(&f, &c, &next, "Done.", "independent-work").await;
 
     let other = conversation(&f, "other-timer-conversation").await;
     let other_grant = grant(&f, &other).await;
@@ -207,7 +217,6 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
     assert!(created.changed);
     assert_ne!(created.timer.namespace, namespace);
     finish(&f, &other, &other_turn, "Done.", "other-turn").await;
-    finish(&f, &c, &turn, "Done.", "terminal").await;
 }
 
 #[tokio::test]

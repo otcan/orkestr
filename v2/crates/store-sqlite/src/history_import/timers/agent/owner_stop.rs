@@ -6,13 +6,16 @@ use crate::{
 use unicase::UniCase;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-fn label_key(label: &str) -> String {
-    let normalized: String = label.trim().nfkc().collect();
+fn fold_text(text: &str) -> String {
+    let normalized: String = text.trim().nfkc().collect();
     let folded = UniCase::new(normalized).to_folded_case();
-    let compact: String = folded
-        .chars()
-        .filter(|c| c.is_alphanumeric() || is_combining_mark(*c))
-        .collect();
+    let unaccented: String = folded.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+    unaccented.nfkc().collect()
+}
+
+fn label_key(label: &str) -> String {
+    let folded = fold_text(label);
+    let compact: String = folded.chars().filter(|c| c.is_alphanumeric()).collect();
     if compact.is_empty() {
         folded
     } else {
@@ -25,7 +28,7 @@ fn instruction_key(instruction: &str) -> String {
         .strip_prefix("[Orkestr timer \"")
         .and_then(|text| text.split_once(INSTRUCTION_SUFFIX))
         .map_or(instruction, |(_, body)| body);
-    authority::instruction_digest(body.trim())
+    authority::instruction_digest(&fold_text(body))
 }
 
 type WorkKeys = Vec<(String, String)>;
@@ -44,6 +47,7 @@ struct Timer {
     state: String,
     label: String,
     instruction: Option<String>,
+    schedule_json: String,
     created_run: Option<String>,
     stop_cut: Option<i64>,
 }
@@ -94,6 +98,7 @@ fn same_work(left: &WorkKeys, right: &WorkKeys) -> bool {
 pub(super) struct Replacement<'a> {
     pub label: &'a str,
     pub instruction: &'a str,
+    pub schedule: &'a TimerSchedule,
     pub run: &'a str,
 }
 
@@ -111,7 +116,7 @@ pub(super) async fn check(
             COALESCE((SELECT u.instruction FROM agent_timer_instruction_updates u
                       WHERE u.owner_id=t.owner_id AND u.namespace=t.namespace AND u.generation=d.generation
                       ORDER BY u.sequence DESC LIMIT 1), d.instruction) AS instruction,
-            g.stop_sequence AS stop_cut
+            t.schedule_json, g.stop_sequence AS stop_cut
          FROM dormant_timer_targets target
          JOIN dormant_timers t ON t.owner_id=target.owner_id AND t.namespace=target.namespace
          LEFT JOIN agent_timers a ON a.owner_id=t.owner_id AND a.namespace=t.namespace
@@ -141,22 +146,32 @@ pub(super) async fn check(
         Some(after) => owner_cuts(tx, owner, conversation, after).await?,
         None => Vec::new(),
     };
-    let replacement = match replacement {
+    let signatures = match replacement.as_ref() {
         Some(change) => Some((
             label_key(change.label),
             instruction_key(change.instruction),
+            schedule::encode(change.schedule)?,
             run_work(tx, change.run).await?,
+            sqlx::query_scalar::<_, String>(
+                "SELECT i.namespace FROM production_runs r
+                 JOIN dormant_timer_inputs i ON i.message_id=r.message_id AND i.owner_id=r.owner_id
+                 WHERE r.id=?",
+            )
+            .bind(change.run)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?,
         )),
         None => None,
     };
     let namespace = namespace.map(|id| id.to_string());
     let needs_work = cuts.iter().any(|(_, work)| !work.is_empty())
-        || replacement
+        || signatures
             .as_ref()
-            .is_some_and(|(_, _, work)| !work.is_empty());
+            .is_some_and(|(_, _, _, work, _)| !work.is_empty());
 
     for timer in timers {
-        let work = match timer.created_run {
+        let work = match timer.created_run.as_deref() {
             Some(run) if needs_work => run_work(tx, &run).await?,
             _ => Vec::new(),
         };
@@ -170,18 +185,24 @@ pub(super) async fn check(
         if timer.state != "stopped" && !cuts.iter().any(|(cut, keys)| matching_cut(cut, keys)) {
             continue;
         }
-        let equivalent = replacement
-            .as_ref()
-            .is_some_and(|(label, instruction, incoming)| {
-                *label == label_key(&timer.label)
-                    || timer
-                        .instruction
-                        .is_some_and(|text| *instruction == instruction_key(&text))
-                    || same_work(&work, incoming)
-                    || cuts
-                        .iter()
-                        .any(|(cut, keys)| matching_cut(cut, keys) && same_work(keys, incoming))
-            });
+        let equivalent =
+            signatures
+                .as_ref()
+                .is_some_and(|(label, instruction, schedule, incoming, firing)| {
+                    *label == label_key(&timer.label)
+                        || timer
+                            .instruction
+                            .as_deref()
+                            .is_some_and(|text| *instruction == instruction_key(text))
+                        || (*schedule == timer.schedule_json
+                            && (firing.as_deref() == Some(timer.namespace.as_str())
+                                || timer.created_run.as_deref()
+                                    == replacement.as_ref().map(|r| r.run)))
+                        || same_work(&work, incoming)
+                        || cuts
+                            .iter()
+                            .any(|(cut, keys)| matching_cut(cut, keys) && same_work(keys, incoming))
+                });
         if namespace.as_ref() == Some(&timer.namespace) || equivalent {
             return Err(AgentTimerRefusal::OwnerStopped);
         }

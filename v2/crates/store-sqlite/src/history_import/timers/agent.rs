@@ -242,6 +242,7 @@ pub(crate) async fn agent_timer_create(
         Some(owner_stop::Replacement {
             label: new.label,
             instruction: &new.instruction,
+            schedule: &new.schedule,
             run: new.run_id,
         }),
     )
@@ -363,6 +364,7 @@ pub(crate) async fn agent_timer_reschedule(
         Some(owner_stop::Replacement {
             label,
             instruction,
+            schedule,
             run: run_id,
         }),
     )
