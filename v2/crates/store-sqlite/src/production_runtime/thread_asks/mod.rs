@@ -29,7 +29,9 @@ use orkestr_v2_contracts::{
 };
 use sqlx::{sqlite::SqliteRow, Sqlite, Transaction};
 mod ask;
+mod directory;
 mod grant;
+mod handoff;
 mod scheduler;
 pub use scheduler::{ThreadAskCursor, ThreadAskTick};
 
@@ -352,12 +354,18 @@ async fn view(
         }
     };
     let returned = returned(row);
+    let handoff = handoff::view(tx, row).await?;
+    let mut status_text = thread_ask_status_text(state, detail.as_deref(), &target_name, returned);
+    if let Some(handoff) = &handoff {
+        status_text.push(' ');
+        status_text.push_str(&handoff::summary(handoff));
+    }
     Ok(ThreadAskView {
         ask_id: uuid(row.get("id"))?,
         request_key: row.get("request_key"),
         source_conversation_id: ConversationId(uuid(row.get("source_conversation_id"))?),
         target_conversation_id: ConversationId(uuid(&target)?),
-        status_text: thread_ask_status_text(state, detail.as_deref(), &target_name, returned),
+        status_text,
         target_name,
         state,
         detail,
@@ -369,6 +377,7 @@ async fn view(
             .map(|id| uuid(&id))
             .transpose()?,
         answer,
+        handoff,
     })
 }
 
@@ -467,7 +476,7 @@ async fn audit(
     sqlx::query("INSERT INTO thread_ask_audit(owner_id,source_conversation_id,source_run_id,grant_generation,target_conversation_id,request_key,text_digest,ask_id,outcome,at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(owner.to_string()).bind(source.to_string()).bind(run).bind(generation)
         .bind(request.target_conversation_id.to_string()).bind(&request.request_key)
-        .bind(crate::digest(&request.text)).bind(ask).bind(outcome).bind(now_ms())
+        .bind(handoff::request_digest(request)?).bind(ask).bind(outcome).bind(now_ms())
         .execute(tx).await.map_err(unavailable)?;
     Ok(())
 }
@@ -476,3 +485,5 @@ async fn audit(
 pub(super) mod tests;
 #[cfg(test)]
 mod tests_limits;
+#[cfg(test)]
+mod tests_work;

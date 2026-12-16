@@ -167,7 +167,7 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
         .flat_map(|group| &group.tasks)
         .filter(|row| row.state == TaskCenterState::Waiting)
         .count();
-    assert_eq!(web_waiting, 2);
+    assert_eq!(web_waiting, 0);
     assert_eq!(
         send(&case.state, "GET", &path, &[&cookie[0]], "").await.0,
         403
@@ -213,13 +213,14 @@ async fn whatsapp_task_registration_routes_require_service_browser_and_bound_own
     assert_eq!(value["due_count"], 1);
     assert_eq!(value["tasks"][0]["t_number"], 1);
     assert_eq!(value["tasks"][0]["state"], "due");
-    assert_eq!(value["tasks"][0]["waiting_reason"], "Task paused");
-    assert!(value["tasks"][0].get("resume_condition").is_none());
+    assert_eq!(value["idle_count"], 2);
+    assert!(value["tasks"][0].get("waiting_reason").is_none());
+    assert_eq!(value["tasks"][1]["state"], "idle");
     assert_eq!(
-        value["tasks"][1]["waiting_reason"],
-        "Waiting for the review"
+        value["tasks"][1]["status_label"],
+        "Idle · no next action recorded"
     );
-    assert_eq!(value["tasks"][1]["resume_condition"], "Review arrives");
+    assert!(value["tasks"][1].get("resume_condition").is_none());
     let (status, source) = owner_post(&adapter, &sources, &registration).await;
     assert_eq!(status, 201, "{source}");
     assert_eq!(

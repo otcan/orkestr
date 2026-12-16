@@ -1,6 +1,6 @@
 //! Non-blocking Needs you notices for web answers that could not run.
 use super::rows::{load_request, load_task};
-use super::system_limits::{insert_direction, Direction};
+use super::system_limits::{insert_system_request, SystemRequest};
 use super::{enrollment::PARTICIPATING, *};
 use crate::production_runtime::cut_release::{occurred_ms, release_stop, CUT_RELEASE_SLACK_MS};
 
@@ -211,14 +211,15 @@ async fn answer_notice(c: &mut Conn, answer: &Answer, reason: Reason, now: i64) 
     };
     let request_key = format!("{prefix}{}:{}", answer.id, answer.message_id);
     let question = format!("Your answer{answered} could not run{why}; {next}.");
-    let asked = Direction {
+    let asked = SystemRequest {
+        action: None,
         request_key: &request_key,
         question: &question,
         context,
         after_answer: "Continue the task as you direct.",
         blocking: false,
     };
-    insert_direction(
+    insert_system_request(
         c,
         &answer.owner_id,
         &answer.conversation_id,

@@ -19,10 +19,11 @@ pub fn requires_owner(item: &NeedsYouRequest, now_ms: i64) -> bool {
             .is_none_or(|expires| expires > now_ms)
 }
 
-pub const STATES: [TaskCenterState; 7] = [
+pub const STATES: [TaskCenterState; 8] = [
     NeedsYou,
     Working,
     Waiting,
+    Idle,
     ReadyForReview,
     Stalled,
     Completed,
@@ -32,8 +33,9 @@ pub const STATES: [TaskCenterState; 7] = [
 pub fn state_label(state: TaskCenterState) -> &'static str {
     match state {
         NeedsYou => "Needs you",
-        Working => "Working internally",
+        Working => "Working",
         Waiting => "Waiting",
+        Idle => "Idle",
         ReadyForReview => "Ready for review",
         Stalled => "Stalled",
         Completed => "Completed",
@@ -46,6 +48,7 @@ pub fn state_slug(state: TaskCenterState) -> &'static str {
         NeedsYou => "needs_you",
         Working => "working",
         Waiting => "waiting",
+        Idle => "idle",
         ReadyForReview => "ready_for_review",
         Stalled => "stalled",
         Completed => "completed",
@@ -73,12 +76,13 @@ pub fn counts(counters: &Counters) -> impl Iterator<Item = (TaskCenterState, u64
             counters.needs_you,
             counters.working,
             counters.waiting,
+            counters.idle,
             counters.ready_for_review,
             counters.stalled,
             counters.completed,
             counters.unknown,
         ])
-        .filter(|&(state, count)| state != Unknown || count > 0)
+        .filter(|&(state, count)| !matches!(state, Unknown | Idle) || count > 0)
 }
 
 pub fn groups(rows: &[TaskRow]) -> impl Iterator<Item = (TaskCenterState, Vec<&TaskRow>)> {

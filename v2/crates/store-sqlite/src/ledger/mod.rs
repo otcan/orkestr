@@ -87,6 +87,8 @@ pub(crate) mod task_intake;
 mod task_links;
 mod task_owner;
 mod task_rollback;
+mod task_status;
+mod task_wait_label;
 mod task_whatsapp;
 #[cfg(test)]
 mod tests_answer_notice_lifecycle;
@@ -170,6 +172,8 @@ mod tests_wait;
 mod tests_whatsapp;
 #[cfg(test)]
 mod tests_work;
+#[cfg(test)]
+mod tests_work_contract;
 mod unassigned_work;
 mod wait;
 mod whatsapp;
@@ -177,10 +181,12 @@ mod whatsapp_binding;
 mod whatsapp_goals;
 pub(crate) mod whatsapp_turn;
 mod work;
+mod work_contract;
 pub(crate) mod work_turn;
 pub use thread_work::activity::WhatsappActivity;
 pub use whatsapp::WhatsappLedgerFooter;
 
+pub(crate) use binding::on_admission as bind_natural_reply_on_admission;
 pub(crate) use caller::Caller;
 pub(crate) use command::ledger_apply;
 pub(crate) use goals::{enabled as goals_enabled, take_notice as take_goal_notice};
@@ -191,6 +197,7 @@ pub use system_inputs::LedgerSystemInput;
 pub(crate) use task_center::RaisedSignalCache;
 pub use task_links::{goal_for_task, task_ids_for_goal};
 pub use task_rollback::*;
+pub(crate) use work_contract::attention::on_owner_input as ledger_attention_on_owner_input;
 pub(crate) use {binding_pass::bind_through, binding_text::note_header};
 
 use crate::conversation_resources::{now_ms, unavailable, ResourceError};
@@ -513,8 +520,10 @@ impl Store {
         }
         let (mut tx, caller) = self.ledger_agent_scope(grant, conversation, true).await?;
         let receipt = ledger_apply(&mut tx, &caller, envelope).await?;
-        if self.goal_completion_pilot.as_deref() == Some(conversation) {
-            goal_completion::follow_up(&mut tx, &caller, conversation, &receipt).await?;
+        if self.goal_completion_pilot.as_deref() == Some(conversation) && !receipt.duplicate {
+            for completion in std::iter::once(&receipt).chain(&receipt.changes) {
+                goal_completion::follow_up(&mut tx, &caller, conversation, completion).await?;
+            }
         }
         tx.commit().await.map_err(unavailable)?;
         Ok(receipt)

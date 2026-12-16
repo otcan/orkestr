@@ -38,6 +38,30 @@ pub enum GoalEvidence {
     PullRequest { reference: String },
 }
 
+/// Optional notes, including earlier records with ownership metadata.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GoalBlocker {
+    Named(NamedBlocker),
+    Legacy(String),
+}
+
+impl GoalBlocker {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Named(note) => &note.text,
+            Self::Legacy(text) => text,
+        }
+    }
+
+    pub(super) fn valid_list(notes: &[Self]) -> bool {
+        notes.len() <= GOAL_BLOCKERS_MAX
+            && notes.iter().all(|note| {
+                valid_ledger_text(note.text(), 200) && !note.text().contains(['\n', '\r'])
+            })
+    }
+}
+
 impl GoalEvidence {
     fn is_valid(&self) -> bool {
         match self {
@@ -67,7 +91,7 @@ pub struct GoalState {
     pub as_of_ms: Option<i64>,
     pub progress: Option<String>,
     pub evidence: Vec<GoalEvidence>,
-    pub blockers: Vec<String>,
+    pub blockers: Vec<GoalBlocker>,
     #[serde(default)]
     pub linked_task_ids: Vec<LedgerTaskId>,
     pub next_recommendation: Option<String>,
@@ -78,6 +102,8 @@ pub struct LedgerGoal {
     pub id: LedgerGoalId,
     #[serde(flatten)]
     pub state: GoalState,
+    #[serde(default)]
+    pub kind: IterationKind,
     pub revision: i64,
     #[serde(default)]
     pub updated_ms: Option<i64>,
@@ -234,7 +260,7 @@ pub struct GoalUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Vec<GoalEvidence>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub blockers: Option<Vec<String>>,
+    pub blockers: Option<Vec<GoalBlocker>>,
     /// Accepted for older clients. Task membership is edited by `task.set_goal`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked_task_ids: Option<Vec<LedgerTaskId>>,
@@ -258,9 +284,7 @@ impl GoalUpdate {
             && self.evidence.as_ref().is_none_or(|items| {
                 items.len() <= GOAL_EVIDENCE_MAX && items.iter().all(GoalEvidence::is_valid)
             })
-            && self.blockers.as_ref().is_none_or(|items| {
-                items.len() <= GOAL_BLOCKERS_MAX && items.iter().all(|v| valid_ledger_text(v, 200))
-            })
+            && self.blockers.as_deref().is_none_or(GoalBlocker::valid_list)
             && self.linked_task_ids.as_ref().is_none_or(|items| {
                 items.len() <= GOAL_TASKS_MAX && items.iter().all(|v| !v.0.is_nil())
             })

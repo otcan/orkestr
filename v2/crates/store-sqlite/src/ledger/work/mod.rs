@@ -6,9 +6,10 @@ mod progress;
 mod reads;
 mod thread;
 
+pub(super) use evidence::receipt_event;
 pub(super) use evidence::record_evidence;
 pub(super) use progress::record_progress;
-pub(super) use reads::{decode_summary_fields, load_fields, progress_on_subject, summary_fields};
+pub(super) use reads::{effective_fields, load_fields, progress_on_subject, summary_fields};
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Target {
@@ -132,6 +133,24 @@ pub(super) async fn update_fields(
             .unwrap_or_else(|| old.next_check.clone()),
         goal: command.goal.clone().unwrap_or_else(|| old.goal.clone()),
         wait: command.wait.clone().unwrap_or_else(|| old.wait.clone()),
+        blockers: command
+            .blockers
+            .clone()
+            .unwrap_or_else(|| old.blockers.clone()),
+        gates: command.gates.as_ref().map_or_else(
+            || old.gates.clone(),
+            |gates| {
+                gates
+                    .iter()
+                    .cloned()
+                    .map(|mut gate| {
+                        gate.recorded_ms = Some(ctx.now);
+                        gate
+                    })
+                    .collect()
+            },
+        ),
+        superseded_gates: Vec::new(),
     };
     if let Some(AdvisoryCheck::Date { timezone, .. }) = &command.next_check {
         jiff::tz::TimeZone::get(timezone).map_err(|_| ResourceError::Invalid)?;
@@ -240,7 +259,7 @@ pub(super) fn subject_column(subject: WorkSubject) -> &'static str {
 pub(super) use reads::evidence_page;
 
 pub(super) use dependencies::hash_ask_receipts;
-pub(super) use dependencies::thread as thread_dependencies;
+pub(super) use dependencies::{thread as thread_dependencies, ReadScope as DependencyReadScope};
 pub(super) use thread::summary as thread_summary;
 
 impl Store {
@@ -261,7 +280,7 @@ impl Store {
         let conversation =
             ConversationId(Uuid::parse_str(&target.conversation_id).map_err(unavailable)?);
         task_center::visible_conversation(&mut tx, &owner, &conversation).await?;
-        let fields = load_fields(&mut tx, &owner, subject).await?;
+        let fields = reads::effective_fields(&mut tx, &owner, subject).await?;
         let (evidence, evidence_total) = evidence_page(&mut tx, &owner, subject).await?;
         let value = WorkDetail {
             subject,

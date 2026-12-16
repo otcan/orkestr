@@ -37,6 +37,12 @@ impl Store {
                  WHERE owner_id=? AND conversation_id=? AND state='open'
                    AND (expires_ms IS NULL OR expires_ms>?)
                    AND NOT EXISTS (SELECT 1 FROM ledger_goal_proposals p WHERE p.request_id=ledger_requests.id)
+                   AND NOT EXISTS (SELECT 1 FROM ledger_request_sources s
+                     WHERE s.owner_id=ledger_requests.owner_id AND s.request_id=ledger_requests.id
+                       AND s.request_revision=ledger_requests.revision)
+                   AND NOT EXISTS (SELECT 1 FROM ledger_work_attention a
+                     WHERE a.owner_id=ledger_requests.owner_id AND a.request_id=ledger_requests.id
+                       AND a.request_revision=ledger_requests.revision AND a.dormant_ms IS NOT NULL)
                  ORDER BY number",
             )
                 .bind(&owner).bind(&conversation).bind(now_ms())

@@ -69,7 +69,11 @@ pub(crate) async fn admitted_is_current(
         .await?
         .0;
     Ok(Some(
-        ready && granted && timer_pause.is_none() && !limits.disabled(),
+        ready
+            && granted
+            && timer_pause.is_none()
+            && !limits.disabled()
+            && enrolled(c, owner, conversation).await?,
     ))
 }
 
@@ -85,27 +89,27 @@ async fn check_admission(
         .await?
         .ok_or(ResourceError::NotFound)?;
     let planning = iteration.planning_id.as_deref() == Some(id);
-    // An ordinary scheduled wait advances eligibility_epoch without editing
-    // the task revision. A newer continuation supersedes this old action;
-    // reaching that wait must never make this action runnable again.
-    let epoch_matches: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM ledger_system_continuations s JOIN ledger_tasks t
-         ON t.id=s.task_id AND t.owner_id=s.owner_id
-         WHERE s.id=? AND s.owner_id=? AND s.task_epoch=t.eligibility_epoch)",
-    )
-    .bind(id)
-    .bind(owner)
-    .fetch_one(&mut *c)
-    .await
-    .map_err(unavailable)?;
-    let maximum = i64::from(policy.max_wakes);
     let consumed = used(c, owner, &iteration.goal_id).await?;
+    let maximum = i64::from(policy.max_wakes);
     let over_budget = if already_admitted {
         consumed > maximum
     } else {
         consumed >= maximum
     };
-    if !epoch_matches
+    // An ordinary scheduled wait advances eligibility_epoch without editing
+    // the task revision. A newer continuation supersedes this old action;
+    // reaching that wait must never make this action runnable again.
+    let dependency: Option<String> = sqlx::query_scalar(
+        "SELECT s.dependency_id FROM ledger_system_continuations s JOIN ledger_tasks t
+         ON t.id=s.task_id AND t.owner_id=s.owner_id
+         WHERE s.id=? AND s.owner_id=? AND s.task_epoch=t.eligibility_epoch",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(unavailable)?;
+    if dependency.is_none()
         || !iteration.current(c, owner, &policy, true).await?
         || iteration.recovery_hold.is_some()
         || planning == iteration.decision.is_some()
@@ -113,7 +117,26 @@ async fn check_admission(
     {
         return Ok(Admission::Stale);
     }
-    if held(c, owner, &policy, &iteration.goal_id, now).await? {
+    let decision = iteration
+        .decision
+        .as_deref()
+        .map(serde_json::from_str::<IterationDecision>)
+        .transpose()
+        .map_err(unavailable)?;
+    if let Some(IterationDecision::Continue { action, .. }) = &decision {
+        if iteration.needs_action_approval(c, owner, action).await?
+            || actions::gates(c, owner, &iteration.goal_id, &policy.task_id)
+                .await?
+                .iter()
+                .any(|gate| gate.blocks(action))
+        {
+            return Ok(Admission::Stale);
+        }
+    }
+    let reached = decision
+        .filter(|decision| matches!(decision, IterationDecision::Wait { .. }))
+        .and(dependency.as_deref());
+    if held(c, owner, &policy, &iteration.goal_id, now, reached).await? {
         return Ok(Admission::Held);
     }
     Ok(Admission::Ready)

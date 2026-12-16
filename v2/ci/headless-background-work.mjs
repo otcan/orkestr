@@ -48,6 +48,9 @@ export async function backgroundWork({ page, state, origin }) {
 
   await visibleClick(page, `${panel} > button[aria-expanded=false]`);
   await text(policy, '2 used of a lifetime limit of 7');
+  assert.equal(goal.continuous.max_wakes, 7, 'opening settings preserves the owner’s existing cap');
+  assert.equal(goal.continuous.wakes_used, 2, 'opening settings preserves lifetime usage');
+  assert.equal(state.ledgerPosts.length, posts, 'reading an existing policy never expands its allowance');
   await text(panel, 'Goal tracking on');
   await visibleClick(page, `${panel} [data-follow-ups]`);
   await text(panel, 'Automatic follow-ups off');
@@ -82,6 +85,13 @@ export async function backgroundWork({ page, state, origin }) {
   assert.deepEqual(state.ledgerPosts.at(-1).command, { kind: 'goal.continuous_policy',
     goal_id: goal.id, task_id: taskId, expected_goal_revision: 4, expected_policy_revision: 5, max_wakes: 0 });
   assert.equal(goal.continuous.wakes_used, 2, 'an existing policy stays controllable with goal tracking off');
+  await visibleClick(page, `${policy} summary`);
+  await page.$eval(`${policy} input`, input => {
+    input.value = '4'; input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.waitForSelector(`${policy} details button:disabled`);
+  assert.equal(await page.$eval(`${policy} details button`, button => button.disabled), true,
+    'goal tracking off prevents enabling continuous work');
   assert.equal(state.ledgerPosts.length, posts + 3);
   assert.equal(state.intakePosts.length, intakes, 'changing policy does not dispatch work');
 }

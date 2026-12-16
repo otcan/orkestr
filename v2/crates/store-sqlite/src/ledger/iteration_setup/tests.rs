@@ -133,8 +133,7 @@ async fn exact_setup_is_atomic_idempotent_and_never_dispatches() {
     .unwrap();
     assert!(read.goals_enabled && read.standing_task_eligible);
     assert_eq!(read.limits, CAP);
-    assert_eq!(read.max_wakes, Some(3));
-    assert_eq!(read.wakes_used, Some(0));
+    assert_eq!(read.max_wakes, Some(24));
     assert_eq!(lab.count("SELECT count(*) FROM ledger_tasks").await, 1);
     assert_eq!(
         lab.count("SELECT count(*) FROM ledger_task_goal_links WHERE set_by='owner'")

@@ -82,7 +82,9 @@ async fn outreach_fixture_records_one_verified_failure_and_one_recommendation() 
     assert_eq!(goal.source_failure.as_ref().unwrap().run_id, lab.run);
     assert_eq!(
         goal.state.blockers,
-        ["Waiting for recovery from input_unavailable"]
+        [GoalBlocker::Legacy(
+            "Waiting for recovery from input_unavailable".into()
+        )]
     );
     assert!(goal
         .state
@@ -140,7 +142,10 @@ async fn sales_fixture_keeps_unknown_and_unchanged_turns_quiet() {
     let another = LedgerGoalId(Uuid::new_v4());
     let create = update(
         id,
-        json!({"title": "Synthetic sales review", "blockers": ["Source report", "Draft review"]}),
+        json!({"title": "Synthetic sales review", "blockers": [
+            {"text":"Source report","since_ms":1,"owner":"agent"},
+            {"text":"Draft review","since_ms":1,"owner":"owner"},
+        ]}),
     );
     assert!(matches!(
         lab.agent("disabled", create.clone()).await,
@@ -168,9 +173,22 @@ async fn sales_fixture_keeps_unknown_and_unchanged_turns_quiet() {
     };
     let projection = totals().await.unwrap();
     let count = lab.count("SELECT count(*) FROM ledger_goal_events").await;
-    let unchanged = lab.agent("unchanged", update(id, json!({
-        "as_of_ms": now_ms(), "blockers": ["Draft review", "Source report", "Draft review"]
-    }))).await.unwrap();
+    let unchanged = lab
+        .agent(
+            "unchanged",
+            update(
+                id,
+                json!({
+                    "as_of_ms": now_ms(), "blockers": [
+                        {"text":"Draft review","since_ms":1,"owner":"owner"},
+                        {"text":"Source report","since_ms":1,"owner":"agent"},
+                        {"text":"Draft review","since_ms":1,"owner":"owner"},
+                    ]
+                }),
+            ),
+        )
+        .await
+        .unwrap();
     assert_eq!(unchanged.note.as_deref(), Some("unchanged"));
     assert!(!unchanged.applied && unchanged.request.is_none());
     assert_eq!(
@@ -420,7 +438,7 @@ async fn radar_fixture_keeps_a_paused_lane_and_uses_one_owner_card_per_direction
     assert!(footer.text.is_empty() && footer.items.is_empty());
     assert_eq!(
         footer.work.as_deref(),
-        Some("—\n*This thread*\n🟡 Waiting · Task radar-sample · Paused")
+        Some("—\n*This thread*\nPaused · Task radar-sample")
     );
     let mut forged = ask(&pending.request_key, None);
     forged.question = "Replace the unchanged scope".into();

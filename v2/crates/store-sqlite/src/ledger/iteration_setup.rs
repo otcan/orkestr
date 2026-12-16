@@ -43,7 +43,6 @@ pub struct IterationSetupView {
     /// Current effective membership, distinct from an old success receipt.
     standing_task_eligible: bool,
     max_wakes: Option<u8>,
-    wakes_used: Option<u32>,
     hold: Option<String>,
 }
 
@@ -134,7 +133,7 @@ async fn inspect(
             && !limits.disabled()
             && policy
                 .as_ref()
-                .is_some_and(|p| p.hold.is_none() && p.wakes_used < u32::from(p.max_wakes))
+                .is_some_and(|p| p.hold.is_none() && p.max_wakes > 0)
             && continuous::standing_tasks(c, owner, goal)
                 .await?
                 .contains(&task);
@@ -147,7 +146,6 @@ async fn inspect(
         receipt,
         standing_task_eligible: eligible,
         max_wakes: policy.as_ref().map(|p| p.max_wakes),
-        wakes_used: policy.as_ref().map(|p| p.wakes_used),
         hold: policy.and_then(|p| p.hold),
     })
 }
@@ -179,7 +177,7 @@ async fn preview(
         return Err(STALE);
     }
     let proof = crate::digest(&format!("{digest}:{enrolled}:{limits}:{stop}"));
-    Ok(format!("Authorize iteration setup in this chat only.\nGoal: {}\nDone when: {}\nStanding task: {}\nTask done when: {}\nEnable goals and automatic follow-ups. Limit 3 per hour, day, chain and lifetime. No launch.\nPlan {proof}",
+    Ok(format!("Authorize iteration setup in this chat only.\nGoal: {}\nDone when: {}\nStanding task: {}\nTask done when: {}\nEnable goals and continuous work for the standing task. Set other system continuations to three per hour, three per day and three consecutive hops. No launch.\nPlan {proof}",
         plan.goal,plan.objective,plan.task,plan.done_when))
 }
 
@@ -409,7 +407,7 @@ async fn apply(
         task_id: task.id,
         expected_goal_revision: goal.revision,
         expected_policy_revision: 0,
-        max_wakes: 3,
+        max_wakes: CONTINUOUS_MAX_WAKES,
     };
     if !LedgerCommand::ContinuousGoalPolicy(policy.clone()).is_valid() {
         return Err(ResourceError::Invalid);

@@ -32,10 +32,12 @@ use axum::extract::{
     Path, Query,
 };
 use orkestr_v2_store_sqlite::ResourceError;
+mod work;
 
 pub(crate) fn router() -> Router<AppState> {
     let base = "/api/v2/conversations/{id}";
     Router::new()
+        .merge(work::router(base))
         .route("/api/v2/thread-ask-grants", get(directory))
         .route(
             &format!("{base}/thread-ask-grant"),

@@ -12,7 +12,8 @@ pub(in crate::ledger) async fn summary(
     conversation: &str,
     now: i64,
 ) -> Result<ThreadWork> {
-    let mut dependencies = dependencies::thread(c, owner, conversation, now).await?;
+    let mut dependencies =
+        dependencies::thread(c, owner, conversation, now, dependencies::ReadScope::Owner).await?;
     let (subjects, no_blocker, no_check): (i64, i64, i64) = sqlx::query_as(&format!(
         "{FIELDS} SELECT count(*),
         coalesce(sum(wait='no_blocker'),0), coalesce(sum(json_extract(next_check,'$.kind')='no_check_needed'),0)

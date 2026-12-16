@@ -58,7 +58,6 @@ pub(super) async fn ready_successor(
          WHERE l.owner_id=?1 AND source.conversation_id=?2 AND l.task_id=?3
            AND l.set_by='owner' AND source.control='enabled'
            AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
-           AND json_array_length(g.state,'$.blockers')=0
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=g.owner_id
              AND w.goal_id=g.id AND (json_extract(w.fields,'$.wait.kind')='conditions'
                OR json_extract(w.fields,'$.next_check.kind')='date')))",
@@ -87,7 +86,6 @@ pub(super) async fn ready_successor(
            AND d.kind='task_outcome' AND d.state='waiting'
            AND t.created_by='owner' AND t.lifecycle='active' AND t.control='enabled'
            AND g.source_failure IS NULL AND json_extract(g.state,'$.status')='active'
-           AND json_array_length(g.state,'$.blockers')=0
            AND NOT EXISTS(SELECT 1 FROM ledger_dependencies other
              WHERE other.owner_id=d.owner_id AND other.task_id=t.id
                AND other.state='waiting' AND other.id<>d.id)
@@ -397,7 +395,7 @@ pub(super) async fn admission(
          WHERE d.owner_id=?1 AND d.id=?2 AND d.state='satisfied' AND e.sequence=?3
            AND e.entity_revision=d.satisfied_version AND g.id=?4 AND g.revision=?5
            AND t.revision=?6 AND g.source_failure IS NULL
-           AND json_extract(g.state,'$.status')='active' AND json_array_length(g.state,'$.blockers')=0
+           AND json_extract(g.state,'$.status')='active'
            AND NOT EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.owner_id=d.owner_id
                AND w.task_id=t.id AND w.state='waiting')
            AND NOT EXISTS(SELECT 1 FROM ledger_work_fields w WHERE w.owner_id=d.owner_id

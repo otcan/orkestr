@@ -8,6 +8,8 @@ use super::command::Ctx;
 use super::rows::{load_request, load_task, ref_of_request};
 use super::*;
 
+mod reuse;
+
 pub(super) fn same_request(request: &LedgerRequest, command: &RequestOpen) -> bool {
     request.task_id == command.task_id
         && request.kind == command.request_kind
@@ -99,6 +101,11 @@ pub(super) async fn open_with_delivery(
                     "ledger_question_publication_pending",
                 ));
             }
+            if let Some(receipt) =
+                reuse::existing(c, ctx, &conversation, command, coordinator).await?
+            {
+                return Ok(receipt);
+            }
             let id = Uuid::new_v4();
             let number = next_number(c, true, &ctx.owner).await?;
             insert_new(
@@ -133,6 +140,7 @@ pub(super) async fn open_with_delivery(
                 return Err(ResourceError::Conflict("ledger_request_task_changed"));
             } else {
                 // A genuinely changed requirement: a new revision, open again.
+                work_contract::attention::before_revision(c, &ctx.owner, &request).await?;
                 sqlx::query("UPDATE ledger_requests SET kind=?,question=?,context=?,options=?,recommended=?,after_answer=?,blocking=?,action_digest=?,action_summary=?,expires_ms=?,state='open',revision=revision+1,delivery=?,opened_run_id=?,answer_response_id=NULL,updated_ms=? WHERE id=?")
                     .bind(command.request_kind.as_str()).bind(&command.question).bind(&command.context).bind(options_json(command)?)
                     .bind(&command.recommended).bind(&command.after_answer).bind(command.blocking).bind(action_digest)

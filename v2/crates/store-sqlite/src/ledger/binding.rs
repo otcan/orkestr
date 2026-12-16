@@ -17,6 +17,10 @@
 //! can also supply a compact reference, with exact yes/no for approvals.
 //! Both forms apply to the current digest only while the revision the
 //! owner saw remains current.
+//! Canonical current questions also accept authenticated web quotes and
+//! delivered-revision WhatsApp replies through `natural`. Their immutable
+//! source must remain current, with the exact action displayed for approval.
+//! Historical QuestionAnchor and legacy explicit/recovery rules stay intact.
 //!
 //! Edits and removals: a message edited or deleted before the binder saw it
 //! answers nothing; an edit answers through its notice with the corrected
@@ -40,6 +44,10 @@ use super::rows::load_request;
 use super::*;
 use crate::intake::ReplyContext;
 use sqlx::Connection;
+
+mod natural;
+mod numbered;
+pub(crate) use natural::on_admission;
 
 /// One owner message to consider.
 pub(super) struct Candidate {
@@ -173,6 +181,9 @@ async fn decide(
         return Ok(Link::unbound(MessageBinding::None, None));
     };
     if input.channel == LedgerChannel::Web {
+        if natural::quoted_source(tx, candidate, input).await? {
+            return natural::web(tx, candidate, input, accepted).await;
+        }
         let Some((number, revision, operation, words)) = super::binding_web::form(&input.text)
         else {
             return Ok(Link::unbound(MessageBinding::None, None));
@@ -204,7 +215,7 @@ async fn decide(
         .await;
     }
     if let Some(ReplyContext::Whatsapp { whatsapp, .. }) = &input.context {
-        return numbered(tx, candidate, input, accepted, whatsapp).await;
+        return numbered::bind(tx, candidate, input, accepted, whatsapp).await;
     }
     // Only the assistant's own reply can carry a request card.
     let quote = input
@@ -270,6 +281,16 @@ async fn decide(
                     action_digest: action.digest.clone(),
                     note: None,
                 })
+                .or_else(|| {
+                    if request
+                        .request_key
+                        .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST)
+                    {
+                        super::binding_web::explicit_text(after_leading_ref(body, named.number))
+                    } else {
+                        None
+                    }
+                })
         }
         RequestKind::Approval => None,
         RequestKind::Choice => chosen(after_leading_ref(body, named.number), &request.options)
@@ -302,73 +323,6 @@ async fn decide(
             MessageBinding::Ambiguous,
             Some(named.request),
         ));
-    };
-    apply(tx, candidate, named, value).await
-}
-
-/// Resolve the adapter's frozen footer evidence through the same owner path.
-async fn numbered(
-    tx: &mut Transaction<'_, Sqlite>,
-    candidate: &Candidate,
-    input: &OwnerInput,
-    accepted: i64,
-    evidence: &WhatsappLedgerReply,
-) -> Result<Link> {
-    use super::whatsapp_binding::{form, value};
-    let words = if input.edit_notice.is_some() {
-        body(&input.text)
-    } else {
-        &evidence.text
-    };
-    let Some((item, answer)) = form(evidence, words) else {
-        return Ok(Link::unbound(MessageBinding::None, None));
-    };
-    let Some((id, revision)) = resolve(
-        tx,
-        &candidate.owner,
-        &candidate.conversation,
-        item.number,
-        accepted,
-        accepted,
-    )
-    .await?
-    else {
-        return Ok(Link::unbound(MessageBinding::None, None));
-    };
-    let request = load_request(tx, &candidate.owner, id).await?;
-    if request.state != RequestState::Open
-        || revision != item.revision
-        || request.revision != revision
-        || request
-            .expires_ms
-            .is_some_and(|expires| expires <= now_ms())
-        || !super::whatsapp::answerable(&request)
-    {
-        return Ok(Link::unbound(MessageBinding::None, None));
-    }
-    let value = if request.kind == RequestKind::Information
-        && super::request_source::source(tx, &request, &candidate.owner)
-            .await?
-            .is_some()
-    {
-        super::binding_web::explicit_text(answer)
-    } else {
-        value(&request, answer)
-    };
-    let Some(value) = value else {
-        return Ok(Link::unbound(MessageBinding::Ambiguous, Some(id)));
-    };
-    if !super::whatsapp_turn::fits(
-        input.edit_notice.as_deref().unwrap_or(&input.text),
-        item.number,
-    ) {
-        return Ok(Link::unbound(MessageBinding::None, None));
-    }
-    let named = Named {
-        number: item.number,
-        request: id,
-        revision,
-        quoted: evidence.quoted,
     };
     apply(tx, candidate, named, value).await
 }

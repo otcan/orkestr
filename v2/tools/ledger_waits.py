@@ -68,15 +68,17 @@ Rules
   using its exact event and acceptance sequence plus current task/goal revisions.
   No later message may already answer it. Do not repeat the question. If Core
   cannot verify that history, continue the discussion in the original thread.
-- Thread-native questions keep discussion separate from explicit answers.
-  The owner can ask for context in the normal conversation and answer using
-  its contextual controls. A clarification is never an answer or approval.
+- The owner can reply naturally to an exact quoted question or a delivered
+  WhatsApp question. Core checks the original sender, source and request
+  revision before recording an answer. A clarification is not an approval;
+  an ambiguous reply is preserved and gets one short clarification. Use the
+  canonical response receipt, never an agent interpretation of silence.
 - Legacy request-open only registers a request. If that path is required,
   your reply is its ONLY delivery: include its reference (such as R-4) and question.
   Choose one publication path for each question.
 - Never claim an owner approval or answer. Approvals belong to the owner only:
-  in the web app or with the WhatsApp form `R-<n> approve|decline`; you can
-  never bind one. The ledger records numbered replies to a Needs you footer
+  trusted contextual replies, the web controls, or the compatibility WhatsApp
+  form `R-<n> approve|decline`. Agents can never approve or bind one. The ledger records numbered replies to a Needs you footer
   automatically. For legacy unlinked requests only, use `bind` for the owner's own
   message you are serving in this turn, when it clearly answers the
   request. It must name the R-n unless it is the only open request. The
@@ -98,11 +100,18 @@ Waits, dependencies and automatic continuations
   check), record it: wait TASK_ID --until ISO-TIME --timezone ZONE --reason
   TEXT. The system then continues the task once, in a turn that starts with
   "[Automatic continuation by the system, not an owner message]".
+  This is the canonical wake for that task action. Do not also create an
+  agent timer for the same action. Use standalone timers for explicit
+  reminders or independent recurring work, with a stable purpose and review
+  or stop condition. Verify the actual pending continuation before retrying.
 - dependency-record TASK_ID --key KEY --kind task_outcome --upstream TASK_ID
   (or --kind fact) --description TEXT records what a task waits for;
   dependency-satisfy TASK_ID --key KEY --evidence KIND:REFERENCE:VALIDATION
   --reason TEXT marks it met. When nothing else blocks the task, the system
   continues it. Only tasks of this conversation; never invent evidence.
+  A fact dependency needs a real producer that can supply scoped evidence.
+  If no supported event producer exists, use an honest timed check instead
+  of claiming the task will wake automatically on an unconnected event.
 - An automatic continuation has the standing authority of this chat's
   scheduled timers and its rules, nothing more. It is never the owner's
   message: it answers no request, approves nothing and relays no owner
@@ -140,7 +149,8 @@ HINTS = {
     'ledger_run_budget_spent': 'This turn already caused 3 automatic continuations; report instead of adding more.',
     'upstream_needs_task_outcome': 'Use --upstream exactly with --kind task_outcome.',
     'ledger_system_continuations_off': 'The owner turned automatic continuations off in this conversation: '
-                                       'a wait cannot continue the task. Ask the owner instead.',
+                                       'no wake was scheduled. Retain the hold and continue independent permitted work; '
+                                       'ask only when this materially blocks the requested outcome.',
 }
 
 NOTES = {

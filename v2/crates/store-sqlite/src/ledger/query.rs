@@ -2,8 +2,8 @@
 //! and the agent's snapshot of its own conversation. Each read is one
 //! transaction, so its parts agree with its `snapshot_sequence`.
 use super::rows::{
-    continuation, dependency, display_of, event, load_task, request, requests_with_answers,
-    response, system_continuation, task, DISPLAY_SELECT, TASK_SELECT,
+    continuation, display_of, event, load_task, request, requests_with_answers, response,
+    system_continuation, task, DISPLAY_SELECT, TASK_SELECT,
 };
 use super::*;
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
@@ -11,7 +11,10 @@ use sqlx::{sqlite::SqliteRow, Row};
 
 /// Every Needs You projection counts the same visible requests before paging.
 const NEEDS_YOU: &str = "WHERE r.owner_id=?1 AND r.state IN ('open','response_received')
- AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)";
+ AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)
+ AND NOT (r.blocking=0 AND EXISTS(SELECT 1 FROM ledger_work_attention a
+  WHERE a.owner_id=r.owner_id AND a.request_id=r.id AND a.request_revision=r.revision
+   AND a.dormant_ms IS NOT NULL))";
 const OLDEST_FIRST: &str = "r.created_ms, r.number";
 const PRIORITY_FIRST: &str =
     "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";
@@ -354,9 +357,7 @@ impl Store {
              ORDER BY sequence DESC LIMIT 50) ORDER BY sequence")
             .bind(&me).bind(&key).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(event).collect::<Result<Vec<_>>>()?;
-        let dependencies = sqlx::query("SELECT * FROM ledger_dependencies WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
-            .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
-            .iter().map(dependency).collect::<Result<Vec<_>>>()?;
+        let dependencies = super::rows::task_dependencies(&mut *c, &me, &key).await?;
         let system_continuations = sqlx::query("SELECT * FROM ledger_system_continuations WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid")
             .bind(&key).bind(&me).fetch_all(&mut *c).await.map_err(unavailable)?
             .iter().map(system_continuation).collect::<Result<Vec<_>>>()?;

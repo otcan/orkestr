@@ -299,8 +299,8 @@ async function api(state, req, res, url) {
   const timerRead = /^\/api\/v2\/timers\/([0-9a-f-]{36})$/.exec(path);
   if (timerRead && req.method === 'GET') return json(res, 200, { namespace: timerRead[1], source_digest: 'synthetic-calendar',
     schedule: { kind: 'calendar', timezone: 'Europe/Berlin', weekdays: [1, 2, 3, 4, 5], start_minute: 480, end_minute: 1140, every_hours: 1, minutes: [0], summary: 'Hourly at :00, Mon\u2013Fri, 08:00\u201319:00 Europe/Berlin' },
-    conversation_id: A, state: 'enabled', dormant_reason: null, revision: 2, generation: 1, next_due_ms: Date.now() + 1800000, controller_armed: true, controller_hold: null,
-    instruction: `Synthetic timer instruction: read the synthetic runbook.\nThen report what changed. ${'A long unbroken word '.repeat(3)}${'x'.repeat(400)}` });
+    conversation_id: A, state: 'enabled', dormant_reason: null, revision: state.timerRevision ?? 2, generation: 1, next_due_ms: Date.now() + 1800000, controller_armed: true, controller_hold: null,
+    instruction: state.timerText ?? `Synthetic timer instruction: read the synthetic runbook.\nThen report what changed. ${'A long unbroken word '.repeat(3)}${'x'.repeat(400)}` });
   const calendar = /^\/api\/v2\/timers\/(calendar(?:\/preview)?|[0-9a-f-]{36}\/(?:pause|policy|schedule))$/.exec(path);
   if (calendar) {
     if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
@@ -308,6 +308,12 @@ async function api(state, req, res, url) {
     if (calendar[1] === 'calendar/preview') return json(res, 200, { summary: 'Hourly at :00', runs_ms: [1, 2, 3],
       runs_local: ['Wed 21 Oct 14:00 CEST', 'Wed 21 Oct 15:00 CEST', 'Wed 21 Oct 16:00 CEST'] });
     if (calendar[1].endsWith('/pause')) { state.timerPause = request.until_ms; return json(res, 200, { revision: 4, pause_until_ms: request.until_ms }); }
+    if (calendar[1].endsWith('/schedule')) {
+      if (request.expected_revision !== (state.timerRevision ?? 2)) return json(res, 409, { code: 'conflict' });
+      state.timerRevision = request.expected_revision + 1;
+      if (request.text !== undefined) state.timerText = request.text;
+      return json(res, 200, { revision: state.timerRevision });
+    }
     return json(res, 200, calendar[1] === 'calendar' ? { namespace: uuid(703), state: 'enabled' } : { revision: 4 });
   }
   return conversationApi(state, req, res, url);

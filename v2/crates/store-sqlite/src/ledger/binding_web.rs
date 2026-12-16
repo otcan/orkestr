@@ -37,6 +37,15 @@ pub(super) fn value(
                 note: None,
             })
         }
+        (RequestKind::Approval, "answer")
+            if request
+                .request_key
+                .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST) =>
+        {
+            Some(ResponseValue::Text {
+                text: words.to_owned(),
+            })
+        }
         (RequestKind::Choice, "choose") => {
             super::binding_text::choice(words, &request.options, false)
                 .map(|option| ResponseValue::Choice { option, note: None })

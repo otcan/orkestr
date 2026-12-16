@@ -3,6 +3,8 @@ use orkestr_v2_contracts::InputAuthor;
 
 fn work_fields(task_id: LedgerTaskId) -> WorkFieldsUpdate {
     WorkFieldsUpdate {
+        blockers: None,
+        gates: None,
         subject: WorkSubject::Task { id: task_id },
         expected_revision: 1,
         responsible: None,
@@ -139,6 +141,8 @@ async fn historical_structured_waits_and_reviews_are_recorded_without_a_timer_or
     lab.agent(
         "wait-condition",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             wait: Some(review_condition()),
             ..work_fields(condition_task)
         }),
@@ -148,6 +152,8 @@ async fn historical_structured_waits_and_reviews_are_recorded_without_a_timer_or
     lab.agent(
         "review-date",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             next_check: Some(AdvisoryCheck::Date {
                 date: "2098-01-02".into(),
                 timezone: "Europe/Berlin".into(),
@@ -159,6 +165,8 @@ async fn historical_structured_waits_and_reviews_are_recorded_without_a_timer_or
     .await
     .unwrap();
     let mut existing = WorkFieldsUpdate {
+        blockers: None,
+        gates: None,
         wait: Some(review_condition()),
         ..work_fields(unchanged_task)
     };
@@ -177,6 +185,8 @@ async fn historical_structured_waits_and_reviews_are_recorded_without_a_timer_or
     lab.owner(
         "metadata-only",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             responsible: Some(ResponsibleParty::Agent {
                 conversation_id: lab.c.clone(),
             }),
@@ -223,6 +233,8 @@ async fn canonical_structured_waits_still_require_the_turn_disposition() {
             (
                 "condition",
                 WorkFieldsUpdate {
+                    blockers: None,
+                    gates: None,
                     wait: Some(review_condition()),
                     ..work_fields(condition)
                 },
@@ -230,6 +242,8 @@ async fn canonical_structured_waits_still_require_the_turn_disposition() {
             (
                 "review",
                 WorkFieldsUpdate {
+                    blockers: None,
+                    gates: None,
                     next_check: Some(review_date()),
                     ..work_fields(review)
                 },
@@ -299,6 +313,8 @@ async fn canonical_review_wait_is_revision_bound_and_cannot_hide_invalid_referen
     lab.agent(
         "review",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             expected_revision: missing.expected_revision,
             next_check: Some(review_date()),
             ..work_fields(task)
@@ -330,6 +346,8 @@ async fn canonical_review_wait_is_revision_bound_and_cannot_hide_invalid_referen
     lab.owner(
         "clear-review",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             expected_revision: current.expected_revision,
             next_check: Some(AdvisoryCheck::NoCheckNeeded),
             ..work_fields(task)
@@ -395,6 +413,8 @@ async fn completed_task_can_name_a_structured_goal_wait_without_fabricated_depen
     lab.agent(
         "review",
         LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
+            blockers: None,
+            gates: None,
             expected_revision: lab.detail(review).await.task.revision,
             next_check: Some(review_date()),
             ..work_fields(review)

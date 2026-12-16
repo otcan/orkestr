@@ -1,17 +1,19 @@
 //! Row mappers and loaders shared by commands and queries. A row that does
 //! not map to a valid contract value is `Unavailable`, never guessed.
-use super::*;
-use sqlx::{sqlite::SqliteRow, Row};
+use super::{
+    task_status::{self, task_display_columns, TaskFacts},
+    task_wait_label::{current_wait, task_wait_label},
+    *,
+};
+use sqlx::{sqlite::SqliteRow, FromRow, Row};
 
-/// The facts a task's display state is derived from (columns of `t`).
 macro_rules! task_facts {
     () => {
-        "(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.state IN ('open','response_received')) AS open_requests,
- EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state='held' AND c.hold<>'paused') AS held_other,
- (EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.state IN ('pending','queued'))
-  OR EXISTS(SELECT 1 FROM ledger_system_continuations s WHERE s.task_id=t.id AND s.state='scheduled' AND s.cause='dependency_satisfied')) AS queued,
- (SELECT p.state FROM ledger_task_runs l LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-  WHERE l.task_id=t.id ORDER BY l.linked_ms DESC, l.rowid DESC LIMIT 1) AS run_state"
+        concat!(
+            "(SELECT count(*) FROM ledger_requests r WHERE r.task_id=t.id AND r.owner_id=t.owner_id
+               AND r.state IN ('open','response_received') AND (r.expires_ms IS NULL OR r.expires_ms>unixepoch('subsec')*1000)) AS open_requests,",
+            task_display_columns!("unixepoch('subsec')*1000")
+        )
     };
 }
 /// Task columns plus the facts its display state is derived from, and its
@@ -19,16 +21,14 @@ macro_rules! task_facts {
 pub(super) const TASK_SELECT: &str = concat!(
     "SELECT t.*,",
     task_facts!(),
-    ",(SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_ms,
- (SELECT w.timezone FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_timezone",
+    ",(SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting' AND ",
+    current_wait!(), ") AS next_check_ms,
+ (SELECT w.timezone FROM ledger_dependencies w WHERE w.task_id=t.id AND w.kind='scheduled_time' AND w.state='waiting' AND ",
+    current_wait!(), ") AS next_check_timezone",
     " FROM ledger_tasks t"
 );
 /// Only what the display state needs (for counting many tasks).
-pub(super) const DISPLAY_SELECT: &str = concat!(
-    "SELECT t.lifecycle,t.control,",
-    task_facts!(),
-    " FROM ledger_tasks t"
-);
+pub(super) const DISPLAY_SELECT: &str = concat!("SELECT ", task_facts!(), " FROM ledger_tasks t");
 
 fn get<'r, T>(row: &'r SqliteRow, column: &str) -> Result<T>
 where
@@ -60,49 +60,10 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
     serde_json::from_str(text).map_err(unavailable)
 }
 
-/// Display state, in this order: lifecycle, control, owner requests,
-/// recovery, observed run, queued continuation, planned, waiting.
-pub(super) fn display(
-    lifecycle: TaskLifecycle,
-    control: TaskControl,
-    open_requests: i64,
-    held_other: bool,
-    run_state: Option<&str>,
-    queued: bool,
-) -> DisplayState {
-    match lifecycle {
-        TaskLifecycle::Completed => return DisplayState::Completed,
-        TaskLifecycle::Cancelled => return DisplayState::Cancelled,
-        _ => {}
-    }
-    if control == TaskControl::Paused {
-        DisplayState::Paused
-    } else if open_requests > 0 {
-        DisplayState::NeedsYou
-    } else if held_other || matches!(run_state, Some("failed" | "blocked")) {
-        DisplayState::NeedsRecovery
-    } else if matches!(run_state, Some("starting" | "running")) {
-        DisplayState::Working
-    } else if queued {
-        DisplayState::Queued
-    } else if lifecycle == TaskLifecycle::Planned {
-        DisplayState::Planned
-    } else {
-        DisplayState::Waiting
-    }
-}
-
-/// The display state of a row of [`TASK_SELECT`] or [`DISPLAY_SELECT`].
+/// The canonical status of a row of [`TASK_SELECT`] or [`DISPLAY_SELECT`].
 pub(super) fn display_of(row: &SqliteRow) -> Result<DisplayState> {
-    let run_state: Option<String> = get(row, "run_state")?;
-    Ok(display(
-        parsed(row, "lifecycle", TaskLifecycle::parse)?,
-        parsed(row, "control", TaskControl::parse)?,
-        get(row, "open_requests")?,
-        get(row, "held_other")?,
-        run_state.as_deref(),
-        get(row, "queued")?,
-    ))
+    let facts = TaskFacts::from_row(row).map_err(unavailable)?;
+    Ok(task_status::derive(&facts).0)
 }
 
 /// A row of [`TASK_SELECT`].
@@ -139,6 +100,11 @@ pub(super) fn task(row: &SqliteRow) -> Result<LedgerTask> {
         created_ms: get(row, "created_ms")?,
         updated_ms: get(row, "updated_ms")?,
         display,
+        waiting_for: if display == DisplayState::Waiting {
+            get(row, "wait_label")?
+        } else {
+            None
+        },
         open_requests: u32::try_from(open_requests).map_err(unavailable)?,
         next_check_ms: get(row, "next_check_ms")?,
         next_check_timezone: get(row, "next_check_timezone")?,
@@ -327,6 +293,35 @@ pub(super) fn ref_of_continuation(value: &LedgerContinuation) -> ContinuationRef
         hold: value.hold,
         message_id: value.message_id,
     }
+}
+
+pub(super) async fn task_dependencies(
+    c: &mut SqliteConnection,
+    owner: &str,
+    task: &str,
+) -> Result<Vec<LedgerDependency>> {
+    sqlx::query(concat!(
+        "SELECT w.*,(",
+        current_wait!(),
+        ") AS is_current
+            FROM ledger_dependencies w WHERE task_id=? AND owner_id=? ORDER BY created_ms,rowid"
+    ))
+    .bind(task)
+    .bind(owner)
+    .fetch_all(c)
+    .await
+    .map_err(unavailable)?
+    .iter()
+    .map(|row| {
+        let mut value = dependency(row)?;
+        if value.state == DependencyState::Waiting
+            && !row.try_get::<bool, _>("is_current").map_err(unavailable)?
+        {
+            value.state = DependencyState::Superseded;
+        }
+        Ok(value)
+    })
+    .collect()
 }
 
 /// A `ledger_dependencies` row (ORK-896).

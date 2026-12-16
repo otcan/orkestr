@@ -64,7 +64,10 @@ class TimerError(RuntimeError):
 
 AGENT_INSTRUCTIONS = """Timers of this thread (Orkestr agent timer tool)
 
-Use agent_timer.py for every reminder or scheduled check of THIS thread. Never
+Use agent_timer.py for standalone reminders and recurring schedules of THIS
+thread. For a task's next action, use its canonical ledger wait or dependency;
+do not also create a timer for the same action. Inspect the task's pending wake
+and this timer list before creating or changing a schedule. Never
 use the V1 timer API (/api/threads/.../timers, api-client.js, deltimers.mjs):
 V1 no longer runs this thread and refuses changes to its timers.
 
@@ -85,13 +88,20 @@ answer is lost (timeout, unreachable), rerun the SAME command with
 --request-key <that key>. Never rerun skip-next without it: the next run has
 already moved, so a new key would skip a second run.
 
-For recurring checks, keep ONE watcher: use `agent_timer.py upsert --label
-<same label>` to move it instead of creating a new one-shot each time. A check
-at a fixed pace (every N minutes, N at least 10) is one `--every` timer.
+For recurring checks, keep ONE watcher for the same purpose and ownership:
+use `agent_timer.py upsert --label <same label>` to move it instead of creating
+a new one-shot each time. Similar labels do not prove equivalent work. A check
+at a fixed pace (every N minutes, N at least 10) is one `--every` timer. Include
+why a later run is useful, the target work and a stop or review condition.
+Preserve explicit owner reminders; suggest changes when cancellation is outside
+your authority. Never schedule a review merely to review the schedules.
 
-Write the timer text so a later turn can act on it without this chat. Report
-to the owner exactly what the tool printed. If it refuses (too soon, too
-frequent, too many timers), tell the owner instead of retrying in a loop.
+Write the timer text so a later turn can act on it without this chat. Confirm
+the actual receipt before claiming a schedule exists. Keep routine receipts
+internal; surface a requested reminder confirmation or a material change.
+Updated instructions retire unstarted old inputs; already admitted runs retain
+their original text. If the tool refuses, record the real hold and continue
+independent permitted work. Explain a material impact without retrying in a loop.
 
 If it reports grant_file_missing, this thread's timer access is not set up.
 Tell the owner in one plain line that the timer was not set. Do not file a

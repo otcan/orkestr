@@ -312,7 +312,8 @@ pub(crate) async fn agent_timer_by_label(
 /// - no owner Stop since then and a new instruction while one of the timer's runs
 ///   is still queued or running: the same in-place edit, and the new text is
 ///   recorded for this generation's next firing (`instruction_update`). That
-///   run is untouched and keeps the text it started with.
+///   admitted run is untouched. Unstarted old inputs are retired; a text-only
+///   edit schedules one replacement through the existing timer supervisor.
 /// - otherwise the timer is disabled, edited and enabled again under a new
 ///   generation with the new instruction, which is refused (`Busy`) while
 ///   one of its runs is still queued or running (an owner Stop already invalidated
@@ -384,6 +385,9 @@ pub(crate) async fn agent_timer_reschedule(
             return Ok(false);
         }
         let revision = revision(current.get("revision"))?;
+        let retired =
+            replacement::retire_queued_in(tx, owner, namespace, generation, revision, now_ms)
+                .await?;
         if !same_instruction {
             instruction_update::record_in(
                 tx,
@@ -397,10 +401,18 @@ pub(crate) async fn agent_timer_reschedule(
             .await?;
         }
         if schedule_unchanged {
-            // Only the text changed. Keep the planned occurrence: recomputing
-            // it now could skip a run that is already due.
-            sqlx::query("UPDATE dormant_timers SET revision=? WHERE owner_id=? AND namespace=? AND generation=?")
-                .bind(revision).bind(owner.to_string()).bind(namespace.to_string()).bind(generation)
+            // A queued occurrence gets one replacement with current text. If
+            // none was queued, preserve the already planned calendar slot.
+            let replacement_due = if retired > 0 {
+                Some(
+                    replacement::replacement_due_in(tx, owner, namespace, generation, now_ms)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            sqlx::query("UPDATE dormant_timers SET revision=?,next_due_ms=COALESCE(?,next_due_ms) WHERE owner_id=? AND namespace=? AND generation=?")
+                .bind(revision).bind(replacement_due).bind(owner.to_string()).bind(namespace.to_string()).bind(generation)
                 .execute(&mut **tx).await.map_err(db)?;
             return Ok(true);
         }

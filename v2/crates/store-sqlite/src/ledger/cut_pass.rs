@@ -22,7 +22,7 @@
 use super::answer_notice::{notice_cut, Answer};
 use super::rows::load_task;
 use super::system_admit::SYSTEM_INPUT_KEY;
-use super::system_limits::{insert_direction, next_step, Direction};
+use super::system_limits::{insert_system_request, next_step, SystemRequest};
 use super::*;
 
 /// Ask the owner about the ledger input `message` the cut pass just
@@ -106,7 +106,8 @@ async fn system_direction(
         "An automatic continuation of {} could not be put back in line during an Orkestr update; the next step was {step}. Should it continue, and how?",
         task.short_ref
     );
-    let asked = Direction {
+    let asked = SystemRequest {
+        action: None,
         request_key: &request_key,
         question: &question,
         context: "It waited behind the update and could not be put back in line in time, so it did not run, and nothing retries it by itself. Nothing reserved to you was approved by it.",
@@ -114,6 +115,6 @@ async fn system_direction(
         blocking: true,
     };
     let task_id = Some(task.id);
-    insert_direction(c, owner, &conversation, task_id, &asked, None, None, now).await?;
+    insert_system_request(c, owner, &conversation, task_id, &asked, None, None, now).await?;
     Ok(())
 }

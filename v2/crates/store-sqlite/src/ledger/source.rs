@@ -99,28 +99,24 @@ pub(super) async fn binding_input(
 ) -> Result<Option<OwnerInput>> {
     let id = message.to_string();
     if found.web_composer {
-        // A genuine browser composer is distinct from a generic API input.
-        // Discussion has no binding. Require an explicit versioned answer;
-        // stale revisions/digests are refused by the canonical response path.
-        if found.ledger_input
-            || note_header(&found.text, false)
-            || super::binding_web::form(&found.text).is_none()
+        if found.ledger_input || note_header(&found.text, false) {
+            return Err(NOT_OWNER);
+        }
+        // The intake resolves web quotes itself. Natural replies still need
+        // an exact canonical question source; quoted text confers no authority.
+        let Some(input) = task_input(c, message, &found).await? else {
+            return Ok(None);
+        };
+        if super::binding_web::form(&input.text).is_none()
+            && !input
+                .context
+                .as_ref()
+                .and_then(ReplyContext::quote_ref)
+                .is_some_and(|quote| quote.is_own_reply && !quote.unavailable)
         {
             return Err(NOT_OWNER);
         }
-        let revised: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM message_revisions WHERE target_message_id=?1 OR notice_message_id=?1)",
-        ).bind(&id).fetch_one(&mut *c).await.map_err(unavailable)?;
-        if revised {
-            return Ok(None);
-        }
-        return Ok(Some(OwnerInput {
-            channel: LedgerChannel::Web,
-            text: found.text,
-            context: None,
-            edit_notice: None,
-            accepted_ms: found.accepted_ms,
-        }));
+        return Ok(Some(input));
     }
     let revision = sqlx::query("SELECT v.target_message_id,v.kind,v.text,v.source,v.part,EXISTS(SELECT 1 FROM message_revisions w WHERE w.target_message_id=v.target_message_id AND w.revision>v.revision) AS superseded FROM message_revisions v WHERE v.notice_message_id=?")
         .bind(&id).fetch_optional(&mut *c).await.map_err(unavailable)?;

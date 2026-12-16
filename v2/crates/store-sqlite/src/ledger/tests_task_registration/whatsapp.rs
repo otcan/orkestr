@@ -2,91 +2,40 @@ use super::*;
 use orkestr_v2_contracts::task_center::TaskCenterState;
 
 #[tokio::test]
-async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_blocked_runs() {
-    let lab = Lab::new().await;
-    let create = owner_create(lab.c.clone(), vec![]);
-    let active = TaskOwnerCreate {
-        start_now: true,
-        ..create.clone()
-    };
-    lab.owner("planned", LedgerCommand::TaskOwnerCreate(create))
-        .await
-        .unwrap();
-    lab.owner("active", LedgerCommand::TaskOwnerCreate(active.clone()))
-        .await
-        .unwrap();
-    let waiting = lab
-        .owner(
-            "waiting",
-            LedgerCommand::TaskOwnerCreate(TaskOwnerCreate {
-                due_ms: Some(1),
-                ..active.clone()
-            }),
-        )
-        .await
-        .unwrap()
-        .task
-        .unwrap();
-    let reason = format!("Sample   review {}", "é".repeat(100));
-    lab.owner(
-        "record-wait",
-        LedgerCommand::WorkFieldsUpdate(WorkFieldsUpdate {
-            subject: WorkSubject::Task { id: waiting.id },
-            expected_revision: waiting.revision,
-            responsible: None,
-            next_check: None,
-            goal: None,
-            wait: Some(RecordedWait::Conditions {
-                conditions: vec![RecordedCondition {
-                    condition: "The *sample* review\u{202e} arrives from @123".into(),
-                    actor: ResponsibleParty::External {
-                        label: "Synthetic reviewer".into(),
-                    },
-                    reason,
-                    evidence_ids: vec![],
-                }],
-            }),
+async fn evidence_drives_idle_working_and_timed_wait_labels_and_footer_counts() {
+    use orkestr_v2_contracts::task_center::{idle_task_label, TaskListQuery};
+
+    let mut lab = Lab::new().await;
+    let idle = lab.task("idle").await;
+    lab.agent(
+        "checkpoint-idle",
+        LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+            task_id: idle,
+            expected_revision: Some(1),
+            checkpoint: "Checked the synthetic report".into(),
+            next_step: Some("Check page two".into()),
         }),
     )
     .await
     .unwrap();
-    let stalled = lab.task("recover-sample").await;
-    let dependent = lab.task("check-dependency").await;
-    lab.agent("record-dependency", record(dependent, "sample", None))
-        .await
-        .unwrap();
-    let dropped = lab
-        .owner("drop-me", LedgerCommand::TaskOwnerCreate(active))
-        .await
+    let waiting = lab.task("waiting").await;
+    let until = super::super::now_ms() + 3_600_000;
+    let date = jiff::Timestamp::from_millisecond(until)
         .unwrap()
-        .task
-        .unwrap();
-    lab.owner(
-        "drop",
-        LedgerCommand::TaskOwnerEdit(edit(&dropped, Some(OwnerTaskStatus::Dropped))),
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%Y-%m-%d %H:%M UTC")
+        .to_string();
+    lab.agent("schedule", wait(waiting, until)).await.unwrap();
+    let blank = lab.task("missing-action").await;
+    lab.message(
+        "new-turn",
+        "Review the next sample",
+        Some(InputAuthor::Owner),
     )
-    .await
-    .unwrap();
-    sqlx::query("UPDATE production_runs SET state='blocked' WHERE id=?")
-        .bind(lab.run.to_string())
-        .execute(&lab.store().pool)
-        .await
-        .unwrap();
+    .await;
+    lab.next_turn("running").await;
+    let working = lab.task("working").await;
 
-    let response = lab
-        .store()
-        .ledger_whatsapp_tasks(lab.case.adapter(), lab.case.owner(), &lab.c)
-        .await
-        .unwrap();
-    assert_eq!(
-        (
-            response.open_count,
-            response.waiting_count,
-            response.stalled_count,
-            response.due_count
-        ),
-        (5, 2, 1, 1)
-    );
     let web = lab
         .store()
         .task_center_conversation_tasks(
@@ -98,44 +47,80 @@ async fn whatsapp_task_totals_match_web_for_dependency_waits_due_tasks_and_block
         .await
         .unwrap();
     assert!(web.next_cursor.is_none());
-    let rows = || web.groups.iter().flat_map(|group| &group.tasks);
-    let web_waiting = rows()
-        .filter(|row| row.state == TaskCenterState::Waiting)
-        .count();
-    assert_eq!(web_waiting as u64, response.waiting_count);
-    let dependency = rows().find(|row| row.task_id == dependent).unwrap();
-    assert_eq!(dependency.state, TaskCenterState::Waiting);
+    let rows: Vec<_> = web.groups.iter().flat_map(|group| &group.tasks).collect();
+    let row = |id| *rows.iter().find(|row| row.task_id == id).unwrap();
+    let idle_row = row(idle);
+    assert_eq!(idle_row.state, TaskCenterState::Idle);
+    assert_eq!(idle_row.runtime_state.as_deref(), Some("succeeded"));
     assert_eq!(
-        lab.detail(dependent).await.task.control,
-        TaskControl::Enabled
+        idle_task_label(idle_row.next_action.as_deref()),
+        "Idle · next: Check page two"
+    );
+    assert!(idle_row.direction_proposal.is_none());
+    let waiting_row = row(waiting);
+    assert_eq!(waiting_row.state, TaskCenterState::Waiting);
+    let wait = format!("Waiting until {date} · The synthetic buyer answers on Fridays");
+    assert_eq!(waiting_row.waiting_for.as_deref(), Some(wait.as_str()));
+    assert_eq!(row(working).state, TaskCenterState::Working);
+    let blank_row = row(blank);
+    assert_eq!(blank_row.state, TaskCenterState::Idle);
+    assert_eq!(
+        idle_task_label(blank_row.next_action.as_deref()),
+        "Idle · no next action recorded"
+    );
+    assert_eq!(blank_row.direction_proposal.as_deref(),
+        Some("Review the task against the completion criteria: The report opens and has three sections"));
+
+    assert_eq!(lab.detail(idle).await.task.display, DisplayState::Idle);
+    let detail = lab.detail(waiting).await.task;
+    assert_eq!(detail.display, DisplayState::Waiting);
+    assert_eq!(detail.waiting_for.as_deref(), Some(wait.as_str()));
+    assert_eq!(
+        lab.detail(working).await.task.display,
+        DisplayState::Working
+    );
+
+    let footer = lab
+        .store()
+        .ledger_whatsapp_tasks(lab.case.adapter(), lab.case.owner(), &lab.c)
+        .await
+        .unwrap();
+    assert_eq!(footer.open_count, rows.len() as u64);
+    assert_eq!(
+        footer.waiting_count,
+        rows.iter()
+            .filter(|row| row.state == TaskCenterState::Waiting)
+            .count() as u64
     );
     assert_eq!(
-        dependency.waiting_for.as_deref(),
-        Some("The synthetic condition sample holds")
+        footer.idle_count,
+        rows.iter()
+            .filter(|row| row.state == TaskCenterState::Idle)
+            .count() as u64
     );
-    assert_eq!(
-        rows().find(|row| row.task_id == stalled).unwrap().state,
-        TaskCenterState::Stalled
-    );
-    let [planned, active, due, recovery, dependent] = response.tasks.as_slice() else {
-        panic!("expected five open tasks");
+    let counters = lab
+        .store()
+        .task_center_counters(lab.case.browser(), lab.case.owner())
+        .await
+        .unwrap()
+        .counters;
+    assert_eq!(footer.waiting_count, counters.waiting);
+    assert_eq!(footer.idle_count, counters.idle);
+    let footer_label = |id| {
+        footer
+            .tasks
+            .iter()
+            .find(|task| task.t_number == row(id).task_number)
+            .unwrap()
+            .status_label
+            .as_deref()
     };
-    assert_eq!(planned.state, WhatsappTaskState::Planned);
-    assert_eq!(active.state, WhatsappTaskState::Waiting);
-    assert_eq!(active.waiting_reason, None);
-    assert_eq!(due.state, WhatsappTaskState::Due);
-    assert_eq!(
-        due.waiting_reason.as_deref(),
-        Some(format!("Sample review {}…", "é".repeat(85)).as_str())
-    );
-    assert_eq!(
-        due.resume_condition.as_deref(),
-        Some("The ＊sample＊ review arrives from ＠123")
-    );
-    assert_eq!(recovery.state, WhatsappTaskState::Stalled);
-    assert_eq!(recovery.title, lab.detail(stalled).await.task.title);
-    assert_eq!(recovery.waiting_reason, None);
-    assert_eq!(dependent.waiting_reason, dependency.waiting_for);
+    assert_eq!(footer_label(idle), Some("Idle · next: Check page two"));
+    assert_eq!(footer_label(waiting), Some(wait.as_str()));
+    assert_eq!(footer_label(working), Some("Working"));
+    assert_eq!(footer_label(blank), Some("Idle · no next action recorded"));
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_requests").await, 0);
+    lab.finish().await;
 }
 
 #[tokio::test]

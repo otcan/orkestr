@@ -35,6 +35,8 @@ pub struct LedgerTask {
     pub updated_ms: i64,
     /// Derived from requests, controls, continuations and run observations.
     pub display: DisplayState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     /// Unresolved requests of this task.
     pub open_requests: u32,
     /// The open `task.wait`: its next automatic check and timezone.

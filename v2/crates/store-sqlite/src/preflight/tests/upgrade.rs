@@ -170,6 +170,11 @@ async fn populated_payload_prefix_upgrade_preserves_all_rows_and_foreign_links()
         "ledger_continuous_goals",
         "ledger_goal_iterations",
         "ledger_run_plans",
+        "ledger_work_authority_sources",
+        "ledger_work_briefs",
+        "ledger_work_attention",
+        "timer_input_supersessions",
+        "thread_ask_handoffs",
     ] {
         expected.insert(table.into(), Vec::new());
     }

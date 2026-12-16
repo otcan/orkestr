@@ -86,6 +86,8 @@ fn default_policy() -> PolicyUpdate {
 pub struct Edit {
     pub expected_revision: i64,
     pub schedule: NativeSchedule,
+    #[serde(default)]
+    pub text: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,12 +221,13 @@ pub(super) async fn edit(
     let namespace = namespace(id)?;
     let body = body(value)?;
     s.store
-        .update_calendar_schedule(
+        .update_calendar_timer(
             &credential,
             &owner,
             namespace,
             body.expected_revision,
             &body.schedule.into_schedule()?,
+            body.text.as_deref(),
         )
         .await
         .map_err(error)?;

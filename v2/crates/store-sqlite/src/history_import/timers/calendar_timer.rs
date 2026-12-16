@@ -92,7 +92,27 @@ impl Store {
         expected_revision: i64,
         new: &TimerSchedule,
     ) -> Result<TimerReceipt> {
+        self.update_calendar_timer(credential, owner, namespace, expected_revision, new, None)
+            .await
+    }
+
+    /// Atomically edit a native timer's schedule and optional instructions.
+    /// This does not enable a dormant timer or renew authority across Stop.
+    pub async fn update_calendar_timer(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        namespace: Uuid,
+        expected_revision: i64,
+        new: &TimerSchedule,
+        instruction: Option<&str>,
+    ) -> Result<TimerReceipt> {
         if !native_schedule(new) {
+            return Err(HistoryError::Invalid);
+        }
+        if instruction
+            .is_some_and(|text| text.trim().is_empty() || text.len() > 32768 || text.contains('\0'))
+        {
             return Err(HistoryError::Invalid);
         }
         let encoded = schedule::encode(new)?;
@@ -106,24 +126,69 @@ impl Store {
         {
             return Err(HistoryError::Conflict);
         }
-        if current.get::<String, _>("schedule_json") == encoded {
+        let generation: i64 = current.get("generation");
+        let conversation: Option<String> = current.get("conversation_id");
+        let changed_text = if let Some(text) = instruction {
+            let granted: Option<String> = sqlx::query_scalar("SELECT instruction FROM durable_timer_authorities WHERE owner_id=? AND namespace=? AND generation=?")
+                .bind(owner.to_string()).bind(namespace.to_string()).bind(generation)
+                .fetch_optional(&mut *tx).await.map_err(unavailable)?;
+            let granted = granted.ok_or(HistoryError::Conflict)?;
+            let target = ConversationId(
+                Uuid::parse_str(conversation.as_deref().ok_or(HistoryError::Conflict)?)
+                    .map_err(unavailable)?,
+            );
+            if !input::stop_current(&mut tx, owner, namespace, generation, &target).await? {
+                return Err(HistoryError::Conflict);
+            }
+            instruction_update::effective_in(&mut tx, owner, namespace, generation, granted).await?
+                != text
+        } else {
+            false
+        };
+        let schedule_changed = current.get::<String, _>("schedule_json") != encoded;
+        if !schedule_changed && !changed_text {
             let result = receipt(&current)?;
             tx.commit().await.map_err(unavailable)?;
             return Ok(result);
         }
         let digest = timer_source_digest(&import_request(namespace, new))?;
         let revision = revision(expected_revision)?;
-        let next = if state == TimerState::Enabled {
+        if changed_text {
+            instruction_update::record_in(
+                &mut tx,
+                owner,
+                namespace,
+                generation,
+                &format!("owner-edit:{expected_revision}"),
+                instruction.ok_or(HistoryError::Invalid)?,
+                now_ms,
+            )
+            .await?;
+        }
+        let retired =
+            replacement::retire_queued_in(&mut tx, owner, namespace, generation, revision, now_ms)
+                .await?;
+        // Event work must keep its real trigger identity and coalescing rules.
+        // Retire stale queued text, then wait for the next eligible event.
+        let next = if state == TimerState::Enabled
+            && !schedule_changed
+            && retired > 0
+            && !matches!(new, TimerSchedule::Event)
+        {
+            Some(
+                replacement::replacement_due_in(&mut tx, owner, namespace, generation, now_ms)
+                    .await?,
+            )
+        } else if state == TimerState::Enabled && schedule_changed {
             let fired = policy_pause::last_fired(&mut tx, owner, namespace).await?;
             let natural = schedule::next_for_after(new, namespace, now_ms, fired)?;
-            let conversation: String = current.get("conversation_id");
             Some(
                 policy_pause::adjust_next(
                     &mut tx,
                     owner,
                     namespace,
                     new,
-                    &conversation,
+                    conversation.as_deref().ok_or(HistoryError::Conflict)?,
                     fired,
                     natural,
                 )

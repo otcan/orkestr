@@ -86,6 +86,26 @@ pub(super) async fn publish(
         .id;
     let request = load_request(c, &ctx.owner, id.0).await?;
     let existing = super::request_source::source(c, &request, &ctx.owner).await?;
+    if command.source.is_some() && !super::request::same_request(&request, &command.request) {
+        return Err(ResourceError::Conflict("ledger_adoption_changes_request"));
+    }
+    if command.source.is_none()
+        && matches!(
+            receipt.note.as_deref(),
+            Some("existing_exact_action_decision" | "existing_request_decision")
+        )
+    {
+        receipt.kind = "request.publish".into();
+        return Ok(receipt);
+    }
+    if receipt.note.as_deref() == Some("existing_request")
+        && command.source.is_none()
+        && existing.is_none()
+    {
+        return Err(ResourceError::Conflict(
+            "ledger_existing_request_needs_source",
+        ));
+    }
     let source = match (&command.source, &existing) {
         (Some(source), _) => source.clone(),
         (None, Some(source)) => source.reference.clone(),
@@ -150,7 +170,7 @@ pub(super) async fn publish(
     receipt.kind = "request.publish".into();
     receipt.applied |= linked.applied || recovered;
     receipt.note = Some(if !receipt.applied {
-        "unchanged".into()
+        receipt.note.clone().unwrap_or_else(|| "unchanged".into())
     } else if command.source.is_some() {
         "Existing question adopted; no message sent".into()
     } else {

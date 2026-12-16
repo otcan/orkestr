@@ -27,6 +27,12 @@ pub enum WorkDependencySource {
         reply_message_id: Option<Uuid>,
         collected_run_id: Option<Uuid>,
     },
+    ThreadHandoff {
+        id: Uuid,
+        revision: i64,
+        receiver_task_id: Option<LedgerTaskId>,
+        decision_run_id: Option<Uuid>,
+    },
     Recorded,
     Continuation {
         id: LedgerContinuationId,

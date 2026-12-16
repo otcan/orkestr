@@ -29,20 +29,10 @@ impl Store {
         conversation: &ConversationId,
     ) -> R<Vec<ThreadAskTarget>> {
         let (mut tx, caller) = self.thread_ask_scope(grant, conversation, false).await?;
-        let rows: Vec<(String, String)> = sqlx::query_as("SELECT c.id,coalesce(d.name,'Assistant') FROM conversations c LEFT JOIN conversation_directory d ON d.conversation_id=c.id WHERE c.owner_id=?1 AND c.id!=?2 AND NOT EXISTS(SELECT 1 FROM restricted_threads r WHERE r.conversation_id=c.id AND r.enabled=1) AND NOT EXISTS(SELECT 1 FROM whatsapp_chat_provisions p WHERE p.owner_id=c.owner_id AND p.conversation_id=c.id AND p.archived=1) ORDER BY d.name,c.id LIMIT 500")
-            .bind(caller.owner.to_string()).bind(conversation.to_string())
-            .fetch_all(&mut *tx).await.map_err(unavailable)?;
+        let mut result = directory::targets_in(&mut tx, &caller, conversation, None, 500).await?;
         tx.commit().await.map_err(unavailable)?;
-        let mut result = Vec::new();
-        for (id, name) in rows {
-            let id = ConversationId(uuid(&id)?);
-            if caller.targets.as_ref().is_none_or(|t| t.contains(&id)) {
-                result.push(ThreadAskTarget {
-                    conversation_id: id,
-                    name: label(&name),
-                });
-            }
-        }
+        result
+            .sort_by(|a, b| (&a.name, &a.conversation_id.0).cmp(&(&b.name, &b.conversation_id.0)));
         Ok(result)
     }
 
@@ -64,6 +54,14 @@ impl Store {
         // Read-only first: the refusal budget and an exact replay need no lock.
         {
             let (mut tx, caller) = self.thread_ask_scope(grant, conversation, false).await?;
+            if let Some(row) = handoff::existing(&mut tx, &caller, conversation, request).await? {
+                let ask = view(&mut tx, &row, None).await?;
+                tx.commit().await.map_err(unavailable)?;
+                return Ok(ThreadAskReceipt {
+                    created: false,
+                    ask,
+                });
+            }
             let refused: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_ask_audit WHERE source_conversation_id=? AND outcome!='accepted' AND at_ms>?")
                 .bind(conversation.to_string()).bind(now_ms() - 600_000)
                 .fetch_one(&mut *tx).await.map_err(unavailable)?;
@@ -76,7 +74,7 @@ impl Store {
                     .bind(caller.owner.to_string()).bind(conversation.to_string()).bind(run).bind(&request.request_key)
                     .fetch_optional(&mut *tx).await.map_err(unavailable)? {
                     if row.get::<String, _>("target_conversation_id") == request.target_conversation_id.to_string()
-                        && row.get::<String, _>("text_digest") == crate::digest(&request.text)
+                        && row.get::<String, _>("text_digest") == handoff::request_digest(request)?
                     {
                         let ask = view(&mut tx, &row, None).await?;
                         tx.commit().await.map_err(unavailable)?;
@@ -87,9 +85,17 @@ impl Store {
             tx.commit().await.map_err(unavailable)?;
         }
         let (mut tx, caller) = self.thread_ask_scope(grant, conversation, true).await?;
+        if let Some(row) = handoff::existing(&mut tx, &caller, conversation, request).await? {
+            let ask = view(&mut tx, &row, None).await?;
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(ThreadAskReceipt {
+                created: false,
+                ask,
+            });
+        }
         let owner = caller.owner.clone();
         let target = request.target_conversation_id.to_string();
-        let digest = crate::digest(&request.text);
+        let digest = handoff::request_digest(request)?;
         let running = running_deep(&mut tx, &owner, conversation).await?;
         let run = running.as_ref().map(|(run, _)| run.as_str());
         let existing = match run {
@@ -170,11 +176,19 @@ impl Store {
             return Err(ResourceError::Conflict(code));
         }
         let run = run.ok_or(ResourceError::Unavailable)?.to_owned();
+        handoff::validate(&mut tx, &caller, conversation, request).await?;
         let ask = Uuid::new_v4();
         let source_name = name(&mut tx, &conversation.to_string()).await?;
+        let text = match &request.handoff {
+            Some(handoff) => format!(
+                "{}\n\nHandoff proposal (canonical source pointers): {}\n\nRead this ask's handoff details. Accept responsibility explicitly into a canonical task with thread_ask.py handoff-accept, or decline it. A prose answer alone does not accept responsibility. Existing permissions and budgets still apply.",
+                request.text, serde_json::to_string(handoff).map_err(unavailable)?,
+            ),
+            None => request.text.clone(),
+        };
         let input = MessageInput {
             client_message_id: format!("thread-ask:{ask}"),
-            text: request_text(&source_name, ask, &request.text),
+            text: request_text(&source_name, ask, &text),
         };
         let admitted = crate::intake::admit_in_transaction(
             &mut tx,
@@ -193,6 +207,15 @@ impl Store {
             .bind(admitted.receipt.message_id.to_string()).bind(admitted.receipt.event_id.to_string())
             .bind(now_ms())
             .execute(&mut *tx).await.map_err(unavailable)?;
+        handoff::record(
+            &mut tx,
+            &owner,
+            conversation,
+            &request.target_conversation_id,
+            ask,
+            request.handoff.as_ref(),
+        )
+        .await?;
         audit(
             &mut tx,
             &owner,

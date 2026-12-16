@@ -156,17 +156,7 @@ pub fn ago(now_ms: i64, then_ms: i64) -> String {
 }
 
 pub fn state_label(state: DisplayState) -> &'static str {
-    match state {
-        DisplayState::NeedsYou => "Needs you",
-        DisplayState::Working => "Working",
-        DisplayState::Queued => "Queued",
-        DisplayState::Waiting => "Waiting",
-        DisplayState::Paused => "Paused",
-        DisplayState::NeedsRecovery => "Needs recovery",
-        DisplayState::Planned => "Planned",
-        DisplayState::Completed => "Completed",
-        DisplayState::Cancelled => "Cancelled",
-    }
+    state.label()
 }
 
 pub fn kind_label(kind: RequestKind) -> &'static str {

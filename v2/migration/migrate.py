@@ -6,6 +6,8 @@ import sys
 from bundle_io import copy_bundle
 from ledger_io import plan_to_file, recovery_export, recovery_restore
 from snapshot import Invalid, load
+from autonomy_audit import snapshot_to_file
+from autonomy_compare import compare_to_file
 
 
 def main():
@@ -26,6 +28,16 @@ def main():
         bundle = commands.add_parser(name)
         bundle.add_argument('source')
         bundle.add_argument('destination')
+    audit = commands.add_parser('autonomy-snapshot', help='Read a copied Core SQLite database only')
+    audit.add_argument('database')
+    audit.add_argument('output')
+    audit.add_argument('--source-revision', required=True)
+    compare = commands.add_parser('autonomy-compare', help='Compare inert canonical snapshots only')
+    compare.add_argument('before')
+    compare.add_argument('after')
+    compare.add_argument('output')
+    compare.add_argument('--mode', choices=('shadow', 'rollback'), default='shadow')
+    compare.add_argument('--rollback-target', type=int)
     args = parser.parse_args()
     try:
         if args.command == 'validate':
@@ -38,11 +50,15 @@ def main():
         elif args.command == 'ledger-export':
             recovery_export(args.ledger, args.archive)
             result = {'exported': 'inert_ledger_only'}
+        elif args.command == 'autonomy-snapshot':
+            result = snapshot_to_file(args.database, args.output, args.source_revision)
+        elif args.command == 'autonomy-compare':
+            result = compare_to_file(args.before, args.after, args.output, args.mode, args.rollback_target)
         else:
             recovery_restore(args.archive, args.ledger)
             result = {'restored': 'inert_ledger_only'}
         print(json.dumps({'ok': True, 'dispatch_allowed': False, 'result': result}, sort_keys=True))
-        return 0
+        return 3 if result.get('preserved') is False else 0
     except (Invalid, OSError, ValueError, TypeError, KeyError) as error:
         # Do not print private file paths, payloads, identities or exception values.
         code = str(error) if isinstance(error, Invalid) else 'invalid_input_or_io'

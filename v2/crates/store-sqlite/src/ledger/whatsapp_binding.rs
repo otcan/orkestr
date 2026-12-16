@@ -1,6 +1,17 @@
 //! Compact answer forms backed by the adapter's delivered footer evidence.
 use super::{binding_text, *};
 
+/// The frozen answer must still be the admitted owner body. The verified
+/// adapter may add one participant label after its transport headers.
+pub(super) fn words_match(input: &str, answer: &str) -> bool {
+    let words = binding_text::body(input).trim();
+    let answer = answer.trim();
+    words == answer
+        || words.split_once(": ").is_some_and(|(label, body)| {
+            !label.is_empty() && !label.contains(['\n', '\r']) && body == answer
+        })
+}
+
 pub(super) fn form<'a>(
     evidence: &'a WhatsappLedgerReply,
     words: &'a str,
@@ -37,7 +48,11 @@ pub(super) fn value(request: &LedgerRequest, answer: &str) -> Option<ResponseVal
             } else if answer.eq_ignore_ascii_case("no") {
                 ApprovalDecision::Decline
             } else {
-                return None;
+                return request
+                    .request_key
+                    .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST)
+                    .then(|| super::binding_web::explicit_text(answer))
+                    .flatten();
             };
             Some(ResponseValue::Approval {
                 decision,

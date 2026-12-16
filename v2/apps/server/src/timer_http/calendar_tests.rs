@@ -319,6 +319,35 @@ async fn calendar_timer_lifecycle_policy_silence_digest_and_triggers() {
     assert_eq!(edited["revision"], 3);
     assert_eq!(edited["schedule"]["minutes"], json!([30]));
 
+    // Owner instruction edits reuse this native timer and preserve its grant.
+    let text_edit = json!({"expected_revision": 3,
+        "schedule": {"kind":"calendar","timezone":"UTC","minutes":[30],"start_minute":0,"end_minute":1439},
+        "text": "Check only the newly arrived messages"});
+    let path = format!("/api/v2/timers/{hourly}/schedule");
+    let (status, changed) = request(address, "POST", &path, &token, text_edit.clone()).await;
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(changed["namespace"], edited["namespace"]);
+    assert_eq!(changed["generation"], edited["generation"]);
+    assert_eq!(changed["revision"], 4);
+    assert_eq!(
+        changed["instruction"],
+        "Check only the newly arrived messages"
+    );
+    assert_eq!(
+        request(address, "POST", &path, &token, text_edit).await.0,
+        409
+    );
+    let (_, detail) = request(
+        address,
+        "GET",
+        &format!("/api/v2/timers/{hourly}"),
+        &token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(detail["instruction"], changed["instruction"]);
+    assert_eq!(detail["revision"], 4);
+
     // Event-triggered timer: an inbound email starts one run.
     let events = Uuid::new_v4();
     let (status, event_timer) = request(address, "POST", "/api/v2/timers/calendar", &token, json!({

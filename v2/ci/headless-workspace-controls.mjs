@@ -262,6 +262,21 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       await noHorizontalScroll();
       await clickWithin('.timer-card', 'Hide details');
       await page.waitForFunction(() => !document.querySelector('[aria-label="Timer details"]'));
+      // Instruction edits read the exact timer on demand and update it in place.
+      const writesBeforeEdit = state.timerCalls.length;
+      await clickWithin('.timer-card', 'Edit');
+      await page.waitForSelector('form[aria-label="Edit timer"] #timer-text');
+      assert.ok((await page.$eval('#timer-text', node => node.value)).startsWith('Synthetic timer instruction:'));
+      assert.equal(state.timerCalls.length, writesBeforeEdit, 'opening the editor is read-only');
+      await page.$eval('#timer-text', node => { node.value = ''; });
+      await page.type('#timer-text', 'Check only the revised synthetic result.');
+      await clickText('Save changes');
+      await page.waitForFunction(() => !document.querySelector('form[aria-label="Edit timer"]'));
+      const edited = state.timerCalls.filter(call => call.route === ':id/schedule').at(-1);
+      assert.equal(edited.text, 'Check only the revised synthetic result.');
+      assert.equal(edited.expected_revision, 2);
+      assert.ok(!('namespace' in edited) && !('generation' in edited), 'reuse the timer and its authority');
+      assert.equal(state.timerCalls.filter(call => call.route === 'calendar').length, 0, 'editing creates no timer');
       // Pause the timer for an hour, see it paused, resume it.
       await page.evaluate(() => [...document.querySelectorAll('.timer-card summary')].find(n => n.textContent.startsWith('Pause Synthetic triage')).click());
       await clickWithin('.timer-card', '1 hour');
