@@ -137,7 +137,8 @@ def collect(worker, head, deep, now=None):
                 break
             # Most often its own Fast proposal still awaits acceptance: Core
             # keeps that run open and refuses until it is accepted. Without
-            # one, Core already retired it (its cut-pass): it never runs.
+            # one, the refusal can mean a cut-pass retirement or a result
+            # Core kept for its own host-result dispatch path.
             if not settle_fast(worker, row):
                 stopped = "core_retired"
                 break

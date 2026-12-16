@@ -100,9 +100,10 @@ pub(super) async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Re
             occurrence: row.get("timer"),
             // A system continuation reads like a scheduled task in the note.
             timer: row.get::<bool, _>("timer") || row.get::<bool, _>("ledger_system"),
-            ours: (row.get::<bool, _>("person") && !row.get::<bool, _>("host_result"))
-                || row.get::<bool, _>("timer")
-                || row.get::<bool, _>("ledger_system"),
+            ours: !row.get::<bool, _>("host_result")
+                && (row.get::<bool, _>("person")
+                    || row.get::<bool, _>("timer")
+                    || row.get::<bool, _>("ledger_system")),
             settled: row.get("settled"),
             covered: row.get("covered"),
             waiting: row.get("waiting"),

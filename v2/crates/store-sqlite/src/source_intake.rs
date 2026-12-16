@@ -46,8 +46,8 @@ impl Store {
         {
             return Err(StoreError::Conflict);
         }
-        // Carried host results precede the run's head and are dispatch
-        // context, outside the original submission and its group.
+        // Carried host results have earlier inbox sequences than the run's
+        // head. They are dispatch context, outside the Root submission.
         let inputs = sqlx::query("SELECT i.message_id,i.event_id,i.sequence,m.request_key,m.text,m.payload_digest,a.author,s.session_kind,s.service_credential_id FROM reasoning_inbox i JOIN messages m ON m.id=i.message_id AND m.owner_id=? AND m.conversation_id=i.conversation_id JOIN events e ON e.id=i.event_id AND e.message_id=m.id AND e.owner_id=m.owner_id AND e.conversation_id=m.conversation_id AND e.kind='message_accepted' LEFT JOIN message_authors a ON a.message_id=m.id LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE i.conversation_id=? AND i.admitted_run_id=? AND i.state='consumed' AND i.sequence>=? ORDER BY i.sequence LIMIT 13")
             .bind(owner.to_string()).bind(conversation.to_string()).bind(source.run_id.clone()).bind(row.get::<i64, _>("scope_sequence"))
             .fetch_all(&mut *tx).await.map_err(db)?;

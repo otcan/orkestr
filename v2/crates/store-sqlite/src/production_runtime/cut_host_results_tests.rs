@@ -61,6 +61,12 @@ async fn a_release_cut_carries_host_results_in_order_once_per_operation() {
     let second_id = post_result(&case, &c, source, &second).await;
     case.stop_turn(&c, &release_key(source), Cut::Guarded).await;
     let cut = boundary(&case, source).await;
+    assert!(case
+        .store()
+        .cut_release_candidates(None, now_ms() + 60_000, 50)
+        .await
+        .unwrap()
+        .is_empty());
 
     // The dispatcher may already have withdrawn a fenced result's intent.
     // The withdrawn result still belongs to the interrupted chat.
@@ -75,7 +81,9 @@ async fn a_release_cut_carries_host_results_in_order_once_per_operation() {
         .await
         .unwrap();
     for _ in 0..2 {
-        assert!(deadline_pass(&case, &cut).await.skipped.is_empty());
+        let pass = deadline_pass(&case, &cut).await;
+        assert!(pass.skipped.is_empty());
+        assert_eq!(pass.remaining, 0);
         for id in [first_id, duplicate_id, second_id] {
             assert!(held(&case, id).await);
             assert_eq!(retirement(&case, id).await, None);
@@ -86,9 +94,13 @@ async fn a_release_cut_carries_host_results_in_order_once_per_operation() {
     case.restart().await;
     let resume_id = resume(&case, &c, source).await;
     let text = case.start_turn_text(&c, "resumed").await;
-    assert!(text.contains("Continue the turn the release interrupted."));
     assert_eq!(text.matches(&first.text).count(), 1);
     assert_eq!(text.matches(&second.text).count(), 1);
+    assert!(
+        text.find("Continue the turn the release interrupted.")
+            .unwrap()
+            < text.find(&first.text).unwrap()
+    );
     assert!(text.find(&first.text).unwrap() < text.find(&second.text).unwrap());
     let (run, message) = case.running_run(&c).await;
     assert_eq!(message, resume_id);
@@ -109,6 +121,20 @@ async fn a_release_cut_carries_host_results_in_order_once_per_operation() {
     assert_eq!(post_result(&case, &c, source, &first).await, first_id);
     case.finish_turn(&c, "resumed").await;
     case.restart().await;
+    // The completed receiving run is a valid source for another result.
+    // This alias must be settled even though it never had a Stop hold.
+    let late = MessageInput {
+        client_message_id: format!("{}-late-alias", first.client_message_id),
+        ..first.clone()
+    };
+    let late_id = post_result(&case, &c, run, &late).await;
+    assert_ne!(late_id, first_id);
+    assert_eq!(
+        retirement(&case, late_id).await.unwrap().1,
+        "host result operation already dispatched"
+    );
+    assert_eq!(run_of(&case, late_id).await, None);
+    assert!(!held(&case, late_id).await);
     assert_eq!(
         deadline_pass(&case, &cut).await,
         CutReleasePass {
@@ -152,6 +178,16 @@ async fn the_deadline_still_passes_over_owner_messages_agent_notes_and_timers() 
             true,
         )
         .await;
+    let participant_lookalike = result(Uuid::new_v4(), "");
+    let participant = case
+        .message(
+            &c,
+            &participant_lookalike.client_message_id,
+            &participant_lookalike.text,
+            Some(InputAuthor::Member),
+            true,
+        )
+        .await;
     let note = case
         .message(
             &c,
@@ -187,9 +223,9 @@ async fn the_deadline_still_passes_over_owner_messages_agent_notes_and_timers() 
             .iter()
             .map(|h| h.message_id.clone())
             .collect::<Vec<_>>(),
-        ids(&[owner, note, timer])
+        ids(&[owner, participant, note, timer])
     );
-    for id in [owner, note, timer] {
+    for id in [owner, participant, note, timer] {
         assert!(held(&case, id).await);
         assert_eq!(
             retirement(&case, id).await,
@@ -205,3 +241,6 @@ async fn the_deadline_still_passes_over_owner_messages_agent_notes_and_timers() 
     assert!(!text.contains("Status update"), "{text}");
     case.finish().await;
 }
+
+#[path = "cut_host_results_lifecycle_tests.rs"]
+mod lifecycle;

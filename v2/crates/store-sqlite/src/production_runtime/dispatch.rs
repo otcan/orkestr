@@ -242,6 +242,9 @@ impl Store {
             &claim.provider.run.run_id.to_string(),
         )
         .await?;
+        // The carried inputs share the run's one-shot delivery fence. If
+        // launch fails or the capability is lost after this commit, delivery
+        // is unknown and a later turn does not replay those inputs.
         let text = if won
             && !legacy
             && row.get::<&str, _>("role") == "deep"

@@ -59,7 +59,7 @@
 //! supervisor admits no task ledger system continuation of its conversation
 //! (`ledger_system.rs`): it would overtake them and count as the resume.
 mod held;
-pub(super) mod host_results;
+pub(crate) mod host_results;
 use super::retired_inputs::InputRetirement;
 use super::*;
 use crate::change_feed::CutReleaseMark;
@@ -153,9 +153,17 @@ fn candidates_sql() -> String {
  JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id
  JOIN events cut ON cut.id=b.event_id
  WHERE {} AND {cut}<?1 AND (?2 IS NULL OR {cut}>=?2)
-  AND EXISTS(SELECT 1 FROM production_held_inputs h WHERE h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id)
+  AND EXISTS(SELECT 1 FROM production_held_inputs h
+    JOIN messages m ON m.id=h.message_id
+    LEFT JOIN source_admission_fences f ON f.message_id=m.id
+    LEFT JOIN message_authors a ON a.message_id=m.id
+    WHERE h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id
+      AND NOT ({})
+      AND NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.event_id=h.event_id)
+      AND NOT EXISTS(SELECT 1 FROM cut_timer_retry_dispositions d WHERE d.event_id=h.event_id))
  ORDER BY {cut} DESC LIMIT ?3",
-        release_stop("sc")
+        release_stop("sc"),
+        host_results::HOST_RESULT,
     )
 }
 
@@ -182,7 +190,8 @@ pub struct CutPassRule {
 impl Store {
     /// Cuts that may be released (see the module notes): made by a guarded
     /// `release-…` or `forced-release…` Stop before `before_ms` (and at or
-    /// after `since_ms`), that still hold an input. Newest first. Read only.
+    /// after `since_ms`), with holds still eligible for a cut pass. Deferred
+    /// host results have their own lifecycle. Newest first. Read only.
     pub async fn cut_release_candidates(
         &self,
         since_ms: Option<i64>,
