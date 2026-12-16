@@ -47,11 +47,10 @@ export async function taskCenterGoals({ page, state, origin }) {
   // Replacing the synthetic live channel requires a fresh document subscription.
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('.thread-overview', required.request.question);
-  await text('.thread-overview', 'Some thread summaries are unavailable.');
+  await text('.thread-other', 'Quiet sample 0');
   await text('.global-needs-you .ledger-count', '1');
-  await page.waitForFunction(() => document.querySelectorAll('.thread-snapshot').length === 1);
-  assert.equal(await page.$$eval('.thread-snapshot', rows => rows.length), 1,
-    'missing summaries do not create an all-thread admin list');
+  assert.equal(await page.$$eval('[aria-label="Priority updates"] .thread-snapshot', rows => rows.length), 1);
+  assert.equal(await page.$eval('.thread-other', details => details.open), false);
   assert.equal(await page.$('.thread-overview ' + link(suggestion)), null, 'optional reviews do not demand attention');
   assert.equal(await page.$('.task-center-views, .task-center-counters, .task-center-goals'), null);
   assert.equal(state.ledgerPosts.length, posts);

@@ -446,5 +446,57 @@ async fn a_deliverable_needs_material_completion_and_a_blocker_must_be_satisfied
         .unwrap()
         .applied
     );
+
+    let checked = lab
+        .agent(
+            "routine-check",
+            LedgerCommand::TaskCheckpoint(TaskCheckpoint {
+                task_id: waiting,
+                expected_revision: None,
+                checkpoint: "Checked the synthetic report".into(),
+                next_step: None,
+            }),
+        )
+        .await
+        .unwrap();
+    let mut proof = evidence(WorkEvidenceKind::Run, lab.run);
+    proof.verification = Verification::Verified {
+        receipt: EvidenceReceipt::LedgerEvent {
+            sequence: checked.event_sequence,
+        },
+    };
+    lab.owner(
+        "verified-routine-check",
+        LedgerCommand::WorkProgressRecord(WorkProgressRecord {
+            subject: task_subject(waiting),
+            expected_revision: lab.detail(waiting).await.task.revision,
+            progress_kind: ProgressKind::Checkpoint,
+            summary: "Checked the synthetic report".into(),
+            evidence: proof,
+        }),
+    )
+    .await
+    .unwrap();
+    let page = lab
+        .store()
+        .task_center_threads(
+            lab.case.browser(),
+            lab.case.owner(),
+            &ThreadListQuery::default(),
+        )
+        .await
+        .unwrap();
+    let row = page
+        .rows
+        .iter()
+        .find(|row| row.conversation.id == lab.c)
+        .unwrap();
+    assert_eq!(
+        row.last_verified_progress.as_ref().unwrap().progress_kind,
+        ProgressKind::Checkpoint
+    );
+    let outcome = row.outcome_before_checkpoint.as_ref().unwrap();
+    assert_eq!(outcome.progress_kind, ProgressKind::Deliverable);
+    assert_eq!(outcome.summary, "Published test report");
     lab.finish().await;
 }

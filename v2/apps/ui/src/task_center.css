@@ -7,18 +7,17 @@
 
 /* Catch-up is a list of thread updates, not a task management dashboard. */
 .thread-snapshots { list-style: none; padding: 0; margin: .6rem 0; }
-.thread-snapshot { display: grid; gap: .45rem; min-width: 0; padding: 1rem 0;
+.thread-snapshot { display: grid; gap: .3rem; min-width: 0; padding: .8rem 0;
   border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-.thread-update-heading { display: flex; flex-wrap: wrap; align-items: baseline;
-  justify-content: space-between; gap: .35rem 1rem; }
-.thread-update-heading h4 { margin: 0; font-size: 1rem; }
+.thread-snapshot h4 { margin: 0; font-size: 1rem; }
 .thread-open { color: var(--text); text-decoration: none; }
 .thread-open:hover { text-decoration: underline; }
-.thread-current-work, .task-center-diagnostics { font-size: .85rem; }
+.thread-source, .task-center-diagnostics { font-size: .85rem; }
 .thread-snapshot p { margin: 0; }
-.thread-development, .thread-next { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.thread-next { font-size: .9rem; }
+.thread-next { font-size: .9rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thread-next strong { font-weight: 500; color: var(--muted); }
+.thread-other summary { padding-block: .7rem; cursor: pointer; }
+.thread-other > .thread-snapshots { margin-top: 0; }
 .current-work { max-width: 48rem; min-width: 0; display: grid; gap: 1rem; overflow-wrap: anywhere; }
 .current-work h3 { margin: 0; }
 .current-work-facts { margin: 0; display: grid; gap: .3rem; }
@@ -32,8 +31,7 @@
 .request-reminder { border: 0; padding: .2rem 0; background: transparent; }
 .request-reminder .ledger-open-request { font-size: .9rem; font-weight: 500; }
 @media (max-width: 480px) {
-  .thread-snapshot { padding-block: .8rem; }
-  .current-work-links a, .thread-current-work, .current-work-questions a,
+  .current-work-links a, .thread-source, .current-work-questions a,
   .request-reminder a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 

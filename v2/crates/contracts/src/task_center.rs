@@ -195,6 +195,9 @@ pub struct ThreadSummary {
     pub dependencies: WorkDependencies,
     #[serde(default)]
     pub last_verified_progress: Option<ProgressMark>,
+    /// Recent outcome kept visible when the latest verified mark is a checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_before_checkpoint: Option<ProgressMark>,
     #[serde(default)]
     pub next_check: AdvisoryCheck,
     #[serde(default, skip_serializing_if = "Option::is_none")]

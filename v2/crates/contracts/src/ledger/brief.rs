@@ -1,6 +1,8 @@
 //! One read-only projection of a thread. These labels confer no authority.
 use super::*;
 
+pub const RECENT_VERIFIED_WORK_MS: i64 = 2 * 60 * 60 * 1000;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadBrief {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
