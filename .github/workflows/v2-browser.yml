@@ -105,6 +105,10 @@ jobs:
         run: node v2/ci/headless-workspace.mjs
       - name: Live channel push, stall fallback and recovery against a synthetic API
         run: node v2/ci/headless-live-channel.mjs
+      - name: Request deep link header at desktop and phone widths
+        run: |
+          node --test v2/apps/ui/tests/scroll_pin.test.mjs
+          node v2/ci/headless-request-header.mjs
       - name: Application shell and navigation at five widths and 200% zoom
         env:
           SCREENSHOT_DIR: ${{ runner.temp }}/v2-screenshots

@@ -11,11 +11,16 @@ export function installPin(el, env = globalThis) {
   const atBottom = () => el.scrollHeight - el.scrollTop - el.clientHeight <= THRESHOLD;
   const bottom = () => { el.scrollTop = el.scrollHeight; set(true); };
   el.addEventListener('scroll', () => set(atBottom()), { passive: true });
-  const follow = () => { if (pinned) bottom(); };
+  const follow = () => {
+    if (!pinned) return;
+    // The request focus can run before the browser delivers its scroll event.
+    if (el.querySelector(':scope > .request-thread-context:focus')) set(atBottom());
+    else bottom();
+  };
   const mutations = new env.MutationObserver(follow);
   mutations.observe(el, { childList: true, subtree: true, characterData: true });
   const sizes = env.ResizeObserver ? new env.ResizeObserver(follow) : null;
   sizes?.observe(el);
-  bottom();
+  follow();
   return { bottom, pinned: () => pinned, stop: () => { mutations.disconnect(); sizes?.disconnect(); } };
 }

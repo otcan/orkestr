@@ -10,6 +10,7 @@ function fakeEnv() {
 function fakeElement() {
   const listeners = {};
   return { dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 400,
+    querySelector: () => null,
     addEventListener: (name, cb) => { listeners[name] = cb; }, scroll(top) { this.scrollTop = top; listeners.scroll(); } };
 }
 
@@ -36,4 +37,14 @@ test('scrolling up releases the pin; returning or jumping restores it', () => {
   el.scroll(0); pin.bottom();
   assert.equal(el.scrollTop, 1800);
   assert.ok(pin.pinned());
+});
+
+test('focusing a request releases the pin before the scroll event', () => {
+  const { env, fire } = fakeEnv(), el = fakeElement();
+  const pin = installPin(el, env);
+  el.querySelector = () => ({});
+  el.scrollTop = 100;
+  fire();
+  assert.equal(el.scrollTop, 100);
+  assert.equal(pin.pinned(), false);
 });
