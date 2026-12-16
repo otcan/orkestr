@@ -31,8 +31,9 @@ use crate::conversation_resources::{now_ms, owned};
 use crate::history_import::timers::{
     agent::{
         agent_namespace, agent_schedule, agent_timer_by_label, agent_timer_control,
-        agent_timer_create, agent_timer_list, agent_timer_one, agent_timer_reschedule,
-        agent_timers_created_since, agent_timers_live, AgentTimerFacts, AgentTimerNew,
+        agent_timer_create, agent_timer_instruction as instruction, agent_timer_list,
+        agent_timer_one, agent_timer_reschedule, agent_timers_created_since, agent_timers_live,
+        AgentTimerFacts, AgentTimerNew,
     },
     authority::store_clock,
     local_time_label,
@@ -105,17 +106,6 @@ async fn caller_in(
     })
 }
 
-/// The instruction every run of an agent-created timer receives.
-fn instruction(label: &str, text: &str) -> String {
-    let label: String = label
-        .chars()
-        .map(|c| if c == '"' { '\'' } else { c })
-        .collect();
-    format!(
-        "[Orkestr timer \"{label}\", set by this thread's agent with the agent timer tool. \
-The instruction below was written by the agent when it set the timer, not typed by the owner now.]\n\n{text}"
-    )
-}
 fn request_digest(request: &AgentTimerCreate) -> R<String> {
     let body = serde_json::to_string(&serde_json::json!([
         "orkestr.agent-timer.create.v1",

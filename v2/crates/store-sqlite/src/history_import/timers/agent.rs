@@ -19,6 +19,14 @@ use orkestr_v2_contracts::{
 };
 mod owner_stop;
 
+const INSTRUCTION_SUFFIX: &str = "\", set by this thread's agent with the agent timer tool. \
+The instruction below was written by the agent when it set the timer, not typed by the owner now.]\n\n";
+
+pub(crate) fn agent_timer_instruction(label: &str, text: &str) -> String {
+    let label = label.replace('"', "'");
+    format!("[Orkestr timer \"{label}{INSTRUCTION_SUFFIX}{text}")
+}
+
 /// `source_thread_id` of a timer created through the agent tool.
 pub const AGENT_SOURCE_THREAD: &str = "orkestr:agent";
 
@@ -226,7 +234,7 @@ pub(crate) async fn agent_timer_create(
             Err(AgentTimerRefusal::Conflict)
         };
     }
-    owner_stop::check_replacement(tx, owner, conversation, new.label).await?;
+    owner_stop::check_replacement(tx, owner, conversation, new).await?;
     let now_ms = store_clock(tx).await?;
     let receipt = import_for_in(
         tx,
