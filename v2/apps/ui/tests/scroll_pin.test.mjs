@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import puppeteer from 'puppeteer';
 import { installPin, THRESHOLD } from '../src/scroll_pin.mjs';
 
 function fakeEnv() {
@@ -39,12 +41,27 @@ test('scrolling up releases the pin; returning or jumping restores it', () => {
   assert.ok(pin.pinned());
 });
 
-test('focusing a request releases the pin before the scroll event', () => {
-  const { env, fire } = fakeEnv(), el = fakeElement();
-  const pin = installPin(el, env);
-  el.querySelector = () => ({});
-  el.scrollTop = 100;
-  fire();
-  assert.equal(el.scrollTop, 100);
-  assert.equal(pin.pinned(), false);
+test('focusing a request releases the pin before the scroll event', async t => {
+  const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div id="transcript" style="height: 400px; overflow: auto">
+      <section class="request-thread-context" tabindex="-1">Request context</section>
+      <div style="height: 800px">Transcript history</div>
+    </div>
+  `);
+  const source = await readFile(new URL('../src/scroll_pin.mjs', import.meta.url), 'utf8');
+  await page.addScriptTag({ content: source.replaceAll('export ', '') });
+  const result = await page.evaluate(async () => {
+    const transcript = document.getElementById('transcript');
+    const request = transcript.firstElementChild;
+    const pin = installPin(transcript);
+    request.focus({ preventScroll: true });
+    request.scrollIntoView({ block: 'start' });
+    transcript.append('New message');
+    await Promise.resolve();
+    return { focused: document.activeElement === request, top: transcript.scrollTop, pinned: pin.pinned() };
+  });
+  assert.deepEqual(result, { focused: true, top: 0, pinned: false });
 });
