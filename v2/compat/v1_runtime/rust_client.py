@@ -501,7 +501,7 @@ class RustClient:
         read = {"/ledger/whatsapp-activity": (), "/ledger/whatsapp-status": (), "": ("after", "limit"), "/window": (), "/execution": ("run_id",),
                 "/fast/execution": ("run_id",), "/accepted-results": ("after_sequence", "limit"),
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
-                "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": ("include_goal_footer",), "/ledger/whatsapp/goals": (),
+                "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": ("include_goal_footer", "include_default_model"),
                 "/timer-digests": ("limit",), "/posts": ("pending", "limit"),
                 "/thread-ask-inputs": ("after_sequence", "limit"),
                 "/ledger/whatsapp/tasks": (), "/ledger/whatsapp/goals": ()}
@@ -536,7 +536,7 @@ class RustClient:
         for key, value in query:
             if key in ("run_id", "message_id"):
                 identity(value)
-            elif key in ("pending", "include_goal_footer"):
+            elif key in ("pending", "include_goal_footer", "include_default_model"):
                 require(value == "true", "query_refused")
             elif key == "include":
                 # ORK-896: task ledger system continuations with timer inputs.

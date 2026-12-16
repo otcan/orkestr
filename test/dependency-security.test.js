@@ -39,9 +39,9 @@ test("framework and upload dependencies stay above the reviewed security floors"
   for (const [packagePath, entry] of Object.entries(lock.packages)) {
     if (packagePath.endsWith("/node_modules/@modelcontextprotocol/sdk")) assert.equal(entry.version, "1.32.1", packagePath);
   }
-  // GHSA-587h-7wmj-h5pm: vite 7.3.7 (transitive via the Angular build, pinned by override).
+  // GHSA-587h-7wmj-h5pm and GHSA-p4f5-76q4-ffq7: Vite is pinned by override.
   for (const [packagePath, entry] of Object.entries(lock.packages)) {
-    if (packagePath.endsWith("node_modules/vite")) assert.equal(entry.version, "7.3.7", packagePath);
+    if (packagePath.endsWith("node_modules/vite")) assert.equal(entry.version, "7.3.8", packagePath);
   }
   // GHSA-wq5f-xc86-pv6w (bundled librsvg): sharp 0.35.5 or later.
   const [sharpMajor, sharpMinor, sharpPatch] = versionAt("node_modules/sharp").split(".").map(Number);

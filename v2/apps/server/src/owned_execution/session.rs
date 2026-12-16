@@ -2,7 +2,7 @@
 use super::*;
 use orkestr_runtime::{containment::ReapedBroker, execution::ReadyCodex};
 use orkestr_v2_application::runtime::{RuntimeStore, RuntimeStoreError};
-use orkestr_v2_contracts::ExecutionPhase;
+use orkestr_v2_contracts::{ExecutionFailureClass, ExecutionPhase};
 use std::time::Instant;
 
 enum SessionExit {
@@ -124,7 +124,7 @@ impl ConfiguredExecution {
             .map_err(|_| "execution control registration refused")?;
         let mut steering = steering::RunningSteering::register(&run_control, steering_authority)?;
         let mut budget = self.config.execution_budget.start(Instant::now());
-        loop {
+        let model_rejected = loop {
             self.maintain(heartbeat).await?;
             // Parent Stop serializes against both its own pump and a bounded
             // Worker step. Lock order is always Deep then Worker.
@@ -265,7 +265,7 @@ impl ConfiguredExecution {
                     if current.phase == ExecutionPhase::Completed {
                         continue;
                     }
-                    break;
+                    break false;
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(100)) => {},
@@ -285,7 +285,9 @@ impl ConfiguredExecution {
                 }
                 // Drop only this owned child. CancelRequested remains unknown;
                 // killing a local helper is never reported as provider Stopped.
-                break;
+                break status.failure.is_some_and(|failure| {
+                    failure.class == ExecutionFailureClass::ModelUnavailable
+                });
             }
             // The Deep turn is still running: keep at least ten minutes of work
             // time up to the window's lifetime ceiling before any deadline stop.
@@ -400,10 +402,15 @@ impl ConfiguredExecution {
                 _ = tokio::time::sleep(Duration::from_millis(10)) => {},
                 _ = shutdown.changed() => {},
             }
-        }
+        };
         self.drain_worker(&mut worker, heartbeat).await?;
         let _ = authority.revoke();
         drop(pump);
+        if model_rejected && self.window.is_some() {
+            // End companion custody now so normal server reconciliation can
+            // settle the failed window as soon as the original leases lapse.
+            return Err("provider rejected the model");
+        }
         Ok(SessionExit::Shutdown)
     }
 }

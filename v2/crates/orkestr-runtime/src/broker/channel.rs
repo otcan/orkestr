@@ -464,6 +464,14 @@ impl BrokerChannel {
                 self.active_turn = Some(turn.to_owned());
             }
         }
+        if self.execution_claimed
+            && self.active_turn.is_none()
+            && !self.cancellation_pending
+            && frame.pointer("/error/class").and_then(Value::as_str) == Some("model_unavailable")
+        {
+            // Correlated turn/start rejection: no native turn ID was issued.
+            self.terminal_observed = true;
+        }
         self.pending = None;
         self.cancellation_pending = false;
         if self.offline.result_pending {

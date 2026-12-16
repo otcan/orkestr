@@ -257,6 +257,7 @@ pub(super) fn failure_class_name(
     use orkestr_v2_contracts::ExecutionFailureClass as Class;
     match class {
         Class::Policy => "policy",
+        Class::ModelUnavailable => "model_unavailable",
         Class::Authentication => "authentication",
         Class::Quota => "quota",
         Class::Billing => "billing",
@@ -269,6 +270,7 @@ pub(super) fn failure_class(value: &str) -> Option<orkestr_v2_contracts::Executi
     use orkestr_v2_contracts::ExecutionFailureClass as Class;
     Some(match value {
         "policy" => Class::Policy,
+        "model_unavailable" => Class::ModelUnavailable,
         "authentication" => Class::Authentication,
         "quota" => Class::Quota,
         "billing" => Class::Billing,

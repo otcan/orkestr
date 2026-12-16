@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 #[cfg(test)]
 mod capacity_tests;
 mod clip;
+mod failure;
 #[cfg(test)]
 mod model_tests;
 mod models;
@@ -13,6 +14,7 @@ mod models;
 mod plan_tests;
 mod text;
 pub use clip::CLIPPED_NOTE;
+use failure::{error_class, TurnErrorClass};
 pub use text::ASYNC_QUESTION_PREFIX;
 
 /// One fresh owned native thread and one submitted request, never a resumed
@@ -37,6 +39,7 @@ pub struct TurnStream {
     capacity_hold: Option<bool>,
     /// The native turn produced its first model item or text.
     activity: bool,
+    model_replay_fenced: bool,
     /// Runtime's own stall interrupt (never a Core stop) and its reply.
     watchdog: Option<u64>,
     watchdog_acked: bool,
@@ -72,6 +75,7 @@ impl TurnStream {
             suppress_started: false,
             capacity_hold: None,
             activity: false,
+            model_replay_fenced: false,
             watchdog: None,
             watchdog_acked: false,
             deferred: None,
@@ -248,6 +252,10 @@ impl TurnStream {
         }
         Ok(())
     }
+    pub(crate) fn fence_model_replay(&mut self) {
+        self.model_replay_fenced = true;
+    }
+
     pub fn receive(&mut self, line: &str) -> Result<(), Blocker> {
         if self.poisoned {
             return Err(Blocker::Protocol);
@@ -329,9 +337,14 @@ impl TurnStream {
                 if value.get("result").is_some() || self.started || self.terminal.is_some() {
                     return Err(Blocker::Protocol);
                 }
+                let event = if error["class"] == "model_unavailable" {
+                    self.model_unavailable(error)
+                } else {
+                    ProviderEvent::Failed
+                };
                 self.acknowledged = true;
-                self.terminal = Some(ProviderEvent::Failed);
-                return self.queue(ProviderEvent::Failed);
+                self.terminal = Some(event.clone());
+                return self.queue(event);
             }
             let turn = value.pointer("/result/turn").ok_or(Blocker::Protocol)?;
             self.turn_id(text(turn, "id")?)?;
@@ -441,7 +454,9 @@ impl TurnStream {
             "failed" => error_class(turn)?,
             // Only the policy class rides on an interrupted turn.
             "interrupted" => match error_class(turn)? {
-                TurnErrorClass::Capacity => return Err(Blocker::Protocol),
+                TurnErrorClass::Capacity | TurnErrorClass::ModelUnavailable => {
+                    return Err(Blocker::Protocol);
+                }
                 class => class,
             },
             _ => TurnErrorClass::None,
@@ -458,6 +473,9 @@ impl TurnStream {
             // The broker's closed policy class becomes an owner policy notice.
             // Only Runtime's own stall interrupt turns into the policy
             // failure; an owner stop that ended the same turn stays a stop.
+            "failed" if class == TurnErrorClass::ModelUnavailable => {
+                self.model_unavailable(&turn["error"])
+            }
             "failed" if policy => {
                 ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::Policy)
             }
@@ -511,28 +529,21 @@ impl TurnStream {
         }
         self.queue(event)
     }
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TurnErrorClass {
-    None,
-    Capacity,
-    Policy,
-}
-
-/// The broker's closed failure evidence: absent, `capacity`, or `policy`.
-fn error_class(turn: &Value) -> Result<TurnErrorClass, Blocker> {
-    match turn.get("error") {
-        None | Some(Value::Null) => Ok(TurnErrorClass::None),
-        Some(Value::Object(error)) if error.len() == 1 => {
-            match error.get("class").and_then(Value::as_str) {
-                Some("capacity") => Ok(TurnErrorClass::Capacity),
-                Some("policy") => Ok(TurnErrorClass::Policy),
-                _ => Err(Blocker::Protocol),
-            }
+    fn model_unavailable(&mut self, error: &Value) -> ProviderEvent {
+        if let Some(model) = error["model"].as_str().filter(|model| {
+            !self.model_replay_fenced
+                && !self.interrupt_claimed
+                && !self.activity
+                && !self.suppress_started  // a capacity fallback already retried this run
+                && !self.text.asked_question()
+                && orkestr_v2_contracts::valid_observed_model(model)
+        }) {
+            self.models.record_refused(model.to_owned());
         }
-        Some(_) => Err(Blocker::Protocol),
+        ProviderEvent::FailedWith(orkestr_v2_contracts::ExecutionFailureClass::ModelUnavailable)
     }
 }
+
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, Blocker> {
     value
         .get(key)
