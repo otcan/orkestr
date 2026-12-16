@@ -340,6 +340,9 @@ fn stale_text(note: Option<&str>) -> String {
 }
 
 fn other_text(receipt: &LedgerReceipt) -> String {
+    if receipt.kind == "request.cancel" && receipt.applied {
+        return "Removed from Needs you.".into();
+    }
     let state = receipt
         .task
         .as_ref()

@@ -115,6 +115,7 @@ async fn blocked_page_does_not_starve_later_work_and_wrap_survives_restart() {
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: first_request.unwrap(),
             reason: Some("Synthetic prerequisite removed.".into()),
+            expected_request_revision: None,
         }),
     )
     .await

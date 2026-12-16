@@ -1,4 +1,5 @@
 use crate::ledger::{
+    query::NO_LATER_OWNER_CHAT,
     task_status::task_display_columns,
     task_wait_label::{current_wait, task_wait_label},
 };
@@ -156,7 +157,7 @@ pub(super) fn open_task_facts() -> String {
 pub(super) fn card_count() -> String {
     format!(
         "SELECT count(*) FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?3
-             AND r.state='open' AND {UNEXPIRED}"
+             AND r.state='open' AND {UNEXPIRED} AND {NO_LATER_OWNER_CHAT}"
     )
 }
 
@@ -166,6 +167,7 @@ pub(super) fn request_scan() -> String {
          FROM ledger_requests r
          WHERE r.owner_id=?1 AND r.number>?3 AND r.state IN ('open','response_received')
             AND r.conversation_id IN (SELECT conversation_id FROM visible)
+            AND {NO_LATER_OWNER_CHAT}
          ORDER BY r.number LIMIT ?4"
     ))
 }

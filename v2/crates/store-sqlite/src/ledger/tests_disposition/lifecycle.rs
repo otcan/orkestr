@@ -375,6 +375,7 @@ async fn internal_work_cannot_contradict_owner_requests_or_recorded_conditions()
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: request.id,
             reason: Some("Synthetic question withdrawn".into()),
+            expected_request_revision: None,
         }),
     )
     .await

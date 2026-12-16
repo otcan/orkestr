@@ -123,6 +123,7 @@ async fn one_quote_with_two_canonical_questions_is_not_disambiguated_by_closing_
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: second.id,
             reason: Some("The second question is no longer needed.".into()),
+            expected_request_revision: None,
         }),
     )
     .await

@@ -126,6 +126,7 @@ impl Store {
                 LedgerCommand::RequestCancel(RequestCancel {
                     request_id,
                     reason: cancel.reason,
+                    expected_request_revision: None,
                 })
             }
         };

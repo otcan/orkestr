@@ -47,6 +47,7 @@ async fn agent_commands_need_enrollment_and_owner_writes_need_a_browser_session(
     let cancel = LedgerCommand::RequestCancel(RequestCancel {
         request_id: r2.id,
         reason: None,
+        expected_request_revision: None,
     });
     assert!(lab.owner("x1", cancel).await.unwrap().applied);
     assert!(lab.owner("done", complete(task)).await.unwrap().applied);
