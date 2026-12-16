@@ -199,6 +199,9 @@ pub fn ChatSettings(
                         }
                         "Show routine work summaries in WhatsApp replies"
                     }
+                    if current.goal_footer.is_none() {
+                        p { class: "field-help", "Uses the WhatsApp binding’s default until you save a choice." }
+                    }
                     button { r#type: "submit", disabled: busy(), if busy() { "Saving…" } else { "Save settings" } }
                     if !pending.is_empty() { p { role: "status", class: "settings-status", "{pending}" } }
                 }

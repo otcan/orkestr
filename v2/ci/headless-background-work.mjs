@@ -39,13 +39,12 @@ export async function backgroundWork({ page, state, origin }) {
     .find(button => button.textContent === 'Chat settings'));
   await openSettings.asElement().click();
   await page.waitForSelector('form[aria-label="Thread settings"]');
-  await page.waitForSelector(`${panel} > button[aria-expanded=false]`, { visible: true });
+  await page.waitForSelector(`${panel} [data-follow-ups]`, { visible: true });
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}/settings`);
-  assert.equal(limitsReads(), before, 'closed settings do not load background-work controls');
+  assert.equal(limitsReads(), before + 1, 'opening settings loads the limits once');
   assert.equal(settings.writes.length, 0);
   assert.equal(state.ledgerPosts.length, posts);
 
-  await visibleClick(page, `${panel} > button[aria-expanded=false]`);
   await text(panel, 'Automatic follow-ups on');
   await visibleClick(page, `${panel} [data-follow-ups]`);
   await text(panel, 'Automatic follow-ups off');
@@ -56,7 +55,6 @@ export async function backgroundWork({ page, state, origin }) {
   assert.deepEqual(settings.writes.at(-1), { limits: { per_hour: 3, per_day: 3, max_hops: 3 } });
 
   await visibleClick(page, '.chat-settings-advanced > summary');
-  await visibleClick(page, `${goalSettings} > button[aria-expanded=false]`);
   await text(policy, '2 used of a lifetime limit of 7');
   assert.equal(goal.continuous.max_wakes, 7, 'opening settings preserves the owner’s existing cap');
   assert.equal(goal.continuous.wakes_used, 2, 'opening settings preserves lifetime usage');

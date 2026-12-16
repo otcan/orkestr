@@ -5,6 +5,9 @@ export async function chatModelSettings({ page, state, origin }) {
   const path = `/api/v2/conversations/${A}/settings`;
   const prior = state.settings;
   const taskCenter = state.taskCenter;
+  const followUps = { thread: A, limits: { per_hour: 6, per_day: 24, max_hops: 3 }, writes: [] };
+  state.taskCenter = { threads: [{ conversation: { id: A, title: 'Assistant' }, enrolled: false, goals: [] }],
+    rows: [], iterationSettings: followUps };
   const writes = state.settingsPuts.length;
   await page.goto(`${origin}/#conversation/${A}`);
   await page.waitForSelector('#composer');
@@ -21,6 +24,7 @@ export async function chatModelSettings({ page, state, origin }) {
   assert.deepEqual(await page.$$eval('#settings-effort option', options => options.map(o => o.value)),
     ['', 'medium', 'high']);
   await page.select('#settings-model', 'synthetic-next-model');
+  await page.waitForSelector('#settings-effort option[value="xhigh"]');
   assert.deepEqual(await page.$$eval('#settings-effort option', options => options.map(o => o.value)),
     ['', 'high', 'xhigh']);
   await page.select('#settings-effort', 'xhigh');
@@ -53,16 +57,11 @@ export async function chatModelSettings({ page, state, origin }) {
   await page.waitForFunction(() => document.querySelector('.settings-status')?.textContent.includes('revision 5'));
   assert.equal(state.settingsPuts.at(-1).goal_footer, false);
 
-  const followUps = { thread: A, limits: { per_hour: 6, per_day: 24, max_hops: 3 }, writes: [] };
-  state.taskCenter = { threads: [{ conversation: { id: A, title: 'Assistant' }, enrolled: false, goals: [] }],
-    rows: [], iterationSettings: followUps };
-  await page.click('.background-work-settings > button');
   await page.waitForSelector('[data-follow-ups]', { visible: true });
   await page.click('[data-follow-ups]');
   await page.waitForFunction(() => document.querySelector('.background-work-settings')?.textContent.includes('Automatic follow-ups off'));
   assert.deepEqual(followUps.writes, [{ limits: { per_hour: 0, per_day: 0, max_hops: 0 } }]);
   assert.equal(await page.$('[data-goal-updates]'), null);
-  state.taskCenter = taskCenter;
 
   await page.click(`${advanced} > summary`);
   await page.waitForSelector(`${advanced}[open] #settings-provider`, { visible: true });
@@ -78,5 +77,6 @@ export async function chatModelSettings({ page, state, origin }) {
   await page.click(`${advanced} > summary`);
   await page.waitForSelector('#settings-custom-model', { visible: true });
   state.catalogUnavailable = false;
+  state.taskCenter = taskCenter;
   state.settings = prior;
 }

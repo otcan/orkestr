@@ -181,6 +181,10 @@ export async function conversationApi(state, req, res, url) {
     { id: 'synthetic-model', efforts: ['medium', 'high'] },
     { id: 'synthetic-next-model', efforts: ['high', 'xhigh'] },
   ] });
+  if (rest === '/ledger/system-limits' && req.method === 'GET') {
+    const defaults = { per_hour: 6, per_day: 24, max_hops: 3 };
+    return json(res, 200, { limits: defaults, overridden: false, defaults });
+  }
   if (rest === '/settings' && req.method === 'GET') {
     const { default_model, ...settings } = state.settings;
     const includeDefault = q.get('include_default_model') === 'true';

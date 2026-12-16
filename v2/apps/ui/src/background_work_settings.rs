@@ -1,4 +1,4 @@
-//! Owner settings for one enrolled thread. Each write changes one existing
+//! Owner background-work settings for one conversation. Each write changes one existing
 //! control. Enabling the thread never selects a standing task or spends a wake.
 use crate::{task_center_client, task_center_controller::TaskCenterAccess, transport};
 use dioxus::prelude::*;
@@ -89,7 +89,6 @@ pub fn BackgroundWorkSettings(
     #[props(default)] goals: bool,
 ) -> Element {
     let mut access = use_context::<TaskCenterAccess>();
-    let mut open = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut current = use_signal(|| None::<Settings>);
     let mut error = use_signal(|| None::<String>);
@@ -127,6 +126,7 @@ pub fn BackgroundWorkSettings(
             }
         });
     });
+    use_future(move || async move { submit.call(None) });
     let off = LedgerSystemLimits {
         per_hour: 0,
         per_day: 0,
@@ -135,53 +135,43 @@ pub fn BackgroundWorkSettings(
     rsx! {
         section { class: if goals { "background-goal-settings" } else { "background-work-settings" },
             "aria-label": if goals { "Goal tracking settings" } else { "Background work settings" },
-            button { r#type: "button", "aria-expanded": open(), disabled: busy(),
-                onclick: move |_| {
-                    open.toggle();
-                    if open() {
-                        current.set(None);
-                        submit.call(None);
-                    }
-                }, if goals { "Goal tracking" } else { "Background work" }
-            }
-            if open() {
-                if busy() { p { role: "status", "Checking settings…" } }
-                if let Some(message) = error() { p { role: "alert", "{message}" } }
-                if let Some(Settings::Goals(enabled)) = current() {
-                    div { role: "status",
-                        if enabled { "Goal tracking on" } else { "Goal tracking off" }
-                    }
-                    p { "Goal tracking lets the agent update thread goals and is required to enable continuous work." }
-                    button { r#type: "button", disabled: busy(), "data-goal-updates": "true",
-                        onclick: move |_| submit.call(Some(Change::Goals(!enabled))),
-                        if enabled { "Disable goal tracking" } else { "Enable goal tracking" }
-                    }
-                    crate::background_work_policy::ContinuousPolicies { conversation: conversation.clone(), enabled }
-                    crate::ledger_controller::LedgerFeedback { thread: Some(conversation.to_string()) }
+            h3 { if goals { "Goal tracking" } else { "Background work limits" } }
+            if busy() { p { role: "status", "Checking settings…" } }
+            if let Some(message) = error() { p { role: "alert", "{message}" } }
+            if let Some(Settings::Goals(enabled)) = current() {
+                div { role: "status",
+                    if enabled { "Goal tracking on" } else { "Goal tracking off" }
                 }
-                if let Some(Settings::Limits(LedgerSystemLimitsView { limits, .. })) = current() {
-                    if limits.disabled() {
-                        {
-                            let cap = bounded(limits);
-                            rsx! {
-                                p { role: "status", "Automatic follow-ups off" }
-                                button { r#type: "button", disabled: busy(), "data-follow-ups": "true",
-                                    onclick: move |_| submit.call(Some(Change::Limits(cap))),
-                                    "Allow up to {cap.per_hour} per hour, {cap.per_day} per day, {cap.max_hops} in a row"
-                                }
+                p { "Goal tracking lets the agent update thread goals and is required to enable continuous work." }
+                button { r#type: "button", disabled: busy(), "data-goal-updates": "true",
+                    onclick: move |_| submit.call(Some(Change::Goals(!enabled))),
+                    if enabled { "Disable goal tracking" } else { "Enable goal tracking" }
+                }
+                crate::background_work_policy::ContinuousPolicies { conversation: conversation.clone(), enabled }
+                crate::ledger_controller::LedgerFeedback { thread: Some(conversation.to_string()) }
+            }
+            if let Some(Settings::Limits(LedgerSystemLimitsView { limits, .. })) = current() {
+                if limits.disabled() {
+                    {
+                        let cap = bounded(limits);
+                        rsx! {
+                            p { role: "status", "Automatic follow-ups off" }
+                            button { r#type: "button", disabled: busy(), "data-follow-ups": "true",
+                                onclick: move |_| submit.call(Some(Change::Limits(cap))),
+                                "Allow up to {cap.per_hour} per hour, {cap.per_day} per day, {cap.max_hops} in a row"
                             }
                         }
-                    } else {
-                        p { role: "status",
-                            "Automatic follow-ups on · {limits.per_hour} per hour, {limits.per_day} per day, {limits.max_hops} in a row"
-                        }
-                        button { r#type: "button", disabled: busy(), "data-follow-ups": "true",
-                            onclick: move |_| submit.call(Some(Change::Limits(off))), "Disable automatic follow-ups"
-                        }
+                    }
+                } else {
+                    p { role: "status",
+                        "Automatic follow-ups on · {limits.per_hour} per hour, {limits.per_day} per day, {limits.max_hops} in a row"
+                    }
+                    button { r#type: "button", disabled: busy(), "data-follow-ups": "true",
+                        onclick: move |_| submit.call(Some(Change::Limits(off))), "Disable automatic follow-ups"
                     }
                 }
-                button { r#type: "button", disabled: busy(), onclick: move |_| submit.call(None), "Refresh settings" }
             }
+            button { r#type: "button", disabled: busy(), onclick: move |_| submit.call(None), "Refresh settings" }
         }
     }
 }
