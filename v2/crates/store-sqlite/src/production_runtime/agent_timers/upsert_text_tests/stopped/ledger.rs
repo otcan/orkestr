@@ -162,7 +162,18 @@ async fn stopped_ledger_work_fences_a_timer_with_a_new_label_schedule_and_instru
     let independent_turn = owner_turn(&f, &c, "independent-task").await;
     goal_progress(&f, &c, &g, goal, "independent-progress").await;
     let independent_task = new_task(&f, &c, &g, "inventory").await;
+    assert_ne!(independent_task, task);
     share_mandate(&f, independent_task, goal, &turn).await;
+    let same_instruction = upsert(
+        "report-under-new-task",
+        "Renamed report check",
+        due + 120_000,
+        "Check the report.",
+    );
+    assert_eq!(
+        f.store.create_agent_timer(&g, &c, &same_instruction).await,
+        refused("agent_timer_owner_stopped")
+    );
     let unrelated = upsert("inventory", "Inventory check", due, "Check the inventory.");
     assert!(
         f.store
