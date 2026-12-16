@@ -85,3 +85,56 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
     assert!(detail.durable_authority);
     finish(&f, &c, &turn, "Done.", "daily-restart").await;
 }
+
+#[tokio::test]
+async fn owner_can_request_a_replacement_for_a_terminal_stopped_timer() {
+    let f = setup().await;
+    let c = f.conversation.clone();
+    let g = grant(&f, &c).await;
+    let original = armed_watcher(&f, &c, &g).await;
+    let due = next_due(&f, original).await;
+    let replacement = upsert("restart-watcher", "Watcher", due, "Check.");
+
+    write_input(
+        &f,
+        &c,
+        "before-stop",
+        "Restart Watcher.",
+        InputAuthor::Owner,
+    )
+    .await;
+    terminal_stop(&f, original).await;
+    let stale = next_turn(&f, &c, "before-stop").await;
+    assert_eq!(
+        f.store.upsert_agent_timer(&g, &c, &replacement).await,
+        refused("agent_timer_owner_stopped")
+    );
+    finish(&f, &c, &stale, "Done.", "before-stop").await;
+
+    write_input(&f, &c, "after-stop", "Restart Watcher.", InputAuthor::Owner).await;
+    let restart = next_turn(&f, &c, "after-stop").await;
+    let restarted = f
+        .store
+        .upsert_agent_timer(&g, &c, &replacement)
+        .await
+        .unwrap();
+    assert!(restarted.changed);
+    assert_ne!(restarted.timer.namespace, original);
+    assert_eq!(restarted.timer.state, "enabled");
+    assert_eq!(
+        f.store
+            .dormant_timer_receipt(&f.token, &f.owner, original)
+            .await
+            .unwrap()
+            .state,
+        TimerState::Stopped
+    );
+    finish(&f, &c, &restart, "Done.", "after-stop").await;
+
+    let later = owner_turn(&f, &c, "after-restart").await;
+    let edit = upsert("watcher-schedule", "Watcher", due + 60_000, "Check.");
+    let edited = f.store.upsert_agent_timer(&g, &c, &edit).await.unwrap();
+    assert_eq!(edited.timer.namespace, restarted.timer.namespace);
+    assert!(edited.changed);
+    finish(&f, &c, &later, "Done.", "after-restart").await;
+}

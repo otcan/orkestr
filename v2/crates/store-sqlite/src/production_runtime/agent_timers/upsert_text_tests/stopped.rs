@@ -6,6 +6,8 @@ use orkestr_v2_contracts::{ExecutionControlRequest, InputAuthor, MessageInput};
 
 #[path = "stopped/ledger.rs"]
 mod ledger;
+#[path = "stopped/noop.rs"]
+mod noop;
 #[path = "stopped/owner_request.rs"]
 mod owner_request;
 

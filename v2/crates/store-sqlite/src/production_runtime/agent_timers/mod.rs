@@ -217,6 +217,7 @@ async fn settle(
     key: &MutationKey<'_>,
 ) -> R<Step<AgentTimerReceipt>> {
     let owner = &caller.owner;
+    let fresh = matches!(&step, Ok(Mutation::Fresh { .. }));
     let (namespace, changed, outcome, snapshot) = match step {
         Ok(Mutation::Fresh {
             namespace,
@@ -245,7 +246,7 @@ async fn settle(
             }
         }
     };
-    if changed {
+    if fresh {
         // Creates have always checked the body. Moves and controls replay by key.
         let digest = if outcome == UPSERTED {
             None
