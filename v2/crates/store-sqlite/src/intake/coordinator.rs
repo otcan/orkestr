@@ -85,7 +85,7 @@ pub(super) async fn disposition(
     Ok((retired == InputRetirement::Retired).then_some(InputDisposition::CoordinatorAttached))
 }
 
-fn contains_note(text: &str, whatsapp: bool) -> bool {
+pub(crate) fn contains_note(text: &str, whatsapp: bool) -> bool {
     if note_header(text, whatsapp) {
         return true;
     }

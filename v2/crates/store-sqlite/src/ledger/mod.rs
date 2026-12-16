@@ -60,6 +60,7 @@ pub(crate) mod goal_recovery;
 mod goal_recovery_evidence;
 mod goals;
 mod iteration_setup;
+mod needs_you_chat;
 pub use iteration_setup::{IterationPlan, IterationSetup, IterationSetupView};
 mod observe;
 pub(crate) mod orientation;

@@ -15,7 +15,6 @@ const NEEDS_YOU: &str = "WHERE r.owner_id=?1 AND r.state IN ('open','response_re
  AND NOT (r.blocking=0 AND EXISTS(SELECT 1 FROM ledger_work_attention a
   WHERE a.owner_id=r.owner_id AND a.request_id=r.id AND a.request_revision=r.revision
    AND a.dormant_ms IS NOT NULL))";
-pub(super) const NO_LATER_OWNER_CHAT: &str = include_str!("needs_you_chat.sql");
 const OLDEST_FIRST: &str = "r.created_ms, r.number";
 const PRIORITY_FIRST: &str =
     "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";
@@ -63,7 +62,14 @@ fn fit_card_bytes(items: &mut Vec<NeedsYouRequest>) -> Result<()> {
     Ok(())
 }
 
-async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYouRequest>> {
+async fn needs_you(
+    c: &mut Conn,
+    owner: &str,
+    order: &str,
+    latest_chat: &str,
+) -> Result<Vec<NeedsYouRequest>> {
+    let reminder =
+        super::needs_you_chat::reminder_needed("json_extract(?3,'$.'||r.conversation_id)");
     let rows = sqlx::query(&format!(
         "{UNLISTED_CONVERSATIONS}
          SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title,
@@ -72,10 +78,11 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
          LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
          LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id
          {GOAL_REVIEW_JOIN}
-         {NEEDS_YOU} AND {NO_LATER_OWNER_CHAT} ORDER BY {order} LIMIT ?2"
+         {NEEDS_YOU} AND {reminder} ORDER BY {order} LIMIT ?2"
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
+        .bind(latest_chat)
         .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
@@ -181,16 +188,21 @@ impl Store {
     ) -> Result<NeedsYouSnapshot> {
         let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
         let me = owner.to_string();
-        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST).await?;
+        let latest_chat = super::needs_you_chat::latest(&mut tx, &me, None).await?;
+        let latest_chat = serde_json::to_string(&latest_chat).map_err(unavailable)?;
+        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST, &latest_chat).await?;
         attach_question_anchors(&mut tx, &me, &mut items).await?;
         fit_card_bytes(&mut items)?;
+        let reminder =
+            super::needs_you_chat::reminder_needed("json_extract(?2,'$.'||r.conversation_id)");
         let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
             "{UNLISTED_CONVERSATIONS}
              SELECT r.conversation_id,count(*),count(g.id) FILTER (WHERE r.blocking=0)
              FROM ledger_requests r {GOAL_REVIEW_JOIN}
-             {NEEDS_YOU} AND {NO_LATER_OWNER_CHAT} GROUP BY r.conversation_id"
+             {NEEDS_YOU} AND {reminder} GROUP BY r.conversation_id"
         ))
         .bind(&me)
+        .bind(&latest_chat)
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
@@ -225,7 +237,9 @@ impl Store {
         let c: &mut Conn = &mut tx;
         let me = owner.to_string();
         let now = now_ms();
-        let needs_you = needs_you(c, &me, PRIORITY_FIRST)
+        let latest_chat = super::needs_you_chat::latest(c, &me, None).await?;
+        let latest_chat = serde_json::to_string(&latest_chat).map_err(unavailable)?;
+        let needs_you = needs_you(c, &me, PRIORITY_FIRST, &latest_chat)
             .await?
             .into_iter()
             .map(|item| NeedsYouItem {

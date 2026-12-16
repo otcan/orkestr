@@ -1,5 +1,5 @@
 use crate::ledger::{
-    query::NO_LATER_OWNER_CHAT,
+    needs_you_chat::reminder_needed,
     task_status::task_display_columns,
     task_wait_label::{current_wait, task_wait_label},
 };
@@ -155,19 +155,21 @@ pub(super) fn open_task_facts() -> String {
 }
 
 pub(super) fn card_count() -> String {
+    let reminder = reminder_needed("?4");
     format!(
         "SELECT count(*) FROM ledger_requests r WHERE r.owner_id=?1 AND r.conversation_id=?3
-             AND r.state='open' AND {UNEXPIRED} AND {NO_LATER_OWNER_CHAT}"
+             AND r.state='open' AND {UNEXPIRED} AND {reminder}"
     )
 }
 
 pub(super) fn request_scan() -> String {
+    let reminder = reminder_needed("json_extract(?5,'$.'||r.conversation_id)");
     visible(&format!(
         "SELECT r.number,r.revision,r.state,NOT {UNEXPIRED} AS expired
          FROM ledger_requests r
          WHERE r.owner_id=?1 AND r.number>?3 AND r.state IN ('open','response_received')
             AND r.conversation_id IN (SELECT conversation_id FROM visible)
-            AND {NO_LATER_OWNER_CHAT}
+            AND {reminder}
          ORDER BY r.number LIMIT ?4"
     ))
 }

@@ -193,6 +193,62 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 }
 
 #[tokio::test]
+async fn needs_you_uses_coordinator_routed_chat_and_ignores_relay_notes() {
+    let case = LedgerCase::new().await;
+    let session = Uuid::new_v4();
+    let (store, _) = pin(&case, session);
+    let now = seconds();
+    beat(&case, session, now, now + 120);
+    let question = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO ledger_requests(id,owner_id,conversation_id,number,request_key,kind,question,
+           after_answer,blocking,state,revision,delivery,created_ms,updated_ms)
+         VALUES(?,?,?,1,'sample-question','information','Which address?','Continue the sample.',
+           1,'open',1,'web_only',?4,?4)",
+    )
+    .bind(question)
+    .bind(case.owner().to_string())
+    .bind(case.home().to_string())
+    .bind(now as i64 * 1000 - 1)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let note = request(
+        "sample-peer-note",
+        "[WhatsApp: Example]\n\nName: [Peer note pn-example]\n\nStatus update",
+    );
+    assert_eq!(
+        post(&case, &store, case.adapter(), case.home(), note)
+            .await
+            .receipt
+            .disposition,
+        None
+    );
+    let snapshot = store
+        .ledger_needs_you(case.browser(), case.owner())
+        .await
+        .unwrap();
+    assert_eq!((snapshot.items.len(), snapshot.total), (1, 1));
+
+    let reply = request("sample-owner-chat", "Use the sample address.");
+    assert_eq!(
+        post(&case, &store, case.adapter(), case.home(), reply)
+            .await
+            .receipt
+            .disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    let snapshot = store
+        .ledger_needs_you(case.browser(), case.owner())
+        .await
+        .unwrap();
+    assert!(snapshot.items.is_empty());
+    assert_eq!(snapshot.total, 0);
+    case.finish().await;
+}
+
+#[tokio::test]
 async fn coordinator_retires_web_replies_with_the_stored_quote() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();

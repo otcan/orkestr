@@ -191,6 +191,8 @@ async fn requests(
     counters: &mut Counters,
 ) -> Result<()> {
     let statement = sql::request_scan();
+    let latest_chat = super::super::needs_you_chat::latest(c, owner, None).await?;
+    let latest_chat = serde_json::to_string(&latest_chat).map_err(unavailable)?;
     let mut after = 0;
     loop {
         let rows: Vec<Request> = sqlx::query_as(&statement)
@@ -198,6 +200,7 @@ async fn requests(
             .bind(now)
             .bind(after)
             .bind(BATCH)
+            .bind(&latest_chat)
             .fetch_all(&mut *c)
             .await
             .map_err(unavailable)?;
