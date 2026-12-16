@@ -19,7 +19,8 @@ pub(super) async fn revision(
     let (ledger, goals, turns, run_disposition, brief, owner_input) = sqlx::query_as(
         "SELECT
           coalesce((SELECT max(sequence) FROM ledger_events WHERE owner_id=?1 AND conversation_id=?2),0),
-          coalesce((SELECT max(sequence) FROM ledger_goal_events WHERE owner_id=?1 AND conversation_id=?2),0),
+          coalesce((SELECT max(sequence) FROM ledger_goal_events
+                    WHERE owner_id=?1 AND conversation_id=?2 AND event<>?4),0),
           coalesce((SELECT max(sequence) FROM ledger_turn_disposition_events WHERE owner_id=?1 AND conversation_id=?2),0),
           coalesce((SELECT revision FROM ledger_turn_dispositions WHERE owner_id=?1 AND conversation_id=?2 AND run_id=?3),1),
           coalesce((SELECT revision FROM ledger_work_briefs WHERE owner_id=?1 AND conversation_id=?2),0),
@@ -29,6 +30,7 @@ pub(super) async fn revision(
     .bind(owner)
     .bind(here)
     .bind(run.to_string())
+    .bind(crate::conversation_resources::goal_footer::EVENT)
     .fetch_one(c)
     .await
     .map_err(unavailable)?;
