@@ -7,9 +7,9 @@ use super::{
     task_wait_label::{current_wait, task_wait_label},
     *,
 };
+use orkestr_v2_contracts::ledger::RECENT_VERIFIED_WORK_MS as RECENT_MS;
 use std::collections::BTreeSet;
 
-const RECENT_MS: i64 = 2 * 60 * 60 * 1000;
 const MAX_ROWS: usize = 5;
 
 #[derive(sqlx::FromRow, Default)]
