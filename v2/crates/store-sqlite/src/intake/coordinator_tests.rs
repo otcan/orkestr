@@ -1,5 +1,6 @@
 use super::*;
 use crate::production_runtime::ledger_fixture::LedgerCase;
+use orkestr_v2_contracts::ledger::{WhatsappLedgerItem, WhatsappLedgerReply};
 use orkestr_v2_contracts::{MessageRequest, OwnerInputSource};
 use serde_json::json;
 use std::{
@@ -193,20 +194,24 @@ async fn coordinator_retires_web_and_whatsapp_without_losing_accepted_history() 
 }
 
 #[tokio::test]
-async fn needs_you_uses_coordinator_routed_chat_and_ignores_relay_notes() {
+async fn needs_you_requires_scoped_answers_from_coordinator_routed_chat() {
     let case = LedgerCase::new().await;
     let session = Uuid::new_v4();
     let (store, _) = pin(&case, session);
     let now = seconds();
     beat(&case, session, now, now + 120);
-    let question = Uuid::new_v4().to_string();
+    let blocking = Uuid::new_v4().to_string();
+    let optional = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO ledger_requests(id,owner_id,conversation_id,number,request_key,kind,question,
            after_answer,blocking,state,revision,delivery,created_ms,updated_ms)
-         VALUES(?,?,?,1,'sample-question','information','Which address?','Continue the sample.',
-           1,'open',1,'web_only',?4,?4)",
+         VALUES(?1,?3,?4,1,'sample-address','information','Which address?','Continue the sample.',
+           1,'open',1,'web_only',?5,?5),
+          (?2,?3,?4,2,'sample-title','information','Which title?','Continue the sample.',
+           0,'open',1,'web_only',?5,?5)",
     )
-    .bind(question)
+    .bind(&blocking)
+    .bind(&optional)
     .bind(case.owner().to_string())
     .bind(case.home().to_string())
     .bind(now as i64 * 1000 - 1)
@@ -229,7 +234,7 @@ async fn needs_you_uses_coordinator_routed_chat_and_ignores_relay_notes() {
         .ledger_needs_you(case.browser(), case.owner())
         .await
         .unwrap();
-    assert_eq!((snapshot.items.len(), snapshot.total), (1, 1));
+    assert_eq!((snapshot.items.len(), snapshot.total), (2, 2));
 
     let reply = request("sample-owner-chat", "Use the sample address.");
     assert_eq!(
@@ -243,8 +248,31 @@ async fn needs_you_uses_coordinator_routed_chat_and_ignores_relay_notes() {
         .ledger_needs_you(case.browser(), case.owner())
         .await
         .unwrap();
-    assert!(snapshot.items.is_empty());
-    assert_eq!(snapshot.total, 0);
+    assert_eq!((snapshot.items.len(), snapshot.total), (2, 2));
+
+    let words = "2 Use the sample title.";
+    let mut scoped = request("sample-scoped-chat", words);
+    scoped.whatsapp_ledger_reply = Some(WhatsappLedgerReply {
+        text: words.into(),
+        items: vec![WhatsappLedgerItem {
+            number: 2,
+            revision: 1,
+        }],
+        quoted: false,
+    });
+    assert_eq!(
+        post(&case, &store, case.adapter(), case.home(), scoped)
+            .await
+            .receipt
+            .disposition,
+        Some(InputDisposition::CoordinatorAttached)
+    );
+    let snapshot = store
+        .ledger_needs_you(case.browser(), case.owner())
+        .await
+        .unwrap();
+    assert_eq!((snapshot.items.len(), snapshot.total), (1, 1));
+    assert_eq!(snapshot.items[0].request.id.to_string(), blocking);
     case.finish().await;
 }
 

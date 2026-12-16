@@ -66,10 +66,9 @@ async fn needs_you(
     c: &mut Conn,
     owner: &str,
     order: &str,
-    latest_chat: &str,
+    chat_answers: &str,
 ) -> Result<Vec<NeedsYouRequest>> {
-    let reminder =
-        super::needs_you_chat::reminder_needed("json_extract(?3,'$.'||r.conversation_id)");
+    let reminder = super::needs_you_chat::reminder_needed("?3");
     let rows = sqlx::query(&format!(
         "{UNLISTED_CONVERSATIONS}
          SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title,
@@ -82,7 +81,7 @@ async fn needs_you(
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
-        .bind(latest_chat)
+        .bind(chat_answers)
         .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
@@ -188,13 +187,11 @@ impl Store {
     ) -> Result<NeedsYouSnapshot> {
         let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
         let me = owner.to_string();
-        let latest_chat = super::needs_you_chat::latest(&mut tx, &me, None).await?;
-        let latest_chat = serde_json::to_string(&latest_chat).map_err(unavailable)?;
-        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST, &latest_chat).await?;
+        let chat_answers = super::needs_you_chat::answered(&mut tx, &me, None).await?;
+        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST, &chat_answers).await?;
         attach_question_anchors(&mut tx, &me, &mut items).await?;
         fit_card_bytes(&mut items)?;
-        let reminder =
-            super::needs_you_chat::reminder_needed("json_extract(?2,'$.'||r.conversation_id)");
+        let reminder = super::needs_you_chat::reminder_needed("?2");
         let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
             "{UNLISTED_CONVERSATIONS}
              SELECT r.conversation_id,count(*),count(g.id) FILTER (WHERE r.blocking=0)
@@ -202,7 +199,7 @@ impl Store {
              {NEEDS_YOU} AND {reminder} GROUP BY r.conversation_id"
         ))
         .bind(&me)
-        .bind(&latest_chat)
+        .bind(&chat_answers)
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
@@ -237,9 +234,8 @@ impl Store {
         let c: &mut Conn = &mut tx;
         let me = owner.to_string();
         let now = now_ms();
-        let latest_chat = super::needs_you_chat::latest(c, &me, None).await?;
-        let latest_chat = serde_json::to_string(&latest_chat).map_err(unavailable)?;
-        let needs_you = needs_you(c, &me, PRIORITY_FIRST, &latest_chat)
+        let chat_answers = super::needs_you_chat::answered(c, &me, None).await?;
+        let needs_you = needs_you(c, &me, PRIORITY_FIRST, &chat_answers)
             .await?
             .into_iter()
             .map(|item| NeedsYouItem {

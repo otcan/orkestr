@@ -163,7 +163,7 @@ pub(super) fn card_count() -> String {
 }
 
 pub(super) fn request_scan() -> String {
-    let reminder = reminder_needed("json_extract(?5,'$.'||r.conversation_id)");
+    let reminder = reminder_needed("?5");
     visible(&format!(
         "SELECT r.number,r.revision,r.state,NOT {UNEXPIRED} AS expired
          FROM ledger_requests r

@@ -237,15 +237,13 @@ async fn project(
     })
     .await?;
     let mut summary = thread.summary;
-    let latest_chat =
-        super::super::needs_you_chat::latest(c, owner, Some(&row.conversation_id)).await?;
-    let latest_chat =
-        serde_json::to_string(&latest_chat.get(&row.conversation_id)).map_err(unavailable)?;
+    let chat_answers =
+        super::super::needs_you_chat::answered(c, owner, Some(&row.conversation_id)).await?;
     let cards: i64 = sqlx::query_scalar(&sql::card_count())
         .bind(owner)
         .bind(now)
         .bind(&row.conversation_id)
-        .bind(latest_chat)
+        .bind(chat_answers)
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;

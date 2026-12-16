@@ -67,6 +67,42 @@ async fn natural_whatsapp_answer_uses_verified_delivered_revision_before_ack() {
 }
 
 #[tokio::test]
+async fn whatsapp_reminder_needs_an_answer_to_the_current_delivered_revision() {
+    let lab = Lab::new().await;
+    let draft = RequestOpen {
+        blocking: false,
+        ..ask("address", None)
+    };
+    let original = lab.open("reminder-original", draft.clone()).await;
+    let revised = lab
+        .open(
+            "reminder-revised",
+            RequestOpen {
+                question: "Which office address goes on the report?".into(),
+                ..draft
+            },
+        )
+        .await;
+    let (store, browser, owner) = (lab.store(), lab.case.browser(), lab.case.owner());
+    store
+        .ledger_enroll(browser, owner, &lab.c, false)
+        .await
+        .unwrap();
+    for (key, words, revision) in [
+        ("reminder-old", "Example street 1", original.revision),
+        ("reminder-clarify", "Which report?", revised.revision),
+        ("reminder-answer", "Example street 2", revised.revision),
+    ] {
+        let input = delivered(key, words, number(&revised), revision);
+        let (message, _) = admit(&lab, lab.case.adapter(), input).await;
+        let needs = store.ledger_needs_you(browser, owner).await.unwrap();
+        assert_eq!(needs.total, u64::from(key != "reminder-answer"), "{key}");
+        assert_eq!(responses(&lab, message).await, 0);
+    }
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn whatsapp_cannot_upgrade_a_delivered_revision_or_borrow_browser_provenance() {
     let lab = Lab::new().await;
     let opened = lab

@@ -464,7 +464,7 @@ async fn historical_questions_do_not_bind_legacy_thread_messages_as_answers() {
     assert!(remaining
         .items
         .iter()
-        .all(|item| item.request.id != adopted.id));
+        .any(|item| item.request.id == adopted.id));
     assert_eq!(lab.count("SELECT count(*) FROM ledger_responses").await, 0);
     lab.finish().await;
 }
