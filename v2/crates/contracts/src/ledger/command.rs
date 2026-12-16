@@ -90,6 +90,8 @@ pub enum LedgerCommand {
     WorkProgressRecord(WorkProgressRecord),
     #[serde(rename = "work.unassigned")]
     WorkUnassigned(WorkUnassigned),
+    #[serde(rename = "work.commit")]
+    WorkCommit(Box<WorkCommit>),
 }
 impl LedgerCommand {
     pub fn kind(&self) -> &'static str {
@@ -128,6 +130,7 @@ impl LedgerCommand {
             Self::WorkEvidenceRecord(_) => "work.evidence.record",
             Self::WorkFieldsUpdate(_) => "work.fields.update",
             Self::WorkUnassigned(_) => "work.unassigned",
+            Self::WorkCommit(_) => "work.commit",
         }
     }
     /// Shape validation only; state rules are the store's.
@@ -185,12 +188,14 @@ impl LedgerCommand {
             Self::WorkEvidenceRecord(c) => c.is_valid(),
             Self::WorkFieldsUpdate(c) => c.is_valid(),
             Self::WorkUnassigned(c) => c.is_valid(),
+            Self::WorkCommit(c) => c.is_valid(),
         }
     }
 }
 impl LedgerCommandEnvelope {
     pub fn is_valid(&self) -> bool {
         valid_ledger_key(&self.command_id)
+            && !self.command_id.starts_with(WORK_COMMIT_PART_PREFIX)
             && self.command.is_valid()
             && match &self.command {
                 LedgerCommand::WorkUnassigned(command) => self.command_id == command.command_id(),
@@ -599,6 +604,8 @@ impl ResponseValue {
 /// Durable result of one command; replayed verbatim for a repeated command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerReceipt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<LedgerReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_disposition: Option<LedgerTurnDisposition>,
     pub command_id: String,

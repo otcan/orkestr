@@ -167,7 +167,7 @@ async fn observation_follows_the_run_and_a_finished_run_never_completes_the_task
     assert_eq!(detail.continuations[0].state, ContinuationState::Finished);
     assert_eq!(
         (detail.task.lifecycle, detail.task.display),
-        (TaskLifecycle::Active, DisplayState::Waiting)
+        (TaskLifecycle::Active, DisplayState::Idle)
     );
     assert!(detail.task.completion.is_none());
     let events: Vec<(String, String)> = sqlx::query_as("SELECT event,actor FROM ledger_events WHERE entity='continuation' AND actor='system' ORDER BY sequence")

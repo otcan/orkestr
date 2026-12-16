@@ -63,6 +63,7 @@ pub(super) fn count_task(counters: &mut Counters, state: TaskCenterState) {
         TaskCenterState::NeedsYou => {}
         TaskCenterState::Working => counters.working += 1,
         TaskCenterState::Waiting => counters.waiting += 1,
+        TaskCenterState::Idle => counters.idle += 1,
         TaskCenterState::ReadyForReview => counters.ready_for_review += 1,
         TaskCenterState::Stalled => counters.stalled += 1,
         TaskCenterState::Completed => counters.completed += 1,

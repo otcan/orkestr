@@ -96,29 +96,33 @@ fn compact_context_keeps_the_current_obligation_and_exposes_coverage_limits() {
 #[test]
 fn input_budget_falls_back_without_truncating_the_owner_message() {
     let context = context();
-    let raw = "x".repeat(MAX_INPUT_BYTES - 850);
-    let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    // A policy and useful context need their own block rather than taking
-    // the remaining bytes from the accepted input.
-    assert_eq!(delivery, Delivery::SeparateContext);
-    assert_eq!(rendered, raw);
-    // At the exact bound, a separate native text block carries the observation
-    // under the same consumed input identity. The owner block is byte-exact.
-    let raw = "x".repeat(MAX_INPUT_BYTES);
-    let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    assert_eq!(delivery, Delivery::SeparateContext);
-    assert_eq!(rendered, raw);
-    let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules()));
-    let codex = input.codex();
-    let claude = input.claude();
-    assert_eq!(codex[1]["text"], raw);
-    assert_eq!(claude[1]["text"], raw);
-    assert_eq!(codex[0]["text"], claude[0]["text"]);
-    let note = codex[0]["text"].as_str().unwrap();
-    assert_policy_once(note);
-    assert!(note.contains("\"sampled_ms\":123"));
-    assert!(note.contains("snapshot --json"));
-    assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
+    let rules = rules();
+    let refresh = refresh(&context, Role::Deep, Some(&rules));
+    let notice = format!("[Orkestr current work v1: state omitted by input budget; unavailable here, not empty. {refresh}]\n{}", thread_work::COMPACT);
+    let raw = "x".repeat(MAX_INPUT_BYTES - notice.len() - 2);
+    let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
+    assert_eq!(delivery, Delivery::RefreshOnly);
+    assert_eq!(rendered, format!("{notice}\n\n{raw}"));
+    assert_eq!(rendered.len(), MAX_INPUT_BYTES);
+    assert_policy_once(&rendered);
+    // One byte less room for the notice, and an input using the entire bound,
+    // both need a separate native block. The owner block remains byte-exact.
+    for raw in [format!("{raw}x"), "x".repeat(MAX_INPUT_BYTES)] {
+        let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
+        assert_eq!(delivery, Delivery::SeparateContext);
+        assert_eq!(rendered, raw);
+        let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
+        let codex = input.codex();
+        let claude = input.claude();
+        assert_eq!(codex[1]["text"], raw);
+        assert_eq!(claude[1]["text"], raw);
+        assert_eq!(codex[0]["text"], claude[0]["text"]);
+        let note = codex[0]["text"].as_str().unwrap();
+        assert_policy_once(note);
+        assert!(note.contains("\"sampled_ms\":123"));
+        assert!(note.contains("snapshot --json"));
+        assert!(note.len() <= MAX_CONTEXT_BYTES - 1_024);
+    }
 }
 
 #[test]
@@ -153,6 +157,7 @@ fn a_large_canonical_snapshot_shrinks_with_explicit_omissions_and_unknowns() {
     .unwrap();
     snapshot.goals.push(LedgerGoal {
         id: goal_id,
+        kind: Default::default(),
         state: GoalState {
             title: "Synthetic goal without an accepted success condition".into(),
             linked_task_ids: vec![task_id],

@@ -43,9 +43,10 @@ impl GoalRead {
         state.notify_revision = None;
         let source_failure = row.failure()?;
         if let Some(failure) = &source_failure {
-            state
-                .blockers
-                .push(format!("Waiting for recovery from {}", failure.reason_code));
+            state.blockers.push(GoalBlocker::Legacy(format!(
+                "Waiting for recovery from {}",
+                failure.reason_code
+            )));
         }
         let original_status = state.status;
         let original_next_step = state.next_recommendation.clone();
@@ -83,9 +84,16 @@ impl GoalRead {
         } else {
             Vec::new()
         };
+        let continuous = super::super::continuous::read(c, owner, id, now).await?;
+        let kind = continuous
+            .as_ref()
+            .filter(|status| status.hold.as_deref() != Some("continuous_execution_result_missing"))
+            .and_then(|status| status.latest.as_ref())
+            .map_or(IterationKind::Unknown, |pass| pass.kind);
         Ok(LedgerGoal {
             id,
             state,
+            kind,
             revision: row.revision,
             updated_ms: self.updated_ms,
             source_failure,
@@ -103,7 +111,7 @@ impl GoalRead {
             last_verified_progress,
             completion_check: None,
             continuous_task_options,
-            continuous: super::super::continuous::read(c, owner, id, now).await?,
+            continuous,
         })
     }
 }

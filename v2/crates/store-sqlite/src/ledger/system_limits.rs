@@ -117,14 +117,15 @@ pub(crate) async fn open_direction(
         task.short_ref
     );
     let context = "Automatic continuations stop at this limit so they cannot loop. Nothing reserved to you was approved by them.";
-    let asked = Direction {
+    let asked = SystemRequest {
+        action: None,
         request_key: &request_key,
         question: &question,
         context,
         after_answer: "Continue the task as you direct.",
         blocking: true,
     };
-    insert_direction(
+    insert_system_request(
         c,
         owner,
         &conversation,
@@ -145,8 +146,9 @@ pub(super) fn next_step(cause: SystemCause) -> &'static str {
     }
 }
 
-/// What a system `direction` request asks.
-pub(super) struct Direction<'a> {
+/// A direction request or an approval bound to an exact action.
+pub(super) struct SystemRequest<'a> {
+    pub action: Option<&'a ApprovalAction>,
     pub request_key: &'a str,
     pub question: &'a str,
     pub context: &'a str,
@@ -155,16 +157,16 @@ pub(super) struct Direction<'a> {
     pub blocking: bool,
 }
 
-/// Insert an open `direction` request in `conversation` (of `task`, if
+/// Insert an open request in `conversation` (of `task`, if
 /// any) opened by the system, fenced to `run` (else the conversation's
 /// latest Deep run).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn insert_direction(
+pub(super) async fn insert_system_request(
     c: &mut Conn,
     owner: &str,
     conversation: &str,
     task: Option<LedgerTaskId>,
-    asked: &Direction<'_>,
+    asked: &SystemRequest<'_>,
     run: Option<Uuid>,
     command_id: Option<&str>,
     now: i64,
@@ -177,10 +179,16 @@ pub(super) async fn insert_direction(
     };
     let id = Uuid::new_v4();
     let number = next_number(c, true, owner).await?;
-    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,after_answer,blocking,state,revision,delivery,opened_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,'direction',?,?,?,?,'open',1,'web_only',?,?,?)")
+    let kind = if asked.action.is_some() {
+        RequestKind::Approval
+    } else {
+        RequestKind::Direction
+    };
+    sqlx::query("INSERT INTO ledger_requests(id,owner_id,conversation_id,task_id,number,request_key,kind,question,context,after_answer,blocking,action_digest,action_summary,state,revision,delivery,opened_run_id,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,'web_only',?,?,?)")
         .bind(id.to_string()).bind(owner).bind(conversation).bind(task.map(|t| t.to_string()))
-        .bind(number).bind(asked.request_key).bind(asked.question).bind(asked.context)
-        .bind(asked.after_answer).bind(asked.blocking).bind(run).bind(now).bind(now)
+        .bind(number).bind(asked.request_key).bind(kind.as_str()).bind(asked.question).bind(asked.context)
+        .bind(asked.after_answer).bind(asked.blocking).bind(asked.action.map(|action| &action.digest))
+        .bind(asked.action.map(|action| &action.summary)).bind(run).bind(now).bind(now)
         .execute(&mut *c).await.map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_events(owner_id,conversation_id,entity,entity_id,entity_revision,event,actor,channel,command_id,occurred_ms) VALUES(?,?,'request',?,1,'request.opened','system','system',?,?)")
         .bind(owner).bind(conversation).bind(id.to_string()).bind(command_id).bind(now)

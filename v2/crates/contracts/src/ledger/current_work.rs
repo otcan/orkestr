@@ -7,9 +7,18 @@ pub struct CurrentWork {
     pub state: CurrentWorkState,
     pub conversation_id: uuid::Uuid,
     pub run_id: uuid::Uuid,
+    /// Current scope, including the latest acknowledged steer.
     pub input_message_id: uuid::Uuid,
+    /// Original input of this run, used by `work.commit.next`. Missing when
+    /// unavailable or read from an older projection; never infer it from scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_input_message_id: Option<uuid::Uuid>,
     pub observed_ms: Option<i64>,
     pub snapshot_sequence: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_revision: Option<WorkSnapshotRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<WorkBrief>,
     pub current_task_id: Option<LedgerTaskId>,
     pub current_task_ambiguous: bool,
     pub selected_goal_id: Option<LedgerGoalId>,
@@ -28,6 +37,13 @@ pub struct CurrentWork {
 pub enum CurrentWorkState {
     Available,
     Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrentWorkFocus {
+    Task(LedgerTaskId),
+    Goal(LedgerGoalId),
+    Request(LedgerRequestId),
 }
 
 /// Agent-reported scope reconciliation anchored to an authenticated primary
@@ -55,6 +71,8 @@ pub struct CurrentWorkTask {
     pub next_step: Option<String>,
     pub next_check_ms: Option<i64>,
     pub goal_id: Option<LedgerGoalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_source: Option<WorkAuthoritySource>,
     pub work: WorkFields,
     pub dependencies: CurrentWorkDependencies,
     pub reconciliation: Option<crate::task_center::WorkTurnRepair>,
@@ -111,6 +129,12 @@ pub struct CurrentWorkRequest {
     pub revision: i64,
     pub question: String,
     pub after_answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<WorkAttention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<RequestDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RequestSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

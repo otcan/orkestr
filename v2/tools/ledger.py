@@ -5,7 +5,7 @@ Uses only this conversation's agent grant (never owner credentials) against
 the V2 ledger API. Subcommands: snapshot [--json], task-create, task-checkpoint,
 task-complete, request-open, request-adopt-question, request-cancel, bind, pause, resume, cancel, wait,
 dependency-record, dependency-satisfy, goal-update, goal-propose, goal-event,
-goal-iteration-result, goal-iteration-decide, work-fields, work-evidence, work-progress, work-unassigned, instructions [--version] (see `ledger.py SUBCOMMAND
+goal-iteration-result, goal-iteration-decide, work-read, work-commit, work-fields, work-evidence, work-progress, work-unassigned, instructions [--version] (see `ledger.py SUBCOMMAND
 --help`). Every change prints its
 command id first, on stderr. TASK_ID, REQUEST_ID and MESSAGE_ID are the UUIDs
 `snapshot` prints.
@@ -52,7 +52,8 @@ REQUEST_KIND_FIELD = 'request_kind'
 HEX = '0123456789abcdef'
 OWNER_TEXT_PLACEHOLDER = 'the owner message'  # ignored: the server stores the owner's own text
 
-AGENT_INSTRUCTIONS = WAITS.AGENT_INSTRUCTIONS + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS
+AGENT_INSTRUCTIONS = (WAITS.AGENT_INSTRUCTIONS + WORK.INSTRUCTIONS
+                      + DISPOSITION.INSTRUCTIONS + GOALS.INSTRUCTIONS)
 INSTRUCTIONS_VERSION = hashlib.sha256(AGENT_INSTRUCTIONS.encode()).hexdigest()[:12]
 
 
@@ -215,7 +216,7 @@ def build_command(args):
     if action in WORK.ACTIONS:
         return WORK.build(args, uuid_arg, instant_ms, LedgerError)
     if action in GOALS.ACTIONS:
-        return GOALS.build(args, uuid_arg)
+        return GOALS.build(args, uuid_arg, LedgerError)
     if action in WAITS.ACTIONS:
         return WAITS.build(args, uuid_arg, instant_ms, parse_evidence, LedgerError)
     revision = {} if getattr(args, 'expected_revision', None) is None \
@@ -327,6 +328,11 @@ def summary_lines(args, receipt):
         lines.append(receipt['note'])
     if args.action == 'request-adopt-question' and req and effective:
         lines.append('Linked the original thread question to the web ledger. Do not repeat it.')
+    if receipt.get('note') == 'continuous_no_progress':
+        if req:
+            lines.append('Two passes produced no verified outcome or action change. The decision card names the approval needed.')
+        else:
+            lines.append('Two passes produced no verified outcome or action change. Check the recorded next action and any open decision card.')
     if receipt.get('unassigned_work') and effective:
         lines.append('Recorded unassigned work in the scoped Task Ledger. The thread agent owns reconciliation.')
     return lines, effective
@@ -381,6 +387,7 @@ def parser():
     sub.add_parser('snapshot').add_argument('--json', action='store_true', help='print the raw snapshot JSON')
     sub.add_parser('instructions').add_argument('--version', action='store_true',
                                                help='print only the current guide revision; no grant or server needed')
+    WORK.add_read_parser(sub)
 
     p = mutation('task-create')
     p.add_argument('--key', required=True, help='stable task key (printable ASCII, no spaces)')
@@ -432,7 +439,7 @@ def parser():
         p.add_argument('--expected-revision', type=int)
     WAITS.add_parsers(mutation)
     GOALS.add_parsers(mutation)
-    WORK.add_parsers(mutation)
+    WORK.add_parsers(mutation, GOALS.blocker_list)
     DISPOSITION.add_parser(mutation)
     return root
 
@@ -465,6 +472,12 @@ def main(argv=None):
         if args.action == 'snapshot':
             snap = client.call('GET', '/snapshot')
             print(json.dumps(snap, indent=2, sort_keys=True) if args.json else '\n'.join(snapshot_text(snap)))
+            return 0
+        if args.action == 'work-read':
+            query = {key: uuid_arg(value, f'invalid_{key}_id') for key in ('task', 'goal', 'request')
+                     if (value := getattr(args, key)) is not None}
+            target = '/work' + ('?' + parse.urlencode(query) if query else '')
+            print(json.dumps(client.call('GET', target), indent=2, sort_keys=True))
             return 0
         command = build_command(args)
         fresh_id = args.action in GOALS.ACTIONS or getattr(args, 'register', False) or command['kind'] == 'request.stage'

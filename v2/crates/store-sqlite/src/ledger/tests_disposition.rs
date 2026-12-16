@@ -141,7 +141,7 @@ async fn every_affected_task_is_required_but_unrelated_snapshot_tasks_are_not() 
     let row = rows.iter().find(|row| row.task_id == task).unwrap();
     assert_eq!(
         row.state,
-        orkestr_v2_contracts::task_center::TaskCenterState::Working
+        orkestr_v2_contracts::task_center::TaskCenterState::Idle
     );
     assert_eq!(row.runtime_state.as_deref(), Some("succeeded"));
     assert_eq!(row.responsible.as_deref(), Some("thread agent"));

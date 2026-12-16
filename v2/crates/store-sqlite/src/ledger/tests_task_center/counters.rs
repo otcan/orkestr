@@ -49,7 +49,7 @@ async fn task_center_distinguishes_actionable_cards_from_task_states() {
     assert_eq!(
         (
             counts.needs_you,
-            counts.waiting,
+            counts.idle,
             counts.completed,
             counts.total
         ),

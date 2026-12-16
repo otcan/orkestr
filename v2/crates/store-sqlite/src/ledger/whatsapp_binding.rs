@@ -37,7 +37,11 @@ pub(super) fn value(request: &LedgerRequest, answer: &str) -> Option<ResponseVal
             } else if answer.eq_ignore_ascii_case("no") {
                 ApprovalDecision::Decline
             } else {
-                return None;
+                return request
+                    .request_key
+                    .starts_with(CONTINUOUS_NO_PROGRESS_REQUEST)
+                    .then(|| super::binding_web::explicit_text(answer))
+                    .flatten();
             };
             Some(ResponseValue::Approval {
                 decision,

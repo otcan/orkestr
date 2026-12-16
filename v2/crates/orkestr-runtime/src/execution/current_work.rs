@@ -41,12 +41,13 @@ pub(super) fn projection(work: &CurrentWork, limit: usize) -> Value {
                 "task_id": continuous.task_id,
                 "policy_revision": continuous.policy_revision,
                 "goal_revision": goal.revision,
-                "wakes_used": continuous.wakes_used,
-                "max_wakes": continuous.max_wakes,
                 "hold": continuous.hold,
+                "status_line": continuous.status_line,
                 "pending_evidence_id": continuous.latest.as_ref()
                     .filter(|result| result.decision.is_none()).map(|result| result.evidence_id),
-                "guidance": (continuous.max_wakes > 0).then_some("Use the scoped ledger snapshot for details. On the standing task, checkpoint the result and next step, record checkpoint progress citing the applied event, then use goal-iteration-result and goal-iteration-decide. Stay within existing authority. A planning recovery only decides; it does not repeat the underlying task.")
+                "proposed_alternate": continuous.latest.as_ref()
+                    .and_then(|result| result.alternate_action.as_deref()),
+                "guidance": (continuous.max_wakes > 0).then_some("Record each standing-task pass with goal-iteration-result. Use measurement for repeat checks, outcome_delta for a changed metric with new scoped evidence, or action_changed for a different ordered priority list. Record the action attempted and ranked concrete next actions. Take the authorized step most likely to change the outcome. If it fails, try a useful authorized alternative. Record a wait only for an observable condition. The owner can reply 'continue' in this thread after a pause. If the card proposed an alternate, take that step when authorized.")
             });
         }
     }

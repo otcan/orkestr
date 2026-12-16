@@ -240,6 +240,7 @@ DELETE FROM _sqlx_migrations WHERE version=129;";
 #[cfg(test)]
 pub(super) async fn downgrade_whatsapp_goals(c: &mut super::Conn) {
     use sha2::{Digest, Sha384};
+    super::tests_work_contract::downgrade_empty_work_contract(c).await;
     let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
         "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
     )

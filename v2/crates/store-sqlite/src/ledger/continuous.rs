@@ -2,15 +2,22 @@
 //! supervisor may admit a continuation.
 use super::command::Ctx;
 use super::goals::LINKED_PAUSE;
-use super::rows::{load_task, ref_of_task};
+use super::rows::{load_task, ref_of_request, ref_of_task};
 use super::wait::{agent, schedule_with_log, serving, Schedule};
 use super::*;
 
+mod actions;
+mod evidence;
 mod follow_up;
+pub(super) mod fuse;
+mod score;
 mod view;
+pub(super) mod waiting;
 pub(super) use follow_up::{admission, decide, render, Admission};
-pub(crate) use follow_up::{admitted_is_current, recover};
+pub(crate) use follow_up::{admitted_is_current, recover, recovery_needed};
 pub(super) use view::read;
+
+const BUDGET_EXHAUSTED: &str = "continuous_budget_exhausted";
 
 #[derive(sqlx::FromRow)]
 struct Scope {
@@ -19,21 +26,23 @@ struct Scope {
     revision: i64,
     max_wakes: u8,
     goal_revision: i64,
+    done: bool,
     eligible: bool,
 }
+
+const ELIGIBLE: &str = "json_extract(g.state,'$.status')='active'
+    AND json_extract(g.state,'$.owner_authored')=1
+    AND g.source_failure IS NULL AND t.created_by='owner'
+    AND t.lifecycle='active' AND t.control='enabled'
+    AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
+          WHERE l.owner_id=g.owner_id AND l.task_id=t.id AND l.goal_id=g.id AND l.set_by='owner')";
 
 async fn scope(c: &mut Conn, owner: &str, goal: &str) -> Result<Option<Scope>> {
     sqlx::query_as(&format!(
         "SELECT g.conversation_id,p.task_id,p.revision,p.max_wakes,g.revision AS goal_revision,
-            COALESCE(json_extract(g.state,'$.status')='active'
-             AND json_extract(g.state,'$.owner_authored')=1
-             AND NOT ({LINKED_PAUSE})
-             AND json_array_length(g.state,'$.blockers')=0
-             AND g.source_failure IS NULL AND t.created_by='owner'
-             AND t.lifecycle='active' AND t.control='enabled'
-             AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
-                         WHERE l.owner_id=g.owner_id AND l.task_id=t.id AND l.goal_id=g.id
-                         AND l.set_by='owner'),0) AS eligible
+            COALESCE(json_extract(g.state,'$.status')='done'
+              AND json_array_length(g.state,'$.evidence')>0,0) AS done,
+            COALESCE(({ELIGIBLE}) AND NOT ({LINKED_PAUSE}),0) AS eligible
          FROM ledger_continuous_goals p JOIN ledger_goals g ON g.id=p.goal_id AND g.owner_id=p.owner_id
          JOIN ledger_tasks t ON t.id=p.task_id AND t.owner_id=g.owner_id
               AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?"
@@ -49,6 +58,22 @@ impl Scope {
     async fn task(&self, c: &mut Conn, owner: &str) -> Result<LedgerTask> {
         load_task(c, owner, self.task_id.parse().map_err(unavailable)?).await
     }
+}
+
+async fn used(c: &mut Conn, owner: &str, goal: &str) -> Result<i64> {
+    // Admission spends the goal's allowance, including cancelled or abandoned
+    // runs. Policy edits, replacement tasks and fuse resets retain that history.
+    sqlx::query_scalar(
+        "SELECT count(DISTINCT s.id) FROM ledger_goal_iterations i
+         JOIN ledger_system_continuations s ON s.owner_id=i.owner_id
+           AND s.id IN (i.planning_id,i.execution_id)
+         WHERE i.owner_id=? AND i.goal_id=? AND s.state='admitted'",
+    )
+    .bind(owner)
+    .bind(goal)
+    .fetch_one(c)
+    .await
+    .map_err(unavailable)
 }
 
 /// Authoritative choices for the owner control. Agent-created or paused
@@ -153,59 +178,42 @@ pub(super) async fn result(
     let (conversation, run, input) = agent(ctx)?;
     let owner = &ctx.owner;
     let goal = command.goal_id.to_string();
-    let evidence = command.evidence_id.to_string();
     let policy = scope(c, owner, &goal)
         .await?
         .filter(|row| row.conversation_id == conversation)
         .ok_or(ResourceError::NotFound)?;
     let task = policy.task(c, owner).await?;
     ctx.enter(c, &conversation).await?;
-    let outcome = serde_json::to_string(&command.outcome).map_err(unavailable)?;
+    let command_digest = crate::digest(&serde_json::to_string(command).map_err(unavailable)?);
     let mut receipt = ctx.receipt("goal.iteration_result");
     receipt.task = Some(ref_of_task(&task));
     let old: Option<(String, String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT result_run_id,outcome,policy_revision,goal_revision,task_revision FROM ledger_goal_iterations
-         WHERE owner_id=? AND goal_id=? AND evidence_id=?",
-    ).bind(owner).bind(&goal).bind(&evidence).fetch_optional(&mut *c).await.map_err(unavailable)?;
-    if let Some(old) = old {
-        if old
+        "SELECT evidence_id,outcome,policy_revision,goal_revision,task_revision FROM ledger_goal_iterations
+         WHERE owner_id=? AND goal_id=? AND result_run_id=?",
+    ).bind(owner).bind(&goal).bind(run.to_string()).fetch_optional(&mut *c).await.map_err(unavailable)?;
+    if let Some((id, previous, policy_rev, goal_rev, task_rev)) = old {
+        let previous = score::Score::decode(&previous)?;
+        if (previous.outcome, policy_rev, goal_rev, task_rev)
             != (
-                run.to_string(),
-                outcome,
+                command.outcome,
                 command.expected_policy_revision,
                 command.expected_goal_revision,
                 command.expected_task_revision,
             )
+            || previous
+                .command_digest
+                .as_ref()
+                .is_some_and(|digest| digest != &command_digest)
         {
             return Err(ResourceError::Conflict("continuous_result_conflict"));
         }
+        receipt.work = Some(evidence::result_ref(
+            task.id,
+            task_rev,
+            id.parse().map_err(unavailable)?,
+        ));
         receipt.note = Some("continuous_result_already_recorded".into());
         return Ok(receipt);
-    }
-    // A verified progress mark can be provided by the owner. For unattended
-    // work, a reported mark must instead cite a committed checkpoint event
-    // for this task and this exact primary run. Neither path verifies the
-    // truth of the agent's interpretation of the checkpoint.
-    let authorized: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM production_runs r
-          JOIN ledger_progress_marks p ON p.owner_id=r.owner_id AND p.conversation_id=r.conversation_id
-          JOIN ledger_evidence_refs e ON e.owner_id=p.owner_id AND e.id=p.evidence_id
-          WHERE r.id=?1 AND r.owner_id=?2 AND r.conversation_id=?3 AND r.role='deep' AND r.deep_slot=0
-           AND p.subject_kind='task' AND p.subject_id=?4 AND p.evidence_id=?5
-           AND ((p.verified=1 AND p.occurred_ms>=(SELECT CAST(unixepoch(occurred_at,'subsec')*1000 AS INTEGER) FROM events WHERE id=r.event_id))
-             OR (p.kind='checkpoint' AND e.kind='receipt' AND EXISTS (
-               SELECT 1 FROM ledger_events k JOIN ledger_events scoped ON scoped.owner_id=k.owner_id
-                   AND scoped.conversation_id=k.conversation_id AND scoped.entity_id=k.entity_id
-                   AND scoped.entity_revision=k.entity_revision
-               WHERE k.owner_id=r.owner_id AND k.conversation_id=r.conversation_id AND k.entity_id=?4
-                 AND k.event='task.checkpointed' AND CAST(k.sequence AS TEXT)=e.source_id
-                 AND scoped.event='task.work_turn_checkpoint' AND scoped.command_id='work-turn:'||r.id))))",
-    ).bind(run.to_string()).bind(owner).bind(&conversation).bind(&policy.task_id)
-    .bind(&evidence).fetch_one(&mut *c).await.map_err(unavailable)?;
-    if !authorized {
-        return Err(ResourceError::Conflict(
-            "continuous_result_requires_checkpoint_evidence",
-        ));
     }
     if !policy.eligible
         || policy.max_wakes == 0
@@ -216,18 +224,47 @@ pub(super) async fn result(
         return Err(ResourceError::Conflict("continuous_policy_or_work_changed"));
     }
     let cut = stop_cut(c, owner, &conversation, run).await?;
+    let mut prior_hold = None;
+    if let Some(hold) = score::active_hold(c, owner, &goal, policy.revision).await? {
+        if command.iteration.kind == IterationKind::Unknown {
+            prior_hold = Some(score::Score::decode(&hold.outcome)?);
+        } else if !score::resume(c, ctx, &conversation, input, &hold).await? {
+            return Err(ResourceError::Conflict("continuous_no_progress_held"));
+        }
+    }
     // A previous decision that is still actionable belongs to its original
     // iteration. A second result must not displace its scheduled work.
     let pending = follow_up::pending(c, owner, &goal, run, input).await?;
     if pending {
         return Err(ResourceError::Conflict("continuous_iteration_pending"));
     }
+    let evidence = evidence::for_iteration(c, ctx, command, &task, run, input).await?;
+    let log = ctx.log();
+    let mut audit = command.iteration.clone();
+    if audit.attempted_action.is_none() {
+        audit.attempted_action = actions::execution_action(c, owner, &goal, input).await?;
+    }
+    let mut score =
+        score::evaluate(c, &log, &goal, &policy, command.outcome, &audit, evidence).await?;
+    score.command_digest = Some(command_digest);
+    let already_held = prior_hold.is_some();
+    if let Some(held) = prior_hold {
+        score.alternate_action = held.alternate_action;
+    }
+    let (decision_request, hold) = if used(c, owner, &goal).await? >= i64::from(policy.max_wakes) {
+        (None, Some(BUDGET_EXHAUSTED))
+    } else {
+        score::stop(c, &log, &task, evidence, &mut score, already_held).await?
+    };
+    let decision = score::owner_decision(decision_request.as_ref())?;
+    receipt.request = decision_request.as_ref().map(ref_of_request);
+    let outcome = serde_json::to_string(&score).map_err(unavailable)?;
     sqlx::query("INSERT INTO ledger_goal_iterations
         (owner_id,conversation_id,goal_id,evidence_id,task_id,policy_revision,goal_revision,task_revision,
-         result_run_id,result_input_id,stop_cut,outcome,recorded_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(owner).bind(&conversation).bind(&goal).bind(&evidence).bind(&policy.task_id)
+         result_run_id,result_input_id,stop_cut,outcome,recorded_ms,decision,recovery_hold) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(owner).bind(&conversation).bind(&goal).bind(evidence.to_string()).bind(&policy.task_id)
         .bind(policy.revision).bind(policy.goal_revision).bind(task.revision).bind(run.to_string())
-        .bind(input.to_string()).bind(cut).bind(outcome).bind(ctx.now)
+        .bind(input.to_string()).bind(cut).bind(outcome).bind(ctx.now).bind(decision).bind(hold)
         .execute(&mut *c).await.map_err(|error| {
             if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
                 ResourceError::Conflict("continuous_iteration_pending")
@@ -247,7 +284,29 @@ pub(super) async fn result(
         )
         .await?;
     receipt.applied = true;
-    receipt.note = Some("continuous_decision_pending".into());
+    receipt.work = Some(evidence::result_ref(task.id, task.revision, evidence));
+    if let Some(action) = score.automatic_alternate() {
+        let decision = follow_up::decide(
+            c,
+            ctx,
+            &ContinuousGoalDecide {
+                goal_id: command.goal_id,
+                evidence_id: evidence,
+                decision: IterationDecision::Continue {
+                    action: action.to_owned(),
+                    reason:
+                        "Two passes left the outcome unchanged. Trying the next authorized action."
+                            .into(),
+                    alternatives: Vec::new(),
+                },
+            },
+        )
+        .await?;
+        receipt.system_continuation = decision.system_continuation;
+        receipt.note = Some("continuous_alternate_scheduled".into());
+        return Ok(receipt);
+    }
+    receipt.note = Some(hold.unwrap_or("continuous_decision_pending").into());
     Ok(receipt)
 }
 
@@ -260,21 +319,6 @@ async fn stop_cut(c: &mut Conn, owner: &str, conversation: &str, run: Uuid) -> R
     .bind(owner)
     .bind(conversation)
     .bind(run.to_string())
-    .fetch_one(c)
-    .await
-    .map_err(unavailable)
-}
-
-async fn used(c: &mut Conn, owner: &str, goal: &str) -> Result<i64> {
-    // All admitted continuations count, including abandoned or cancelled
-    // runs. Editing the policy therefore cannot reset the lifetime cap.
-    sqlx::query_scalar(
-        "SELECT count(*) FROM ledger_goal_iterations i
-        JOIN ledger_system_continuations s ON s.id IN (i.planning_id,i.execution_id)
-        WHERE i.owner_id=? AND i.goal_id=? AND s.state='admitted'",
-    )
-    .bind(owner)
-    .bind(goal)
     .fetch_one(c)
     .await
     .map_err(unavailable)

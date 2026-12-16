@@ -70,6 +70,8 @@ class FakeV2(http.server.BaseHTTPRequestHandler):
         FakeV2.calls.append((self.command, self.path, body))
         if self.path == PREFIX + '/snapshot' and self.command == 'GET':
             return self._reply(200, snapshot())
+        if self.path == PREFIX + '/work?task=' + TASK and self.command == 'GET':
+            return self._reply(200, {'tasks': [{'id': TASK}], 'run_id': MESSAGE})
         if self.path == PREFIX + '/commands' and self.command == 'POST':
             return self._reply(*FakeV2.answer)
         return self._reply(404, {'code': 'ledger_not_found'})
@@ -103,6 +105,23 @@ class LedgerCli(unittest.TestCase):
         self.assertEqual((method, path), ('POST', PREFIX + '/commands'))
         return body
 
+    def test_work_read_focus_and_atomic_commit_use_the_scoped_agent_api(self):
+        code, result, _ = self.run_cli('work-read', '--task', TASK)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result)['tasks'], [{'id': TASK}])
+        self.assertEqual(FakeV2.calls, [('GET', PREFIX + '/work?task=' + TASK, None)])
+
+        FakeV2.calls = []
+        FakeV2.answer = (201, receipt(kind='work.commit'))
+        payload = {'source_run_id': MESSAGE, 'expected_work_revision': {'ledger': 7},
+                   'changes': [{'kind': 'brief', 'approach': 'Check the sample data.'}]}
+        with unittest.mock.patch('sys.stdin', io.StringIO(json.dumps(payload))):
+            code, result, _ = self.run_cli('work-commit', '--command-id', 'stable-commit')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result)['kind'], 'work.commit')
+        self.assertEqual(self.sent(), {'command_id': 'stable-commit',
+                                      'command': {'kind': 'work.commit', **payload}})
+
     def test_goal_iteration_uses_exact_evidence_and_scoped_command(self):
         FakeV2.answer = (200, receipt(kind='goal.iteration_result', applied=False,
                                       note='continuous_result_already_recorded'))
@@ -117,6 +136,30 @@ class LedgerCli(unittest.TestCase):
             'expected_goal_revision': 2, 'expected_task_revision': 3,
             'expected_policy_revision': 4, 'outcome': 'negative',
         }})
+
+    def test_audit_agent_tool_accepts_optional_notes_and_sends_action_gate(self):
+        note = {'text': 'Optional sample note'}
+        command = {'kind': 'goal.update', 'goal_id': TASK, 'blockers': [note]}
+        FakeV2.answer = (201, receipt(kind='goal.update'))
+        code, _, _ = self.run_cli('goal-update', TASK, '--blockers', json.dumps([note]))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()['command'], command)
+
+        gate = {'blocked_action': 'Reuse the damaged sample', 'failed_action': 'Verify its checksum'}
+        FakeV2.calls.clear()
+        FakeV2.answer = (201, receipt(kind='work.fields.update'))
+        code, _, _ = self.run_cli('work-fields', 'goal', TASK, '--expected-revision', '1',
+                                  '--gates', json.dumps([gate]))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.sent()['command']['gates'], [gate])
+
+        scoped = dict(snapshot(), goals_enabled=True, goals=[{
+            'id': REQUEST, 'title': 'Verify the sample', 'status': 'active', 'owner': 'owner',
+            'blockers': [note], 'linked_task_ids': [], 'work_fields': {'gates': [gate]},
+        }])
+        snapshot_text = '\n'.join(LEDGER.snapshot_text(scoped))
+        self.assertIn(note['text'], snapshot_text)
+        self.assertIn(gate['blocked_action'], snapshot_text)
 
     def test_unassigned_uses_original_source_key_and_scoped_readback(self):
         state = {'run_id': TASK, 'source_message_id': MESSAGE, 'source_sequence': 8, 'declared_ms': 1000,

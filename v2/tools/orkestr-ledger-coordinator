@@ -147,7 +147,7 @@ def main():
             command.add_argument("--context")
     answers = commands.add_parser("answers")
     answers.add_argument("--since", type=int, default=0, help="last processed event sequence")
-    setup = commands.add_parser("iteration-setup", help="one standing task, three follow-ups, no launch")
+    setup = commands.add_parser("iteration-setup", help="authorize one standing task without launching it")
     modes = setup.add_subparsers(dest="mode", required=True)
     modes.add_parser("dry-run", help="preview a JSON plan from stdin")
     for mode in ("apply", "read"):

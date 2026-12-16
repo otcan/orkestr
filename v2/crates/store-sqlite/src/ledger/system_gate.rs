@@ -123,14 +123,20 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         defer(c, &me, due, (deferral, event), retry.max(now + 1), now).await?;
         return Ok(Gate::Deferred);
     }
-    // Past the chain limit, or while the task waits for the owner's
-    // direction, nothing continues by itself, a wait neither: one direction
-    // request per conversation asks the owner, and this continuation is
-    // closed as replaced. The owner's answer continues the work through his
-    // own input (M1), never through this system continuation.
+    // Both kinds of continuation share the owner's conversation limits.
+    // Continuous work records a hold at the hop limit. Ordinary waits use
+    // the existing direction request path.
+    let continuous = iteration == super::continuous::Admission::Ready;
     if needs_direction(c, &me, task.id).await?
         || chain(c, &me, &conversation).await? >= i64::from(limits.max_hops)
     {
+        if continuous {
+            sqlx::query("UPDATE ledger_goal_iterations SET recovery_hold='continuous_conversation_hop_limit'
+                WHERE owner_id=?1 AND (execution_id=?2 OR planning_id=?2)")
+                .bind(&me).bind(&due.id).execute(&mut *c).await.map_err(unavailable)?;
+            close(c, &me, due, SystemClosed::Replaced, now).await?;
+            return Ok(Gate::Closed);
+        }
         open_direction(
             c,
             &me,
@@ -152,6 +158,10 @@ pub(crate) async fn gate(c: &mut Conn, owner: &OwnerId, due: &Due, facts: &Facts
         Some(retry)
     } else if facts.queue_full {
         Some((SystemDeferral::QueueFull, now + 30_000))
+    } else if continuous
+        && super::continuous::fuse::held(c, &me, &conversation, &due.id, now).await?
+    {
+        Some((SystemDeferral::NeedsDirection, now + 5_000))
     } else {
         None
     };

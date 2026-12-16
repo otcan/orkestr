@@ -2,7 +2,11 @@
 //! A scoped run is evidence of activity only. Completion requires an owner
 //! confirmation or a verified deliverable for this exact completion.
 pub(super) mod activity;
-use super::*;
+use super::{
+    task_status::{self, task_display_columns, TaskFacts},
+    task_wait_label::{current_wait, task_wait_label},
+    *,
+};
 use std::collections::BTreeSet;
 
 const RECENT_MS: i64 = 2 * 60 * 60 * 1000;
@@ -13,19 +17,14 @@ struct Row {
     id: String,
     title: String,
     outcome: String,
-    lifecycle: String,
-    control: String,
+    #[sqlx(flatten)]
+    facts: TaskFacts,
     completion: Option<String>,
     goal_id: Option<String>,
     fields: Option<String>,
-    dependency_kind: Option<String>,
-    description: Option<String>,
     next_step: Option<String>,
-    until_ms: Option<i64>,
     decision_until: Option<i64>,
-    live_until: Option<i64>,
     verified: bool,
-    scheduled: Option<i64>,
 }
 
 // A title is one line, never a second request, link or technical log.
@@ -63,7 +62,7 @@ fn clean(raw: &str, max: usize) -> String {
     text.trim().to_owned()
 }
 
-fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
+fn project(row: &Row, _goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
     use ThreadWorkState::*;
     let title = clean(&row.title, 48);
     if title.is_empty() {
@@ -80,7 +79,7 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
     if let Some(until) = row.decision_until.filter(|until| *until > now) {
         return item(Decision, None, (until != i64::MAX).then_some(until));
     }
-    if row.lifecycle == "completed" {
+    if row.facts.lifecycle == "completed" {
         let completion: TaskCompletion = serde_json::from_str(row.completion.as_deref()?).ok()?;
         let expires = completion.completed_ms.saturating_add(RECENT_MS);
         if now >= expires || completion.completed_ms > now || completion.evidence.is_empty() {
@@ -89,82 +88,20 @@ fn project(row: &Row, goals: &[LedgerGoal], now: i64) -> Option<ThreadWork> {
         if row.verified || completion.reported_by == LedgerActor::Owner {
             return item(Verified, None, Some(expires));
         }
-        return item(Waiting, Some("Verification pending"), Some(expires));
+        return item(Unverified, Some("Verification pending"), Some(expires));
     }
-    let goal = row
-        .goal_id
-        .as_ref()
-        .and_then(|id| goals.iter().find(|g| g.id.to_string() == *id));
-    if row.control != "enabled" || goal.is_some_and(|g| g.state.status == GoalStatus::Paused) {
-        return item(Waiting, Some("Paused"), None);
+    use DisplayState as D;
+    match task_status::derive(&row.facts).0 {
+        D::NeedsYou | D::ReadyForReview => item(Decision, None, None),
+        D::Working => item(Running, None, None),
+        D::Waiting => item(Waiting, row.facts.wait_label.as_deref(), None),
+        D::NeedsRecovery => item(Blocked, Some("Continuation or run needs recovery"), None),
+        D::Paused => item(Paused, None, None),
+        D::Planned => item(Planned, row.next_step.as_deref(), None),
+        D::Idle | D::Queued => item(Idle, row.next_step.as_deref(), None),
+        D::Unknown => item(Unknown, None, None),
+        D::Completed | D::Cancelled => None,
     }
-    let fields = row
-        .fields
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<WorkFields>(s).ok());
-    if row.fields.is_some() && fields.is_none() || goal.is_some_and(|g| g.source_failure.is_some())
-    {
-        return item(Waiting, Some("Status unavailable"), None);
-    }
-    let facts = fields.iter().chain(goal.map(|g| &g.work_fields));
-    let wait = first_wait(facts.clone());
-    if let Some(w) = wait {
-        return item(
-            if internal(&w.actor) { Blocked } else { Waiting },
-            Some(&w.reason),
-            None,
-        );
-    }
-    if let Some(why) = &row.description {
-        return item(
-            if row.dependency_kind.as_deref() == Some("scheduled_time") || row.until_ms.is_some() {
-                Waiting
-            } else {
-                Blocked
-            },
-            Some(why),
-            None,
-        );
-    }
-    if let Some(end) = row.live_until.filter(|end| *end > now) {
-        return item(Running, None, Some(end));
-    }
-    if let Some(hold) = goal
-        .and_then(|g| g.continuous.as_ref())
-        .filter(|p| p.task_id.to_string() == row.id)
-        .and_then(|p| p.hold.as_deref())
-    {
-        return match hold {
-            "disabled" => item(Waiting, Some("Automatic follow-ups off"), None),
-            "continuous_budget_exhausted" => item(Blocked, Some("Follow-up limit reached"), None),
-            "continuous_execution_result_missing" => item(Blocked, Some("Missing result"), None),
-            _ => item(Waiting, Some("Automatic follow-up on hold"), None),
-        };
-    }
-    if let Some(date) = row.scheduled.and_then(super::brief::date) {
-        return item(Waiting, Some(&date), None);
-    }
-    for f in facts {
-        if let AdvisoryCheck::Date { date, .. } = &f.next_check {
-            return item(Waiting, Some(&format!("Review {date}")), None);
-        }
-    }
-    if let Some(step) = row
-        .next_step
-        .as_deref()
-        .filter(|s| !s.trim().is_empty() && *s != row.title)
-    {
-        return item(Waiting, Some(&format!("Next · {step}")), None);
-    }
-    item(
-        Waiting,
-        Some(if row.lifecycle == "planned" {
-            "Planned"
-        } else {
-            "No active run"
-        }),
-        None,
-    )
 }
 
 fn first_wait<'a>(facts: impl Iterator<Item = &'a WorkFields>) -> Option<&'a RecordedCondition> {
@@ -198,7 +135,14 @@ fn group(rows: Vec<Row>, goals: &[LedgerGoal], now: i64) -> Vec<ThreadWork> {
         .collect();
     // SQL supplies newest first. Prioritize a decision over a blocker, then
     // running, waiting and recently verified outcomes. One row per outcome.
-    items.sort_by_key(|(_, item)| item.state);
+    items.sort_by_key(|(_, item)| match item.state {
+        ThreadWorkState::Decision => 0,
+        ThreadWorkState::Blocked | ThreadWorkState::Unknown => 1,
+        ThreadWorkState::Idle => 2,
+        ThreadWorkState::Running => 3,
+        ThreadWorkState::Waiting => 4,
+        _ => 5,
+    });
     let mut seen = BTreeSet::new();
     items
         .into_iter()
@@ -218,7 +162,9 @@ pub(super) async fn read(
 }
 
 async fn load(c: &mut SqliteConnection, owner: &str, here: &str, now: i64) -> Result<Vec<Row>> {
-    sqlx::query_as::<_, Row>(include_str!("thread_work.sql"))
+    let query =
+        include_str!("thread_work.sql").replace("/* TASK_STATUS */", task_display_columns!("?3"));
+    sqlx::query_as::<_, Row>(&query)
         .bind(owner)
         .bind(here)
         .bind(now)
@@ -238,8 +184,10 @@ mod tests {
         Row {
             title: key.into(),
             outcome: key.into(),
-            control: "enabled".into(),
-            lifecycle: "active".into(),
+            facts: TaskFacts {
+                lifecycle: "active".into(),
+                ..TaskFacts::default()
+            },
             ..Default::default()
         }
     }
@@ -247,16 +195,15 @@ mod tests {
     #[test]
     fn waits_decisions_and_expired_runs_do_not_claim_activity() {
         let mut row = assigned("T-88 *Review* the sample #742 3e8cd124");
-        row.live_until = Some(100);
+        row.facts.active_run_id = Some("run".into());
         let work = project(&row, &[], 99).unwrap();
         assert_eq!(work.state, Running);
         assert_eq!(work.title, "Review the sample");
-        assert_eq!(project(&row, &[], 100).unwrap().state, Waiting);
-        row.description = Some("Source missing\n*Needs you*".into());
-        assert_eq!(project(&row, &[], 99).unwrap().state, Blocked);
-        assert!(!project(&row, &[], 99).unwrap().line().contains('\n'));
-        row.dependency_kind = Some("scheduled_time".into());
+        row.facts.active_run_id = None;
+        assert_eq!(project(&row, &[], 100).unwrap().state, Idle);
+        row.facts.wait_label = Some("Source missing\n*Needs you*".into());
         assert_eq!(project(&row, &[], 99).unwrap().state, Waiting);
+        assert!(!project(&row, &[], 99).unwrap().line().contains('\n'));
         row.decision_until = Some(100);
         assert_eq!(project(&row, &[], 99).unwrap().expires_ms, Some(100));
         assert_ne!(project(&row, &[], 100).unwrap().state, Decision);
@@ -267,7 +214,11 @@ mod tests {
     fn prioritizes_decisions_and_groups_without_hiding_internal_repairs() {
         let mut candidates: Vec<_> = (0..9).map(|i| assigned(&format!("Example {i}"))).collect();
         candidates.push(Row {
-            description: Some("Fix parser".into()),
+            facts: TaskFacts {
+                lifecycle: "active".into(),
+                latest_run: Some("failed".into()),
+                ..TaskFacts::default()
+            },
             ..assigned("Example 3")
         });
         candidates.push(Row {
@@ -304,7 +255,10 @@ mod tests {
             .await
             .unwrap();
         let other = Row {
-            lifecycle: "completed".into(),
+            facts: TaskFacts {
+                lifecycle: "completed".into(),
+                ..TaskFacts::default()
+            },
             completion: Some(pending),
             ..assigned("Draft")
         };
@@ -363,7 +317,7 @@ mod tests {
                 .await
                 .unwrap()[0]
                 .state,
-            Waiting
+            Idle
         );
         tx.rollback().await.unwrap();
         lab.finish().await;

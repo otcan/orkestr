@@ -13,6 +13,15 @@ pub(super) struct Ctx<'a> {
     pub now: i64,
 }
 impl Ctx<'_> {
+    pub(super) fn part<'a>(&'a self, command_id: &'a str) -> Ctx<'a> {
+        Ctx {
+            caller: self.caller,
+            command_id,
+            owner: self.owner.clone(),
+            now: self.now,
+        }
+    }
+
     /// Events in the caller's own name.
     pub fn log(&self) -> Log<'_> {
         Log {
@@ -25,6 +34,7 @@ impl Ctx<'_> {
     }
     pub fn receipt(&self, kind: &str) -> LedgerReceipt {
         LedgerReceipt {
+            changes: Vec::new(),
             turn_disposition: None,
             command_id: self.command_id.to_owned(),
             kind: kind.to_owned(),
@@ -92,6 +102,8 @@ impl Ctx<'_> {
 fn permitted(caller: &Caller, command: &LedgerCommand) -> Result<()> {
     use LedgerCommand as C;
     match (caller, command) {
+        (Caller::Agent { .. }, C::WorkCommit(_)) => Ok(()),
+        (_, C::WorkCommit(_)) => Err(ResourceError::Unauthorized),
         (
             Caller::Owner {
                 channel: LedgerChannel::Web,
@@ -218,8 +230,31 @@ pub(super) async fn apply_unstored(
     if !envelope.is_valid() {
         return Err(ResourceError::Invalid);
     }
+    apply_validated(tx, caller, envelope).await
+}
+
+/// A facade part uses a server-reserved id and the same authenticated
+/// command path and receipt format as a standalone ledger command.
+pub(super) async fn apply_work_part(
+    c: &mut Conn,
+    caller: &Caller,
+    envelope: &LedgerCommandEnvelope,
+) -> Result<LedgerReceipt> {
+    if !envelope.command.is_valid() || matches!(&envelope.command, LedgerCommand::WorkCommit(_)) {
+        return Err(ResourceError::Invalid);
+    }
+    match apply_validated(c, caller, envelope).await? {
+        Applied::Fresh(fresh) => fresh.store(c).await,
+        Applied::Replay(receipt) => Ok(receipt),
+    }
+}
+
+async fn apply_validated(
+    c: &mut Conn,
+    caller: &Caller,
+    envelope: &LedgerCommandEnvelope,
+) -> Result<Applied> {
     permitted(caller, &envelope.command)?;
-    let c: &mut Conn = tx;
     let ctx = Ctx {
         caller,
         command_id: &envelope.command_id,
@@ -312,9 +347,12 @@ pub(super) async fn apply_unstored(
         C::WorkEvidenceRecord(command) => super::work::record_evidence(c, &ctx, command).await,
         C::WorkProgressRecord(command) => super::work::record_progress(c, &ctx, command).await,
         C::WorkUnassigned(command) => super::unassigned_work::record(c, &ctx, command).await,
+        C::WorkCommit(command) => Box::pin(super::work_contract::commit(c, &ctx, command)).await,
     }?;
     let now = ctx.now;
-    super::disposition::touch(c, &ctx, &receipt).await?;
+    if !matches!(&envelope.command, C::WorkCommit(_)) {
+        super::disposition::touch(c, &ctx, &receipt).await?;
+    }
     Ok(Applied::Fresh(Fresh {
         receipt,
         owner: ctx.owner,

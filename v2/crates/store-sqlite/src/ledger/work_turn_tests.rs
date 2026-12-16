@@ -205,7 +205,7 @@ async fn changed_checkpoint_completion_and_current_wait_have_distinct_outcomes()
     assert_eq!(actual[&scheduled.to_string()], "task.work_turn_waiting");
     let page = rows(&lab).await;
     let row = page.iter().find(|row| row.task_id == checked).unwrap();
-    assert_eq!(row.state, TaskCenterState::Unknown);
+    assert_eq!(row.state, TaskCenterState::Idle);
     assert_eq!(row.linked_runtime, Some(TaskRuntimeObservation::Idle));
     let internal = row.internal_work.as_ref().unwrap();
     assert_eq!(internal.run_id, lab.run);
@@ -303,7 +303,7 @@ async fn canonical_missing_receipt_cannot_inherit_legacy_checkpoint_continuation
     lab.case.finish_turn(&lab.c, "missing").await;
     let page = rows(&lab).await;
     let row = page.iter().find(|row| row.task_id == task).unwrap();
-    assert_eq!(row.state, TaskCenterState::Stalled);
+    assert_eq!(row.state, TaskCenterState::Idle);
     assert_eq!(
         row.work_disposition.as_ref().unwrap().status,
         "unreconciled"
@@ -345,7 +345,7 @@ async fn canonical_receipt_projects_one_compatible_internal_outcome() {
     lab.case.finish_turn(&lab.c, "internal").await;
     let page = rows(&lab).await;
     let row = page.iter().find(|row| row.task_id == task).unwrap();
-    assert_eq!(row.state, TaskCenterState::Working);
+    assert_eq!(row.state, TaskCenterState::Idle);
     assert_eq!(row.work_disposition.as_ref().unwrap().status, "recorded");
     assert!(row.work_turn_repair.is_none());
     assert_eq!(

@@ -1,6 +1,10 @@
 //! An owner-scoped, bounded read. Scheduling, authorization and task state
 //! remain with the ledger. A recommendation is never evidence of a run.
-use super::*;
+use super::{
+    task_status::{self, task_display_columns, TaskFacts},
+    task_wait_label::{current_wait, task_wait_label},
+    *,
+};
 
 #[derive(sqlx::FromRow, Default)]
 struct Focus {
@@ -13,6 +17,8 @@ struct Focus {
     linked: Option<String>,
     control: String,
     created_ms: i64,
+    #[sqlx(flatten)]
+    facts: TaskFacts,
 }
 fn short(s: &str) -> String {
     let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -58,18 +64,29 @@ pub(super) async fn read(
         AND NOT EXISTS(SELECT 1 FROM ledger_goal_proposals p WHERE p.request_id=r.id)
         ORDER BY r.number LIMIT 1")
         .bind(owner).bind(here).bind(now).fetch_optional(&mut *c).await.map_err(unavailable)?;
-    let task:Option<Focus>=sqlx::query_as(
-        "SELECT t.id,t.title,t.next_step,t.control,t.created_ms,w.fields,d.description AS dependency,d.until_ms,l.goal_id AS linked
+    let query = concat!(
+        "SELECT t.id,t.title,t.next_step,t.control,t.created_ms,w.fields,d.description AS dependency,d.until_ms,l.goal_id AS linked,",
+        task_display_columns!("?4"), "
+
          FROM ledger_tasks t LEFT JOIN ledger_work_fields w ON w.owner_id=t.owner_id AND w.task_id=t.id
          LEFT JOIN ledger_task_goal_links l ON l.owner_id=t.owner_id AND l.task_id=t.id
-         LEFT JOIN ledger_dependencies d ON d.owner_id=t.owner_id AND d.task_id=t.id AND d.state='waiting'
+         LEFT JOIN ledger_dependencies d ON d.id=(SELECT w.id FROM ledger_dependencies w
+           WHERE w.owner_id=t.owner_id AND w.task_id=t.id AND w.state='waiting' AND ", current_wait!(), "
+           ORDER BY w.updated_ms DESC LIMIT 1)
          WHERE t.owner_id=?1 AND t.conversation_id=?2 AND t.lifecycle IN ('active','planned')
          ORDER BY t.id IS ?3 DESC,t.control='enabled' DESC,
          EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(w.fields) THEN w.fields END,'$.wait.conditions') AS item
                 WHERE item.type='object' AND json_extract(item.value,'$.actor.kind') IN ('agent','thread')) DESC,
          (d.id IS NOT NULL OR coalesce(json_extract(CASE WHEN json_valid(w.fields) THEN w.fields END,'$.wait.kind')='conditions',0)) DESC,
-         (l.goal_id IS NOT NULL) DESC,t.lifecycle='active' DESC,t.updated_ms DESC,t.id,d.id LIMIT 1")
-        .bind(owner).bind(here).bind(question.as_ref().and_then(|q|q.2.as_deref())).fetch_optional(&mut *c).await.map_err(unavailable)?;
+         (l.goal_id IS NOT NULL) DESC,t.lifecycle='active' DESC,t.updated_ms DESC,t.id,d.id LIMIT 1");
+    let task: Option<Focus> = sqlx::query_as(query)
+        .bind(owner)
+        .bind(here)
+        .bind(question.as_ref().and_then(|q| q.2.as_deref()))
+        .bind(now)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(unavailable)?;
     let active = goals.iter().find(|g| g.state.status == GoalStatus::Active);
     let linked = task
         .as_ref()
@@ -136,10 +153,12 @@ pub(super) async fn read(
     view.work = super::thread_work::read(c, owner, here, now, goals).await?;
     // A scheduled review on the focused task must not hide a different
     // blocked outcome from the issues list. Keep the focus fields together.
-    view.attention |= view
-        .work
-        .iter()
-        .any(|row| row.state == ThreadWorkState::Blocked);
+    view.attention |= view.work.iter().any(|row| {
+        matches!(
+            row.state,
+            ThreadWorkState::Blocked | ThreadWorkState::Unknown
+        ) || row.state == ThreadWorkState::Idle && row.detail.is_none()
+    });
     Ok(view)
 }
 
@@ -172,6 +191,36 @@ fn project(
         actor: None,
         owner_action: None,
     };
+    if let Some(task) = task.filter(|t| !t.facts.lifecycle.is_empty()) {
+        let (display, reason) = task_status::derive(&task.facts);
+        view.next = task
+            .next_step
+            .as_deref()
+            .map(short)
+            .filter(|next| !next.is_empty());
+        view.state = if display == DisplayState::Idle {
+            orkestr_v2_contracts::task_center::idle_task_label(view.next.as_deref())
+        } else {
+            display.label().into()
+        };
+        view.reason = task
+            .facts
+            .wait_label
+            .as_deref()
+            .filter(|_| display == DisplayState::Waiting)
+            .or(reason)
+            .map(short);
+        view.check = task
+            .until_ms
+            .filter(|_| display == DisplayState::Waiting)
+            .and_then(date);
+        view.actor = fields.as_ref().and_then(|f| actor(&f.responsible, here));
+        view.attention = matches!(
+            display,
+            DisplayState::Unknown | DisplayState::NeedsRecovery | DisplayState::Idle
+        ) || display == DisplayState::Waiting && task.until_ms.is_none();
+        return view;
+    }
     if goal.is_some_and(|g| g.source_failure.is_some() || g.state.status == GoalStatus::Unknown) {
         view.state = "Status unknown".into();
         view.attention = true;
@@ -258,6 +307,12 @@ fn project(
     } else if let Some(why) = task.and_then(|t| t.dependency.as_deref()) {
         view.reason = Some(short(why));
         view.state = "Waiting".into();
+    } else if let Some(status) = active
+        .and_then(|g| g.continuous.as_ref())
+        .and_then(|s| s.status_line.as_ref())
+    {
+        view.reason = Some(short(status));
+        view.state = "Continuous work".into();
     } else if let Some(hold) = active
         .and_then(|g| g.continuous.as_ref())
         .and_then(|s| s.hold.as_ref())

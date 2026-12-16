@@ -206,6 +206,13 @@ pub(super) async fn auto_create(
     .fetch_optional(&mut *c)
     .await
     .map_err(unavailable)?;
+    let existing = match existing {
+        Some(id) => Some(id),
+        None => {
+            super::work_contract::equivalent_task(c, &ctx.owner, &conversation, source, cmd, true)
+                .await?
+        }
+    };
     if let Some(id) = existing {
         let task = load_task(c, &ctx.owner, Uuid::parse_str(&id).map_err(unavailable)?).await?;
         let mut receipt = ctx.receipt("task.create");

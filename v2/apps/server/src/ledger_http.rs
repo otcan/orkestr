@@ -50,6 +50,8 @@ mod request_context;
 mod task_registration;
 #[path = "ledger_whatsapp_goals_http.rs"]
 mod whatsapp_goals;
+#[path = "ledger_work_http.rs"]
+mod work;
 
 /// Ledger bodies are small JSON documents.
 const BODY_MAX: usize = 64 * 1024;
@@ -94,6 +96,7 @@ pub(crate) fn router() -> Router<AppState> {
         .merge(task_registration::router())
         .merge(request_context::router())
         .merge(whatsapp_goals::router())
+        .merge(work::router())
         .layer(DefaultBodyLimit::max(BODY_MAX))
         .merge(operator_alerts::router())
 }

@@ -52,9 +52,8 @@ pub(super) async fn continuation_wait(
     {
         return Ok(Some("waiting_for_active_goal"));
     }
-    let (source_failure, blocked): (bool, bool) = sqlx::query_as(
-        "SELECT source_failure IS NOT NULL,
-                coalesce(json_array_length(state,'$.blockers'),0)>0
+    let source_failure: bool = sqlx::query_scalar(
+        "SELECT source_failure IS NOT NULL
          FROM ledger_goals WHERE owner_id=? AND conversation_id=? AND id=?",
     )
     .bind(owner)
@@ -65,9 +64,6 @@ pub(super) async fn continuation_wait(
     .map_err(unavailable)?;
     if source_failure {
         return Ok(Some("waiting_for_goal_recovery"));
-    }
-    if blocked {
-        return Ok(Some("waiting_on_goal_blocker"));
     }
     let fields = work::load_fields(c, owner, WorkSubject::Goal { id: goal }).await?;
     Ok(fields_wait(&fields))

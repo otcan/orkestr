@@ -1,3 +1,7 @@
+use crate::ledger::{
+    task_status::task_display_columns,
+    task_wait_label::{current_wait, task_wait_label},
+};
 use crate::sidebar_visibility::UNLISTED_CONVERSATIONS;
 
 /// All owner-global reads begin with the very same native sidebar exclusion.
@@ -61,55 +65,15 @@ pub(in crate::ledger) fn goal_enrollment(row: &str) -> String {
 /// The expiry boundary is the response handler's boundary. A task and the
 /// badge use the same captured clock, independent of any expiry sweep.
 const UNEXPIRED: &str = "(r.expires_ms IS NULL OR r.expires_ms > ?2)";
-const SAME_TASK: &str =
-    "r.task_id=t.id AND r.owner_id=t.owner_id AND r.conversation_id=t.conversation_id";
-const HAS_RESULT: &str = "(nullif(trim(r.context),'') IS NOT NULL OR t.checkpoint IS NOT NULL)";
 
 // Use task-keyed indexes for correlated checks. SQLite otherwise sometimes
 // prefers owner/conversation/state and rescans the thread's history per task.
 fn task_columns() -> String {
-    format!("t.id,t.number,t.conversation_id,t.revision,t.priority,t.deadline_ms,t.updated_ms,
-          t.lifecycle,t.control='paused' AS paused,
-          coalesce(json_array_length(t.completion,'$.evidence'),0)>0 AS has_completion,
-          EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='open' AND {UNEXPIRED}
-              AND r.kind<>'review') AS ordinary_request,
-          EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='open' AND {UNEXPIRED}
-              AND r.kind='review' AND {HAS_RESULT}) AS review_with_result,
-          EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='open' AND {UNEXPIRED}
-              AND r.kind='review' AND NOT {HAS_RESULT}) AS review_without_result,
-          EXISTS(SELECT 1 FROM ledger_requests r INDEXED BY ledger_requests_by_task WHERE {SAME_TASK} AND r.state='response_received'
-              AND {UNEXPIRED}) AS validating_answer,
-          (SELECT p.id FROM ledger_task_runs l
-              JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-              WHERE l.task_id=t.id AND l.owner_id=t.owner_id AND p.conversation_id=t.conversation_id
-              AND p.state IN ('starting','running')
-              ORDER BY l.linked_ms DESC,l.rowid DESC LIMIT 1) AS active_run_id,
-          (SELECT p.state FROM ledger_task_runs l
-              LEFT JOIN production_runs p ON p.id=l.run_id AND p.owner_id=l.owner_id
-              WHERE l.task_id=t.id AND l.owner_id=t.owner_id
-              ORDER BY l.linked_ms DESC,l.rowid DESC LIMIT 1) AS latest_run,
-          (EXISTS(SELECT 1 FROM ledger_continuations c WHERE c.task_id=t.id AND c.owner_id=t.owner_id
-              AND c.state IN ('pending','queued','carried'))
-          OR EXISTS(SELECT 1 FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled WHERE s.task_id=t.id AND s.owner_id=t.owner_id
-              AND s.state='scheduled' AND s.cause='dependency_satisfied' AND s.deferral IS NULL)) AS queued,
-          (SELECT c.hold FROM ledger_continuations c INDEXED BY ledger_continuations_by_task WHERE c.task_id=t.id AND c.owner_id=t.owner_id
-              AND c.state='held' ORDER BY c.updated_ms DESC,c.rowid DESC LIMIT 1) AS hold,
-          (SELECT s.deferral FROM ledger_system_continuations s INDEXED BY ledger_system_one_scheduled
-              WHERE s.task_id=t.id AND s.owner_id=t.owner_id AND s.state='scheduled' AND s.deferral IS NOT NULL
-              ORDER BY s.updated_ms DESC,s.rowid DESC LIMIT 1) AS system_deferral,
-          (EXISTS(SELECT 1 FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-              AND w.state='waiting') OR EXISTS(SELECT 1 FROM ledger_work_fields f
-                WHERE f.owner_id=t.owner_id AND f.task_id=t.id AND json_extract(f.fields,'$.wait.kind')='conditions'
-                  AND json_array_length(f.fields,'$.wait.conditions')>0)) AS dependency,
-          (SELECT CASE WHEN d.status='unreconciled' THEN 'unreconciled'
-              WHEN d.status='recorded' AND d.mutation_count=d.recorded_mutation_count THEN (
-                  SELECT json_extract(j.value,'$.state') FROM json_each(d.record,'$.tasks') j
-                  WHERE json_extract(j.value,'$.task_id')=t.id
-                    AND json_extract(j.value,'$.expected_revision')=t.revision LIMIT 1)
-              ELSE NULL END
-           FROM ledger_turn_affected_tasks a JOIN ledger_turn_dispositions d ON d.run_id=a.run_id
-           WHERE a.task_id=t.id AND d.owner_id=t.owner_id
-           ORDER BY d.created_ms DESC,d.rowid DESC LIMIT 1) AS work_disposition")
+    concat!(
+        "t.id,t.number,t.conversation_id,t.revision,t.priority,t.deadline_ms,t.updated_ms,",
+        task_display_columns!("?2")
+    )
+    .to_owned()
 }
 
 pub(super) fn task_by_id() -> String {
@@ -180,14 +144,9 @@ pub(super) fn latest_activity() -> String {
     )
 }
 
-const WAITING_DEPENDENCY: &str =
-    "(SELECT w.description FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
-      AND w.state='waiting' ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1)";
-
 pub(super) fn open_task_facts() -> String {
     format!(
-        "SELECT {},{WAITING_DEPENDENCY} AS dependency_description,w.fields AS work_fields
-         FROM ledger_tasks t LEFT JOIN ledger_work_fields w ON w.owner_id=t.owner_id AND w.task_id=t.id
+        "SELECT {},t.next_step FROM ledger_tasks t
          WHERE t.owner_id=?1 AND t.conversation_id=?3
          AND t.lifecycle IN ('planned','active')",
         task_columns()
@@ -226,14 +185,15 @@ pub(super) fn task_requests() -> String {
 pub(super) fn task_details() -> String {
     format!("SELECT t.title,t.outcome,t.acceptance,t.next_step,t.completion,d.name AS conversation_title,
         {TASK_ACTIVITY} AS last_progress_ms,
-        {WAITING_DEPENDENCY} AS dependency,
+        (SELECT w.description FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
+            AND w.state='waiting' AND NOT ({current}) ORDER BY w.updated_ms DESC,w.rowid DESC LIMIT 1) AS superseded_wait,
         (SELECT w.until_ms FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
             AND w.kind='scheduled_time' AND w.state='waiting') AS next_check_ms,
         (SELECT w.evidence FROM ledger_dependencies w WHERE w.task_id=t.id AND w.owner_id=t.owner_id
             AND w.state='satisfied' AND w.evidence IS NOT NULL
             ORDER BY w.satisfied_ms DESC,w.rowid DESC LIMIT 1) AS dependency_evidence
      FROM ledger_tasks t JOIN conversation_directory d ON d.owner_id=t.owner_id
-        AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2")
+        AND d.conversation_id=t.conversation_id WHERE t.owner_id=?1 AND t.id=?2", current = current_wait!())
 }
 
 fn directory_rows(source: &str, position: &str) -> String {
@@ -280,9 +240,10 @@ pub(super) fn blockers() -> String {
             UNION ALL
             SELECT w.description,1,w.rowid FROM ledger_tasks t JOIN ledger_dependencies w
                 ON w.task_id=t.id AND w.owner_id=t.owner_id
-                WHERE t.owner_id=?1 AND t.conversation_id=?3 AND w.state='waiting'
+                WHERE t.owner_id=?1 AND t.conversation_id=?3 AND w.state='waiting' AND {current}
                     AND t.lifecycle IN ('active','planned')
-         ) GROUP BY label ORDER BY min(priority),min(position),label LIMIT ?4"
+         ) GROUP BY label ORDER BY min(priority),min(position),label LIMIT ?4",
+        current = current_wait!()
     )
 }
 

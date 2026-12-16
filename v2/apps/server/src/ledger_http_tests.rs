@@ -12,6 +12,8 @@ mod request_sources;
 mod task_registration;
 #[path = "ledger_whatsapp_goals_http_tests.rs"]
 mod whatsapp_goals;
+#[path = "ledger_work_http_tests.rs"]
+mod work;
 
 #[path = "task_center_enrollment_http_tests.rs"]
 mod enrollment;

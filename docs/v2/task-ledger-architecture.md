@@ -869,6 +869,41 @@ retrying their imports, preserves their recorded counts (null for an older
 boolean marker with no count), and leaves version 2 markers unchanged on
 restart. Ambiguity never authorizes an automatic relink.
 
+### Scoped work commands
+
+`ledger.py work-read` returns the current-work projection used by native
+dispatch. Use `--task`, `--goal`, or `--request` with a scoped ID to bring
+that record into the bounded view. The complete lists remain available in
+the scoped snapshot.
+
+`ledger.py work-commit --file payload.json` takes the `run_id` and
+`work_revision` from the read as `source_run_id` and
+`expected_work_revision`. Send up to eight typed changes and, optionally,
+the existing turn disposition as `next`. The read's `input_message_id`
+tracks the acknowledged steering scope; `run_input_message_id` retains
+the original run input for `next.input_message_id`. Use the read's
+`work_revision.run_disposition` as the disposition revision. Older
+projections without the original input require the scoped snapshot;
+never infer the original input from a steer. Task revisions describe state after the
+commit's changes. Changes and disposition share a transaction. Keep the
+printed command ID for retries. After a revision conflict, read again and
+reconcile with the current work before submitting a new command.
+
+Follow-on tasks use a stable task key, a same-thread goal, and a checked
+owner instruction from the current input. The source reference records
+provenance alongside the original task and goal-link authors. Existing
+admission checks continue to govern execution. A newly organized task has
+an advisory next step. A time wait returns the existing scheduler receipt
+when the wait is scheduled.
+
+If automatic continuations are disabled, a valid timed wait in a work
+commit records `ledger_system_continuations_off` in its nested receipt
+and the parent receipt. Other valid changes survive, no wait or continuation
+is created, and retries replay that recorded hold even if policy changes.
+Validation, scope, revision and Stop errors still roll back the whole batch.
+The existing versioned helper guide includes these commands, so resumed
+agents can detect an instruction change with `instructions --version`.
+
 Migration `0115_ledger_goals.sql` is provisional. For a guarded down-step,
 apply installed down-steps in descending migration order. The goal guard
 requires 0129, 0121 and 0120 to be removed first. Verify the pinned migration
@@ -1088,13 +1123,13 @@ Revoke the dedicated credential when finished.
    with the same plan on stdin. Under the writer lock Core rechecks scope and
    authority, enables Goals, sets conversation limits of three per hour,
    three per day and three consecutive hops, creates one active goal and one
-   linked active task and limits that goal to three lifetime automatic wakes.
+   linked active standing task with continuous work enabled.
    It records the owner source and separate coordinator event. A failed
    step rolls back the transaction. This command never starts a run.
 4. Use `orkestr-ledger-coordinator iteration-setup read --owner-message UUID`
    after any ambiguous response. Compare the original receipt with current
-   settings, task eligibility, hold and wake count. Repeating the same apply
-   returns its receipt without restoring settings or resetting the budget.
+   settings, task eligibility and current outcome. Repeating the same apply
+   returns its receipt without restoring settings.
    A changed plan under the same message conflicts. Use normal owner controls
    for any subsequent changes. Verify actual execution separately.
 
@@ -1213,41 +1248,90 @@ and the server's accepted-cut state.
 
 ### Continuous goals
 
-In Task Center, a browser-authenticated owner can opt an active goal into
-continuous work by selecting one active, owner-linked standing task and setting
-a lifetime follow-up limit. A limit of zero disables it. Only admitted wakes
-spend the limit, including planning recovery and cancelled or abandoned runs.
-Editing the policy never restores spent wakes. Existing supervisor limits,
-conversation grants, owner Stop, current revisions and blocking work still apply.
+An owner enables continuous work by choosing one active, owner-linked standing
+task. Task Center shows what that task is doing or waiting for.
 
-A primary Deep turn can record one iteration per goal. For a reported result,
-first run `task-checkpoint` with the result and a next step. Then use
-`work-progress task` with `--progress-kind checkpoint`, `--evidence-kind receipt`
-and the applied checkpoint receipt’s `event_sequence` as `--source-id`. Obtain
-`work.evidence_id` and the task revision from the progress receipt. A verified
-existing progress mark for the same task and turn may also be used. Core checks
-provenance. The interpretation of the result remains the agent’s report.
+- **Done.** Core has recorded goal completion under the usual evidence rules.
+- **Needs owner.** The standing task has a blocking question in Needs you. The
+  existing request path publishes the question and carries the owner's answer.
+- **Waiting.** The standing task has a scheduled check or is waiting on a durable
+  dependency. The existing timer supervisor resumes it when the trigger is met.
+- **No progress.** Two consecutive passes without a verified outcome or action
+  change exhaust the current path. Core queues the highest-ranked authorized
+  alternate when one is available. If the alternate needs a real owner
+  decision, Core opens one card naming the approval. If there are no eligible
+  alternates, the task records that the chain stopped.
 
-Use `goal-iteration-result` with that evidence ID and the task, goal and policy
-revisions from the scoped ledger. Follow it with `goal-iteration-decide` using the
-same goal and evidence IDs. Choose a bounded action with its rationale and up to
-two rejected alternatives, a specific wait with its actor and trigger, an existing
-blocking request, a stop with its reason, or completion already verified by the
-canonical goal rules. A wait must name a live task dependency or use a structured
-wait already recorded on that task. A same-turn staged blocking request can be
-linked before publication. A decision grants no new authority and cannot mark
-a goal complete. Run `goal-iteration-decide --help` for JSON examples.
+A primary Deep turn can record one iteration per goal. Checkpoint the concrete
+result, including any new commit refs or check results, and record progress with
+`work-progress task --progress-kind checkpoint --evidence-kind receipt` using the
+applied `task-checkpoint` event sequence. The fingerprint of the checkpoint
+identifies repeated evidence even when its receipt or summary changes. Use
+`goal-iteration-result` with that evidence ID and the task, goal and policy
+revisions. Label the pass `measurement`, `outcome_delta`, or `action_changed`
+with `--kind`. A changed metric with new scoped evidence or a changed ordered
+`--priorities` list resets the streak. Measurement and repeated checks do
+not reset it even when the prose changes. An omitted kind is unknown. Use
+the result receipt's `work.evidence_id` for `goal-iteration-decide` when the
+receipt leaves a decision pending.
 
-Core commits the result and pending decision together. It commits a continuation
-and its decision together, then rechecks admission in the ordinary supervisor.
-If the result turn ends without deciding, that supervisor can admit one planning
-turn to decide on the recorded result. It never schedules a replay of the scored
-step. Core revalidates the exact queued input again when opening a window or
-creating a Deep run. A later ordinary wait supersedes the older automatic
-action. Temporary blocks defer recovery; a terminal follow-up with no recorded
-result is visible without replaying it. The scoped ledger and Task Center
-show the decision, held or queued input, run receipt when available, and remaining budget. The normal task and
-request lifecycle remains in effect.
+Take the authorized action most likely to move the outcome. If it fails,
+try a useful authorized alternative. Supply ranked concrete actions in
+`--priorities` and the action actually tried in `--attempted-action`. Core fills in a
+missing attempted action from the supervisor-admitted follow-up record.
+`--action-authority` classifies each candidate as `in_scope`, `money`,
+`new_outreach`, `credentials`, `irreversible`, or `policy`. Authority comes from
+existing permissions. The classification gives Core the input to choose an
+authorized candidate distinct from the attempted paths or ask for approval.
+Sensitive alternates use the standard approval bound to the exact action
+digest. A refusal or revised direction closes the proposal. Accepted approvals
+are carried by the owner-answer path for that action. A general `continue`
+reply can release the abnormal-rate fuse.
+
+Task Center and the goal bar show the goal, the timestamp of the last verified
+outcome, the next action and its trigger, and any decision the owner needs to
+make. Detailed status and alternate paths remain available under Advanced.
+**No goal** identifies a task with no goal link. Blocker notes
+are optional. A genuine gate recorded with `work-fields --gates` needs a
+`blocked_action` and the specific `failed_action` or `owner_policy`. It applies
+to that action, so the goal can continue through another authorized path.
+New scoped outcome evidence can supersede an earlier wait or failed action.
+A gate can reference shipped work by `work_task_id`. Reasserting a failed-action
+gate sets a new evidence boundary. Owner-policy gates stay in force until edited.
+
+Task Center and the WhatsApp footer derive task labels from execution and
+resume evidence. Working requires the latest linked run to be starting or
+running. A dependency or continuation with a recorded resume trigger can
+show Waiting, with the named condition or scheduled time. An idle task shows
+its recorded next action. When there is no next action, Task Center projects
+a direction card from the task's completion criteria and links to the thread
+for the owner's decision. These labels and cards do not change task records.
+
+A Continue decision saves the action and continuation together. Core can admit
+one planning turn for an undecided result. For an eligible execution that ends
+without a result, Core records an inconclusive attempt with the run as its
+source. Planning never replays the underlying step. When that turn ends
+without a decision, Core links an existing concrete blocking owner request
+or records that planning is stuck. Core checks eligibility,
+Stop, enrollment, grants, waits and action gates again before admitting a wake.
+
+The owner's exact per-goal `max_wakes` remains a lifetime allowance, including
+both admitted planning and execution continuations. Readback includes that
+allowance and `wakes_used`. Policy edits, disabling and re-enabling, replacement
+tasks, goal reordering, recovery and process restarts retain all consumed usage.
+Exhaustion preserves the latest result without scheduling another wake or
+opening an owner question. Only an explicit owner policy edit increases the
+allowance; a missing numeric cap is not treated as an extension.
+
+A standing task's safety fuse parks the next follow-up if it would exceed eight
+execution follow-ups in an hour or 24 in a day. Core records one ledger alert
+and waits for an authenticated owner to reply **continue** in the same thread.
+An acknowledgement releases the parked follow-up and starts a fresh fuse
+measurement, while retaining the goal's lifetime allowance and consumed usage.
+All system continuations share the Chat settings limits. At an
+hourly or daily conversation limit, the supervisor waits for a slot. At the
+consecutive-run limit, continuous work stops visibly and can pick up in a new
+task turn.
 
 Migration `0127` has a guarded inverse for an unused installation. It refuses
 when a policy, iteration or its command receipt exists. Once used, recovery
