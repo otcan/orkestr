@@ -278,7 +278,7 @@ async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
     );
     lab.case.run_queued_turn(&lab.c, "owner-approval").await;
     lab.store().ledger_observe(5).await.unwrap();
-    let delta = pass(
+    let mut delta = pass(
         &lab,
         goal,
         task,
@@ -288,9 +288,12 @@ async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
         priorities,
     )
     .await;
+    let mark = outcome_mark(&lab, task, "changed").await;
+    delta.evidence_id = mark.evidence_id.unwrap();
+    delta.expected_task_revision = mark.revision;
     let delta = submit(&lab, "outcome-delta", delta).await;
     let changed = status(&lab).await;
-    assert_eq!(changed.status_line.as_deref(), Some("Outcome reported"));
+    assert_eq!(changed.status_line.as_deref(), Some("Outcome changed"));
     assert_eq!(changed.latest.unwrap().no_progress_passes, 0);
     assert_eq!(
         lab.detail(task).await.requests[0].state,
@@ -342,7 +345,12 @@ async fn audit_same_metric_and_priority_claims_do_not_count_as_progress() {
     .enumerate()
     {
         let key = format!("claim-{index}");
-        let result = pass(&lab, goal, task, &key, kind, "O", &["A", "B", "C"]).await;
+        let mut result = pass(&lab, goal, task, &key, kind, "O", &["A", "B", "C"]).await;
+        if index == 0 {
+            let mark = outcome_mark(&lab, task, &key).await;
+            result.evidence_id = mark.evidence_id.unwrap();
+            result.expected_task_revision = mark.revision;
+        }
         let result = submit(&lab, &key, result).await;
         assert_eq!(
             status(&lab).await.latest.unwrap().no_progress_passes,

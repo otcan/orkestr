@@ -60,7 +60,7 @@ async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
     )
     .await;
     let (goal, task) = setup(&lab, 5).await;
-    let first = evidence(&lab, goal, task, "baseline").await;
+    let first = verified_evidence(&lab, goal, task, "baseline").await;
     for (index, input) in [
         Some(first.evidence_id),
         Some(first.evidence_id),
@@ -87,9 +87,13 @@ async fn consecutive_no_progress_requires_two_and_new_evidence_resets_it() {
                 ..first.clone()
             }
         } else {
-            evidence(&lab, goal, task, "new-check-results").await
+            verified_evidence(&lab, goal, task, "new-check-results").await
         };
         let result = submit(&lab, &key, result).await;
+        assert_eq!(
+            status(&lab).await.latest.unwrap().no_progress_passes,
+            [0, 1, 0, 1, 2][index]
+        );
         if index == 1 {
             assert_ne!(result.evidence_id, first.evidence_id);
         }
@@ -322,7 +326,7 @@ async fn rate_fuse_alerts_once_and_only_a_new_native_owner_continue_clears_it() 
     let (goal, task) = setup(&lab, 9).await;
     for index in 0..=8 {
         let key = format!("rate-{index}");
-        let result = evidence(&lab, goal, task, &key).await;
+        let result = verified_evidence(&lab, goal, task, &key).await;
         let result = submit(&lab, &key, result).await;
         lab.agent(&format!("{key}-decide"), next(&result))
             .await
@@ -425,7 +429,7 @@ async fn legacy_lifetime_cap_and_old_held_rows_are_retained() {
     lab.case.run_queued_turn(&lab.c, "after-legacy").await;
     for index in 0..=13 {
         let key = format!("legacy-{index}");
-        let result = evidence(&lab, goal, task, &key).await;
+        let result = verified_evidence(&lab, goal, task, &key).await;
         let result = submit(&lab, &key, result).await;
         let decision = lab
             .agent(&format!("{key}-decide"), next(&result))

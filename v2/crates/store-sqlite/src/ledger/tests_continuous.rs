@@ -121,6 +121,87 @@ async fn evidence(
     }
 }
 
+async fn verified_evidence(
+    lab: &Lab,
+    goal: LedgerGoalId,
+    task: LedgerTaskId,
+    key: &str,
+) -> ContinuousGoalResult {
+    let mark = outcome_mark(lab, task, key).await;
+    ContinuousGoalResult {
+        goal_id: goal,
+        expected_goal_revision: 1,
+        expected_task_revision: mark.revision,
+        expected_policy_revision: 1,
+        evidence_id: mark.evidence_id.unwrap(),
+        outcome: IterationOutcome::Progress,
+        iteration: IterationAudit {
+            kind: IterationKind::OutcomeDelta,
+            outcome_metric: Some(format!("Required value confirmed for {key}")),
+            ..IterationAudit::default()
+        },
+    }
+}
+
+async fn outcome_mark(lab: &Lab, task: LedgerTaskId, key: &str) -> WorkRevision {
+    let request = lab
+        .open(
+            &format!("{key}-request"),
+            RequestOpen {
+                blocking: false,
+                ..ask(key, Some(task))
+            },
+        )
+        .await;
+    resolved_request_mark(lab, task, request, key).await
+}
+
+async fn resolved_request_mark(
+    lab: &Lab,
+    task: LedgerTaskId,
+    request: RequestRef,
+    key: &str,
+) -> WorkRevision {
+    let resolve = format!("{key}-resolve");
+    lab.owner(
+        &resolve,
+        respond(request.id, request.revision, text("Ready")),
+    )
+    .await
+    .unwrap();
+    let sequence = sqlx::query_scalar(
+        "SELECT sequence FROM ledger_events WHERE owner_id=? AND command_id=?
+         AND event='request.satisfied'",
+    )
+    .bind(lab.case.owner().to_string())
+    .bind(&resolve)
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    lab.owner(
+        &format!("{key}-verify"),
+        LedgerCommand::WorkProgressRecord(WorkProgressRecord {
+            subject: WorkSubject::Task { id: task },
+            expected_revision: lab.detail(task).await.task.revision,
+            progress_kind: ProgressKind::BlockerResolution,
+            summary: "The required sample value is available.".into(),
+            evidence: EvidenceInput {
+                kind: WorkEvidenceKind::Request,
+                source_id: request.id.to_string(),
+                source_ms: now_ms(),
+                verification: Verification::Verified {
+                    receipt: EvidenceReceipt::LedgerEvent { sequence },
+                },
+                reason: "The accepted answer supplies the sample value.".into(),
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .work
+    .unwrap()
+}
+
 fn next(result: &ContinuousGoalResult) -> LedgerCommand {
     LedgerCommand::ContinuousGoalDecide(ContinuousGoalDecide {
         goal_id: result.goal_id,

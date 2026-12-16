@@ -55,7 +55,7 @@ impl Score {
             (IterationKind::OutcomeDelta, 0) if self.verified_outcome_change == Some(true) => {
                 "Outcome changed"
             }
-            (IterationKind::OutcomeDelta, 0) => "Outcome reported",
+            (IterationKind::OutcomeDelta, _) => "Outcome reported",
             (IterationKind::ActionChanged, 0) => "Action changed",
             (IterationKind::Unknown, _) => "Unknown",
             (IterationKind::Measurement, _) => "Measurement only",
@@ -103,7 +103,6 @@ pub(super) async fn evaluate(
         && old_priorities.is_some()
         && metric.as_ref().or(old_metric) == old_metric
         && priorities.as_ref().or(old_priorities) == old_priorities;
-    let mut verified_outcome_change = (audit.kind != IterationKind::Unknown).then_some(false);
     let progress = match audit.kind {
         IterationKind::ActionChanged
             if audit
@@ -134,21 +133,31 @@ pub(super) async fn evaluate(
         IterationKind::OutcomeDelta
             if metric
                 .as_ref()
-                .is_none_or(|value| Some(value) != old_metric) =>
+                .is_some_and(|value| Some(value) != old_metric) =>
         {
-            // A fresh reported checkpoint can establish useful learning.
-            // Verification of a change also needs a canonical outcome mark.
-            let mark: Option<(bool, bool)> = sqlx::query_as(
-                "SELECT verified, verified=1 AND kind IN ('deliverable','blocker_resolution')
-                 FROM ledger_progress_marks WHERE owner_id=? AND evidence_id=?",
+            // Policy edits reset the comparison, but cannot make old evidence fresh.
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks p
+                 WHERE p.owner_id=?1 AND p.conversation_id=?2
+                   AND p.subject_kind='task' AND p.subject_id=?3 AND p.evidence_id=?4
+                   AND p.verified=1 AND p.kind IN ('deliverable','blocker_resolution')
+                   AND p.occurred_ms>coalesce((
+                     SELECT previous.recorded_ms FROM ledger_goal_iterations previous
+                     WHERE previous.owner_id=?1 AND previous.conversation_id=?2
+                       AND previous.task_id=?3 AND previous.goal_id=?5
+                     ORDER BY previous.rowid DESC LIMIT 1
+                   ),0)
+                   AND NOT EXISTS(SELECT 1 FROM ledger_goal_iterations credited
+                     WHERE credited.owner_id=?1 AND credited.goal_id=?5 AND credited.evidence_id=?4))",
             )
             .bind(log.owner)
+            .bind(&policy.conversation_id)
+            .bind(&policy.task_id)
             .bind(evidence.to_string())
-            .fetch_optional(&mut *c)
+            .bind(goal)
+            .fetch_one(&mut *c)
             .await
-            .map_err(unavailable)?;
-            verified_outcome_change = Some(mark.is_some_and(|(_, outcome)| outcome));
-            mark.is_some_and(|(verified, _)| verified || metric.is_some())
+            .map_err(unavailable)?
         }
         _ => false,
     };
@@ -221,7 +230,8 @@ pub(super) async fn evaluate(
     }
     Ok(Score {
         outcome,
-        verified_outcome_change,
+        verified_outcome_change: (audit.kind != IterationKind::Unknown)
+            .then_some(audit.kind == IterationKind::OutcomeDelta && progress),
         audit: IterationAudit {
             kind: audit.kind,
             outcome_metric: metric.or_else(|| old_metric.cloned()),
