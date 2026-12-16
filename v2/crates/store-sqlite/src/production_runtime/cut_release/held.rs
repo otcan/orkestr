@@ -1,5 +1,5 @@
 //! Read and order the exact inputs held by an accepted cut.
-use super::*;
+use super::{host_results::HOST_RESULT, *};
 
 pub(super) struct Held {
     pub(super) hold: ReleasedHold,
@@ -52,6 +52,7 @@ fn held_sql() -> String {
    OR EXISTS(SELECT 1 FROM cut_timer_retry_dispositions x WHERE x.event_id=h.event_id)) AS settled,
   EXISTS(SELECT 1 FROM dormant_timer_inputs t WHERE t.event_id=h.event_id) AS timer,
   {PERSON_INPUT} AS person,
+  ({HOST_RESULT}) AS host_result,
   (i.state='queued' AND i.claimant_session_id IS NULL AND i.admitted_run_id IS NULL AND i.admitted_fixture_run_id IS NULL) AS waiting,
   q.state AS intent,
   EXISTS(SELECT 1 FROM ledger_system_continuations ls WHERE ls.message_id=m.id AND ls.owner_id=b.owner_id AND ls.state='admitted')
@@ -64,6 +65,7 @@ fn held_sql() -> String {
  JOIN production_held_inputs h ON h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id
  JOIN reasoning_inbox i ON i.event_id=h.event_id AND i.conversation_id=h.conversation_id
  JOIN messages m ON m.id=i.message_id AND m.conversation_id=i.conversation_id AND m.owner_id=b.owner_id
+ LEFT JOIN source_admission_fences f ON f.message_id=m.id
  LEFT JOIN message_authors a ON a.message_id=m.id
  LEFT JOIN message_request_sources s ON s.message_id=m.id
  LEFT JOIN execution_window_queue q ON q.event_id=h.event_id
@@ -98,7 +100,7 @@ pub(super) async fn read_held(conn: &mut SqliteConnection, boundary: &str) -> Re
             occurrence: row.get("timer"),
             // A system continuation reads like a scheduled task in the note.
             timer: row.get::<bool, _>("timer") || row.get::<bool, _>("ledger_system"),
-            ours: row.get::<bool, _>("person")
+            ours: (row.get::<bool, _>("person") && !row.get::<bool, _>("host_result"))
                 || row.get::<bool, _>("timer")
                 || row.get::<bool, _>("ledger_system"),
             settled: row.get("settled"),

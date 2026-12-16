@@ -242,6 +242,15 @@ impl Store {
             &claim.provider.run.run_id.to_string(),
         )
         .await?;
+        let text = if won
+            && !legacy
+            && row.get::<&str, _>("role") == "deep"
+            && row.get::<i64, _>("deep_slot") == 0
+        {
+            super::cut_release::host_results::attach(&mut tx, &row, text).await?
+        } else {
+            text
+        };
         if won && ledger_enrolled && row.try_get::<i64, _>("deep_slot").unwrap_or(0) == 0 {
             crate::ledger::disposition::start(
                 &mut tx,

@@ -21,9 +21,10 @@
 //! held inputs, in queue order.
 //!
 //! - A retired input never runs and is never released (the adapter retires
-//!   one it carries into the cut turn's continuation, ORK-902 PR C). An input
-//!   that is not a person's or a timer's (an automatic result: ORK-783
-//!   settles those; external content) stays held. Neither blocks the rest.
+//!   one it carries into the cut turn's continuation, ORK-902 PR C). A host
+//!   tool result stays held for the Deep dispatch of the next post-cut input
+//!   on the same native session (ORK-919). Other automatic results and external
+//!   content stay held. These inputs do not block the rest.
 //! - People: the owner, group participants and local agents (owner decision
 //!   2026-11-18), and timer occurrences (a revoked timer stays held by its
 //!   own rule). A task ledger system continuation (ORK-896) is released like
@@ -58,6 +59,7 @@
 //! supervisor admits no task ledger system continuation of its conversation
 //! (`ledger_system.rs`): it would overtake them and count as the resume.
 mod held;
+pub(super) mod host_results;
 use super::retired_inputs::InputRetirement;
 use super::*;
 use crate::change_feed::CutReleaseMark;

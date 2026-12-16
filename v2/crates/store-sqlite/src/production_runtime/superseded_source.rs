@@ -10,7 +10,10 @@
 //! results. Only that one input is retired here, with an immutable retirement
 //! receipt (reason `source_superseded`), and the window takes its next input.
 //! Nothing is replayed, no run is created and the source fence is unchanged.
-use super::*;
+use super::{
+    cut_release::{host_results::HOST_RESULT, release_stop},
+    *,
+};
 use orkestr_v2_contracts::{
     ConversationId, EventId, ExecutionWindowRequest, MessageId, OwnerInputRetirementReceipt,
     OwnerInputRetirementState,
@@ -158,7 +161,8 @@ async fn receipt_in(
 /// A Stop hold can be bypassed for the cut run's own results or for a result
 /// whose source was already terminal at a proven platform cut. In either case
 /// the current source fence must fail. Owner retirements and timer inputs
-/// remain excluded.
+/// remain excluded. A guarded release cut keeps its host results for the
+/// next dispatch while their provider generation holds (ORK-919).
 pub(crate) async fn retire_superseded_queued_in(
     tx: &mut SqliteConnection,
     owner: &OwnerId,
@@ -311,8 +315,11 @@ async fn retire_queued_in(
              AND NOT EXISTS(SELECT 1 FROM owner_input_retirements x WHERE x.event_id=i.event_id)
              AND NOT EXISTS(SELECT 1 FROM dormant_timer_inputs d WHERE d.event_id=i.event_id)
              AND NOT EXISTS(SELECT 1 FROM execution_window_inputs wi WHERE wi.event_id=i.event_id)
+             AND NOT (?4 AND p.event_id IS NOT NULL AND COALESCE({},0) AND ({HOST_RESULT})
+               AND f.expected_provider_generation=COALESCE((SELECT provider_generation FROM conversation_settings WHERE conversation_id=i.conversation_id),0))
              AND {NO_PRIOR_RUN}
-           ))"
+           ))",
+        release_stop("c")
     ))
     .bind(conversation.to_string())
     .bind(event)
