@@ -81,7 +81,11 @@ async fn continuous_action_change_requires_a_new_action_and_fresh_admitted_progr
         }
         submit(&lab, key, second).await;
         let current = status(&lab).await;
-        assert_eq!(current.latest.unwrap().no_progress_passes, expected, "{key}");
+        assert_eq!(
+            current.latest.unwrap().no_progress_passes,
+            expected,
+            "{key}"
+        );
         if expected == 0 {
             assert_eq!(current.status_line.as_deref(), Some("Action changed"));
         } else {
@@ -143,7 +147,10 @@ async fn continuous_stop_settles_current_and_no_progress_iterations_without_reco
             )
             .await;
             result = submit(&lab, "second-result", second).await;
-            assert_eq!(status(&lab).await.hold.as_deref(), Some(CONTINUOUS_NO_PROGRESS));
+            assert_eq!(
+                status(&lab).await.hold.as_deref(),
+                Some(CONTINUOUS_NO_PROGRESS)
+            );
         }
         let counts = activity_counts(&lab).await;
         let reason = "No further useful action is available within the current scope.";
@@ -162,7 +169,10 @@ async fn continuous_stop_settles_current_and_no_progress_iterations_without_reco
         assert!(stopped.request.is_none());
         let current = status(&lab).await;
         assert_eq!(current.hold.as_deref(), Some("continuous_stopped"));
-        assert_eq!(current.status_line.as_deref(), Some(format!("Stopped: {reason}").as_str()));
+        assert_eq!(
+            current.status_line.as_deref(),
+            Some(format!("Stopped: {reason}").as_str())
+        );
         assert_eq!(current.latest.unwrap().decision, Some(decision));
         assert!(current.owner_question.is_none());
         assert_eq!(activity_counts(&lab).await, counts);
@@ -181,7 +191,10 @@ async fn continuous_stop_settles_current_and_no_progress_iterations_without_reco
         );
         let same = lab.agent("same-stop-new-id", command).await.unwrap();
         assert!(!same.applied);
-        assert_eq!(same.note.as_deref(), Some("continuous_decision_already_recorded"));
+        assert_eq!(
+            same.note.as_deref(),
+            Some("continuous_decision_already_recorded")
+        );
         assert_eq!(activity_counts(&lab).await, counts);
 
         finish(&lab, "stopped-turn").await;
@@ -198,7 +211,10 @@ async fn continuous_stop_settles_current_and_no_progress_iterations_without_reco
         }
         supervisor.retire_timer_supervisor().await.unwrap();
         assert!(lab.detail(task).await.requests.is_empty());
-        assert_eq!(status(&lab).await.hold.as_deref(), Some("continuous_stopped"));
+        assert_eq!(
+            status(&lab).await.hold.as_deref(),
+            Some("continuous_stopped")
+        );
         lab.finish().await;
     }
 }
