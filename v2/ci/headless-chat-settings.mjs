@@ -68,7 +68,7 @@ export async function chatModelSettings({ page, state, origin }) {
   await page.waitForSelector(`${advanced}[open] #desktop-thread`, { visible: true });
   await page.click(`${advanced} > summary`);
   await page.waitForSelector(`${advanced}:not([open])`);
-  assert.equal(await page.$eval('#settings-provider', field => field.getClientRects().length), 0);
+  assert.doesNotMatch(await page.$eval(settings, section => section.innerText), /Custom model/);
 
   state.catalogUnavailable = true;
   await page.reload({ waitUntil: 'domcontentloaded' });
