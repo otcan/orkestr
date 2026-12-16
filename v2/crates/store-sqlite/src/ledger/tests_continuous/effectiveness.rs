@@ -59,17 +59,52 @@ async fn execution_result_credits_verified_evidence_once() {
         2
     );
 
-    lab.agent("continue-after-outcome", next(&result))
+    let repeat_wake = lab
+        .agent("continue-after-outcome", next(&result))
         .await
+        .unwrap()
+        .system_continuation
         .unwrap();
     follow_up(&lab, "repeat").await;
     let mut repeated = result.clone();
     repeated.iteration.outcome_metric = Some("A new claim with the same evidence".into());
+    let replay_command = LedgerCommand::ContinuousGoalResult(repeated.clone());
     let repeated = submit(&lab, "repeat-evidence", repeated).await;
     assert_ne!(repeated.evidence_id, result.evidence_id);
+
+    let (input, stored_verification, stored_source): (String, bool, String) = sqlx::query_as(
+        "SELECT i.result_input_id,json_extract(i.outcome,'$.verified_outcome_change'),previous.execution_id
+         FROM ledger_goal_iterations i JOIN ledger_goal_iterations previous
+           ON previous.owner_id=i.owner_id AND previous.goal_id=i.goal_id
+         WHERE i.evidence_id=? AND previous.evidence_id=?",
+    )
+    .bind(repeated.evidence_id.to_string())
+    .bind(result.evidence_id.to_string())
+    .fetch_one(&lab.store().pool)
+    .await
+    .unwrap();
+    assert_eq!(stored_source, repeat_wake.id.to_string());
+    // Both historical continuations now point to the result input. The read
+    // must use the execution recorded on the closest preceding iteration.
+    sqlx::query("UPDATE ledger_system_continuations SET message_id=? WHERE id=?")
+        .bind(input)
+        .bind(continuation.id.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
+    let replay = lab.agent("repeat-replay", replay_command).await.unwrap();
+    assert!(!replay.applied);
+    assert_eq!(replay.work.unwrap().evidence_id, Some(repeated.evidence_id));
     let latest = status(&lab).await.latest.unwrap();
-    assert_eq!(latest.verified_outcome_change, Some(false));
+    assert!(!stored_verification);
+    assert_eq!(latest.verified_outcome_change, Some(stored_verification));
+    assert_eq!(latest.source_continuation_id.unwrap().to_string(), stored_source);
     assert_eq!(latest.no_progress_passes, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_goal_iterations")
+            .await,
+        3
+    );
     lab.finish().await;
 }
 

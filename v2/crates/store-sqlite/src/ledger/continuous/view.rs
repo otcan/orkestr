@@ -42,7 +42,8 @@ pub(in crate::ledger) async fn read(
              AND previous.goal_id=i.goal_id AND previous.execution_id=source.id
            WHERE source.owner_id=i.owner_id AND source.conversation_id=i.conversation_id
              AND source.message_id=i.result_input_id AND source.state='admitted'
-             AND previous.rowid<i.rowid) AS source_continuation_id,
+             AND previous.rowid<i.rowid
+           ORDER BY previous.rowid DESC LIMIT 1) AS source_continuation_id,
           s.id AS continuation_id,
           CASE WHEN k.state='queued' AND inbox.admitted_run_id=r.id
                 AND r.state IN ('starting','running') THEN 'started'
