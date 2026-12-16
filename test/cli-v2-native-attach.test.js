@@ -427,8 +427,11 @@ test("--interrupt sends the owner Stop only after the server reports the hold", 
   assert.match(ctx.stderr.text(), /queued messages stay queued/);
 });
 
-async function attachedWith(f, overrides) {
+async function attachedWith(t, f, overrides) {
   const events = { signals: [] };
+  let runningChild;
+  // If the test times out, let attach release its hold and stop its watchdog.
+  t.after(() => runningChild?.emit("exit", 1, null));
   const ctx = baseContext(f, {
     renewMs: 5,
     killGraceMs: 10,
@@ -436,6 +439,8 @@ async function attachedWith(f, overrides) {
     v2ActivityImpl: async () => ({ held: true, busy: false }),
     spawnImpl: () => {
       const c = child((signal) => events.signals.push(signal));
+      runningChild = c;
+      c.once("exit", () => { runningChild = null; });
       overrides.onSpawn?.(c);
       return c;
     },
@@ -446,10 +451,10 @@ async function attachedWith(f, overrides) {
   return events;
 }
 
-test("V2 reporting its own native process while attached closes the session at once", async () => {
+test("V2 reporting its own native process while attached closes the session at once", async (t) => {
   const f = await fixture();
   let idle = true;
-  const events = await attachedWith(f, {
+  const events = await attachedWith(t, f, {
     ctx: { serverHoldViewImpl: async () => ({ state: "held", nativeIdle: idle }) },
     onSpawn: () => setTimeout(() => { idle = false; }, 20),
   });
@@ -457,10 +462,10 @@ test("V2 reporting its own native process while attached closes the session at o
   assert.match(events.stderr, /V2 reports its own window or native process for this chat/);
 });
 
-test("an unknown native_idle (transient read error) does not close the session", async () => {
+test("an unknown native_idle (transient read error) does not close the session", async (t) => {
   const f = await fixture();
   let finish;
-  const events = await attachedWith(f, {
+  const events = await attachedWith(t, f, {
     ctx: { serverHoldViewImpl: async () => ({ state: "held", nativeIdle: null }) },
     onSpawn: (c) => { finish = setTimeout(() => c.emit("exit", 0, null), 60); },
   });
@@ -469,15 +474,24 @@ test("an unknown native_idle (transient read error) does not close the session",
   assert.equal(events.code, 0);
 });
 
-test("the 8 h hold limit: a warning 10 min before, the session closed 1 min before", async () => {
+test("the 8 h hold limit: a warning 10 min before, the session closed 1 min before", { timeout: 5000 }, async (t) => {
   const f = await fixture();
   let clock = 5_000_000;
-  const start = clock;
-  const events = await attachedWith(f, {
-    ctx: { nowImpl: () => clock, serverHoldViewImpl: async () => ({ state: "held", nativeIdle: true, maxAgeDeadlineMs: start + 8 * 3600_000 }) },
-    onSpawn: () => {
-      setTimeout(() => { clock = start + 8 * 3600_000 - 5 * 60_000; }, 15);
-      setTimeout(() => { clock = start + 8 * 3600_000 - 30_000; }, 60);
+  const maxAgeDeadlineMs = clock + 8 * 3600_000;
+  const warningTime = maxAgeDeadlineMs - 5 * 60_000;
+  let advance;
+  const events = await attachedWith(t, f, {
+    ctx: {
+      nowImpl: () => clock,
+      serverHoldViewImpl: async () => {
+        // Let this watchdog check see the warning time before advancing again.
+        if (clock === warningTime) advance = setImmediate(() => { clock = maxAgeDeadlineMs - 30_000; });
+        return { state: "held", nativeIdle: true, maxAgeDeadlineMs };
+      },
+    },
+    onSpawn: (c) => {
+      clock = warningTime;
+      c.once("exit", () => clearImmediate(advance));
     },
   });
   assert.match(events.stderr, /reaches the 8 h hold limit at .*closed 1 minute before/);
@@ -485,15 +499,15 @@ test("the 8 h hold limit: a warning 10 min before, the session closed 1 min befo
   assert.equal(events.signals[0], "SIGTERM");
 });
 
-test("an unreachable server is tolerated for 5 min while the hold still renews, 60 s when it does not", async () => {
+test("an unreachable server is tolerated for 5 min while the hold still renews, 60 s when it does not", { timeout: 5000 }, async (t) => {
   const f = await fixture();
   let clock = 9_000_000;
   const start = clock;
-  const down = await attachedWith(f, {
+  const down = await attachedWith(t, f, {
     ctx: { nowImpl: () => clock, serverHoldViewImpl: async () => ({ state: "unknown" }) },
-    onSpawn: () => {
+    onSpawn: (c) => {
       const tick = setInterval(() => { clock += 10_000; }, 2);
-      setTimeout(() => clearInterval(tick), 400);
+      c.once("exit", () => clearInterval(tick));
     },
   });
   // Closed only after the 5 min grace, not at 60 s.
