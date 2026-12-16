@@ -35,13 +35,17 @@ pub(super) async fn check(
                 .await?
                 .ok_or(source::NOT_OWNER)?;
             let source = request_source::source(c, request, &ctx.owner).await?;
-            let quoted = input.context.as_ref().and_then(crate::intake::ReplyContext::quote_ref);
+            let quoted = input
+                .context
+                .as_ref()
+                .and_then(crate::intake::ReplyContext::quote_ref);
             let targeted = bind::names_request(&input.text, &request.short_ref)
                 || quoted.is_some_and(|quote| {
                     quote.is_own_reply
                         && !quote.unavailable
                         && source.as_ref().is_some_and(|source| {
-                            quote.message_id.as_deref() == Some(source.reference.id.to_string().as_str())
+                            quote.message_id.as_deref()
+                                == Some(source.reference.id.to_string().as_str())
                         })
                 });
             input.accepted_ms.is_some_and(|accepted| accepted > since)
@@ -50,7 +54,9 @@ pub(super) async fn check(
         }
     };
     if !changed {
-        return Err(ResourceError::Conflict("ledger_attention_no_material_change"));
+        return Err(ResourceError::Conflict(
+            "ledger_attention_no_material_change",
+        ));
     }
     Ok(())
 }

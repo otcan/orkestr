@@ -45,14 +45,21 @@ async fn clarifications(lab: &Lab) -> i64 {
 
 #[tokio::test]
 async fn natural_web_answers_commit_once_before_ack_and_survive_restart() {
-    for kind in [RequestKind::Information, RequestKind::Choice, RequestKind::Approval] {
+    for kind in [
+        RequestKind::Information,
+        RequestKind::Choice,
+        RequestKind::Approval,
+    ] {
         let lab = Lab::new().await;
         let task = lab.task("synthetic-report").await;
         let (draft, words, expected) = match kind {
             RequestKind::Choice => (
                 super::super::tests_binding::choice("format", Some(task)),
                 "Robustness",
-                ResponseValue::Choice { option: "b".into(), note: None },
+                ResponseValue::Choice {
+                    option: "b".into(),
+                    note: None,
+                },
             ),
             RequestKind::Approval => (
                 approval("send", Some(task), 'a'),
@@ -63,22 +70,38 @@ async fn natural_web_answers_commit_once_before_ack_and_survive_restart() {
                     note: None,
                 },
             ),
-            _ => (ask("address", Some(task)), "Example street 1", text("Example street 1")),
+            _ => (
+                ask("address", Some(task)),
+                "Example street 1",
+                text("Example street 1"),
+            ),
         };
-        let request = lab.agent("publish", publish(draft)).await.unwrap().request.unwrap();
+        let request = lab
+            .agent("publish", publish(draft))
+            .await
+            .unwrap()
+            .request
+            .unwrap();
         let source = context(&lab, request.id).await.source.unwrap().reference.id;
         let input = quote_request(&Uuid::new_v4().to_string(), words, source);
         let inputs = lab.count("SELECT count(*) FROM messages").await;
         let (message, duplicate) = admit(&lab, lab.case.browser(), input.clone()).await;
         assert!(!duplicate);
-        assert_eq!(responses(&lab, message).await, 1, "the ACK follows the recorded answer");
+        assert_eq!(
+            responses(&lab, message).await,
+            1,
+            "the ACK follows the recorded answer"
+        );
         let detail = lab.detail(task).await;
         assert_eq!(detail.requests[0].state, RequestState::Satisfied);
         assert_eq!(detail.responses[0].value, expected);
         assert_eq!(detail.responses[0].actor, LedgerActor::Owner);
         assert_eq!(detail.responses[0].channel, LedgerChannel::Web);
         assert_eq!(detail.responses[0].source_message_id, Some(message));
-        assert_eq!(detail.responses[0].binding, Some(MessageBinding::ReplyQuote));
+        assert_eq!(
+            detail.responses[0].binding,
+            Some(MessageBinding::ReplyQuote)
+        );
         assert_eq!(detail.continuations.len(), 1);
         assert_eq!(detail.continuations[0].state, ContinuationState::Carried);
         assert_eq!(detail.continuations[0].message_id, Some(message));
@@ -103,8 +126,12 @@ async fn natural_web_answers_commit_once_before_ack_and_survive_restart() {
 #[tokio::test]
 async fn stale_or_conditional_quoted_approval_stays_unapproved_with_one_clarification() {
     let lab = Lab::new().await;
-    let request = lab.agent("publish", publish(approval("send", None, 'a')))
-        .await.unwrap().request.unwrap();
+    let request = lab
+        .agent("publish", publish(approval("send", None, 'a')))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
     let old = context(&lab, request.id).await.source.unwrap().reference.id;
     let mut revised = approval("send", None, 'b');
     revised.action.as_mut().unwrap().summary = "Send version 4 to the synthetic buyer".into();
@@ -114,18 +141,29 @@ async fn stale_or_conditional_quoted_approval_stays_unapproved_with_one_clarific
     let input = quote_request(&Uuid::new_v4().to_string(), "yes", old);
     let (message, _) = admit(&lab, lab.case.browser(), input.clone()).await;
     assert_eq!(responses(&lab, message).await, 0);
-    assert_eq!(context(&lab, request.id).await.item.request.state, RequestState::Open);
+    assert_eq!(
+        context(&lab, request.id).await.item.request.state,
+        RequestState::Open
+    );
     assert_eq!(clarifications(&lab).await, 1);
     assert!(admit(&lab, lab.case.browser(), input).await.1);
     assert_eq!(clarifications(&lab).await, 1);
-    let conditional = quote_request(&Uuid::new_v4().to_string(), "Yes, only if the price is lower", latest);
+    let conditional = quote_request(
+        &Uuid::new_v4().to_string(),
+        "Yes, only if the price is lower",
+        latest,
+    );
     let (message, _) = admit(&lab, lab.case.browser(), conditional).await;
     assert_eq!(responses(&lab, message).await, 0);
     assert_eq!(clarifications(&lab).await, 2);
     let asked = quote_request(&Uuid::new_v4().to_string(), "Why?", latest);
     let (message, _) = admit(&lab, lab.case.browser(), asked).await;
     assert_eq!(responses(&lab, message).await, 0);
-    assert_eq!(clarifications(&lab).await, 2, "discussion is ordinary input");
+    assert_eq!(
+        clarifications(&lab).await,
+        2,
+        "discussion is ordinary input"
+    );
     let accepted = quote_request(&Uuid::new_v4().to_string(), "Approve", latest);
     let (message, _) = admit(&lab, lab.case.browser(), accepted).await;
     assert_eq!(responses(&lab, message).await, 1);
@@ -140,27 +178,51 @@ async fn stale_or_conditional_quoted_approval_stays_unapproved_with_one_clarific
 #[tokio::test]
 async fn natural_answer_failure_rolls_back_input_response_and_continuation_before_ack() {
     let lab = Lab::new().await;
-    let request = lab.agent("publish", publish(approval("send", None, 'a')))
-        .await.unwrap().request.unwrap();
+    let request = lab
+        .agent("publish", publish(approval("send", None, 'a')))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
     let source = context(&lab, request.id).await.source.unwrap().reference.id;
     let input = quote_request(&Uuid::new_v4().to_string(), "yes", source);
     let messages = lab.count("SELECT count(*) FROM messages").await;
     sqlx::raw_sql("CREATE TRIGGER synthetic_reply_failure BEFORE INSERT ON ledger_responses BEGIN SELECT RAISE(ABORT,'synthetic reply failure'); END;")
         .execute(&lab.store().pool).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    assert!(lab.store().admit_message_request(
-        lab.case.browser(), lab.case.owner(), &lab.c, input.clone(), None,
-    ).await.is_err());
+    assert!(lab
+        .store()
+        .admit_message_request(
+            lab.case.browser(),
+            lab.case.owner(),
+            &lab.c,
+            input.clone(),
+            None,
+        )
+        .await
+        .is_err());
     assert_eq!(lab.count("SELECT count(*) FROM messages").await, messages);
     assert_eq!(lab.count("SELECT count(*) FROM ledger_responses").await, 0);
-    assert_eq!(lab.count("SELECT count(*) FROM ledger_continuations").await, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations").await,
+        0
+    );
     assert_eq!(clarifications(&lab).await, 0);
-    assert_eq!(context(&lab, request.id).await.item.request.state, RequestState::Open);
-    sqlx::query("DROP TRIGGER synthetic_reply_failure").execute(&lab.store().pool).await.unwrap();
+    assert_eq!(
+        context(&lab, request.id).await.item.request.state,
+        RequestState::Open
+    );
+    sqlx::query("DROP TRIGGER synthetic_reply_failure")
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
     let (message, duplicate) = admit(&lab, lab.case.browser(), input).await;
     assert!(!duplicate);
     assert_eq!(responses(&lab, message).await, 1);
-    assert_eq!(lab.count("SELECT count(*) FROM ledger_continuations").await, 1);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations").await,
+        1
+    );
     lab.finish().await;
 }
 
@@ -170,7 +232,12 @@ async fn legacy_explicit_answer_is_not_marked_ignored_before_its_binding_pass() 
         let lab = Lab::new().await;
         let mut draft = ask("optional-address", None);
         draft.blocking = false;
-        let request = lab.agent("publish", publish(draft)).await.unwrap().request.unwrap();
+        let request = lab
+            .agent("publish", publish(draft))
+            .await
+            .unwrap()
+            .request
+            .unwrap();
         let source = context(&lab, request.id).await.source.unwrap().reference.id;
         let words = if whatsapp {
             "R-1 Answer: Example street 1"
@@ -180,8 +247,11 @@ async fn legacy_explicit_answer_is_not_marked_ignored_before_its_binding_pass() 
         let mut input = quote_request(&Uuid::new_v4().to_string(), words, source);
         if unrelated_quote {
             let post = super::super::tests_request_sources::post(
-                &lab, "ordinary-context", "A separate progress note.",
-            ).await;
+                &lab,
+                "ordinary-context",
+                "A separate progress note.",
+            )
+            .await;
             input.reply_to.as_mut().unwrap().message_id = Some(post.id.to_string());
         } else {
             input.reply_to = None;
@@ -189,16 +259,39 @@ async fn legacy_explicit_answer_is_not_marked_ignored_before_its_binding_pass() 
         if whatsapp {
             input.owner_input_source = None;
         }
-        let credential = if whatsapp { lab.case.adapter() } else { lab.case.browser() };
+        let credential = if whatsapp {
+            lab.case.adapter()
+        } else {
+            lab.case.browser()
+        };
         let (message, _) = admit(&lab, credential, input.clone()).await;
-        assert_eq!(responses(&lab, message).await, 0, "legacy timing is unchanged");
-        assert_eq!(lab.count("SELECT count(*) FROM ledger_events WHERE event='request.dormant'").await, 0);
-        assert_eq!(lab.count("SELECT count(*) FROM ledger_work_attention WHERE dormant_ms IS NOT NULL").await, 0);
+        assert_eq!(
+            responses(&lab, message).await,
+            0,
+            "legacy timing is unchanged"
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_events WHERE event='request.dormant'")
+                .await,
+            0
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_work_attention WHERE dormant_ms IS NOT NULL")
+                .await,
+            0
+        );
         assert_eq!(admit(&lab, credential, input).await, (message, true));
         assert_eq!(pass(lab.store()).await, 1);
         assert_eq!(responses(&lab, message).await, 1);
-        assert_eq!(context(&lab, request.id).await.item.request.state, RequestState::Satisfied);
-        assert_eq!(lab.count("SELECT count(*) FROM ledger_events WHERE event='request.dormant'").await, 0);
+        assert_eq!(
+            context(&lab, request.id).await.item.request.state,
+            RequestState::Satisfied
+        );
+        assert_eq!(
+            lab.count("SELECT count(*) FROM ledger_events WHERE event='request.dormant'")
+                .await,
+            0
+        );
         lab.finish().await;
     }
 }

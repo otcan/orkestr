@@ -103,7 +103,10 @@ impl ThreadAskRequest {
             && !self.text.trim().is_empty()
             && self.text.len() <= THREAD_ASK_TEXT_MAX
             && !self.text.contains('\0')
-            && self.handoff.as_ref().is_none_or(ThreadHandoffRequest::is_valid)
+            && self
+                .handoff
+                .as_ref()
+                .is_none_or(ThreadHandoffRequest::is_valid)
     }
 }
 

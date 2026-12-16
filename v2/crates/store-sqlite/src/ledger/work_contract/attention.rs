@@ -76,11 +76,18 @@ pub(in crate::ledger) async fn change(
     match change {
         WorkAttentionChange::Dormant if current.dormant => return Ok(false),
         WorkAttentionChange::Dormant => {
-            sqlx::query("INSERT INTO ledger_work_attention(owner_id,request_id,request_revision,dormant_ms)
+            sqlx::query(
+                "INSERT INTO ledger_work_attention(owner_id,request_id,request_revision,dormant_ms)
                VALUES(?,?,?,?) ON CONFLICT(owner_id,request_id,request_revision)
-               DO UPDATE SET dormant_ms=excluded.dormant_ms")
-                .bind(&ctx.owner).bind(&id).bind(request.revision).bind(ctx.now)
-                .execute(&mut *c).await.map_err(unavailable)?;
+               DO UPDATE SET dormant_ms=excluded.dormant_ms",
+            )
+            .bind(&ctx.owner)
+            .bind(&id)
+            .bind(request.revision)
+            .bind(ctx.now)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
         }
         WorkAttentionChange::Resurface { .. } if !current.dormant => return Ok(false),
         WorkAttentionChange::Resurface { basis, .. } => {
@@ -95,11 +102,18 @@ pub(in crate::ledger) async fn change(
             .await
             .map_err(unavailable)?;
             basis::check(c, ctx, request, basis, since).await?;
-            sqlx::query("UPDATE ledger_work_attention SET dormant_ms=NULL,resurfaced_ms=?,resurface_basis=?
-               WHERE owner_id=? AND request_id=? AND request_revision=?")
-                .bind(ctx.now).bind(serde_json::to_string(change).map_err(unavailable)?)
-                .bind(&ctx.owner).bind(&id).bind(request.revision)
-                .execute(&mut *c).await.map_err(unavailable)?;
+            sqlx::query(
+                "UPDATE ledger_work_attention SET dormant_ms=NULL,resurfaced_ms=?,resurface_basis=?
+               WHERE owner_id=? AND request_id=? AND request_revision=?",
+            )
+            .bind(ctx.now)
+            .bind(serde_json::to_string(change).map_err(unavailable)?)
+            .bind(&ctx.owner)
+            .bind(&id)
+            .bind(request.revision)
+            .execute(&mut *c)
+            .await
+            .map_err(unavailable)?;
         }
     }
     Ok(true)
@@ -111,7 +125,10 @@ pub(in crate::ledger) async fn before_revision(
     owner: &str,
     request: &LedgerRequest,
 ) -> Result<()> {
-    if read(c, owner, request).await?.is_some_and(|row| row.dormant) {
+    if read(c, owner, request)
+        .await?
+        .is_some_and(|row| row.dormant)
+    {
         return Err(ResourceError::Conflict("ledger_attention_dormant"));
     }
     Ok(())
@@ -167,13 +184,27 @@ pub(crate) async fn on_owner_input(
         now: accepted,
     };
     for (request, revision) in requests {
-        sqlx::query("INSERT INTO ledger_work_attention(owner_id,request_id,request_revision,dormant_ms)
+        sqlx::query(
+            "INSERT INTO ledger_work_attention(owner_id,request_id,request_revision,dormant_ms)
            VALUES(?,?,?,?) ON CONFLICT(owner_id,request_id,request_revision)
-           DO UPDATE SET dormant_ms=excluded.dormant_ms")
-            .bind(owner).bind(&request).bind(revision).bind(accepted)
-            .execute(&mut *c).await.map_err(unavailable)?;
-        log.append(c, conversation, "request", &request, revision, "request.dormant")
-            .await?;
+           DO UPDATE SET dormant_ms=excluded.dormant_ms",
+        )
+        .bind(owner)
+        .bind(&request)
+        .bind(revision)
+        .bind(accepted)
+        .execute(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        log.append(
+            c,
+            conversation,
+            "request",
+            &request,
+            revision,
+            "request.dormant",
+        )
+        .await?;
     }
     Ok(())
 }

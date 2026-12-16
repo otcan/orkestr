@@ -87,20 +87,25 @@ pub fn Timers(
         status.set(String::new());
         spawn(async move {
             let path = format!("/api/v2/timers/{}", row.detail.namespace);
-            let result = crate::transport::request::<Detail>("GET", &path, Value::Null, "", "").await;
+            let result =
+                crate::transport::request::<Detail>("GET", &path, Value::Null, "", "").await;
             if !session_scope.read().is_current(owner) {
                 return;
             }
             busy.set(false);
             match result {
-                Ok(detail) if detail.valid_for(&row.detail.namespace)
-                    && detail.conversation_id == row.detail.conversation_id
-                    && detail.revision >= row.detail.revision => {
+                Ok(detail)
+                    if detail.valid_for(&row.detail.namespace)
+                        && detail.conversation_id == row.detail.conversation_id
+                        && detail.revision >= row.detail.revision =>
+                {
                     row.detail = detail;
                     editor.set(Some(RuleForm::from_listed(&row)));
                 }
                 Err(error) if matches!(error.status, 401 | 403) => onexpired.call(()),
-                _ => status.set("Timer details could not be verified. Refresh and try again.".into()),
+                _ => {
+                    status.set("Timer details could not be verified. Refresh and try again.".into())
+                }
             }
         });
     });

@@ -16,7 +16,10 @@ pub(super) async fn later_migrations(c: &mut Conn) {
     .fetch_one(&mut *c)
     .await
     .unwrap();
-    assert_eq!(used, 0, "historical fixture must retain accepted autonomy history");
+    assert_eq!(
+        used, 0,
+        "historical fixture must retain accepted autonomy history"
+    );
     sqlx::raw_sql(
         "DROP TABLE thread_ask_handoffs;
          DROP TABLE timer_input_supersessions;
@@ -26,10 +29,12 @@ pub(super) async fn later_migrations(c: &mut Conn) {
     .execute(&mut *c)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!("../../../migrations/0101_agent_timer_instruction_updates.sql"))
-        .execute(&mut *c)
-        .await
-        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0101_agent_timer_instruction_updates.sql"
+    ))
+    .execute(&mut *c)
+    .await
+    .unwrap();
     sqlx::raw_sql(
         "INSERT INTO agent_timer_instruction_updates SELECT * FROM retained_timer_instruction_updates;
          DROP TABLE retained_timer_instruction_updates;

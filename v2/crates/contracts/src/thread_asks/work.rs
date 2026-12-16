@@ -59,9 +59,11 @@ impl ThreadHandoffRequest {
             && self.desired_result.len() <= 1000
             && !self.desired_result.contains('\0')
             && self.evidence_ids.len() <= 8
-            && self.evidence_ids.iter().enumerate().all(|(i, id)| {
-                !id.is_nil() && !self.evidence_ids[..i].contains(id)
-            })
+            && self
+                .evidence_ids
+                .iter()
+                .enumerate()
+                .all(|(i, id)| !id.is_nil() && !self.evidence_ids[..i].contains(id))
     }
 }
 

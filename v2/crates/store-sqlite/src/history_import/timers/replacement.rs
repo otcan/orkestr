@@ -34,7 +34,10 @@ pub(super) async fn retire_queued_in(
             .bind(claim).bind(timer_revision).bind(now_ms)
             .execute(&mut **tx).await.map_err(unavailable)?;
         sqlx::query("UPDATE dormant_timer_claims SET cancelled=1 WHERE claim_id=? AND cancelled=0")
-            .bind(claim).execute(&mut **tx).await.map_err(unavailable)?;
+            .bind(claim)
+            .execute(&mut **tx)
+            .await
+            .map_err(unavailable)?;
     }
     // Temporary platform holds may later be released. Retire their old text
     // too, while leaving the hold intact and creating no replacement for it.
@@ -55,7 +58,13 @@ pub(super) async fn replacement_due_in(
     let conversation: String = current.get("conversation_id");
     let fired = policy_pause::last_fired(tx, owner, namespace).await?;
     let mut due = policy_pause::adjust_next(
-        tx, owner, namespace, &schedule, &conversation, fired, now_ms,
+        tx,
+        owner,
+        namespace,
+        &schedule,
+        &conversation,
+        fired,
+        now_ms,
     )
     .await?;
     loop {

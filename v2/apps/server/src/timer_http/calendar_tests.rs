@@ -329,9 +329,22 @@ async fn calendar_timer_lifecycle_policy_silence_digest_and_triggers() {
     assert_eq!(changed["namespace"], edited["namespace"]);
     assert_eq!(changed["generation"], edited["generation"]);
     assert_eq!(changed["revision"], 4);
-    assert_eq!(changed["instruction"], "Check only the newly arrived messages");
-    assert_eq!(request(address, "POST", &path, &token, text_edit).await.0, 409);
-    let (_, detail) = request(address, "GET", &format!("/api/v2/timers/{hourly}"), &token, Value::Null).await;
+    assert_eq!(
+        changed["instruction"],
+        "Check only the newly arrived messages"
+    );
+    assert_eq!(
+        request(address, "POST", &path, &token, text_edit).await.0,
+        409
+    );
+    let (_, detail) = request(
+        address,
+        "GET",
+        &format!("/api/v2/timers/{hourly}"),
+        &token,
+        Value::Null,
+    )
+    .await;
     assert_eq!(detail["instruction"], changed["instruction"]);
     assert_eq!(detail["revision"], 4);
 

@@ -254,13 +254,17 @@ impl RuleForm {
     pub fn edit_bodies(&self) -> Result<(Option<Value>, Value), String> {
         let editing = self.editing.as_ref().ok_or("Nothing is being edited.")?;
         let built = self.build()?;
-        let text_changed = editing.instruction_before.as_ref().is_some_and(|text| text != &self.instruction);
+        let text_changed = editing
+            .instruction_before
+            .as_ref()
+            .is_some_and(|text| text != &self.instruction);
         if text_changed && (self.instruction.trim().is_empty() || self.instruction.len() > 32768) {
             return Err("Enter the instructions each run should follow.".into());
         }
         let schedule = (editing.schedule_before.as_ref() != Some(&built.schedule) || text_changed)
             .then(|| {
-                let mut body = json!({"expected_revision": editing.revision, "schedule": built.schedule});
+                let mut body =
+                    json!({"expected_revision": editing.revision, "schedule": built.schedule});
                 if text_changed {
                     body["text"] = json!(self.instruction);
                 }

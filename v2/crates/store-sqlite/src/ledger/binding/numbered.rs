@@ -54,11 +54,13 @@ pub(super) async fn bind(
             .is_some_and(|expires| expires <= now_ms())
         || !super::super::whatsapp::answerable(&request)
     {
-        return Ok(if natural::delivered_sources(tx, candidate, evidence).await? {
-            Link::unbound(MessageBinding::Ambiguous, Some(id))
-        } else {
-            Link::unbound(MessageBinding::None, None)
-        });
+        return Ok(
+            if natural::delivered_sources(tx, candidate, evidence).await? {
+                Link::unbound(MessageBinding::Ambiguous, Some(id))
+            } else {
+                Link::unbound(MessageBinding::None, None)
+            },
+        );
     }
     let source = super::super::request_source::source(tx, &request, &candidate.owner).await?;
     let value = if let Some(source) = source {

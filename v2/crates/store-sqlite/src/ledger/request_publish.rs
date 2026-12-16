@@ -90,7 +90,10 @@ pub(super) async fn publish(
         return Err(ResourceError::Conflict("ledger_adoption_changes_request"));
     }
     if command.source.is_none()
-        && matches!(receipt.note.as_deref(), Some("existing_exact_action_decision" | "existing_request_decision"))
+        && matches!(
+            receipt.note.as_deref(),
+            Some("existing_exact_action_decision" | "existing_request_decision")
+        )
     {
         receipt.kind = "request.publish".into();
         return Ok(receipt);
@@ -99,7 +102,9 @@ pub(super) async fn publish(
         && command.source.is_none()
         && existing.is_none()
     {
-        return Err(ResourceError::Conflict("ledger_existing_request_needs_source"));
+        return Err(ResourceError::Conflict(
+            "ledger_existing_request_needs_source",
+        ));
     }
     let source = match (&command.source, &existing) {
         (Some(source), _) => source.clone(),

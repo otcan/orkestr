@@ -208,20 +208,27 @@ impl WorkAttentionUpdate {
                 .into_iter()
                 .flatten()
                 .all(|text| text.is_empty() || short_line(text))
-            && self.presentation.as_ref().is_none_or(|change| match change {
-                WorkAttentionChange::Dormant => true,
-                WorkAttentionChange::Resurface { reason, basis } => {
-                    short_line(reason)
-                        && match basis {
-                            WorkAttentionBasis::NewEvidence { receipt }
-                            | WorkAttentionBasis::ChangedCircumstance { receipt } => match receipt {
-                                EvidenceReceipt::LedgerEvent { sequence }
-                                | EvidenceReceipt::GoalEvent { sequence } => *sequence > 0,
-                            },
-                            WorkAttentionBasis::OwnerRequest { message_id } => !message_id.is_nil(),
-                        }
-                }
-            })
+            && self
+                .presentation
+                .as_ref()
+                .is_none_or(|change| match change {
+                    WorkAttentionChange::Dormant => true,
+                    WorkAttentionChange::Resurface { reason, basis } => {
+                        short_line(reason)
+                            && match basis {
+                                WorkAttentionBasis::NewEvidence { receipt }
+                                | WorkAttentionBasis::ChangedCircumstance { receipt } => {
+                                    match receipt {
+                                        EvidenceReceipt::LedgerEvent { sequence }
+                                        | EvidenceReceipt::GoalEvent { sequence } => *sequence > 0,
+                                    }
+                                }
+                                WorkAttentionBasis::OwnerRequest { message_id } => {
+                                    !message_id.is_nil()
+                                }
+                            }
+                    }
+                })
     }
 }
 

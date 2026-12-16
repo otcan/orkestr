@@ -2,8 +2,8 @@ use super::*;
 use crate::ledger::task_wait_label::current_wait;
 use sqlx::Row;
 
-mod scope;
 mod handoff_hash;
+mod scope;
 
 const DETAIL_LIMIT: i64 = 50;
 const THREAD_LIMIT: i64 = 4;
@@ -315,7 +315,9 @@ async fn decode(
             let Some(handoff) = Store::thread_handoff_projection(c, owner, id).await? else {
                 return Ok(None);
             };
-            actor = ResponsibleParty::Thread { conversation_id: handoff.responsible_conversation_id };
+            actor = ResponsibleParty::Thread {
+                conversation_id: handoff.responsible_conversation_id,
+            };
             state = match handoff.state {
                 ThreadHandoffState::Proposed => "proposed",
                 ThreadHandoffState::Declined => "declined",
@@ -325,7 +327,8 @@ async fn decode(
                     Some(TaskLifecycle::Cancelled) => "cancelled",
                     _ => "accepted",
                 },
-            }.into();
+            }
+            .into();
             reason = handoff.reason;
             for evidence_id in handoff.evidence_ids {
                 evidence.extend(dependency_evidence(c, owner, &subject, evidence_id).await?);

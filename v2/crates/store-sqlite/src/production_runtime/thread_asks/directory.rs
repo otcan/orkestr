@@ -19,7 +19,9 @@ pub(super) async fn available_source(
     source: &ConversationId,
 ) -> R<()> {
     if unavailable_conversation(tx, &caller.owner, &source.to_string()).await? {
-        return Err(ResourceError::Conflict("thread_ask_conversation_unavailable"));
+        return Err(ResourceError::Conflict(
+            "thread_ask_conversation_unavailable",
+        ));
     }
     Ok(())
 }
@@ -34,12 +36,23 @@ pub(super) async fn target_access(
     if source == target {
         return Err(ResourceError::Conflict("thread_ask_self"));
     }
-    if caller.targets.as_ref().is_some_and(|ids| !ids.contains(target)) {
+    if caller
+        .targets
+        .as_ref()
+        .is_some_and(|ids| !ids.contains(target))
+    {
         return Err(ResourceError::Conflict("thread_ask_target_not_allowed"));
     }
-    owned(tx, &caller.owner, target)
-        .await
-        .map_err(|_| ResourceError::NotFound)?;
+    let owned: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM conversations WHERE id=? AND owner_id=?")
+            .bind(target.to_string())
+            .bind(caller.owner.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ResourceError::NotFound)?;
+    if owned != 1 {
+        return Err(ResourceError::NotFound);
+    }
     if unavailable_conversation(tx, &caller.owner, &target.to_string()).await? {
         return Err(ResourceError::Conflict("thread_ask_target_unavailable"));
     }
@@ -54,7 +67,12 @@ pub(super) async fn targets_in(
     limit: i64,
 ) -> R<Vec<ThreadAskTarget>> {
     available_source(tx, caller, source).await?;
-    let targets = caller.targets.as_ref().map(serde_json::to_string).transpose().map_err(unavailable)?;
+    let targets = caller
+        .targets
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(unavailable)?;
     let rows = sqlx::query(
         "SELECT c.id,coalesce(d.name,'Assistant') AS name,
          (SELECT json_extract(g.state,'$.title') FROM ledger_goals g
@@ -75,11 +93,17 @@ pub(super) async fn targets_in(
     .fetch_all(tx)
     .await
     .map_err(unavailable)?;
-    rows.iter().map(|row| Ok(ThreadAskTarget {
-        conversation_id: ConversationId(uuid(row.get("id"))?),
-        name: label(row.get("name")),
-        purpose: row.get::<Option<String>, _>("purpose").map(|text| compact(&text, 140)),
-    })).collect()
+    rows.iter()
+        .map(|row| {
+            Ok(ThreadAskTarget {
+                conversation_id: ConversationId(uuid(row.get("id"))?),
+                name: label(row.get("name")),
+                purpose: row
+                    .get::<Option<String>, _>("purpose")
+                    .map(|text| compact(&text, 140)),
+            })
+        })
+        .collect()
 }
 
 impl Store {
@@ -98,9 +122,16 @@ impl Store {
         let mut threads = targets_in(&mut tx, &caller, source, after, i64::from(limit) + 1).await?;
         let more = threads.len() > usize::from(limit);
         threads.truncate(usize::from(limit));
-        let next_after = if more { threads.last().map(|item| item.conversation_id.clone()) } else { None };
+        let next_after = if more {
+            threads.last().map(|item| item.conversation_id.clone())
+        } else {
+            None
+        };
         tx.commit().await.map_err(unavailable)?;
-        Ok(ThreadWorkDirectory { threads, next_after })
+        Ok(ThreadWorkDirectory {
+            threads,
+            next_after,
+        })
     }
 
     /// Inspect only this permitted thread's short canonical context on demand.
@@ -120,26 +151,49 @@ impl Store {
              ORDER BY coalesce(json_extract(state,'$.priority'),2147483647),id LIMIT 4",
         ).bind(&owner).bind(&target_id).fetch_all(&mut *tx).await.map_err(unavailable)?;
         let more_goals = rows.len() > 3;
-        let goals = rows.iter().take(3).map(|row| Ok(ThreadWorkGoal {
-            id: LedgerGoalId(uuid(row.get("id"))?),
-            revision: row.get("revision"),
-            title: compact(row.get("title"), 140),
-            objective: row.get::<Option<String>, _>("objective").map(|text| compact(&text, 240)),
-        })).collect::<R<Vec<_>>>()?;
+        let goals = rows
+            .iter()
+            .take(3)
+            .map(|row| {
+                Ok(ThreadWorkGoal {
+                    id: LedgerGoalId(uuid(row.get("id"))?),
+                    revision: row.get("revision"),
+                    title: compact(row.get("title"), 140),
+                    objective: row
+                        .get::<Option<String>, _>("objective")
+                        .map(|text| compact(&text, 240)),
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
         let rows = sqlx::query(
             "SELECT id,revision,title,next_step,lifecycle,control FROM ledger_tasks
              WHERE owner_id=? AND conversation_id=? AND lifecycle IN ('planned','active')
              ORDER BY priority DESC,number LIMIT 4",
-        ).bind(&owner).bind(&target_id).fetch_all(&mut *tx).await.map_err(unavailable)?;
+        )
+        .bind(&owner)
+        .bind(&target_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         let more_tasks = rows.len() > 3;
-        let tasks = rows.iter().take(3).map(|row| Ok(ThreadWorkTask {
-            id: LedgerTaskId(uuid(row.get("id"))?),
-            revision: row.get("revision"),
-            title: compact(row.get("title"), 140),
-            next_step: row.get::<Option<String>, _>("next_step").map(|text| compact(&text, 200)),
-            lifecycle: TaskLifecycle::parse(row.get("lifecycle")).ok_or(ResourceError::Unavailable)?,
-            control: TaskControl::parse(row.get("control")).ok_or(ResourceError::Unavailable)?,
-        })).collect::<R<Vec<_>>>()?;
+        let tasks = rows
+            .iter()
+            .take(3)
+            .map(|row| {
+                Ok(ThreadWorkTask {
+                    id: LedgerTaskId(uuid(row.get("id"))?),
+                    revision: row.get("revision"),
+                    title: compact(row.get("title"), 140),
+                    next_step: row
+                        .get::<Option<String>, _>("next_step")
+                        .map(|text| compact(&text, 200)),
+                    lifecycle: TaskLifecycle::parse(row.get("lifecycle"))
+                        .ok_or(ResourceError::Unavailable)?,
+                    control: TaskControl::parse(row.get("control"))
+                        .ok_or(ResourceError::Unavailable)?,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
         let context = sqlx::query("SELECT approach,lesson,constraints FROM ledger_work_briefs WHERE owner_id=? AND conversation_id=?")
             .bind(&owner).bind(&target_id).fetch_optional(&mut *tx).await.map_err(unavailable)?
             .map(|row| WorkBrief {

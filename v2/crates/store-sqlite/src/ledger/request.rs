@@ -101,7 +101,9 @@ pub(super) async fn open_with_delivery(
                     "ledger_question_publication_pending",
                 ));
             }
-            if let Some(receipt) = reuse::existing(c, ctx, &conversation, command, coordinator).await? {
+            if let Some(receipt) =
+                reuse::existing(c, ctx, &conversation, command, coordinator).await?
+            {
                 return Ok(receipt);
             }
             let id = Uuid::new_v4();

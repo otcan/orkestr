@@ -33,9 +33,18 @@ fn delivered(key: &str, words: &str, number: i64, revision: i64) -> MessageReque
 async fn natural_whatsapp_answer_uses_verified_delivered_revision_before_ack() {
     let lab = Lab::new().await;
     let task = lab.task("synthetic-address").await;
-    let request = lab.agent("publish", publish(ask("address", Some(task))))
-        .await.unwrap().request.unwrap();
-    let input = delivered("synthetic-answer", "Example street 1", number(&request), request.revision);
+    let request = lab
+        .agent("publish", publish(ask("address", Some(task))))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let input = delivered(
+        "synthetic-answer",
+        "Example street 1",
+        number(&request),
+        request.revision,
+    );
     let (message, duplicate) = admit(&lab, lab.case.adapter(), input.clone()).await;
     assert!(!duplicate);
     assert_eq!(responses(&lab, message).await, 1);
@@ -48,7 +57,10 @@ async fn natural_whatsapp_answer_uses_verified_delivered_revision_before_ack() {
     assert_eq!(detail.continuations[0].state, ContinuationState::Carried);
     assert_eq!(detail.continuations[0].message_id, Some(message));
     assert_eq!(pass(lab.store()).await, 0);
-    assert_eq!(admit(&lab, lab.case.adapter(), input).await, (message, true));
+    assert_eq!(
+        admit(&lab, lab.case.adapter(), input).await,
+        (message, true)
+    );
     assert_eq!(responses(&lab, message).await, 1);
     assert_eq!(clarifications(&lab).await, 0);
     lab.finish().await;
@@ -57,31 +69,62 @@ async fn natural_whatsapp_answer_uses_verified_delivered_revision_before_ack() {
 #[tokio::test]
 async fn whatsapp_cannot_upgrade_a_delivered_revision_or_borrow_browser_provenance() {
     let lab = Lab::new().await;
-    let opened = lab.agent("publish", publish(approval("send", None, 'a')))
-        .await.unwrap().request.unwrap();
-    let changed = lab.agent("revise", publish(approval("send", None, 'b')))
-        .await.unwrap().request.unwrap();
+    let opened = lab
+        .agent("publish", publish(approval("send", None, 'a')))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
+    let changed = lab
+        .agent("revise", publish(approval("send", None, 'b')))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
     let stale = delivered("stale-delivery", "yes", number(&opened), opened.revision);
     let (message, _) = admit(&lab, lab.case.adapter(), stale.clone()).await;
     assert_eq!(responses(&lab, message).await, 0);
     assert_eq!(clarifications(&lab).await, 1);
-    assert_eq!(admit(&lab, lab.case.adapter(), stale).await, (message, true));
+    assert_eq!(
+        admit(&lab, lab.case.adapter(), stale).await,
+        (message, true)
+    );
     assert_eq!(clarifications(&lab).await, 1);
-    let mut mismatched = delivered("mismatched-words", "yes", number(&changed), changed.revision);
+    let mut mismatched = delivered(
+        "mismatched-words",
+        "yes",
+        number(&changed),
+        changed.revision,
+    );
     mismatched.text = "[WhatsApp: Synthetic thread]\n\nOwner: Do not proceed".into();
     let (message, _) = admit(&lab, lab.case.adapter(), mismatched).await;
     assert_eq!(responses(&lab, message).await, 0);
     assert_eq!(clarifications(&lab).await, 2);
-    for (key, author) in [("browser", InputAuthor::Owner), ("worker", InputAuthor::V1Agent)] {
+    for (key, author) in [
+        ("browser", InputAuthor::Owner),
+        ("worker", InputAuthor::V1Agent),
+    ] {
         let mut input = delivered(key, "yes", number(&changed), changed.revision);
         input.author = Some(author);
         input.owner_input_source = Some(OwnerInputSource::WhatsappAdapter);
-        let credential = if key == "browser" { lab.case.browser() } else { lab.case.adapter() };
+        let credential = if key == "browser" {
+            lab.case.browser()
+        } else {
+            lab.case.adapter()
+        };
         let (message, _) = admit(&lab, credential, input).await;
         assert_eq!(responses(&lab, message).await, 0);
     }
-    assert_eq!(context(&lab, opened.id).await.item.request.state, RequestState::Open);
-    let accepted = delivered("current-delivery", "yes", number(&changed), changed.revision);
+    assert_eq!(
+        context(&lab, opened.id).await.item.request.state,
+        RequestState::Open
+    );
+    let accepted = delivered(
+        "current-delivery",
+        "yes",
+        number(&changed),
+        changed.revision,
+    );
     let (message, _) = admit(&lab, lab.case.adapter(), accepted).await;
     assert_eq!(responses(&lab, message).await, 1);
     let answer = context(&lab, opened.id).await.item.request.answer.unwrap();
@@ -94,16 +137,29 @@ async fn whatsapp_cannot_upgrade_a_delivered_revision_or_borrow_browser_provenan
 #[tokio::test]
 async fn delivered_reply_cannot_approve_when_its_canonical_source_is_gone() {
     let lab = Lab::new().await;
-    let request = lab.agent("publish", publish(approval("send", None, 'a')))
-        .await.unwrap().request.unwrap();
+    let request = lab
+        .agent("publish", publish(approval("send", None, 'a')))
+        .await
+        .unwrap()
+        .request
+        .unwrap();
     let source = context(&lab, request.id).await.source.unwrap().reference.id;
     sqlx::query("DELETE FROM conversation_posts WHERE id=?")
-        .bind(source.to_string()).execute(&lab.store().pool).await.unwrap();
+        .bind(source.to_string())
+        .execute(&lab.store().pool)
+        .await
+        .unwrap();
     let input = delivered("source-gone", "yes", number(&request), request.revision);
     let (message, _) = admit(&lab, lab.case.adapter(), input).await;
     assert_eq!(responses(&lab, message).await, 0);
-    assert_eq!(context(&lab, request.id).await.item.request.state, RequestState::Open);
+    assert_eq!(
+        context(&lab, request.id).await.item.request.state,
+        RequestState::Open
+    );
     assert_eq!(clarifications(&lab).await, 1);
-    assert_eq!(lab.count("SELECT count(*) FROM ledger_continuations").await, 0);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_continuations").await,
+        0
+    );
     lab.finish().await;
 }

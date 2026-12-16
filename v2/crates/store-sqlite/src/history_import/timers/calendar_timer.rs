@@ -110,7 +110,9 @@ impl Store {
         if !native_schedule(new) {
             return Err(HistoryError::Invalid);
         }
-        if instruction.is_some_and(|text| text.trim().is_empty() || text.len() > 32768 || text.contains('\0')) {
+        if instruction
+            .is_some_and(|text| text.trim().is_empty() || text.len() > 32768 || text.contains('\0'))
+        {
             return Err(HistoryError::Invalid);
         }
         let encoded = schedule::encode(new)?;
@@ -132,12 +134,14 @@ impl Store {
                 .fetch_optional(&mut *tx).await.map_err(unavailable)?;
             let granted = granted.ok_or(HistoryError::Conflict)?;
             let target = ConversationId(
-                Uuid::parse_str(conversation.as_deref().ok_or(HistoryError::Conflict)?).map_err(unavailable)?,
+                Uuid::parse_str(conversation.as_deref().ok_or(HistoryError::Conflict)?)
+                    .map_err(unavailable)?,
             );
             if !input::stop_current(&mut tx, owner, namespace, generation, &target).await? {
                 return Err(HistoryError::Conflict);
             }
-            instruction_update::effective_in(&mut tx, owner, namespace, generation, granted).await? != text
+            instruction_update::effective_in(&mut tx, owner, namespace, generation, granted).await?
+                != text
         } else {
             false
         };
@@ -151,16 +155,19 @@ impl Store {
         let revision = revision(expected_revision)?;
         if changed_text {
             instruction_update::record_in(
-                &mut tx, owner, namespace, generation,
+                &mut tx,
+                owner,
+                namespace,
+                generation,
                 &format!("owner-edit:{expected_revision}"),
-                instruction.ok_or(HistoryError::Invalid)?, now_ms,
+                instruction.ok_or(HistoryError::Invalid)?,
+                now_ms,
             )
             .await?;
         }
-        let retired = replacement::retire_queued_in(
-            &mut tx, owner, namespace, generation, revision, now_ms,
-        )
-        .await?;
+        let retired =
+            replacement::retire_queued_in(&mut tx, owner, namespace, generation, revision, now_ms)
+                .await?;
         // Event work must keep its real trigger identity and coalescing rules.
         // Retire stale queued text, then wait for the next eligible event.
         let next = if state == TimerState::Enabled
@@ -168,7 +175,10 @@ impl Store {
             && retired > 0
             && !matches!(new, TimerSchedule::Event)
         {
-            Some(replacement::replacement_due_in(&mut tx, owner, namespace, generation, now_ms).await?)
+            Some(
+                replacement::replacement_due_in(&mut tx, owner, namespace, generation, now_ms)
+                    .await?,
+            )
         } else if state == TimerState::Enabled && schedule_changed {
             let fired = policy_pause::last_fired(&mut tx, owner, namespace).await?;
             let natural = schedule::next_for_after(new, namespace, now_ms, fired)?;

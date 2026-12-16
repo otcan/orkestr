@@ -150,7 +150,9 @@ async fn legacy_explicit(
     let request = load_request(tx, &candidate.owner, id).await?;
     if request.revision != revision
         || request.state != RequestState::Open
-        || request.expires_ms.is_some_and(|expires| expires <= now_ms())
+        || request
+            .expires_ms
+            .is_some_and(|expires| expires <= now_ms())
     {
         return Ok(false);
     }
@@ -159,8 +161,12 @@ async fn legacy_explicit(
     } else {
         match request.kind {
             RequestKind::Approval => approval_decision(words, number).is_some(),
-            RequestKind::Choice => chosen(after_leading_ref(words, number), &request.options).is_some(),
-            _ => super::super::binding_web::explicit_text(after_leading_ref(words, number)).is_some(),
+            RequestKind::Choice => {
+                chosen(after_leading_ref(words, number), &request.options).is_some()
+            }
+            _ => {
+                super::super::binding_web::explicit_text(after_leading_ref(words, number)).is_some()
+            }
         }
     })
 }
@@ -287,17 +293,22 @@ pub(super) async fn web(
     };
     if source.reference.id.to_string() != id
         || !source_current(tx, candidate, &request, &source, accepted).await?
-        || request.expires_ms.is_some_and(|expires| expires <= now_ms())
+        || request
+            .expires_ms
+            .is_some_and(|expires| expires <= now_ms())
     {
         return Ok(ambiguous());
     }
     if request.state != RequestState::Open {
         return Ok(Link::unbound(MessageBinding::None, Some(request.id.0)));
     }
+    let Some(request_number) = parse_request_ref(&request.short_ref) else {
+        return Ok(ambiguous());
+    };
     let value = if let Some((number, revision, operation, words)) =
         super::super::binding_web::form(&input.text)
     {
-        if number != request.number || revision != request.revision {
+        if number != request_number || revision != request.revision {
             return Ok(ambiguous());
         }
         super::super::binding_web::value(&request, operation, words)
@@ -317,7 +328,7 @@ pub(super) async fn web(
         tx,
         candidate,
         Named {
-            number: request.number,
+            number: request_number,
             request: request.id.0,
             revision: request.revision,
             quoted: true,
@@ -343,29 +354,28 @@ pub(super) fn discussion(words: &str) -> bool {
 }
 
 pub(super) fn value(request: &LedgerRequest, words: &str) -> Option<ResponseValue> {
+    let request_number = parse_request_ref(&request.short_ref)?;
     if discussion(words)
         || request_numbers(words)
             .iter()
-            .any(|number| *number != request.number)
+            .any(|number| *number != request_number)
     {
         return None;
     }
     match request.kind {
-        RequestKind::Approval => approval_decision(words, request.number)
+        RequestKind::Approval => approval_decision(words, request_number)
             .zip(request.action.as_ref())
             .map(|(decision, action)| ResponseValue::Approval {
                 decision,
                 action_digest: action.digest.clone(),
                 note: None,
             }),
-        RequestKind::Choice => chosen(words, &request.options).map(|option| ResponseValue::Choice {
-            option,
-            note: None,
-        }),
+        RequestKind::Choice => chosen(words, &request.options)
+            .map(|option| ResponseValue::Choice { option, note: None }),
         _ => {
-            let answer = after_leading_ref(words, request.number);
+            let answer = after_leading_ref(words, request_number);
             super::super::binding_web::explicit_text(answer).or_else(|| {
-                approval_decision(answer, request.number)
+                approval_decision(answer, request_number)
                     .is_none()
                     .then(|| {
                         binding_text::answer_text(answer).map(|text| ResponseValue::Text { text })

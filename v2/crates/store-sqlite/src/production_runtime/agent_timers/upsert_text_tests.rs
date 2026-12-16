@@ -214,7 +214,10 @@ async fn a_text_change_retires_the_queued_version_and_schedules_one_replacement(
         .unwrap();
     assert!(moved.changed);
     assert_eq!(moved.timer.state, "enabled");
-    assert!(next_due(&f, watcher).await < planned, "the queued occurrence gets a current replacement");
+    assert!(
+        next_due(&f, watcher).await < planned,
+        "the queued occurrence gets a current replacement"
+    );
     assert_eq!(generation(&f, watcher).await, gen);
     let new_revision: i64 =
         sqlx::query_scalar("SELECT revision FROM dormant_timers WHERE namespace=?")
@@ -225,10 +228,22 @@ async fn a_text_change_retires_the_queued_version_and_schedules_one_replacement(
     assert_eq!(new_revision, revision + 1, "a change bumps the revision");
     assert_eq!(held_inputs(&f, watcher).await, 1);
     let issuer = f.handle.authorize_timer_scheduler(watcher).await.unwrap();
-    let replacement = f.handle.admit_authorized_timer_turn(&issuer, watcher, false).await.unwrap();
+    let replacement = f
+        .handle
+        .admit_authorized_timer_turn(&issuer, watcher, false)
+        .await
+        .unwrap();
     assert!(!replacement.duplicate);
-    assert_eq!(next_due(&f, watcher).await, planned, "the calendar cadence is preserved");
-    let replay = f.store.upsert_agent_timer(&g, &c, &changed_text).await.unwrap();
+    assert_eq!(
+        next_due(&f, watcher).await,
+        planned,
+        "the calendar cadence is preserved"
+    );
+    let replay = f
+        .store
+        .upsert_agent_timer(&g, &c, &changed_text)
+        .await
+        .unwrap();
     assert!(!replay.changed);
     assert_eq!(held_inputs(&f, watcher).await, 1);
     finish(&f, &c, &running, "Done.", "busy").await;
@@ -238,8 +253,13 @@ async fn a_text_change_retires_the_queued_version_and_schedules_one_replacement(
     assert_eq!(texts.len(), 2, "one retained old input and one replacement");
     assert!(texts[0].ends_with("\n\nOld daily text."), "{}", texts[0]);
     assert!(texts[1].ends_with("\n\nNew daily text."), "{}", texts[1]);
-    let runnable: i64 = sqlx::query_scalar("SELECT count(*) FROM dormant_timer_claims WHERE namespace=? AND cancelled=0")
-        .bind(watcher.to_string()).fetch_one(&f.store.pool).await.unwrap();
+    let runnable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dormant_timer_claims WHERE namespace=? AND cancelled=0",
+    )
+    .bind(watcher.to_string())
+    .fetch_one(&f.store.pool)
+    .await
+    .unwrap();
     assert_eq!(runnable, 1);
 }
 
@@ -355,7 +375,6 @@ async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
     assert_eq!(runs, 0, "a stopped firing is never re-run");
     assert_eq!(held_inputs(&f, watcher).await, 1);
 }
-
 
 #[path = "upsert_text_tests/superseded.rs"]
 mod superseded;

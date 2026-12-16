@@ -12,16 +12,33 @@ async fn releasing_a_platform_hold_cannot_restore_superseded_timer_text() {
         text: "Old instruction.".into(),
         ..daily("initial-timer", vec![0], 0, 1439)
     };
-    let watcher = f.store.upsert_agent_timer(&g, &c, &recurring).await.unwrap().timer.namespace;
+    let watcher = f
+        .store
+        .upsert_agent_timer(&g, &c, &recurring)
+        .await
+        .unwrap()
+        .timer
+        .namespace;
     finish(&f, &c, &initial, "Set.", "initial").await;
     let busy = owner_turn(&f, &c, "before-cut").await;
     fire(&f, watcher, 1).await;
-    let cancel = f.handle.request_platform_cancel(&f.owner, &busy.run.run_id, "isolated-runtime-shutdown").await.unwrap();
+    let cancel = f
+        .handle
+        .request_platform_cancel(&f.owner, &busy.run.run_id, "isolated-runtime-shutdown")
+        .await
+        .unwrap();
     let stopped = ProviderAdmission {
         run: cancel.new_fenced_admission,
         binding: busy.binding.clone(),
     };
-    f.handle.append_provider_event(&f.owner, &stopped, &input(&stopped, 1, ProviderEvent::Stopped)).await.unwrap();
+    f.handle
+        .append_provider_event(
+            &f.owner,
+            &stopped,
+            &input(&stopped, 1, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
     assert_eq!(held_inputs(&f, watcher).await, 1);
     let later = owner_turn(&f, &c, "after-cut").await;
     fire(&f, watcher, 2).await;
@@ -42,7 +59,10 @@ async fn releasing_a_platform_hold_cannot_restore_superseded_timer_text() {
         .bind(watcher.to_string()).execute(&f.store.pool).await.unwrap();
     assert_eq!(held_inputs(&f, watcher).await, 2);
     let issuer = f.handle.authorize_timer_scheduler(watcher).await.unwrap();
-    f.handle.admit_authorized_timer_turn(&issuer, watcher, false).await.unwrap();
+    f.handle
+        .admit_authorized_timer_turn(&issuer, watcher, false)
+        .await
+        .unwrap();
     finish(&f, &c, &later, "Edited.", "after-cut").await;
     let next = next_turn(&f, &c, "replacement").await;
     finish(&f, &c, &next, "Checked.", "replacement").await;

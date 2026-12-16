@@ -41,13 +41,19 @@ pub(super) async fn existing(
         }
         if draft.request_kind != RequestKind::Approval
             && same_request(&request, draft)
-            && matches!(request.state, RequestState::Satisfied | RequestState::Declined)
+            && matches!(
+                request.state,
+                RequestState::Satisfied | RequestState::Declined
+            )
         {
             receipt.note = Some("existing_request_decision".into());
             return Ok(Some(receipt));
         }
         if draft.request_kind != RequestKind::Approval
-            || !matches!(request.state, RequestState::Satisfied | RequestState::Declined)
+            || !matches!(
+                request.state,
+                RequestState::Satisfied | RequestState::Declined
+            )
             || request.action != draft.action
         {
             continue;
@@ -68,7 +74,8 @@ pub(super) async fn existing(
         };
         let value: ResponseValue = serde_json::from_str(&value).map_err(unavailable)?;
         if !matches!(value, ResponseValue::Approval { action_digest, .. }
-            if request.action.as_ref().is_some_and(|action| action.digest == action_digest)) {
+            if request.action.as_ref().is_some_and(|action| action.digest == action_digest))
+        {
             continue;
         }
         receipt.response = Some(ResponseRef {

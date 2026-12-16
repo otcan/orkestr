@@ -27,6 +27,8 @@ pub(super) async fn update(c: &mut Conn, owner: &str, hash: &mut sha2::Sha256) -
             hash.update([0]);
             after = id;
         }
-        if done { return Ok(()) }
+        if done {
+            return Ok(());
+        }
     }
 }

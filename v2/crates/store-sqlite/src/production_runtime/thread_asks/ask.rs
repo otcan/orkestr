@@ -31,7 +31,8 @@ impl Store {
         let (mut tx, caller) = self.thread_ask_scope(grant, conversation, false).await?;
         let mut result = directory::targets_in(&mut tx, &caller, conversation, None, 500).await?;
         tx.commit().await.map_err(unavailable)?;
-        result.sort_by(|a, b| (&a.name, &a.conversation_id.0).cmp(&(&b.name, &b.conversation_id.0)));
+        result
+            .sort_by(|a, b| (&a.name, &a.conversation_id.0).cmp(&(&b.name, &b.conversation_id.0)));
         Ok(result)
     }
 
@@ -56,7 +57,10 @@ impl Store {
             if let Some(row) = handoff::existing(&mut tx, &caller, conversation, request).await? {
                 let ask = view(&mut tx, &row, None).await?;
                 tx.commit().await.map_err(unavailable)?;
-                return Ok(ThreadAskReceipt { created: false, ask });
+                return Ok(ThreadAskReceipt {
+                    created: false,
+                    ask,
+                });
             }
             let refused: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_ask_audit WHERE source_conversation_id=? AND outcome!='accepted' AND at_ms>?")
                 .bind(conversation.to_string()).bind(now_ms() - 600_000)
@@ -84,7 +88,10 @@ impl Store {
         if let Some(row) = handoff::existing(&mut tx, &caller, conversation, request).await? {
             let ask = view(&mut tx, &row, None).await?;
             tx.commit().await.map_err(unavailable)?;
-            return Ok(ThreadAskReceipt { created: false, ask });
+            return Ok(ThreadAskReceipt {
+                created: false,
+                ask,
+            });
         }
         let owner = caller.owner.clone();
         let target = request.target_conversation_id.to_string();
@@ -201,9 +208,14 @@ impl Store {
             .bind(now_ms())
             .execute(&mut *tx).await.map_err(unavailable)?;
         handoff::record(
-            &mut tx, &owner, conversation, &request.target_conversation_id,
-            ask, request.handoff.as_ref(),
-        ).await?;
+            &mut tx,
+            &owner,
+            conversation,
+            &request.target_conversation_id,
+            ask,
+            request.handoff.as_ref(),
+        )
+        .await?;
         audit(
             &mut tx,
             &owner,

@@ -206,7 +206,10 @@ impl Store {
             row.get::<Option<&str>, _>("answer_text"),
         );
         if let Some(handoff) = handoff::view(&mut tx, &row).await.map_err(bad)? {
-            text.push_str(&format!("\n\n[Orkestr handoff receipt: {}]", handoff::summary(&handoff)));
+            text.push_str(&format!(
+                "\n\n[Orkestr handoff receipt: {}]",
+                handoff::summary(&handoff)
+            ));
         }
         let input = MessageInput {
             client_message_id: format!("thread-ask-reply:{id}"),

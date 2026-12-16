@@ -385,10 +385,9 @@ pub(crate) async fn agent_timer_reschedule(
             return Ok(false);
         }
         let revision = revision(current.get("revision"))?;
-        let retired = replacement::retire_queued_in(
-            tx, owner, namespace, generation, revision, now_ms,
-        )
-        .await?;
+        let retired =
+            replacement::retire_queued_in(tx, owner, namespace, generation, revision, now_ms)
+                .await?;
         if !same_instruction {
             instruction_update::record_in(
                 tx,
@@ -405,7 +404,10 @@ pub(crate) async fn agent_timer_reschedule(
             // A queued occurrence gets one replacement with current text. If
             // none was queued, preserve the already planned calendar slot.
             let replacement_due = if retired > 0 {
-                Some(replacement::replacement_due_in(tx, owner, namespace, generation, now_ms).await?)
+                Some(
+                    replacement::replacement_due_in(tx, owner, namespace, generation, now_ms)
+                        .await?,
+                )
             } else {
                 None
             };
