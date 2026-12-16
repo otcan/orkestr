@@ -138,6 +138,30 @@ pub(super) async fn assign_goal(
     Ok(changed.map_err(unavailable)?.rows_affected() != 0)
 }
 
+/// Attach new membership from the validated work-contract receipt. This
+/// cannot overwrite an existing assignment or change the owner's goal.
+pub(super) async fn attach_mandated_goal(
+    c: &mut Conn,
+    ctx: &Ctx<'_>,
+    task: LedgerTaskId,
+) -> Result<()> {
+    let result = sqlx::query(
+        "INSERT INTO ledger_task_goal_links(owner_id,task_id,goal_id,set_by,set_ms)
+         SELECT owner_id,task_id,goal_id,'agent',? FROM ledger_work_authority_sources
+         WHERE owner_id=? AND task_id=?",
+    )
+    .bind(ctx.now)
+    .bind(&ctx.owner)
+    .bind(task.to_string())
+    .execute(c)
+    .await
+    .map_err(unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(ResourceError::Unavailable);
+    }
+    Ok(())
+}
+
 async fn check_agent_assignment(c: &mut Conn, owner: &str, task: &str) -> Result<()> {
     let existing: Option<(bool, bool)> = sqlx::query_as(&format!(
         "SELECT l.set_by='owner',coalesce(json_extract(g.state,'$.owner_authored'),0)

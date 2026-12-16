@@ -9,6 +9,7 @@ async fn bounded_follow_up_accepts_an_agent_task_with_a_current_owner_mandate() 
     let (goal, _) = setup(&lab, 5).await;
     owner_text(&lab, "Compare the second synthetic dataset locally.", true).await;
     lab.next_turn("owner-mandate").await;
+    let mandate = lab.input;
     let work = lab
         .store()
         .ledger_agent_work(&lab.grant, &lab.c, None)
@@ -26,7 +27,7 @@ async fn bounded_follow_up_accepts_an_agent_task_with_a_current_owner_mandate() 
                         ..create("compare-second-sample")
                     },
                     goal_id: goal,
-                    source_message_id: lab.input,
+                    source_message_id: mandate,
                     next_step: "Validate the sample manifest locally.".into(),
                 })],
                 next: None,
@@ -76,6 +77,32 @@ async fn bounded_follow_up_accepts_an_agent_task_with_a_current_owner_mandate() 
         Err(ResourceError::Conflict(
             "continuous_goal_requires_standing_task"
         ))
+    );
+    let work = lab
+        .store()
+        .ledger_agent_work(&lab.grant, &lab.c, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.agent(
+            "replacement-with-old-mandate",
+            LedgerCommand::WorkCommit(Box::new(WorkCommit {
+                source_run_id: work.run_id,
+                expected_work_revision: work.work_revision.unwrap(),
+                changes: vec![WorkChange::FollowOn(WorkFollowOn {
+                    task: TaskCreate {
+                        outcome: "A second sample comparison.".into(),
+                        ..create("replacement-sample-check")
+                    },
+                    goal_id: goal,
+                    source_message_id: mandate,
+                    next_step: "Validate the sample manifest locally.".into(),
+                })],
+                next: None,
+            })),
+        )
+        .await,
+        Err(ResourceError::Conflict("ledger_source_not_current"))
     );
     lab.finish().await;
 }
