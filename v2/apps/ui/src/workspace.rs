@@ -136,14 +136,11 @@ pub fn Workspace(
     use_page_request(global_views.sites, move || open_page(Tab::Sites));
     use_page_request(global_views.apps, move || open_page(Tab::Apps));
     use_page_request(global_views.ledger, move || {
-        ledger_route.set(Route::LedgerOverview);
+        ledger_route.set(Route::Ledger);
         open_page(Tab::Ledger);
     });
     let ledger = crate::ledger_controller::use_ledger(csrf.clone(), session_scope, onexpired);
-    crate::task_center_controller::provide_task_center(ledger, csrf.clone(), onexpired);
-    crate::task_controller::provide_task_access(csrf.clone(), session_scope, onexpired, ledger);
-    let goal_previews = use_signal(std::collections::BTreeMap::new);
-    use_context_provider(|| crate::chat_goals::SidebarGoals(goal_previews));
+    crate::task_center_controller::provide_task_center(ledger, onexpired);
 
     let mut jump_to = ledger.jump_to;
     use_effect(move || {
@@ -151,7 +148,7 @@ pub fn Workspace(
         if tab() != Tab::Chat
             || linked().is_some()
             || current() != target
-            || ledger.requests.count(&target) == 0
+            || ledger.requests.count(&target, (ledger.clock)()) == 0
         {
             jump_to.set(None);
         }
@@ -359,14 +356,16 @@ pub fn Workspace(
                 } else if tab().shows_chat() {
                     SelectedConversation {
                         key: "{current()}-{session_scope.read().generation()}-{reload}",
-                        id: current(), thread_name: title(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
+                        id: current(), csrf, session_scope, execution, drafts, files_open: tab() == Tab::Files,
                         question_anchor: question_focus().and_then(|(id, anchor)| (id == current()).then_some(anchor)),
                         onfiles: move |open: bool| tab.set(if open { Tab::Files } else { Tab::Chat }),
                         onexpired
                     }
                 } else {
                     div { class: "workspace-page",
-                        if tab() == Tab::Work {
+                        if tab() == Tab::CurrentWork {
+                            crate::current_work::CurrentWork { key: "{current()}-{session_scope.read().generation()}", conversation: current() }
+                        } else if tab() == Tab::Work {
                             crate::work_view::WorkView { key: "{current()}-{session_scope.read().generation()}", id: current(), csrf, session_scope, execution, held_inputs, onexpired }
                         } else if tab() == Tab::History {
                             {
@@ -412,10 +411,7 @@ pub fn Workspace(
                         } else if tab() == Tab::Sites {
                             crate::sites_view::Sites { key: "sites-{session_scope.read().generation()}", sites, session_scope }
                         } else if tab() == Tab::Ledger {
-                            crate::ledger_view::Ledger {
-                                route: ledger_route(), sidebar: rows_seen, csrf, session_scope, onexpired,
-                                onroute: move |route| ledger_route.set(route),
-                            }
+                            crate::ledger_view::Ledger { route: ledger_route() }
                         } else if tab() == Tab::Apps {
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
                             crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }

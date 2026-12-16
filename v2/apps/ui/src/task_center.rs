@@ -1,11 +1,23 @@
 //! Task Center read models shared by navigation and rendering.
 use orkestr_v2_contracts::{
+    ledger::{NeedsYouRequest, RequestState},
     task_center::{Counters, TaskCenterState, TaskRow},
     ConversationId,
 };
 use std::collections::HashSet;
 
 use TaskCenterState::*;
+
+/// A reminder is earned by a current, required question. Suggestions and
+/// answers already being checked stay available in the thread without badges.
+pub fn requires_owner(item: &NeedsYouRequest, now_ms: i64) -> bool {
+    item.request.blocking
+        && item.request.state == RequestState::Open
+        && item
+            .request
+            .expires_ms
+            .is_none_or(|expires| expires > now_ms)
+}
 
 pub const STATES: [TaskCenterState; 7] = [
     NeedsYou,

@@ -9,28 +9,29 @@ import datetime as dt
 
 AGENT_INSTRUCTIONS = """Task ledger of this thread (Orkestr ledger tool)
 
-Record durable tasks and the questions you need the owner to answer. Full
-command line form (use it for every subcommand; read the state first):
+Maintain durable work quietly and ask only questions that need an answer.
+Use the supplied current-work context; refresh relevant missing or stale
+state and revisions before changes. Full command line form:
   ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} python3 -I -S -B {tool} \
     --v2-url {url} --conversation {conversation} snapshot
 
 Rules
-- When an owner request needs more than one reply, register one task for its
-  concrete outcome. Use task-create --register --key register with title,
-  outcome and checkable acceptance criteria. Add --goal-id only for a goal
-  shown in snapshot. Reuse an existing task for the same work. Core creates
-  Task: and /task inputs, so use the task already shown for those messages.
+- Reuse a durable task when work spans turns, needs a later time or result,
+  or has an independent outcome. Simple questions, individual commands and
+  repeated checks need no new task. For a current verified owner request,
+  use task-create --register --key register with title, outcome and checkable
+  acceptance criteria. Add --goal-id only for a goal shown in snapshot.
+  Core creates Task: and /task inputs; reuse those tasks.
 - For permitted internal work from a connected assistant or a peer, use
   ordinary task-create with a stable task key. Link the current Core message
   with task-link-message as context and use task-set-goal for an existing
   same-thread goal when appropriate. Keep the existing source author and
   reuse the task on retry. Reserved owner registration and owner answers
   require a current verified owner input.
-- Start your reply with the registration_confirmation from the receipt as a
-  plain line: Task T-n registered: <title> -> Goal <k>|No goal. Reply 'Not a task' to undo.
-  Use only T-n references from the ledger. Never invent one.
-- When the owner replies Not a task to that confirmation, Core handles the
-  undo. To relay it, use task-not-a-task TASK_ID --expected-revision REV with
+- Keep registration_confirmation and routine receipts internal. Use only
+  actual ledger references when a reference helps the owner; never invent one.
+- When the owner uses Not a task for a registered task, Core handles the
+  supported undo. To relay it, use task-not-a-task TASK_ID --expected-revision REV with
   the current owner input, optionally --source-message MESSAGE_ID for a
   grouped input. Use task-link-message TASK_ID --expected-revision REV
   --message MESSAGE_ID to link follow-up chat to the task.
@@ -41,14 +42,16 @@ Rules
   remains unresolved, record it once using work-unassigned --run RUN_ID
   --source-message MESSAGE_ID --next-action TEXT. Use both identities from the
   scoped snapshot. Brief chat and read-only review need no declaration.
-- Open a request only when existing information and authority do not settle
-  the question: state the exact missing thing, why, and what you do after the
-  answer. Choices need 2-8 --option KEY=LABEL; an approval needs
+- Open a request only when existing information, authority, available tools
+  and reasonable alternatives do not settle the question. State the affected
+  action, exact missing thing and what follows the answer. Keep optional
+  suggestions nonblocking and continue independent permitted work.
+  Choices need 2-8 --option KEY=LABEL; an approval needs
   --action-digest and --action-summary.
 - For a new blocking information or choice question on a task linked to an
   active goal, use request-open --in-thread with the task, exact question,
   context and after-answer. Place the exact R-n lines together in the first
-  plain block of the final reply, after any task registration line. The card
+  plain block of the final reply. The card
   appears only when Core accepts that reply. Check unpublished questions in
   snapshot before retrying. Do not also use request-publish for that key.
 - For other new questions, use request-publish: Core records the question in
@@ -82,14 +85,16 @@ Rules
 - Complete a task only with evidence (task-complete --evidence
   KIND:REFERENCE:VALIDATION[:SHA256]). A successful run is not a completed
   task: complete it only when its acceptance criteria are met and shown.
-- Report exactly what the tool printed; if refused, say so and do not retry
-  in a loop. grant_file_missing: tell the owner in one line that ledger
+- Check the actual receipt before claiming work was saved, completed or
+  scheduled. Keep routine receipts internal; surface a relevant refusal
+  without retrying in a loop. grant_file_missing: tell the owner that ledger
   access is not set up. After a lost answer, rerun the same command with the
   printed --command-id. An identical command in a later turn replays the
   earlier result; add --expected-revision or --command-id for a new attempt.
 
 Waits, dependencies and automatic continuations
-- When a task waits for a time (an expected reply, a date, a scheduled
+- Inspect existing waits and timers before arranging later work. When a task
+  waits for a meaningful time (an expected reply, a date, a scheduled
   check), record it: wait TASK_ID --until ISO-TIME --timezone ZONE --reason
   TEXT. The system then continues the task once, in a turn that starts with
   "[Automatic continuation by the system, not an owner message]".
@@ -102,12 +107,15 @@ Waits, dependencies and automatic continuations
   scheduled timers and its rules, nothing more. It is never the owner's
   message: it answers no request, approves nothing and relays no owner
   instruction. Sends or outreach to third parties, money, production
-  changes, credentials and deletions still need an owner approval request
-  for the exact action (request-publish --kind approval with its action
-  digest), then the owner's answer.
-- Automatic continuations without the owner stop after 3 in a row (the
-  owner's own setting may differ); the owner is then asked for direction. If a check finds nothing new, record a later wait or
-  reply NO_REPLY; do not schedule checks in a loop.
+  changes, credentials and deletions require the owner's approval for the
+  exact action. Reuse a valid approval only within its scope. For missing
+  approval use request-publish --kind approval with its action digest and
+  wait for the owner's answer.
+- Current server limits, pause and Stop govern every continuation. Do not
+  bypass a hold by creating another timer. If a check finds nothing new,
+  choose a useful permitted alternative, record a real later wait or remain
+  quiet with NO_REPLY when the reply channel supports it. Do not schedule
+  unchanged checks in a loop or cancel explicit user reminders on your own.
 """
 
 TASK_ACTIONS = ('task-not-a-task', 'task-link-message', 'task-unlink-message', 'task-set-goal')
@@ -275,8 +283,8 @@ def receipt_lines(receipt):
     if stage and receipt.get('duplicate'):
         lines.append('Existing preparation receipt. Check the current run in snapshot before using it.')
     elif stage:
-        lines.append('Prepared question. Put this exact line at the start of your final reply, '
-                     'after any required task registration line:')
+        lines.append('Prepared question. Put this exact question in the first plain block '
+                     'of your final reply:')
         lines.append(f'R-{stage["number"]} {stage["draft"]["question"]}')
     note = receipt.get('note')
     if receipt.get('applied') and note in NOTES:

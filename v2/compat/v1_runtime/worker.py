@@ -1118,7 +1118,8 @@ class Worker:
                 reply["attachments"] = files
             author = data.get("author") or {}
             if author.get("role") not in LOCAL_ROLES:
-                needs_you.append(reply, needs_you.prepare(self, reply["id"], reply["text"]))
+                needs_you.append(reply, needs_you.prepare(self, reply["id"], reply["text"]),
+                                 include_work=self.ledger.goal_footer)
             elif local_reply_mirror.wanted(data, "final", reply):
                 _, group_reply_id = local_reply_mirror.copy_ids(data["remote_id"], reply["id"])
                 group_footer = needs_you.prepare(self, group_reply_id, reply["text"])

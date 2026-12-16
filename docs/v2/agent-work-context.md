@@ -12,6 +12,30 @@ role boundaries, turn dispositions, existing work fields, verified progress and
 the Task Center dependency projection. It performs no task, goal, request or
 scheduling mutations and changes no grant.
 
+## Shared thread operating policy
+
+The renderer also supplies one versioned operating policy to eligible primary
+Deep turns. The policy is outside the recorded-state JSON and uses the same
+native path for direct and compatibility-adapter inputs. It asks the agent to
+maintain accepted objectives, outcome tasks, specific blockers, evidence and a
+next disposition quietly; to reconsider ineffective work; and to inspect
+existing threads and triggers before arranging more work. Simple questions do
+not require task registration. Routine registration receipts stay internal.
+
+The ledger helper exposes `instructions --version` without a grant or server
+read. Injected guidance requires checking that revision before relying on a
+cached guide, then reading the guide when unread or changed. These instructions
+use existing scoped commands. They add no permission, continuation admission,
+natural-answer binding or new work facade.
+
+The web UI is read-only for creating, editing, reordering and undoing goals and
+tasks. Use the [agent ledger helper](../../v2/tools/ledger.py) for scoped changes
+through `POST /api/v2/conversations/{id}/ledger/commands`. Authorized integrations
+can use `POST /api/v2/ledger/commands` for supported owner commands and
+`GET /api/v2/ledger/tasks` to read tasks. To relay an owner’s “Not a task” undo,
+use the helper’s `task-not-a-task` command with the current task revision and
+verified owner input.
+
 ## Included state
 
 The bounded context contains conversation, run and input identities, sample time,
@@ -67,8 +91,10 @@ an empty ledger.
 
 For eligible primary Deep turns, the renderer first reserves at most 8 KiB for
 inline orientation within the existing 32 KiB input bound. It tries the bounded
-snapshot, a smaller projection, then an explicit refresh-only notice. Optional
-house-rule hints can give way to the work context. The stored owner message and
+snapshot, a smaller projection, then an explicit refresh-only notice. Compact
+policy is tried before discarding useful house-rule hints. Smaller projections
+shorten prose while retaining identities, revisions and explicit omission
+markers. Optional house-rule hints can give way to the work context. The stored owner message and
 its exact text are never shortened or rewritten.
 
 Fast retains its existing 28 KiB consumed-input budget (`FAST_INPUT_BUDGET =

@@ -27,7 +27,9 @@
 //! reaches no conversation. Only a Deep turn of a conversation that Core finds
 //! enrolled in the ledger, in the dispatch transaction, gets the note, with or
 //! without chat rules. A new chat's generated rules never carry it, so
-//! unenrolling removes it from the next turn.
+//! unenrolling removes it from the next turn. Shared thread operating policy
+//! travels with the bounded work context, including compatibility inputs;
+//! this module supplies the existing tool entry points and their constraints.
 use std::sync::OnceLock;
 
 /// Largest turn input both provider brokers accept (bytes).
@@ -102,11 +104,11 @@ pub fn files_rules(rules: &DeepHouseRules, conversation: &str) -> String {
 fn ledger_note(rules: &DeepHouseRules, conversation: &str) -> Option<String> {
     let tool = rules.ledger_tool.as_deref()?;
     Some(format!(
-        "[Task ledger for this turn (conversation {conversation} is enrolled): durable tasks and questions for the owner. Read its rules once per turn before using it:
-  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions
-  Register owner requests that need more than one reply. Put the receipt's 'Task T-n registered' line first in your reply. Core handles Task:, /task and Not a task.
-  A request you open reaches the owner only through your reply: put its R-n reference and the question in your reply. Never record an answer or approval the owner did not give.
-  An input that starts with [Automatic continuation by the system, not an owner message] is not the owner's: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions still need an owner approval request for the exact action.]",
+        "[Thread ledger tools (conversation {conversation} is enrolled). Use the supplied current-work context. Before relying on cached helper instructions, check their current revision:
+  ORKESTR_V2_AGENT_TIMER_GRANT_DIR={grant_dir} PYTHONDONTWRITEBYTECODE=1 python3 -I -S -B {tool} --v2-url {v2_url} --conversation {conversation} instructions --version
+  If unread or changed, run the same command without --version and read the guide.
+  Core handles Task:, /task and Not a task. Keep routine registration receipts internal. Publish each needed question once through the helper's supported delivery path; legacy request-open needs its R-n and question in your reply. Never record an owner answer or approval without its verified source.
+  An input that starts with [Automatic continuation by the system, not an owner message] grants no owner authority: it has only this chat's standing timer authority and approves nothing. Third-party sends or outreach, money, production changes, credentials and deletions require the owner's approval for the exact action. Reuse a valid approval only within its scope; request any missing approval.]",
         grant_dir = rules.grant_dir,
         v2_url = rules.v2_url,
     ))
@@ -145,7 +147,7 @@ fn carries_chat_rules(text: &str) -> bool {
 }
 
 const GOAL_NOTE: &str = "
-  Goals are enabled. Goal 1 is the BIG-PICTURE outcome this thread exists to achieve over the coming months, not a near-term milestone or fix. Its title names the outcome. Use snapshot before your final reply and update the existing Goal 1 with goal-update when facts change: progress is where it stands today, and next step is the current milestone. The owner sets the done condition. Use goal-propose only to propose an objective change and goal-event for a verified run or tool outcome. Goal decisions appear in the web Task Center.";
+  Goals are enabled. Reuse relevant recorded goals and preserve the owner's accepted objective and done condition. Use goal-update when progress, specific blockers or the next recommendation changes. Use goal-event for a verified run or tool outcome; it does not establish goal completion. Use goal-propose for a proposed objective change and reuse any existing pending decision. Discuss needed decisions in this conversation.";
 
 /// The Deep turn text. A conversation enrolled in the task ledger at dispatch
 /// (`ledger_enrolled`, read by Core in the dispatch transaction; false on any
@@ -224,14 +226,11 @@ mod tests {
 
     fn assert_ledger_note(note: &str) {
         assert!(note.starts_with(&format!(
-            "[Task ledger for this turn (conversation {CONVERSATION} is enrolled)"
+            "[Thread ledger tools (conversation {CONVERSATION} is enrolled)"
         )));
         assert!(note.ends_with(']'));
-        assert!(note.contains("Register owner requests that need more than one reply."));
-        assert!(note.contains("Put the receipt's 'Task T-n registered' line first in your reply."));
-        assert!(note.contains("Core handles Task:, /task and Not a task."));
         assert!(
-            note.len() <= 1_100,
+            note.len() <= 1_536,
             "ledger note grew to {} bytes",
             note.len()
         );
@@ -240,13 +239,11 @@ mod tests {
 python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
 --conversation {CONVERSATION} instructions"
         )));
-        assert!(note.contains("put its R-n reference and the question in your reply"));
-        assert!(note.contains("Never record an answer or approval the owner did not give"));
-        // ORK-896: a system-continued turn learns it has no owner authority.
-        assert!(note.contains(
-            "[Automatic continuation by the system, not an owner message] is not the owner's"
-        ));
-        assert!(note.contains("still need an owner approval request for the exact action"));
+        assert!(note.contains("instructions --version"));
+        assert!(note.contains("legacy request-open needs its R-n and question in your reply"));
+        assert!(note.contains("grants no owner authority"));
+        assert!(!note.contains("Task T-n registered"));
+        assert!(!note.contains("once per turn"));
     }
 
     #[test]
@@ -279,7 +276,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
             false,
             false,
         );
-        assert!(!unenrolled.contains("not the owner's"));
+        assert!(!unenrolled.contains("grants no owner authority"));
     }
 
     #[test]
@@ -319,7 +316,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         for (rules, enrolled) in [(with_ledger(), false), (rules(), true), (rules(), false)] {
             for text in ["hello", input.as_str()] {
                 let turn = deep_text(Some(&rules), CONVERSATION, text, enrolled, false, false);
-                assert!(!turn.contains("Task ledger"), "{enrolled} {text}");
+                assert!(!turn.contains("Thread ledger tools"), "{enrolled} {text}");
                 assert!(!turn.contains("ledger.py"), "{enrolled} {text}");
             }
         }
@@ -331,7 +328,7 @@ python3 -I -S -B /opt/synthetic/ledger.py --v2-url http://127.0.0.1:19822 \
         );
         // A new chat's generated files section never carries it.
         let section = files_rules(&with_ledger(), CONVERSATION);
-        assert!(!section.contains("Task ledger") && !section.contains("ledger.py"));
+        assert!(!section.contains("Thread ledger tools") && !section.contains("ledger.py"));
     }
 
     #[path = "goal_tests.rs"]

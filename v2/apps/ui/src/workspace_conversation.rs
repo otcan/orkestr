@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 #[component]
 pub(super) fn SelectedConversation(
     id: String,
-    thread_name: String,
     csrf: String,
     session_scope: Signal<SessionScope>,
     execution: Signal<orkestr_v2_ui::execution::Execution>,
@@ -20,7 +19,7 @@ pub(super) fn SelectedConversation(
     let mut retry = use_signal(|| 0_u64);
     rsx! {
         if ready() {
-            crate::views::Conversation { id, thread_name, csrf, session_scope, execution, drafts, files_open, question_anchor, onfiles, onexpired }
+            crate::views::Conversation { id, csrf, session_scope, execution, drafts, files_open, question_anchor, onfiles, onexpired }
         } else {
             div { class: "conversation-loading",
                 crate::beta_discovery::BetaDiscoveryGate {
@@ -33,8 +32,8 @@ pub(super) fn SelectedConversation(
     }
 }
 
-/// A conversation's destinations (ORK-786): Chat, Work and Files, and the
-/// rest under "More". A disclosure, not an ARIA menu: Tab moves through the
+/// A conversation's destinations: Chat and Files, with inspection and
+/// settings under "More". A disclosure, not an ARIA menu: Tab moves through the
 /// items, Escape closes and returns to "More", and picking closes it. The
 /// items stay in the document while closed (hidden), so every destination
 /// keeps one stable control.

@@ -47,22 +47,21 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.deepEqual(await chatBadges(), { Assistant: 2, 'Research notes': 1 });
 
   await page.click('.global-needs-you');
-  await page.waitForFunction(() => location.hash === '#ledger/overview');
-  await page.click('.task-center-views a[href="#ledger"]');
-  await page.waitForSelector('.ledger-thread .ledger-card');
+  await page.waitForFunction(() => location.hash === '#ledger');
+  await page.waitForSelector('.thread-snapshot .current-work-questions');
   await page.waitForFunction(() => location.hash === '#ledger' &&
     document.querySelector('.global-needs-you')?.getAttribute('aria-current') === 'page');
-  const groups = await page.$$eval('.ledger-thread', nodes => nodes.map(n => ({
-    title: n.querySelector('h3').textContent,
-    requests: [...n.querySelectorAll('.ledger-card')].map(card => card.dataset.request),
-    link: n.querySelector('a').getAttribute('href'),
+  const groups = await page.$$eval('.thread-snapshot', nodes => nodes.map(n => ({
+    title: n.querySelector('h4').textContent,
+    requests: [...n.querySelectorAll('.current-work-questions li')].map(card => card.dataset.request),
+    link: n.querySelector('.thread-open').getAttribute('href'),
   })));
   assert.deepEqual(groups, [
-    { title: 'Assistant · 2 open', requests: ['R-1', 'R-3'], link: `#conversation/${A}` },
-    { title: 'Research notes · 1 open', requests: ['R-2'], link: `#conversation/${B}` },
+    { title: 'Assistant', requests: ['R-1', 'R-3'], link: `#conversation/${A}` },
+    { title: 'Research notes', requests: ['R-2'], link: `#conversation/${B}` },
   ]);
   assert.equal(state.ledgerPosts.length, 0, 'opening approval cards sends nothing');
-  await page.click('.ledger-thread a');
+  await page.click('.thread-snapshot .thread-open');
   await page.waitForSelector('#needs-you-here [data-request="R-1"] .ledger-open-request');
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}`);
   const secondVisible = () => page.$eval('#needs-you-here [data-request="R-3"]', n => n.getClientRects().length > 0);
@@ -96,7 +95,9 @@ export async function needsYou({ page, state, origin, phone }) {
   assert.equal(await page.$('#needs-you-here'), null);
 
   await go(A, 'Assistant');
-  await page.click('#conversation-tab-work');
+  await page.click('#more-tabs-toggle');
+  const executionDetails = await page.waitForFunction(() => [...document.querySelectorAll('.more-item')].find(button => button.textContent === 'Execution details'));
+  await executionDetails.asElement().click();
   await page.waitForFunction(() => location.hash.endsWith('/work'));
   await page.click('.ledger-pill');
   await page.waitForFunction(() => document.activeElement?.id === 'needs-you-here');
@@ -158,7 +159,7 @@ export async function needsYou({ page, state, origin, phone }) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   const link = '.ledger-page [data-request="R-4"] a';
   await page.waitForSelector(link);
-  assert.equal(await page.$eval(link, node => node.textContent), 'Open in thread');
+  assert.equal(await page.$eval(link, node => node.textContent), question.request.question);
   const intakeBefore = state.intakePosts.length;
   const focused = () => page.waitForFunction((event, text) => document.activeElement?.id === `transcript-message-${event}` &&
     document.activeElement.textContent.includes(text), {}, source, state.anchoredQuestion.text);
@@ -232,8 +233,6 @@ export async function needsYouTablet({ page, state, origin }) {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
   const watch = () => page.waitForFunction(url => globalThis.orkestrLive?.current(url), { timeout: 10000 }, path);
-
-  // An authenticated viewer with no retention namespace, at the tablet width.
   state.browserGlobal = undefined;
   state.ledgerLimit = 2;
   state.ledgerItems = [
@@ -241,54 +240,81 @@ export async function needsYouTablet({ page, state, origin }) {
     request(2, A, 'Assistant', 'information', 'What is the second title?'),
     request(3, B, 'Research notes', 'information', 'What is the third title?'),
   ];
+  const omitted = state.ledgerItems[2];
+  const taskId = '00000000-0000-4000-8000-000000005201';
+  omitted.request.task_id = taskId;
+  state.taskCenter = { threads: [], pageSize: 1, rows: [
+    { conversation: { id: B, title: 'Research notes' }, task_id: '00000000-0000-4000-8000-000000005200',
+      task_number: 1, revision: 1, state: 'completed', current_task: 'An earlier sample', request_ids: [] },
+    { conversation: { id: B, title: 'Research notes' }, task_id: taskId,
+      task_number: 2, revision: 1, state: 'waiting', current_task: 'Review the paused sample', request_ids: [omitted.request.id] },
+  ] };
+  state.taskCenterQueries = [];
   state.liveChannel = createLive();
   await page.evaluateOnNewDocument(() => {
     globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30 };
   });
   await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await badge(3);
+  await badge(2);
   await watch();
   await page.waitForSelector('#needs-you-here [data-request="R-2"]', { visible: true });
-  assert.equal(await page.$eval('.ledger-more', n => getComputedStyle(n).display), 'none');
-
   await sleep(750);
   const quietReads = reads();
   await sleep(5500);
   assert.equal(reads(), quietReads, 'quiet live channel does not poll after five seconds');
-
   await page.click('.ledger-hide');
   await page.waitForFunction(key => localStorage.getItem(key) === 'count:2', {},
     `orkestr.v2.needsYouHidden.viewer.${A}`);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await badge(3);
+  await badge(2);
   await watch();
   await page.waitForSelector('#composer');
   assert.equal(await page.$('#needs-you-here'), null, 'the generic storage key restores Hide');
   state.ledgerItems.push(request(4, A, 'Assistant', 'information', 'What is the fourth title?'));
   pushChanged(state, path);
-  await badge(4);
-  await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
-  assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
-
+  await badge(2);
   await page.click('.global-needs-you');
-  await page.waitForFunction(() => location.hash === '#ledger/overview');
-  await page.click('.task-center-views a[href="#ledger"]');
+  await page.waitForFunction(() => location.hash === '#ledger');
   await page.waitForSelector('.ledger-page .ledger-omitted');
-  assert.deepEqual(await page.$$eval('.ledger-thread h3', nodes => nodes.map(n => n.textContent)), ['Assistant · 3 open']);
-  assert.equal(await page.$eval('.ledger-page .ledger-omitted', n => n.textContent), '2 more not shown');
-  await page.goto(`${origin}/#conversation/${B}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#needs-you-here .ledger-omitted', { visible: true });
-  await page.waitForFunction(() => document.querySelector('.ledger-pill')?.textContent === 'Needs you here 1');
-  assert.equal(await page.$('#needs-you-here .ledger-card'), null);
-  assert.equal(await page.$eval('#needs-you-here .ledger-omitted', n => n.textContent), '1 more not shown');
-
+  assert.deepEqual(await page.$$eval('.thread-snapshot h4', nodes => nodes.map(n => n.textContent)), ['Assistant']);
+  assert.equal(await page.$eval('.ledger-page .ledger-omitted', n => n.textContent),
+    'More requests are not included in this preview.');
+  assert.equal(await page.$eval('.global-needs-you', n => n.getAttribute('aria-label')),
+    'Task Center, 2 questions awaiting input in the current preview');
+  await page.goto(`${origin}/#conversation/${B}/current-work`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.current-work .ledger-omitted');
+  await page.waitForSelector('.scoped-request-links .task-center-more[aria-disabled=false]');
+  assert.equal(await page.$('.current-work-questions'), null, 'a count alone cannot invent a question');
+  const posts = state.ledgerPosts.length;
+  const contextReads = () => state.requests.filter(call => call === 'GET /api/v2/conversations/:id/ledger/requests/:id').length;
+  const beforeContext = contextReads();
+  await page.click('.scoped-request-links .task-center-more[aria-disabled=false]');
+  const exactLink = `.scoped-request-links a[href="#conversation/${B}/request/${omitted.request.id}"]`;
+  await page.waitForSelector(exactLink);
+  assert.equal(state.ledgerLimit, 2, 'paged thread reads reach omitted requests without enlarging the global preview');
+  assert.equal(contextReads(), beforeContext, 'listing scoped links does not fetch each request');
+  assert.equal(await page.$$eval(exactLink, links => links.length), 1);
+  assert.ok(state.taskCenterQueries.some(query => query.conversation === B && query.cursor === 'page+1&fixture'));
+  assert.ok(state.taskCenterQueries.every(query => !query.status), 'requests on paused tasks are not filtered out');
+  await page.click(exactLink);
+  await page.waitForSelector('.request-thread-context [data-request="R-3"]');
+  assert.equal(state.ledgerPosts.length, posts, 'opening a scoped request is read-only');
+  assert.equal(state.ledgerLimit, 2);
+  await page.goto(`${origin}/#conversation/${B}/current-work`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.scoped-request-links .task-center-more[aria-disabled=false]');
+  await page.click('.scoped-request-links .task-center-more[aria-disabled=false]');
+  await page.waitForSelector(exactLink);
   await watch();
   state.ledgerOffline = true;
   pushChanged(state, path);
   await page.waitForSelector('.global-needs-you .ledger-update-error', { visible: true });
-  await badge(4);
+  await page.waitForFunction(() => document.querySelector('.current-work')?.textContent.includes('Current questions are unavailable.'));
+  assert.equal(await page.$('.current-work > .current-work-questions'), null, 'a failed global snapshot is not a current question');
+  await page.waitForSelector(exactLink);
+  assert.equal(state.ledgerLimit, 2, 'scoped navigation survives a failed global preview');
   state.ledgerOffline = false;
   pushChanged(state, path);
   await page.waitForSelector('.global-needs-you .ledger-update-error', { hidden: true });
+  delete state.ledgerLimit;
 }

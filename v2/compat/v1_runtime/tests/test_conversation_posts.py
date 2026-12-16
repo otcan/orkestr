@@ -122,6 +122,7 @@ class PostTests(Base):
         self.assertEqual([r["text"] for r in replies], ["Deploy finished.\n\nAll checks green."])
 
     def test_status_is_distinct_from_permission_to_display_requests(self):
+        self.ledger.goal_footer = True
         work = "—\n*This thread*\n🔵 Working · Review report"
         row = post(label="Coordinator · Working", thread_work=work,
                    needs_you_footer={"text":"Hidden question", "items":[{"number":3,"revision":1}]})
@@ -135,6 +136,17 @@ class PostTests(Base):
         self.assertNotIn("needsYou", replay)
         other, _ = self.ledger.enqueue_post(dict(row, id=str(uuid.uuid4()), author="operator"))
         self.assertEqual(other["text"], row["text"])
+
+    def test_default_posts_omit_routine_work_and_keep_explicit_questions(self):
+        footer = {"text": "Which address?", "items": [{"number": 7, "revision": 2}]}
+        work = "Routine task summary"
+        first, _ = self.ledger.enqueue_post(post(thread_work=work))
+        self.assertEqual(first["text"], post()["text"])
+        self.assertNotIn("needsYou", first)
+        reply, _ = self.ledger.enqueue_post(post(id=str(uuid.uuid4()), include_needs_you_footer=True,
+                                               needs_you_footer=dict(footer, work=work)))
+        self.assertEqual(reply["text"], post()["text"] + "\n\n" + footer["text"])
+        self.assertEqual(reply["needsYou"], footer)
 
     def test_coordinator_footer_persists_delivery_evidence(self):
         footer = {"text": "—\n*Needs you here (1)*\n7 · asked by coordinator · Which address? Reply 7 + answer",

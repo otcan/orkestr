@@ -18,13 +18,11 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     globalThis.orkestrLiveTuning = { backoffScale: 0.01, helloMs: 300, sseSyncMs: 30 };
   });
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
-  const counter = count => page.waitForFunction(n =>
-    document.querySelector('.task-center-counter-grid a[href="#ledger"] strong')?.textContent === String(n), {}, count);
-  const tab = '.task-center-views a[href="#ledger/alerts"]';
+  const tab = '.task-center-diagnostics[href="#ledger/alerts"]';
   const openAlerts = async () => {
     await page.focus(tab);
     await page.keyboard.press('Enter');
-    await page.waitForSelector(tab + '[aria-current="page"]');
+    await page.waitForSelector('.operator-alerts');
     assert.equal(await page.evaluate(() => location.hash), '#ledger/alerts');
   };
   const chatCounts = () => page.$$eval('.chat-needs-you', nodes => nodes.map(node => node.textContent).sort());
@@ -34,20 +32,19 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     pushChanged(state, PATH);
   };
   try {
+    const closedReads = reads();
     await page.goto(`${origin}/#conversation/${A}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await badge(2);
-    await watch();
+    await badge(1);
+    assert.equal(reads(), closedReads, 'closed system details do not poll alerts');
     await page.waitForSelector('.chat-needs-you');
     const priorChatCounts = await chatCounts();
     await page.click('.global-needs-you');
-    await page.waitForFunction(() => location.hash === '#ledger/overview');
-    await page.click('.task-center-views a[href="#ledger"]');
-    await page.waitForSelector('.ledger-thread .ledger-card');
-    await counter(2);
+    await page.waitForFunction(() => location.hash === '#ledger');
+    await page.waitForSelector('.thread-snapshot .current-work-questions');
     assert.equal(await page.evaluate(() => location.hash), '#ledger');
-    assert.deepEqual(await page.$$eval('.task-center-views a', links => links.map(link => link.hash)),
-      ['#ledger/overview', '#ledger/goals', '#ledger', '#ledger/alerts', '#ledger/threads', '#ledger/all', '#ledger/coverage']);
+    assert.equal(await page.$('.task-center-views, .task-center-counters'), null);
+    assert.equal(reads(), closedReads, 'catch-up itself does not read operator diagnostics');
     assert.equal(await page.$('.operator-alerts'), null);
     await openAlerts();
     await page.waitForFunction(() =>
@@ -66,24 +63,23 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     const resolved = row('cleared', 'sample', 'ok', now, false, 'resolved');
     const info = { ...row('notice', 'other', 'info', now - 1000, false), link: 'http://example.invalid/alert' };
     const nonAction = row('older', 'synthetic:dev', 'warn', now - 2000, false);
-    await page.click('.task-center-views a[href="#ledger"]');
-    await page.waitForSelector('.ledger-thread .ledger-card');
+    await page.click('.ledger-page > a[href="#ledger"]');
+    await page.waitForSelector('.thread-snapshot .current-work-questions');
     publish({
       alerts: [first, info, nonAction, resolved], totals: { firing_action: 4, firing: 6, resolved: 1 }, truncated: true,
     });
-    await badge(6);
-    await counter(6);
-    assert.equal(await page.$$eval('.ledger-thread .ledger-card', cards => cards.length), 2);
+    await badge(1);
+    assert.equal(await page.$$eval('.thread-snapshot .current-work-questions li', cards => cards.length), 1);
     assert.equal(await page.$('.operator-alerts'), null, 'alerts stay out of Needs you after a live update');
     await openAlerts();
-    assert.equal(await page.$('.ledger-thread'), null, 'the Alerts view has no request cards');
+    assert.equal(await page.$('.thread-snapshot'), null, 'system details have no duplicate thread questions');
     await page.waitForSelector('.operator-alerts .operator-alert', { visible: true });
     const heading = '.operator-alerts h2';
     assert.equal(await page.$eval(heading, node => node.textContent), 'Alerts');
     assert.deepEqual(await page.$$eval('.operator-alert-totals li', nodes => nodes.map(node => node.textContent)),
       ['4 firing action items', '6 firing', '1 resolved']);
-    await counter(6);
-    assert.match(await page.$eval('.task-center-counters > .ledger-meta', node => node.textContent), /^0 total tasks$/);
+    await badge(1);
+    assert.equal(await page.$('.task-center-counters'), null);
     assert.deepEqual(await page.$$eval('.operator-alert-group h3', nodes => nodes.slice(0, 2).map(node => node.textContent)),
       ['synthetic:dev', 'other']);
     assert.deepEqual(await page.$$eval('.operator-alert-group:first-of-type h4', nodes => nodes.slice(0, 2).map(node => node.textContent)),
@@ -133,8 +129,7 @@ export async function operatorAlerts({ page, state, origin, phone }) {
       alerts: [info, nonAction, resolved, { ...first, state: 'resolved', severity: 'ok', action_item: false, resolved_at: now }],
       totals: { firing_action: 0, firing: 2, resolved: 2 }, truncated: false,
     });
-    await badge(2);
-    await counter(2);
+    await badge(1);
     await page.waitForFunction(() => document.querySelector('.operator-alerts-resolved summary')?.textContent === 'Resolved (2)');
   } finally {
     state.liveChannel = priorChannel;

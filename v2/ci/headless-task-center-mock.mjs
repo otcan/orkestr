@@ -191,7 +191,8 @@ export async function taskCenterApi(state, req, res, url, json, body) {
     case '/api/v2/task-center/goals': {
       const thread = threads.find(thread => thread.conversation.id === q.get('conversation'));
       const goals = thread ? projectedGoals(state, thread) : [];
-      json(res, 200, { goals_enabled: thread?.goals_enabled ?? false, goals, total: goals.length });
+      json(res, 200, { goals_enabled: thread?.goals_enabled ?? false, goals, total: goals.length,
+        brief: thread?.brief ?? null });
       return true;
     }
     case '/api/v2/task-center/threads': {

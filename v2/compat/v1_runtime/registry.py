@@ -227,7 +227,7 @@ class Registry:
                                        and binding.config["progress_updates"] is True
                                        and not scrubs_paths(binding.config))
         binding.ledger.work_notices = binding.worker.work_notices and binding.config.get("deep_heartbeat", True)
-        binding.ledger.goal_footer = binding.config.get("goal_footer", True)
+        binding.ledger.goal_footer = binding.config.get("goal_footer", False)
         binding.worker.deep_heartbeat = binding.config.get("deep_heartbeat", True) is not False
         binding.worker.owner_label = binding.config.get("owner_label")
         binding.worker.deep_updates = deep_updates_enabled(binding.config)

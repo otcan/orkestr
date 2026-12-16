@@ -37,11 +37,11 @@ class NeedsYouTests(unittest.TestCase):
             return 200, {"footer": self.footer}
         return self.original(method, route, **kwargs)
 
-    def test_work_only_has_no_answer_binding_and_keeps_numbered_suffix_last(self):
+    def test_opted_in_work_has_no_answer_binding_and_keeps_numbered_suffix_last(self):
         work = "—\n*This thread*\n🟡 Waiting · Report · Review scheduled"
         for footer in [dict(text="", items=[], work=work), dict(self.footer, work=work)]:
             reply = {"text":"Update"}
-            needs_you.append(reply, footer)
+            needs_you.append(reply, footer, include_work=True)
             self.assertTrue(reply["text"].startswith("Update\n\n" + work))
             self.assertEqual(reply["text"].count(work), 1)
             if footer["text"]:
@@ -49,6 +49,30 @@ class NeedsYouTests(unittest.TestCase):
                 self.assertEqual(reply[needs_you.KEY]["items"], self.footer["items"])
             else:
                 self.assertNotIn("items", reply[needs_you.KEY])
+
+    def test_default_final_omits_work_but_retains_exact_question_and_binding(self):
+        self.original = self.peer.request
+        self.peer.request = self.request
+        self.footer["work"] = "Routine task summary"
+        self.worker.step(self.enqueue("question"))
+        final = self.ledger.messages()[-1]
+        self.assertEqual(final["text"], "deep result\n\n" + FOOTER)
+        with self.ledger.connect() as db:
+            row = db.execute("SELECT message FROM exports WHERE export_id=?", (final["id"],)).fetchone()
+        self.assertEqual(json.loads(row[0])[needs_you.KEY],
+                         {"text": FOOTER, "items": [{"number": 2, "revision": 1}]})
+        self.assertEqual(self.footer["work"], "Routine task summary", "the source receipt is unchanged")
+
+    def test_default_work_only_footer_leaves_the_answer_and_binding_unchanged(self):
+        self.original = self.peer.request
+        self.peer.request = self.request
+        self.footer = dict(text="", items=[], work="Routine task summary")
+        self.worker.step(self.enqueue("ordinary"))
+        final = self.ledger.messages()[-1]
+        self.assertEqual(final["text"], "deep result")
+        with self.ledger.connect() as db:
+            row = db.execute("SELECT message FROM exports WHERE export_id=?", (final["id"],)).fetchone()
+        self.assertNotIn(needs_you.KEY, json.loads(row[0]))
 
     def test_progress_has_no_footer_and_final_reuses_its_journaled_text(self):
         self.original = self.peer.request

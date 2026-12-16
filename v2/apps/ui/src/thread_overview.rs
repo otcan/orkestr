@@ -1,18 +1,24 @@
-//! One decision surface per thread. Opening a row only navigates to chat.
+//! A compact read-only catch-up, grouped by the conversations that own work.
 use crate::{
+    current_work::QuestionLinks,
+    ledger_controller::LedgerState,
     task_center_client::{self, BrowserTaskCenter},
-    task_center_controller::use_pages,
-    task_center_rows::{conversation_title, thread_route, PageControls},
+    task_center_controller::{use_pages, use_task_center},
+    task_center_rows::{conversation_title, PageControls},
 };
 use dioxus::prelude::*;
-use orkestr_v2_contracts::{
-    ledger::{ThreadBrief, ThreadWork},
-    task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary},
+use orkestr_v2_contracts::task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary};
+use orkestr_v2_ui::{
+    ledger,
+    route::{InputBookmark, Route, Tab},
+    task_center::requires_owner,
 };
 
 #[component]
 pub fn ThreadOverview() -> Element {
-    let mut all = use_signal(|| false);
+    // The existing revision watch is mounted only while this page is open.
+    let updates = use_task_center();
+    let ledger = use_context::<LedgerState>();
     let list = use_pages(
         |cursor| async move {
             task_center_client::threads(
@@ -29,124 +35,163 @@ pub fn ThreadOverview() -> Element {
         |row| row.conversation.id.clone(),
     );
     let loaded = list.displayed.read();
+    let snapshot = ledger.requests.snapshot.read();
+    let now = (ledger.clock)();
+    let questions_current = ledger.requests.read_error.read().is_empty() && snapshot.is_some();
+    let summaries_unavailable = loaded.as_ref().is_some_and(|loaded| {
+        loaded.page.rows.iter().any(|row| {
+            row.enrolled
+                && row.excluded_reason.is_none()
+                && row.brief.is_none()
+                && row.unassigned_work.is_none()
+        })
+    });
+    let required = |id: &str| {
+        questions_current
+            && snapshot.as_ref().is_some_and(|requests| {
+                requests
+                    .items(id)
+                    .iter()
+                    .any(|item| requires_owner(item, now))
+            })
+    };
+    let mut rows: Vec<_> = loaded
+        .as_ref()
+        .into_iter()
+        .flat_map(|loaded| &loaded.page.rows)
+        .filter(|row| useful(row) || required(&row.conversation.id.to_string()))
+        .collect();
+    rows.sort_by_key(|row| !required(&row.conversation.id.to_string()));
+    // A paged thread read must not hide a current question outside its page.
+    let other_questions: Vec<_> = snapshot
+        .as_ref()
+        .into_iter()
+        .flat_map(ledger::NeedsYou::threads)
+        .filter(|(id, _)| {
+            required(id)
+                && !rows
+                    .iter()
+                    .any(|row| row.conversation.id.to_string() == *id)
+        })
+        .map(|(id, items)| (id.to_owned(), ledger::conversation_label(items, id)))
+        .collect();
     rsx! {
-        section { class:"thread-overview", "aria-label":"Thread overview",
-            div {class:"task-center-row-heading",
-                h3 { if all() {"All threads"} else {"What needs attention"} }
-                button {class:"task-center-more", r#type:"button", "aria-pressed":all(),
-                    onclick: move |_| all.toggle(),
-                    if all() {"Show issues only"} else {"Show all threads"}
+        section { class: "thread-overview", "aria-label": "Thread updates",
+            header { class: "task-center-row-heading",
+                h3 { "Catch up" }
+                button { class: "task-center-more", r#type: "button", disabled: (list.loading)(),
+                    onclick: move |_| { updates.retry.call(()); list.retry.call(()); }, "Refresh" }
+            }
+            p { class: "ledger-meta", "Recent developments and next steps, with questions answered in their thread." }
+            if list.error.read().is_some() && loaded.is_some() {
+                p { class: "ledger-error", "The last loaded updates may be out of date." }
+            }
+            if updates.error.read().is_some() {
+                p { class: "ledger-error", "Live updates are unavailable. Refresh to check again." }
+            }
+            if !questions_current {
+                p { class: "ledger-status",
+                    if ledger.requests.read_error.read().is_empty() { "Loading current questions…" }
+                    else { "Current questions are unavailable." }
                 }
             }
-            if let Some(value) = loaded.as_ref() {
-                {
-                    let monitored=value.page.rows.iter().filter(|row|row.brief.is_some()).count();
-                    let checked=value.page.rows.len();
-                    let mut rows: Vec<_>=value.page.rows.iter().filter(|row|all() || important(row)).collect();
-                    rows.sort_by_key(|row| match row.brief.as_ref(){
-                        Some(brief) if brief.owner_action.is_some()=>0,
-                        Some(brief) if brief.attention=>1,
-                        _=>2
-                    });
-                    rsx!{
-                        p {class:"ledger-meta","Snapshots available for {monitored} of {checked} loaded threads"}
-                        if rows.is_empty() && list.error.read().is_none(){
-                            p {class:"ledger-status", if value.page.next_cursor.is_some() || value.page.truncated {
-                                "No issues on this page. More threads are available."
-                            } else if all() {"No visible threads."} else {"No issues flagged in the monitored threads."}}
-                        }
-                        ul {class:"thread-snapshots",
-                            for row in rows {
-                                li {key:"{row.conversation.id}",
-                                    a {class:"thread-snapshot",href:thread_route(&row.conversation).hash(),
-                                        h4 {"{conversation_title(&row.conversation)}"}
-                                        if let Some(brief)=&row.brief {
-                                            span {class:"thread-state","data-attention":brief.attention,"{brief.state}"}
-                                            if !brief.work.is_empty() {
-                                                WorkList {rows:brief.work.clone()}
-                                            }
-                                            if let Some(line)=brief.owner_action.as_ref().or(brief.reason.as_ref())
-                                                .or(brief.result.as_ref()).or(brief.next.as_ref()).or(brief.goal.as_ref()) {
-                                                span {class:"thread-headline",
-                                                    if brief.owner_action.is_none() && brief.reason.is_none() && brief.result.is_some() {
-                                                        if brief.verified_ms.is_some() {"Verified · "} else {"Reported · "}
-                                                    }
-                                                    "{line}"
-                                                }
-                                            }
-                                            if brief.owner_action.is_none(){
-                                                span {class:"thread-caption",
-                                                    if let Some(actor)=&brief.actor {"{actor}"}
-                                                    if let Some(check)=&brief.check {" · Check {check}"}
-                                                }
-                                            }
-                                        } else if row.enrolled {
-                                            span {"Status unavailable"}
-                                        } else {
-                                            span {"Outside Task Center"}
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            if summaries_unavailable {
+                p { class: "ledger-status", "Some thread summaries are unavailable." }
+            }
+            if snapshot.as_ref().is_some_and(|requests| requests.omitted() > 0) {
+                p { class: "ledger-status ledger-omitted", "More requests are not included in this preview." }
+            }
+            if loaded.is_some() && rows.is_empty() && other_questions.is_empty() && list.error.read().is_none()
+                && questions_current && !summaries_unavailable
+                && snapshot.as_ref().is_some_and(|requests| requests.omitted() == 0) {
+                p { class: "ledger-status", role: "status",
+                    if loaded.as_ref().is_some_and(|loaded| loaded.page.next_cursor.is_some() || loaded.page.truncated) {
+                        "No updates in this preview. More threads are available."
+                    } else { "Nothing new to show." }
+                }
+            }
+            ul { class: "thread-snapshots",
+                for (id, title) in other_questions {
+                    li { key: "{id}", class: "thread-snapshot", "data-thread": "{id}",
+                        ThreadHeading { conversation: id.clone(), title }
+                        p { class: "thread-next", "Waiting for your answer in the thread." }
+                        QuestionLinks { conversation: id.clone() }
                     }
                 }
-            } else if (list.loading)() {
-                p {role:"status","Checking threads…"}
+                for row in rows {
+                    ThreadUpdate { key: "{row.conversation.id}", row: row.clone() }
+                }
             }
-            PageControls {has_more:loaded.as_ref().is_some_and(|p|p.page.next_cursor.is_some()),
-                truncated:loaded.as_ref().is_some_and(|p|p.page.truncated),
-                loading:list.loading,error:list.error,more:list.more,retry:list.retry,label:"Load more threads"}
+            if loaded.is_none() && (list.loading)() {
+                p { role: "status", "Loading thread updates…" }
+            }
+            PageControls { has_more: loaded.as_ref().is_some_and(|p| p.page.next_cursor.is_some()),
+                truncated: loaded.as_ref().is_some_and(|p| p.page.truncated),
+                loading: list.loading, error: list.error, more: list.more, retry: list.retry,
+                label: "Load more updates" }
+            a { class: "task-center-diagnostics", href: Route::LedgerAlerts.hash(), "System alerts" }
         }
     }
 }
 
-fn important(row: &ThreadSummary) -> bool {
-    row.brief
-        .as_ref()
-        .map_or(row.enrolled && row.excluded_reason.is_none(), |brief| {
-            brief.attention || brief.owner_action.is_some()
+fn useful(row: &ThreadSummary) -> bool {
+    row.unassigned_work.is_some()
+        || row.brief.as_ref().is_some_and(|brief| {
+            [&brief.result, &brief.reason, &brief.next]
+                .into_iter()
+                .any(|value| value.as_ref().is_some_and(|text| !text.trim().is_empty()))
         })
 }
 
 #[component]
-pub fn BriefContent(brief: ThreadBrief) -> Element {
-    let clock = use_context::<crate::ledger_controller::LedgerState>().clock;
-    let age = brief
-        .verified_ms
-        .map(|ms| orkestr_v2_ui::ledger::ago(clock(), ms));
+fn ThreadHeading(conversation: String, title: String) -> Element {
     rsx! {
-        span {class:"thread-state","data-attention":brief.attention,"{brief.state}"}
-        dl {class:"thread-facts",
-            if let Some(ask)=brief.owner_action {dt{"Your decision"} dd{"{ask}"}}
-            if let Some(goal)=brief.goal {dt{"Goal"} dd{"{goal}"}}
-            if let Some(result)=brief.result {
-                dt {if age.is_some() {"Verified"} else {"Reported"}}
-                dd {"{result}" if let Some(age)=age {span {class:"ledger-meta"," · {age}"}}}
-            }
-            if let Some(reason)=brief.reason {dt{"Why"} dd{"{reason}"}}
-            if let Some(next)=brief.next {dt{"Next"} dd{"{next}"}}
-            if let Some(actor)=brief.actor {dt{"Who"} dd{"{actor}"}}
-            if let Some(check)=brief.check {dt{"Check"} dd{"{check}"}}
+        header { class: "thread-update-heading",
+            h4 { a { class: "thread-open", href: Route::Conversation {
+                id: conversation.clone(), tab: Tab::Chat,
+            }.hash(), "{title}" } }
+            a { class: "thread-current-work", href: Route::Conversation {
+                id: conversation, tab: Tab::CurrentWork,
+            }.hash(), "Current work" }
         }
     }
 }
 
 #[component]
-pub fn WorkList(rows: Vec<ThreadWork>) -> Element {
-    let now = (use_context::<crate::ledger_controller::LedgerState>().clock)();
-    let lines: Vec<_> = rows
-        .iter()
-        .filter(|row| row.expires_ms.is_none_or(|end| now < end))
-        .take(5)
-        .map(ThreadWork::line)
-        .collect();
-    if lines.is_empty() {
-        return rsx! {};
-    }
+fn ThreadUpdate(row: ThreadSummary) -> Element {
+    let now = (use_context::<LedgerState>().clock)();
     rsx! {
-        ul {class:"thread-work", "aria-label":"Work in this thread",
-            for line in lines { li {"{line}"} }
+        li { class: "thread-snapshot", "data-thread": "{row.conversation.id}",
+            ThreadHeading { conversation: row.conversation.id.to_string(), title: conversation_title(&row.conversation).to_owned() }
+            if let Some(brief) = &row.brief {
+                if let Some(result) = &brief.result {
+                    p { class: "thread-development", "{result}" }
+                    p { class: "ledger-meta",
+                        if let Some(verified) = brief.verified_ms { "Verified {ledger::ago(now, verified)}" }
+                        else { "Reported result; verification time unavailable." }
+                    }
+                } else if let Some(reason) = &brief.reason {
+                    p { class: "thread-development", "{reason}" }
+                }
+                p { class: "thread-next", strong { "Planned next step · " }
+                    {brief.next.as_deref().unwrap_or("No next step is recorded.")}
+                }
+                if let Some(check) = &brief.check {
+                    p { class: "ledger-meta", "Planned review · {check}" }
+                }
+            } else if let Some(work) = &row.unassigned_work {
+                p { class: "thread-development", "The thread has not recorded how it will handle this input." }
+                p { class: "thread-next", strong { "Recorded next step · " } "{work.next_action}" }
+            } else {
+                p { class: "ledger-status", "Current work summary unavailable." }
+            }
+            if let Some(work) = &row.unassigned_work {
+                a { class: "thread-source", href: Route::ConversationInput {
+                    id: row.conversation.id.to_string(),
+                    anchor: InputBookmark { message: work.source_message_id, sequence: work.source_sequence },
+                }.hash(), "Open original input" }
+            }
+            QuestionLinks { conversation: row.conversation.id.to_string() }
         }
     }
 }

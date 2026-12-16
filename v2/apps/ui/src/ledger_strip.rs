@@ -49,9 +49,10 @@ pub fn NeedsYouPill(thread: String, onopen: EventHandler<()>) -> Element {
     let LedgerState {
         requests,
         mut jump_to,
+        clock,
         ..
     } = use_context();
-    let count = requests.count(&thread);
+    let count = requests.count(&thread, clock());
     rsx! {
         if count > 0 {
             button { class: "ledger-pill", r#type: "button", onclick: move |_| {
@@ -91,12 +92,12 @@ pub fn NeedsYouStrip(
     });
     let watched_thread = thread.clone();
     let count = use_memo(move || {
-        ledger
-            .requests
-            .snapshot
-            .read()
-            .as_ref()
-            .map(|list| list.count(&watched_thread))
+        ledger.requests.snapshot.read().as_ref().map(|list| {
+            list.items(&watched_thread)
+                .iter()
+                .filter(|item| orkestr_v2_ui::task_center::requires_owner(item, (ledger.clock)()))
+                .count() as u32
+        })
     });
     let update_key = storage_key.clone();
     use_effect(move || {
@@ -135,7 +136,13 @@ pub fn NeedsYouStrip(
     });
 
     let snapshot = ledger.requests.snapshot.read();
-    let items: &[_] = snapshot.as_ref().map_or(&[], |list| list.items(&thread));
+    let items: Vec<_> = snapshot
+        .as_ref()
+        .into_iter()
+        .flat_map(|list| list.items(&thread))
+        .filter(|item| orkestr_v2_ui::task_center::requires_owner(item, (ledger.clock)()))
+        .cloned()
+        .collect();
     let open = count().unwrap_or_default();
     let omitted = u64::from(open).saturating_sub(items.len() as u64);
     let focused = ledger

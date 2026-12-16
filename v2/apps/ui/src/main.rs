@@ -8,13 +8,14 @@ mod apps_view;
 mod archived_history_view;
 mod attachment_keys_view;
 mod attachments_view;
+mod background_work_policy;
+mod background_work_settings;
 mod beta_bridge;
 mod beta_discovery;
 mod beta_settings;
 mod beta_window_view;
 mod build_badge;
 mod chat_files_view;
-mod chat_goals;
 mod chat_input_view;
 mod chat_settings_view;
 mod composer;
@@ -26,6 +27,7 @@ mod conversation_sidebar;
 mod conversation_status_poll;
 mod copy_button;
 mod credentials_view;
+mod current_work;
 mod desk_owner_actions;
 mod desk_sharing_view;
 mod desktop_open_view;
@@ -48,7 +50,6 @@ mod install_hint_view;
 mod intelligence_view;
 mod ledger_card;
 mod ledger_controller;
-mod ledger_detail;
 mod ledger_post;
 mod ledger_strip;
 mod ledger_view;
@@ -81,25 +82,15 @@ mod request_thread_view;
 mod restricted_view;
 mod rich_text_view;
 mod run_updates_view;
+mod scoped_request_links;
 mod scroll_pin;
 mod sidebar_resize;
 mod sites_view;
 mod steering_view;
 mod stop_button;
-mod task_api;
 mod task_center_client;
 mod task_center_controller;
-mod task_center_goal_editor;
-mod task_center_goal_history;
-mod task_center_goals;
 mod task_center_rows;
-mod task_center_threads;
-mod task_chips;
-mod task_controller;
-mod task_detail_dialog;
-mod task_dialogs;
-mod task_panel;
-mod task_plan_view;
 mod thread_overview;
 mod timer_bridge;
 mod timer_card_view;
@@ -124,7 +115,6 @@ mod v1_workers_view;
 mod views;
 mod virtual_desks_view;
 mod work_view;
-mod work_wait;
 mod worker_tasks_panel;
 mod worker_tasks_view;
 mod workers_view;
@@ -201,6 +191,7 @@ fn App() -> Element {
         alerts: Signal::new(None),
         alerts_error: Signal::new(String::new()),
     });
+    let request_clock = message_time_view::use_now();
     let global_views = use_context_provider(|| GlobalViews {
         desks: Signal::new(0),
         settings: Signal::new(0),
@@ -322,7 +313,6 @@ fn App() -> Element {
         style { "{include_str!(\"ledger.css\")}" }
         style { "{include_str!(\"operator_alerts.css\")}" }
         style { "{include_str!(\"task_center.css\")}" }
-        style { "{include_str!(\"owner_tasks.css\")}" }
         main { class: "app-shell",
             // Global header: owner-wide resources only, never a conversation's views.
             header { class: "app-heading", h1 { class: "app-brand", "Orkestr" }
@@ -343,13 +333,13 @@ fn App() -> Element {
                             "Apps"
                         }
                         {
-                            let count = ledger_requests.needs_you_count();
-                            let unavailable = !ledger_requests.read_error.read().is_empty() || !ledger_requests.alerts_error.read().is_empty();
+                            let count = ledger_requests.needs_you_count(request_clock());
+                            let unavailable = !ledger_requests.read_error.read().is_empty();
                             let label = orkestr_v2_ui::route::Tab::Ledger.label();
                             rsx! {
                                 button { r#type: "button", class: "global-link global-needs-you",
                                     "aria-current": if (global_views.shown)() == Some(orkestr_v2_ui::route::Tab::Ledger) { "page" } else { "false" },
-                                    "aria-label": if unavailable { "{label}, {count} open, updates unavailable" } else { "{label}, {count} open" },
+                                    "aria-label": if unavailable { "{label}, questions unavailable" } else { "{label}, {count} questions awaiting input in the current preview" },
                                     title: if unavailable { "{label} updates are unavailable" } else { "Open {label}" },
                                     onclick: move |_| { let mut ledger = global_views.ledger; ledger += 1; },
                                     span { class: "global-needs-you-label", "{label}" }

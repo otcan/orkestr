@@ -303,11 +303,11 @@ export function chatScenarios({ page, state, text, waitText, clickText, openDraw
       await page.waitForSelector('#composer');
     }],
     ['tabs', async () => {
-      for (const [tab, expected] of [['Work', 'Provider'], ['Projects', 'Create project'], ['Timers', 'New timer'], ['Memory', 'Optional saved facts'], ['Chat', 'Message']]) {
+      for (const [tab, expected] of [['Execution details', 'Provider'], ['Projects', 'Create project'], ['Schedules', 'New timer'], ['Memory', 'Optional saved facts'], ['Chat', 'Message']]) {
         await clickText(tab);
         await waitText(expected);
       }
-      await clickText('Work');
+      await clickText('Execution details');
       await waitText('Codex');
       await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => /^(Stop|Stop unavailable)$/.test(b.textContent.trim())));
       await waitText('Steer running work');

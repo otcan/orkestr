@@ -93,7 +93,7 @@ pub fn Timers(
             .any(|row| row.detail.namespace == *selected.read())
     });
     rsx! {
-        section { class: "timers-screen", "aria-label":"Timers", h2 { "Timers" }
+        section { class: "timers-screen", "aria-label":"Schedules", h2 { "Schedules" }
             if let Some(listing) = timers() {
                 div { class: "timer-chatbar",
                     if chat_paused {

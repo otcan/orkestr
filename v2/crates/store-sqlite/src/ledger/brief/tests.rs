@@ -2,6 +2,8 @@ use super::*;
 use crate::ledger::tests_fixture::*;
 use serde_json::json;
 
+mod tracking_disabled;
+
 fn goal() -> LedgerGoal {
     serde_json::from_value(json!({
             "id":Uuid::new_v4(),"title":"Improve sample accuracy","status":"active","owner":"agent",

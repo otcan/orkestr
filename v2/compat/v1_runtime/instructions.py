@@ -13,6 +13,12 @@ added when the intake is first sent and frozen with it (a retry resends the
 same text); it is never part of the ledger's identity digest. A missing or
 unreadable file sends the text without the line and is reported in health.
 
+This module carries only the binding's rules. Primary Deep dispatch in Rust
+adds the shared thread operating policy and scoped current-work context for
+both native and adapter inputs. Do not add ledger instructions at intake:
+enrollment, role and grants are established later by Core, and Fast or Worker
+inputs must not acquire primary-thread responsibilities here.
+
 Size never refuses a file, and load/reload only stat it (the hash is computed
 when a line is built, cached by file identity, and skipped above 16 MiB). Only the path travels in the line (agents read the
 file themselves); the server inlines at most 20 KiB in Rust and keeps the line for

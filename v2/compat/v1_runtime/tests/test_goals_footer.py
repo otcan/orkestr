@@ -10,6 +10,8 @@ from unittest.mock import patch
 from v2.compat.v1_runtime import config, goals_footer, needs_you, outbound_text
 from v2.compat.v1_runtime.goals_tasks_client import GOALS, TASKS, GoalsTasksClient
 from v2.compat.v1_runtime.rust_client import ClientError, RustClient, RustSession
+from v2.compat.v1_runtime.worker import Worker
+from v2.compat.v1_runtime.tests.test_worker import Peer
 
 from test_ledger_server import Harness, OWNER, binding_doc
 
@@ -169,27 +171,68 @@ class FooterExportTests(Harness):
         self.calls.append(True)
         return LINE
 
-    def test_boolean_switch_defaults_and_hot_reloads_per_binding(self):
-        self.assertTrue(self.binding(1).ledger.goal_footer)
+    def test_summaries_default_off_and_hot_reload_only_for_the_opted_in_binding(self):
+        self.assertFalse(self.binding(1).ledger.goal_footer)
+        self.assertFalse(self.binding(2).ledger.goal_footer)
         for false_value in (0, "false", None):
             with self.assertRaisesRegex(ValueError, "config_activation"):
                 config.binding(binding_doc(1, goal_footer=false_value), OWNER)
         worker = self.binding(1).worker
-        self.write(binding_doc(1, goal_footer=False))
-        self.registry.reload()
-        self.assertIs(self.binding(1).worker, worker)
         self.finish(1)
         self.finish(2)
         self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep")
-        self.assertEqual(self.listing(2)["messages"][-1]["text"], "deep\n\n" + LINE)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.listing(2)["messages"][-1]["text"], "deep")
+        self.assertEqual(self.calls, [])
         self.write(binding_doc(1, goal_footer=True))
         self.registry.reload()
-        self.finish(1, public_id="another")
+        self.assertIs(self.binding(1).worker, worker)
+        self.finish(1, public_id="opted-in")
+        self.finish(2, public_id="still-off")
         self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep\n\n" + LINE)
+        self.assertEqual(self.listing(2)["messages"][-1]["text"], "deep")
+        self.assertEqual(len(self.calls), 1)
+        self.write(binding_doc(1, goal_footer=False))
+        self.registry.reload()
+        self.finish(1, public_id="disabled")
+        self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_disabled_summary_cache_is_not_warmed_by_intake_or_read_by_final_export(self):
+        ledger = self.binding(1).ledger
+        peer = Peer()
+        peer.read_whatsapp_ledger_hint = lambda route, remaining: (200, {"summary": SUMMARY})
+        worker = Worker(peer, ledger, legacy_companions=True)
+        data, _ = ledger.enqueue(self.body(1))
+        with patch.object(ledger.goal_footer_cache, "line") as line:
+            worker.step(data)
+            line.assert_not_called()
+        self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep result")
+
+    def test_default_web_and_local_exports_keep_questions_without_routine_work(self):
+        ledger = self.binding(1).ledger
+        question = {"text": "Which address should I use?", "items": [{"number": 1, "revision": 1}]}
+        footer = dict(question, work="Routine task summary")
+        ledger.complete_web({"message_id": "web-input", "excerpt": "Question"}, "Draft ready.", footer=footer)
+        web_reply = ledger.messages()[-1]
+        self.assertEqual(web_reply["text"], "Draft ready.\n\n" + question["text"])
+
+        data, _ = ledger.enqueue(self.body(1), author=dict(role="v1_agent", id="agent", label="Example",
+                                                         source="cli", group_mirror=True))
+        reply = dict(id="local-final", parentMessageId=data["remote_id"], role="assistant", state="completed",
+                     phase="final_answer", text="Report ready.")
+        ledger.complete(data, reply, group_footer=footer)
+        group_reply = ledger.messages()[-1]
+        self.assertTrue(group_reply["text"].endswith("Report ready.\n\n" + question["text"]))
+        self.assertNotIn(footer["work"], group_reply["text"])
+        self.assertEqual(self.calls, [])
+        with ledger.connect() as db:
+            for exported in (web_reply, group_reply):
+                row = db.execute("SELECT message FROM exports WHERE export_id=?", (exported["id"],)).fetchone()
+                self.assertEqual(json.loads(row[0])[needs_you.KEY], question)
 
     def test_export_after_needs_you_for_web_final_and_untouched_progress(self):
         ledger = self.binding(1).ledger
+        ledger.goal_footer = True
         watch = {"message_id": "web-input", "excerpt": "Question"}
         ledger.web_progress(watch, "payload", "Checking this now")
         self.assertEqual(ledger.messages()[-1]["text"], "Checking this now")
@@ -219,6 +262,7 @@ class FooterExportTests(Harness):
 
     def test_only_the_group_copy_of_a_local_final_has_the_line(self):
         ledger = self.binding(1).ledger
+        ledger.goal_footer = True
         data, _ = ledger.enqueue(self.body(1), author=dict(role="v1_agent", id="agent", label="Example",
                                                          source="cli", group_mirror=True))
         reply = dict(id="final-local", parentMessageId=data["remote_id"], role="assistant", state="completed",

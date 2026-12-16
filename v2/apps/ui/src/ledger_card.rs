@@ -39,43 +39,14 @@ pub fn SourceRequestLinks(conversation: String, anchor: QuestionAnchor) -> Eleme
 #[component]
 pub fn NeedsYouCard(item: NeedsYouRequest) -> Element {
     let request = &item.request;
-    let optional = item.is_optional_goal_review();
-    let checking = request.state == RequestState::ResponseReceived;
-    let incomplete = request.question.trim().is_empty()
-        || (request.kind == RequestKind::Approval
-            && request
-                .action
-                .as_ref()
-                .is_none_or(|action| action.summary.trim().is_empty()));
-    let step = item
-        .task_title
-        .as_deref()
-        .or(item.conversation_title.as_deref())
-        .unwrap_or("Thread request");
     rsx! {
-        li { class: "ledger-card", "data-request": "{request.short_ref}",
-            p { class: "ledger-card-ref", "{request.short_ref} · "
-                if checking { "Answer being checked" } else if optional { "Optional goal review" } else if request.blocking { "Needs your input" } else { "Your review" }
-            }
-            if incomplete {
-                p { class: "ledger-error", "Decision details unavailable." }
-            } else {
-                h4 { class: "ledger-question", "{request.question}" }
-            }
-            p { class: "ledger-meta", "{step}" }
-            if request.requires_historical_question_anchor() {
-                p { class: "ledger-meta", "From an earlier message in this thread." }
-            }
-            if checking {
-                p { class: "ledger-status", "Your answer is recorded and is being checked." }
-            } else if request.blocking {
-                p { class: "ledger-after", "Waiting for you. After your answer: {request.after_answer}" }
-            } else {
-                p { class: "ledger-meta", "Work can continue." }
-            }
+        li { class: "ledger-card request-reminder", "data-request": "{request.short_ref}",
             a { class: "ledger-open-request", href: Route::ConversationRequest {
                     id: request.conversation_id.to_string(), request: request.id.to_string(),
-                }.hash(), "Open in thread" }
+                }.hash(),
+                if request.question.trim().is_empty() { "Open question in thread" }
+                else { "{request.question}" }
+            }
         }
     }
 }

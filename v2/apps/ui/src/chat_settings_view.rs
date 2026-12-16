@@ -38,6 +38,9 @@ pub fn ChatSettings(
             ThreadSettings { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired,
                 onsaved: move |_| { let mut saved = saved; saved += 1; } }
             crate::enrollment_view::Participation { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired }
+            if let Some(id) = orkestr_v2_ui::task_center::conversation_id(&conversation) {
+                crate::background_work_settings::BackgroundWorkSettings { conversation: id, csrf: csrf.clone() }
+            }
             crate::provider_handoff_view::ProviderHandoff { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired }
             Desktops { conversation: conversation.clone(), csrf: csrf.clone(), session_scope, onexpired }
             crate::restricted_view::RestrictedPanel { conversation, csrf, session_scope, onexpired }

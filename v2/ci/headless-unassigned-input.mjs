@@ -25,7 +25,7 @@ export async function unassignedInput({ page, state, origin }) {
       } }] };
     await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const link = `.task-center-thread a[href="${route}"]`;
+    const link = `.thread-snapshot a[href="${route}"]`;
     await page.waitForSelector(link, { visible: true });
     assert.equal(await page.$eval(link, node => node.textContent), 'Open original input');
     await page.click(link);

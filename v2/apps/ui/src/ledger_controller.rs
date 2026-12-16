@@ -19,16 +19,23 @@ pub struct LedgerRequests {
 }
 
 impl LedgerRequests {
-    pub fn needs_you_count(self) -> u64 {
-        let requests = self.snapshot.read().as_ref().map_or(0, |list| list.total());
-        crate::operator_alerts_view::needs_you_count(requests, self.alerts.read().as_ref())
+    pub fn needs_you_count(self, now_ms: i64) -> u64 {
+        self.snapshot.read().as_ref().map_or(0, |list| {
+            list.threads()
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .filter(|item| orkestr_v2_ui::task_center::requires_owner(item, now_ms))
+                .count() as u64
+        })
     }
 
-    pub fn count(self, thread: &str) -> u32 {
-        self.snapshot
-            .read()
-            .as_ref()
-            .map_or(0, |list| list.count(thread))
+    pub fn count(self, thread: &str, now_ms: i64) -> u32 {
+        self.snapshot.read().as_ref().map_or(0, |list| {
+            list.items(thread)
+                .iter()
+                .filter(|item| orkestr_v2_ui::task_center::requires_owner(item, now_ms))
+                .count() as u32
+        })
     }
 }
 
@@ -38,7 +45,6 @@ pub struct LedgerState {
     pub write_revision: Signal<u64>,
     pub scope: Signal<SessionScope>,
     pub clock: Signal<i64>,
-    pub retry_alerts: Callback<()>,
     pub busy: Signal<BTreeSet<String>>,
     pub send: Callback<(Option<String>, Send)>,
     pub send_answer: Callback<AnswerSend>,
@@ -68,7 +74,6 @@ pub fn use_ledger(
     onexpired: EventHandler<()>,
 ) -> LedgerState {
     let mut requests = use_context::<LedgerRequests>();
-    let retry_alerts = crate::operator_alerts_view::use_alerts(requests, scope, onexpired);
     let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
@@ -214,7 +219,6 @@ pub fn use_ledger(
         write_revision: refresh,
         scope,
         clock,
-        retry_alerts,
         busy,
         send,
         send_answer,
