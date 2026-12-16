@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "action_hold.rs"]
+mod action_hold;
 use serde_json::json;
 
 async fn make_goal(lab: &Lab, key: &str) -> LedgerGoalId {

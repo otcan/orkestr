@@ -82,8 +82,11 @@ pub(super) async fn validate(
         return Err(ResourceError::Conflict("ledger_turn_successor_unavailable"));
     }
     linked(c, owner, task_id, goal_id).await?;
+    let gates = work::effective_fields(c, owner, WorkSubject::Goal { id: goal_id })
+        .await?
+        .gates;
     if matches!(next, GoalAfterTask::RemainingTask { .. })
-        && super::disposition_wait::blocked(c, owner, task_id, now).await?
+        && held(c, owner, task_id, task.next_step.as_deref(), &gates, now).await?
     {
         return Err(ResourceError::Conflict("ledger_turn_successor_blocked"));
     }
@@ -103,9 +106,62 @@ pub(super) async fn validate(
             Some(run),
         )
         .await?;
+        // A wait on one task does not settle the rest of the goal. Look for
+        // a distinct linked task with a concrete next step and no live hold.
+        let candidates: Vec<(String, String)> = sqlx::query_as(
+            "SELECT t.id,t.next_step FROM ledger_task_goal_links l
+             JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=l.owner_id
+             WHERE l.owner_id=? AND l.goal_id=? AND t.conversation_id=? AND t.id NOT IN (?,?)
+               AND t.lifecycle IN ('planned','active') AND t.control='enabled'
+               AND trim(t.next_step)<>'' ORDER BY t.priority DESC,t.number",
+        )
+        .bind(owner)
+        .bind(goal_id.to_string())
+        .bind(conversation)
+        .bind(completed.to_string())
+        .bind(task_id.to_string())
+        .fetch_all(&mut *c)
+        .await
+        .map_err(unavailable)?;
+        for (id, action) in candidates {
+            if !held(
+                c,
+                owner,
+                id.parse().map_err(unavailable)?,
+                Some(&action),
+                &gates,
+                now,
+            )
+            .await?
+            {
+                return Err(ResourceError::Conflict("ledger_turn_goal_work_remaining"));
+            }
+        }
     }
     Ok(())
 }
+
+async fn held(
+    c: &mut Conn,
+    owner: &str,
+    task: LedgerTaskId,
+    action: Option<&str>,
+    goal_gates: &[ActionGate],
+    now: i64,
+) -> Result<bool> {
+    if disposition_wait::blocked(c, owner, task, now).await? {
+        return Ok(true);
+    }
+    let Some(action) = action else {
+        return Ok(false);
+    };
+    let fields = work::effective_fields(c, owner, WorkSubject::Task { id: task }).await?;
+    Ok(goal_gates
+        .iter()
+        .chain(&fields.gates)
+        .any(|gate| gate.blocks(action)))
+}
+
 async fn linked(c: &mut Conn, owner: &str, task: LedgerTaskId, goal: LedgerGoalId) -> Result<()> {
     let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ledger_task_goal_links WHERE owner_id=? AND task_id=? AND goal_id=?)")
         .bind(owner).bind(task.to_string()).bind(goal.to_string()).fetch_one(c).await.map_err(unavailable)?;

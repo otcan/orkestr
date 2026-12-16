@@ -31,6 +31,8 @@ Work turn disposition
   Complete only via task-complete with evidence,
   then include a structured goal_next: remaining_task, waiting or completed
   with current goal/task IDs and revisions, or unreconciled with a reason.
+  If a linked task has an available next step, choose remaining_task even
+  when a different task on the goal has a hold.
   A terminal task needs no invented next_action. Substantial work with no
   identified task must set no_change=false and unreconciled_reason.
   work-unassigned records the missing association to an original owner input;
@@ -51,7 +53,8 @@ HINTS = {
     'ledger_turn_checkpoint_missing': 'Record the actual checkpoint before reporting internal work.',
     'ledger_turn_internal_owner_required': 'Internal work needs the responsible agent or thread.',
     'ledger_turn_internal_blocked': 'The task has a recorded blocker. Use waiting, resolve it, or split independently runnable work into its own authorized task.',
-    'ledger_turn_successor_blocked': 'The next task has a blocker. Record its precise wait instead of a runnable next task.',
+    'ledger_turn_successor_blocked': 'The next task has a blocker. Choose another available task, or record the precise wait if none is available.',
+    'ledger_turn_goal_work_remaining': 'A different linked task has an available next step. Refresh the goal and choose it as remaining_task.',
     'ledger_turn_wait_unrecorded': 'Use a live task request, waiting dependency, or recorded structured condition/review date on the current task revision.',
     'ledger_turn_wait_owner_mismatch': 'An unanswered request needs the owner; a received answer needs the agent to validate it.',
     'ledger_turn_continuation_missing': 'The named continuation is not currently recorded for this task.',
