@@ -23,10 +23,12 @@ pub fn HeadingModels(
     conversation: String,
     session_scope: Signal<SessionScope>,
     onopen: EventHandler<()>,
+    refresh: Signal<u32>,
 ) -> Element {
     let owner = session_scope.read().generation();
     let mut label = use_signal(|| None::<(String, String)>);
-    use_future(move || {
+    use_resource(move || {
+        let _ = refresh();
         let base = format!("/api/v2/conversations/{conversation}");
         async move {
             let path =

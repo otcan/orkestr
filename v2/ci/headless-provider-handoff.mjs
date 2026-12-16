@@ -31,6 +31,7 @@ export async function providerHandoff({ page, state, label, openDrawer, choose, 
   try {
     await openDrawer(label); await choose('Assistant');
     await page.waitForSelector('#composer'); await clickText('Chat settings');
+    await page.click('.chat-settings-advanced > summary');
     await clickText('Change provider with context');
     await page.waitForSelector('.provider-handoff textarea');
     await waitText(`Current provider: ${prior.settings.provider}`);

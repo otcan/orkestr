@@ -96,6 +96,7 @@ impl ConversationController {
                     review_before_accepting: settings.review_before_accepting,
                     deep_grouping: Some(settings.deep_grouping),
                     parallel_deep: Some(settings.parallel_deep),
+                    goal_footer: None,
                 },
             )
             .await

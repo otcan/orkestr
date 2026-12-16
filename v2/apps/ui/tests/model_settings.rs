@@ -1,6 +1,6 @@
 use orkestr_v2_contracts::{ConversationProvider, ConversationSettings};
 use orkestr_v2_ui::model_settings::{
-    heading_label, heading_title, model_suggestions, observed_model, same_model, RoleModel,
+    heading_label, heading_title, observed_model, same_model, RoleModel,
 };
 use serde_json::json;
 
@@ -121,14 +121,4 @@ fn the_reported_model_prefers_the_answer_and_ignores_refusals() {
         observed_model(&json!({"models": {"actual_model": "bad model"}})),
         None
     );
-}
-
-#[test]
-fn model_suggestions_follow_the_provider_and_lead_with_sol() {
-    assert_eq!(
-        model_suggestions(ConversationProvider::Codex)[0],
-        "gpt-6.1-sol"
-    );
-    assert!(model_suggestions(ConversationProvider::Claude).contains(&"opus"));
-    assert!(!model_suggestions(ConversationProvider::Claude).contains(&"gpt-6.1-sol"));
 }

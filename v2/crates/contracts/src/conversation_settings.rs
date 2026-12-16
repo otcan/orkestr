@@ -81,6 +81,9 @@ pub struct ConversationSettingsUpdate {
     /// decoration update never turns parallel Deep on or off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_deep: Option<bool>,
+    /// Omitted settings writes leave the WhatsApp routine footer preference alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_footer: Option<bool>,
 }
 
 fn model_valid(value: &str) -> bool {
@@ -164,6 +167,9 @@ pub struct ConversationSettings {
     /// on, so the default response shape is unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
     pub parallel_deep: bool,
+    /// When unset, an existing WhatsApp binding supplies its own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_footer: Option<bool>,
 }
 fn deep_grouping_default() -> bool {
     true
@@ -190,6 +196,7 @@ impl ConversationSettings {
             review_before_accepting: false,
             deep_grouping: true,
             parallel_deep: false,
+            goal_footer: None,
         }
     }
 
@@ -248,6 +255,19 @@ impl TurnLaunch {
 /// Model names accepted on the wire (same rule as settings).
 pub fn launch_model_valid(value: &str) -> bool {
     model_valid(value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexModelOption {
+    pub id: String,
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexModelCatalog {
+    pub models: Vec<CodexModelOption>,
 }
 impl ConversationSettings {
     pub fn launch(&self) -> TurnLaunch {
@@ -314,6 +334,7 @@ mod tests {
             review_before_accepting: false,
             deep_grouping: None,
             parallel_deep: None,
+            goal_footer: None,
         }
     }
 

@@ -47,6 +47,7 @@ impl ProviderHandoffRequest {
                 review_before_accepting: false,
                 deep_grouping: None,
                 parallel_deep: None,
+                goal_footer: None,
             }
             .is_valid()
     }

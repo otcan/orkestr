@@ -43,6 +43,7 @@ async fn review(w: &Window) {
         review_before_accepting: true,
         deep_grouping: None,
         parallel_deep: None,
+        goal_footer: None,
     };
     w.f.store
         .update_conversation_settings(

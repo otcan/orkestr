@@ -25,7 +25,8 @@ export async function backgroundWork({ page, state, origin }) {
   const text = (selector, value) => page.waitForFunction((selector, value) =>
     document.querySelector(selector)?.textContent.includes(value), {}, selector, value);
   const panel = '.background-work-settings';
-  const policy = `${panel} .background-policy[data-goal="${goal.id}"]`;
+  const goalSettings = '.background-goal-settings';
+  const policy = `${goalSettings} .background-policy[data-goal="${goal.id}"]`;
   const limitsReads = () => state.requests.filter(call => call === 'GET /api/v2/conversations/:id/ledger/system-limits').length;
   const posts = state.ledgerPosts.length;
   const intakes = state.intakePosts.length;
@@ -37,8 +38,6 @@ export async function backgroundWork({ page, state, origin }) {
   const openSettings = await page.waitForFunction(() => [...document.querySelectorAll('.more-item')]
     .find(button => button.textContent === 'Chat settings'));
   await openSettings.asElement().click();
-  // These asynchronous sections precede the controls and shift them on mobile.
-  await page.waitForSelector('.model-summary');
   await page.waitForSelector('form[aria-label="Thread settings"]');
   await page.waitForSelector(`${panel} > button[aria-expanded=false]`, { visible: true });
   assert.equal(await page.evaluate(() => location.hash), `#conversation/${A}/settings`);
@@ -47,11 +46,7 @@ export async function backgroundWork({ page, state, origin }) {
   assert.equal(state.ledgerPosts.length, posts);
 
   await visibleClick(page, `${panel} > button[aria-expanded=false]`);
-  await text(policy, '2 used of a lifetime limit of 7');
-  assert.equal(goal.continuous.max_wakes, 7, 'opening settings preserves the owner’s existing cap');
-  assert.equal(goal.continuous.wakes_used, 2, 'opening settings preserves lifetime usage');
-  assert.equal(state.ledgerPosts.length, posts, 'reading an existing policy never expands its allowance');
-  await text(panel, 'Goal tracking on');
+  await text(panel, 'Automatic follow-ups on');
   await visibleClick(page, `${panel} [data-follow-ups]`);
   await text(panel, 'Automatic follow-ups off');
   assert.deepEqual(settings.writes.at(-1), { limits: { per_hour: 0, per_day: 0, max_hops: 0 } });
@@ -60,6 +55,13 @@ export async function backgroundWork({ page, state, origin }) {
   await text(panel, 'Automatic follow-ups on');
   assert.deepEqual(settings.writes.at(-1), { limits: { per_hour: 3, per_day: 3, max_hops: 3 } });
 
+  await visibleClick(page, '.chat-settings-advanced > summary');
+  await visibleClick(page, `${goalSettings} > button[aria-expanded=false]`);
+  await text(policy, '2 used of a lifetime limit of 7');
+  assert.equal(goal.continuous.max_wakes, 7, 'opening settings preserves the owner’s existing cap');
+  assert.equal(goal.continuous.wakes_used, 2, 'opening settings preserves lifetime usage');
+  assert.equal(state.ledgerPosts.length, posts, 'reading an existing policy never expands its allowance');
+  await text(goalSettings, 'Goal tracking on');
   await page.waitForSelector(`${policy} .disable-continuous-work:not(:disabled)`);
   await visibleClick(page, `${policy} .disable-continuous-work`);
   await text(policy, 'Automatic follow-ups off');
@@ -77,8 +79,8 @@ export async function backgroundWork({ page, state, origin }) {
   assert.deepEqual(state.ledgerPosts.at(-1).command, { kind: 'goal.continuous_policy',
     goal_id: goal.id, task_id: taskId, expected_goal_revision: 4, expected_policy_revision: 4, max_wakes: 4 });
 
-  await visibleClick(page, `${panel} [data-goal-updates]`);
-  await text(panel, 'Goal tracking off');
+  await visibleClick(page, `${goalSettings} [data-goal-updates]`);
+  await text(goalSettings, 'Goal tracking off');
   await page.waitForSelector(`${policy} .disable-continuous-work:not(:disabled)`);
   await visibleClick(page, `${policy} .disable-continuous-work`);
   await text(policy, 'Automatic follow-ups off');

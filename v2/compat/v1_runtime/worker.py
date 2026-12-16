@@ -245,6 +245,7 @@ class Worker:
         request = getattr(client, "request", None)
         self.goals_tasks = GoalsTasksClient(request, goals_request=request)
         read_footer = getattr(client, "read_whatsapp_ledger_hint", None)
+        self._goal_footer_checked = None
         if read_footer is not None:
             ledger.goal_footer_cache = FooterCache(self.goals_tasks, read_footer)
         if type(legacy_companions) is not bool:
@@ -1119,7 +1120,7 @@ class Worker:
             author = data.get("author") or {}
             if author.get("role") not in LOCAL_ROLES:
                 needs_you.append(reply, needs_you.prepare(self, reply["id"], reply["text"]),
-                                 include_work=self.ledger.goal_footer)
+                                 include_work=self.ledger.routine_footer)
             elif local_reply_mirror.wanted(data, "final", reply):
                 _, group_reply_id = local_reply_mirror.copy_ids(data["remote_id"], reply["id"])
                 group_footer = needs_you.prepare(self, group_reply_id, reply["text"])
@@ -1625,8 +1626,23 @@ class Worker:
             # Retried every pass; never blocks the binding.
             pass
 
+    def refresh_goal_footer(self):
+        read = getattr(self.client, "read_whatsapp_ledger_hint", None)
+        if read is None or not self._due(self._goal_footer_checked, 45):
+            return
+        self._goal_footer_checked = time.monotonic()
+        try:
+            _, settings = read("/settings?include_goal_footer=true", 1.5)
+        except ClientError:
+            return
+        if isinstance(settings, dict):
+            override = settings.get("goal_footer")
+            if override is None or type(override) is bool:
+                self.ledger.goal_footer_override = override
+
     def run_once(self, stop):
         """One pass. Authenticated intake proceeds ahead of the serial execution."""
+        self.refresh_goal_footer()
         try:
             adapter_commands.drive(self, {"switch": switch_command.handle, "goals_tasks": goals_command.drive_one})
         except Exception:

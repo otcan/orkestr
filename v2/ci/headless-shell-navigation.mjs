@@ -232,6 +232,7 @@ async function everyRouteBookmarkable() {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#settings-model', { timeout: 20000 });
   assert.equal(await page.$$eval(OWNER_PANELS, n => n.length), 0, 'no account or server-wide panel under the chat');
+  await page.click('.chat-settings-advanced > summary');
   await clickVisible('Open Orkestr settings');
   await waitHash('#settings');
   await page.waitForSelector('.orkestr-settings [aria-label="Account settings"] .owner-password');

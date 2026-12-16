@@ -35,6 +35,7 @@ async fn switch(w: &Window, on: bool) {
                 reply_footer: None,
                 review_before_accepting: false,
                 parallel_deep: Some(on),
+                goal_footer: None,
                 deep_grouping: None,
             },
         )
@@ -1130,6 +1131,7 @@ async fn burst_marker_and_review_gate() {
                 reply_footer: None,
                 review_before_accepting: true,
                 parallel_deep: None,
+                goal_footer: None,
                 deep_grouping: None,
             },
         )
@@ -1283,6 +1285,7 @@ async fn review(w: &Window, on: bool) {
                 reply_footer: None,
                 review_before_accepting: on,
                 parallel_deep: None,
+                goal_footer: None,
                 deep_grouping: None,
             },
         )

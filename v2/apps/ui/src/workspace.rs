@@ -67,6 +67,7 @@ pub fn Workspace(
     let mut rows_seen = use_signal(Vec::<SidebarEntry>::new);
     let mut sidebar = use_signal(|| false);
     let mut reload = use_signal(|| 0_u64);
+    let model_refresh = use_signal(|| 0_u32);
     // A linked V1 chat is shown read-only instead of a native conversation.
     let mut linked = use_signal(|| None::<SidebarEntry>);
     let mut live = use_signal(|| None::<SidebarEntry>);
@@ -319,7 +320,7 @@ pub fn Workspace(
                             } else if let Some(entry) = header.as_ref().filter(|e| e.read_only) {
                                 p { class: "heading-meta", if entry.coordinator { "On V1 · coordinator attached" } else { "On V1 · read-only" } }
                             } else if linked().is_none() {
-                                crate::model_settings_view::HeadingModels { key: "{models_key}", conversation: current(), session_scope,
+                                crate::model_settings_view::HeadingModels { key: "{models_key}", conversation: current(), session_scope, refresh: model_refresh,
                                     onopen: move |_| {
                                         execution.write().select(&current(), "");
                                         tab.set(Tab::Settings);
@@ -416,7 +417,7 @@ pub fn Workspace(
                             // The owner's tools, apps and live sites; owner-wide, never under a chat.
                             crate::apps_view::Apps { key: "apps-{session_scope.read().generation()}", sites, session_scope, onsites: move |_| open_page(Tab::Sites) }
                         } else {
-                            crate::chat_settings_view::ChatSettings { key: "settings-{current()}-{session_scope.read().generation()}", conversation: current(), csrf, session_scope, onexpired }
+                            crate::chat_settings_view::ChatSettings { key: "settings-{current()}-{session_scope.read().generation()}", conversation: current(), csrf, session_scope, execution, model_refresh, onexpired }
                         }
                     }
                 }

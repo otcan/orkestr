@@ -75,6 +75,33 @@ fn update(revision: i64, provider: ConversationProvider) -> ConversationSettings
         review_before_accepting: false,
         deep_grouping: None,
         parallel_deep: None,
+        goal_footer: None,
+    }
+}
+
+#[tokio::test]
+async fn model_writes_preserve_the_optional_routine_footer() {
+    let case = Case::new().await;
+    let (t, o, c) = (&case.token, &case.owner, &case.conversation);
+    let mut edit = update(0, ConversationProvider::Codex);
+    for footer in [true, false] {
+        edit.goal_footer = Some(footer);
+        let saved = case
+            .store
+            .update_conversation_settings(t, o, c, &edit)
+            .await
+            .unwrap();
+        assert_eq!(saved.goal_footer, Some(footer));
+        edit.expected_revision = saved.revision;
+        edit.goal_footer = None;
+        edit.reasoning_effort = None;
+        let saved = case
+            .store
+            .update_conversation_settings(t, o, c, &edit)
+            .await
+            .unwrap();
+        assert_eq!(saved.goal_footer, Some(footer));
+        edit.expected_revision = saved.revision;
     }
 }
 

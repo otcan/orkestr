@@ -43,6 +43,11 @@ pub(crate) async fn current(
         parallel_deep: row
             .try_get::<i64, _>("parallel_deep")
             .is_ok_and(|value| value == 1),
+        goal_footer: row
+            .try_get::<Option<i64>, _>("goal_footer")
+            .ok()
+            .flatten()
+            .map(|value| value == 1),
     })
 }
 
@@ -152,6 +157,9 @@ impl Store {
                 && update
                     .parallel_deep
                     .is_none_or(|parallel| parallel == s.parallel_deep)
+                && update
+                    .goal_footer
+                    .is_none_or(|footer| Some(footer) == s.goal_footer)
         };
         if before.revision != update.expected_revision {
             if before.revision == update.expected_revision + 1 && same(&before) {
@@ -200,6 +208,17 @@ impl Store {
         {
             sqlx::query("UPDATE conversation_settings SET parallel_deep=? WHERE conversation_id=?")
                 .bind(i64::from(parallel))
+                .bind(conversation.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        }
+        if let Some(footer) = update
+            .goal_footer
+            .filter(|footer| Some(*footer) != before.goal_footer)
+        {
+            sqlx::query("UPDATE conversation_settings SET goal_footer=? WHERE conversation_id=?")
+                .bind(i64::from(footer))
                 .bind(conversation.to_string())
                 .execute(&mut *tx)
                 .await

@@ -121,6 +121,7 @@ async fn native_result_uses_real_worker_consumption_and_only_accepted_payload() 
         review_before_accepting: true,
         deep_grouping: None,
         parallel_deep: None,
+        goal_footer: None,
     };
     f.store
         .update_conversation_settings(&browser, &f.owner, &f.conversation, &settings)

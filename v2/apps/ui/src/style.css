@@ -85,6 +85,10 @@ details[open] > summary { margin-bottom: .4rem; }
 .new-whatsapp-chat .field-help { font-size: .72rem; color: var(--faint); }
 .whatsapp-chat-status { font-size: .78rem; color: var(--accent-text); }
 .chat-settings { max-width: 44rem; display: grid; gap: 1rem; }
+.chat-stop { justify-self: start; }
+.chat-settings-advanced { padding: .8rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-settings-advanced > summary { cursor: pointer; }
+.advanced-settings-body { display: grid; gap: 1rem; margin-top: .8rem; }
 .settings-form { display: grid; gap: .45rem; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .settings-form h3 { font-size: 1rem; margin: 0; }
 .settings-form h4 { font-size: .85rem; margin: .4rem 0 0; color: var(--muted); }

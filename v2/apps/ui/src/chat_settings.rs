@@ -15,6 +15,8 @@ pub struct SettingsForm {
     pub honor_no_reply: bool,
     pub reply_prefix: String,
     pub reply_footer: String,
+    pub goal_footer: Option<bool>,
+    pub goal_footer_loaded: Option<bool>,
     /// Off (default): owner turns are accepted automatically, like V1.
     pub review_before_accepting: bool,
     /// Off (default): one Deep turn at a time. On: read-only parallel Deep
@@ -40,6 +42,8 @@ impl SettingsForm {
             honor_no_reply: value.honor_no_reply,
             reply_prefix: value.reply_prefix.clone().unwrap_or_default(),
             reply_footer: value.reply_footer.clone().unwrap_or_default(),
+            goal_footer: value.goal_footer,
+            goal_footer_loaded: value.goal_footer,
             review_before_accepting: value.review_before_accepting,
             parallel_deep: value.parallel_deep,
             parallel_deep_loaded: value.parallel_deep,
@@ -65,6 +69,9 @@ impl SettingsForm {
             deep_grouping: None,
             parallel_deep: (self.parallel_deep != self.parallel_deep_loaded)
                 .then_some(self.parallel_deep),
+            goal_footer: self
+                .goal_footer
+                .filter(|value| Some(*value) != self.goal_footer_loaded),
         };
         if update.is_valid() {
             Ok(update)
