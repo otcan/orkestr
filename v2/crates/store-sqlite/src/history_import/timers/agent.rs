@@ -17,6 +17,7 @@ use orkestr_v2_contracts::{
     AgentTimerOperation, AgentTimerSchedule, AGENT_TIMER_MAX_HORIZON_MS, AGENT_TIMER_MAX_PAUSE_MS,
     AGENT_TIMER_MIN_INTERVAL_MS, AGENT_TIMER_MIN_LEAD_MS,
 };
+mod owner_stop;
 
 /// `source_thread_id` of a timer created through the agent tool.
 pub const AGENT_SOURCE_THREAD: &str = "orkestr:agent";
@@ -225,26 +226,7 @@ pub(crate) async fn agent_timer_create(
             Err(AgentTimerRefusal::Conflict)
         };
     }
-    let revoked = super::input::stop_revoked("t.owner_id", "t.conversation_id", "g.stop_sequence");
-    let stopped: bool = sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT 1 FROM agent_timers a
-         JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace
-         JOIN dormant_timer_targets target ON target.owner_id=t.owner_id AND target.namespace=t.namespace
-         LEFT JOIN dormant_timer_input_guards g ON g.owner_id=t.owner_id AND g.namespace=t.namespace
-            AND g.generation=t.generation AND g.conversation_id=t.conversation_id
-         WHERE a.owner_id=? AND a.conversation_id=? AND t.conversation_id=a.conversation_id
-           AND lower(trim(target.label))=lower(?)
-           AND (t.state='stopped' OR (t.state IN ('enabled','exhausted') AND {revoked})))"
-    ))
-    .bind(owner.to_string())
-    .bind(conversation.to_string())
-    .bind(new.label)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    if stopped {
-        return Err(AgentTimerRefusal::OwnerStopped);
-    }
+    owner_stop::check_replacement(tx, owner, conversation, new.label).await?;
     let now_ms = store_clock(tx).await?;
     let receipt = import_for_in(
         tx,
@@ -358,9 +340,7 @@ pub(crate) async fn agent_timer_reschedule(
         return Err(AgentTimerRefusal::Ended);
     }
     let generation: i64 = current.get("generation");
-    if !super::input::stop_current(tx, owner, namespace, generation, conversation).await? {
-        return Err(AgentTimerRefusal::OwnerStopped);
-    }
+    owner_stop::check_generation(tx, owner, conversation, namespace, generation).await?;
     let encoded = schedule::encode(schedule)?;
     let digest = super::timer_source_digest(&TimerImportRequest {
         namespace,
@@ -551,17 +531,15 @@ pub(crate) async fn agent_timer_control(
             if !live {
                 return Ok(false);
             }
-            if facts.created_by_agent
-                && !super::input::stop_current(
+            if facts.created_by_agent {
+                owner_stop::check_generation(
                     tx,
                     owner,
+                    conversation,
                     namespace,
                     receipt.generation,
-                    conversation,
                 )
-                .await?
-            {
-                return Err(AgentTimerRefusal::OwnerStopped);
+                .await?;
             }
             super::control::control_in_transaction(
                 tx,

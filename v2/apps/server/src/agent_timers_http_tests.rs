@@ -318,6 +318,7 @@ fn refusal_codes_map_to_statuses() {
         ("agent_timer_ended", 409),
         ("agent_timer_dormant", 409),
         ("agent_timer_owner_paused", 409),
+        ("agent_timer_owner_stopped", 409),
         ("agent_timer_busy", 409),
     ] {
         let Error(actual, actual_code, _) = failure(ResourceError::Conflict(code));
@@ -327,4 +328,6 @@ fn refusal_codes_map_to_statuses() {
     let Error(_, _, message) = failure(ResourceError::Conflict("agent_timer_too_frequent"));
     let minutes = orkestr_v2_contracts::AGENT_TIMER_MIN_INTERVAL_MS / 60_000;
     assert!(message.ends_with(&format!("at most every {minutes} minutes")));
+    let Error(_, _, message) = failure(ResourceError::Conflict("agent_timer_owner_stopped"));
+    assert!(message.starts_with("The owner stopped this timer."));
 }
