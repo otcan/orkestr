@@ -2,6 +2,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './goals_request.test.mjs';
+import './timer_detail_request.test.mjs';
 const code = await readFile(new URL('../src/request.js', import.meta.url), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const execute = new AsyncFunction('dioxus', 'fetch', code);

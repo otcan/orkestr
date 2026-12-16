@@ -4,12 +4,14 @@ use super::*;
 
 mod basis;
 
+type AttentionRow = (Option<String>, Option<String>, Option<i64>, Option<i64>);
+
 pub(in crate::ledger) async fn read(
     c: &mut Conn,
     owner: &str,
     request: &LedgerRequest,
 ) -> Result<Option<WorkAttention>> {
-    let row: Option<(Option<String>, Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
+    let row: Option<AttentionRow> = sqlx::query_as(
         "SELECT affected_action,resurface_when,dormant_ms,resurfaced_ms FROM ledger_work_attention
          WHERE owner_id=? AND request_id=? AND request_revision=?",
     )

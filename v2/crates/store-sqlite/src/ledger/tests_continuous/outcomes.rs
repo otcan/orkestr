@@ -297,9 +297,10 @@ pub(super) async fn set_limits(lab: &Lab, limits: LedgerSystemLimits) {
 async fn follow_up_across_owner_turns(lab: &Lab, key: &str, index: usize) {
     finish(lab, key).await;
     if index > 0 && index.is_multiple_of(4) {
+        let owner_key = format!("{key}-owner");
         owner_text(lab, "Check the next candidate.", true).await;
-        lab.case.run_queued_turn(&lab.c, key).await;
-        finish(lab, key).await;
+        lab.case.run_queued_turn(&lab.c, &owner_key).await;
+        finish(lab, &owner_key).await;
     }
     advance(lab).await;
     lab.case.run_queued_turn(&lab.c, key).await;

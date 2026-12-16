@@ -21,11 +21,13 @@ pub(super) fn summary(handoff: &ThreadHandoffView) -> String {
 }
 
 impl Store {
-    /// Internal read projection; callers already hold an owner-scoped ledger read.
+    /// Internal projection with explicit caller authority. An agent's ledger
+    /// grant does not bypass the relationship checks on fresh receiver state.
     pub(crate) async fn thread_handoff_projection(
         tx: &mut SqliteConnection,
         owner: &str,
         ask: Uuid,
+        require_relationship: bool,
     ) -> R<Option<ThreadHandoffView>> {
         let row = sqlx::query("SELECT * FROM thread_asks WHERE id=? AND owner_id=?")
             .bind(ask.to_string())
@@ -34,7 +36,7 @@ impl Store {
             .await
             .map_err(unavailable)?;
         match row {
-            Some(row) => view(tx, &row).await,
+            Some(row) => view_in(tx, &row, require_relationship).await,
             None => Ok(None),
         }
     }
@@ -189,12 +191,22 @@ pub(super) async fn view(
     tx: &mut SqliteConnection,
     ask: &SqliteRow,
 ) -> R<Option<ThreadHandoffView>> {
+    view_in(tx, ask, true).await
+}
+
+async fn view_in(
+    tx: &mut SqliteConnection,
+    ask: &SqliteRow,
+    require_relationship: bool,
+) -> R<Option<ThreadHandoffView>> {
     let row = sqlx::query("SELECT h.*,t.lifecycle AS receiver_lifecycle,t.control AS receiver_control FROM thread_ask_handoffs h LEFT JOIN ledger_tasks t ON t.owner_id=h.owner_id AND t.id=h.receiver_task_id WHERE h.ask_id=? AND h.owner_id=?")
         .bind(ask.get::<String, _>("id")).bind(ask.get::<String, _>("owner_id"))
         .fetch_optional(&mut *tx).await.map_err(unavailable)?;
     let Some(row) = row else { return Ok(None) };
     let refusal = if row.get::<Option<&str>, _>("decision").is_none() {
         decision::pending_refusal(tx, ask, &row).await?
+    } else if require_relationship && row.get::<Option<&str>, _>("decision") == Some("accepted") {
+        decision::relationship_refusal(tx, ask, &row).await?
     } else {
         None
     };
@@ -227,14 +239,20 @@ pub(super) async fn view(
         ))?),
         receiver_task_id: receiver,
         receiver_task_revision: row.get("receiver_task_revision"),
-        receiver_task_lifecycle: row
-            .get::<Option<&str>, _>("receiver_lifecycle")
-            .map(|state| TaskLifecycle::parse(state).ok_or(ResourceError::Unavailable))
-            .transpose()?,
-        receiver_task_control: row
-            .get::<Option<&str>, _>("receiver_control")
-            .map(|state| TaskControl::parse(state).ok_or(ResourceError::Unavailable))
-            .transpose()?,
+        receiver_task_lifecycle: if refusal.is_none() {
+            row.get::<Option<&str>, _>("receiver_lifecycle")
+                .map(|state| TaskLifecycle::parse(state).ok_or(ResourceError::Unavailable))
+                .transpose()?
+        } else {
+            None
+        },
+        receiver_task_control: if refusal.is_none() {
+            row.get::<Option<&str>, _>("receiver_control")
+                .map(|state| TaskControl::parse(state).ok_or(ResourceError::Unavailable))
+                .transpose()?
+        } else {
+            None
+        },
         decision_run_id: row
             .get::<Option<&str>, _>("decision_run_id")
             .map(uuid)

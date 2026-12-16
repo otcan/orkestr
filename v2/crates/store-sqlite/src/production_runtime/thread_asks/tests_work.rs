@@ -7,6 +7,7 @@ use orkestr_v2_contracts::{
 
 mod directory;
 mod refusals;
+mod visibility;
 
 struct Fixture {
     case: LedgerCase,
@@ -56,8 +57,8 @@ async fn create_task(case: &LedgerCase, c: &ConversationId, grant: &str, key: &s
 impl Fixture {
     async fn new() -> Self {
         let case = LedgerCase::new().await;
-        let source = case.conversation("Research source").await;
-        let target = case.conversation("Research receiver").await;
+        let source = case.conversation("research-source").await;
+        let target = case.conversation("research-receiver").await;
         for c in [&source, &target] {
             case.store()
                 .ledger_enroll(case.browser(), case.owner(), c, true)
@@ -331,7 +332,7 @@ async fn a_declined_handoff_allows_a_fresh_target_and_keeps_exact_replays() {
         )
         .await
         .unwrap();
-    let other = f.case.conversation("Alternative research receiver").await;
+    let other = f.case.conversation("alternative-research-receiver").await;
     f.case
         .store()
         .ledger_enroll(f.case.browser(), f.case.owner(), &other, true)

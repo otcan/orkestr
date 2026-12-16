@@ -12,6 +12,32 @@ pub(super) async fn pending_refusal(
     if now_ms() - ask.get::<i64, _>("created_ms") > THREAD_ASK_EXPIRY_MS {
         return Ok(Some("thread_handoff_expired"));
     }
+    if let Some(reason) = relationship_refusal(tx, ask, handoff).await? {
+        return Ok(Some(reason));
+    }
+    match task_current(
+        tx,
+        ask.get("owner_id"),
+        ask.get("source_conversation_id"),
+        LedgerTaskId(uuid(handoff.get("source_task_id"))?),
+        handoff.get("source_task_revision"),
+    )
+    .await
+    {
+        Ok(()) => Ok(None),
+        Err(ResourceError::Conflict(code)) => Ok(Some(code)),
+        Err(ResourceError::NotFound) => Ok(Some("thread_handoff_task_unavailable")),
+        Err(error) => Err(error),
+    }
+}
+
+/// A fixed acceptance remains historical fact after authority changes. Fresh
+/// receiver state still requires this relationship's grant and Stop fences.
+pub(super) async fn relationship_refusal(
+    tx: &mut SqliteConnection,
+    ask: &SqliteRow,
+    handoff: &SqliteRow,
+) -> R<Option<&'static str>> {
     let owner = OwnerId(uuid(ask.get("owner_id"))?);
     let source: String = ask.get("source_conversation_id");
     let target: String = ask.get("target_conversation_id");
@@ -53,20 +79,7 @@ pub(super) async fn pending_refusal(
             return Ok(Some("thread_handoff_owner_stop"));
         }
     }
-    match task_current(
-        tx,
-        &owner.to_string(),
-        &source,
-        LedgerTaskId(uuid(handoff.get("source_task_id"))?),
-        handoff.get("source_task_revision"),
-    )
-    .await
-    {
-        Ok(()) => Ok(None),
-        Err(ResourceError::Conflict(code)) => Ok(Some(code)),
-        Err(ResourceError::NotFound) => Ok(Some("thread_handoff_task_unavailable")),
-        Err(error) => Err(error),
-    }
+    Ok(None)
 }
 
 async fn incoming(

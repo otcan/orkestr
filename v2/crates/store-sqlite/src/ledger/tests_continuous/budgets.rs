@@ -106,6 +106,10 @@ async fn exact_allowance_and_history_survive_policy_task_and_priority_changes() 
         status(&lab).await.hold.as_deref(),
         Some("continuous_stopped")
     );
+    assert_eq!(
+        lab.agent("agent-extension", policy(id, task, 2, 2)).await,
+        Err(ResourceError::Unauthorized)
+    );
     finish(&lab, "last-finished").await;
     quiet(&lab).await;
     assert!(
@@ -113,10 +117,6 @@ async fn exact_allowance_and_history_survive_policy_task_and_priority_changes() 
             .await
             .unwrap()
             .applied
-    );
-    assert_eq!(
-        lab.agent("agent-extension", policy(id, task, 2, 2)).await,
-        Err(ResourceError::Unauthorized)
     );
     lab.owner("disable", policy(id, task, 2, 0)).await.unwrap();
     assert_eq!(allowance(&lab, id).await, (0, 1));

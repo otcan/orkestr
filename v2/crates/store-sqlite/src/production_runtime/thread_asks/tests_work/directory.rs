@@ -112,7 +112,7 @@ async fn thread_directory_filters_permissions_before_the_page_limit() {
     let f = Fixture::new().await;
     let mut candidates = vec![f.target.clone()];
     for n in 0..8 {
-        candidates.push(f.case.conversation(&format!("Unrelated {n}")).await);
+        candidates.push(f.case.conversation(&format!("unrelated-{n}")).await);
     }
     candidates.sort_by_key(|id| id.to_string());
     let allowed = candidates[candidates.len() - 2..].to_vec();

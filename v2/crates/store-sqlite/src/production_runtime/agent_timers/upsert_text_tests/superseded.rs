@@ -22,9 +22,16 @@ async fn releasing_a_platform_hold_cannot_restore_superseded_timer_text() {
     finish(&f, &c, &initial, "Set.", "initial").await;
     let busy = owner_turn(&f, &c, "before-cut").await;
     fire(&f, watcher, 1).await;
+    // Reproduce a retained platform hold from before platform cancellation
+    // stopped holding queued inputs. Current platform cuts preserve the queue.
     let cancel = f
         .handle
-        .request_platform_cancel(&f.owner, &busy.run.run_id, "isolated-runtime-shutdown")
+        .request_cancel(&f.owner, &busy.run.run_id, "isolated-runtime-shutdown")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE production_cancellations SET request_key='platform/' || request_key WHERE run_id=?")
+        .bind(busy.run.run_id.to_string())
+        .execute(&f.store.pool)
         .await
         .unwrap();
     let stopped = ProviderAdmission {

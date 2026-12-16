@@ -8,6 +8,12 @@ mod scope;
 const DETAIL_LIMIT: i64 = 50;
 const THREAD_LIMIT: i64 = 4;
 
+#[derive(Clone, Copy)]
+pub(in crate::ledger) enum ReadScope {
+    Owner,
+    Agent,
+}
+
 pub(super) async fn detail(
     c: &mut Conn,
     owner: &str,
@@ -16,7 +22,7 @@ pub(super) async fn detail(
 ) -> Result<WorkDependencies> {
     let scope = scope::for_subject(c, owner, subject).await?;
     let fields = load_fields(c, owner, subject).await?;
-    let mut result = project(c, owner, now, &scope, DETAIL_LIMIT).await?;
+    let mut result = project(c, owner, now, &scope, DETAIL_LIMIT, ReadScope::Owner).await?;
     result.traversal_truncated = scope.truncated;
     result.cycle_detected = scope.cycle;
     if result.blockers == BlockerKnowledge::Unknown
@@ -33,6 +39,7 @@ pub(in crate::ledger) async fn thread(
     owner: &str,
     conversation: &str,
     now: i64,
+    read_scope: ReadScope,
 ) -> Result<WorkDependencies> {
     project(
         c,
@@ -40,6 +47,7 @@ pub(in crate::ledger) async fn thread(
         now,
         &scope::for_thread(conversation),
         THREAD_LIMIT,
+        read_scope,
     )
     .await
 }
@@ -50,6 +58,7 @@ async fn project(
     now: i64,
     scope: &scope::Scope,
     limit: i64,
+    read_scope: ReadScope,
 ) -> Result<WorkDependencies> {
     let sources = SOURCES.replace("/* CURRENT_WAIT */", current_wait!());
     let with = format!("WITH {} {sources}", scope.ctes);
@@ -75,7 +84,7 @@ async fn project(
         .map_err(unavailable)?;
     let mut projected = Vec::with_capacity(rows.len());
     for row in rows {
-        if let Some(dependency) = decode(c, owner, &row).await? {
+        if let Some(dependency) = decode(c, owner, &row, read_scope).await? {
             projected.push(dependency);
         }
     }
@@ -224,6 +233,7 @@ async fn decode(
     c: &mut Conn,
     owner: &str,
     row: &sqlx::sqlite::SqliteRow,
+    read_scope: ReadScope,
 ) -> Result<Option<WorkDependency>> {
     let get = |col| row.try_get::<String, _>(col).map_err(unavailable);
     let optional = |col| row.try_get::<Option<String>, _>(col).map_err(unavailable);
@@ -312,7 +322,14 @@ async fn decode(
         "thread_handoff" => {
             use orkestr_v2_contracts::ThreadHandoffState;
             let id = uuid(&get("id")?)?;
-            let Some(handoff) = Store::thread_handoff_projection(c, owner, id).await? else {
+            let Some(handoff) = Store::thread_handoff_projection(
+                c,
+                owner,
+                id,
+                matches!(read_scope, ReadScope::Agent),
+            )
+            .await?
+            else {
                 return Ok(None);
             };
             actor = ResponsibleParty::Thread {

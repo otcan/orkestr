@@ -48,7 +48,7 @@ async fn natural_reply_rejects_spoofed_authorship_sources_and_agent_approval() {
             Err(ResourceError::Conflict("ledger_approval_needs_owner_form"))
         ));
     }
-    let other = lab.case.conversation("Other synthetic thread").await;
+    let other = lab.case.conversation("other-synthetic-thread").await;
     let foreign = lab
         .store()
         .create_conversation_post(

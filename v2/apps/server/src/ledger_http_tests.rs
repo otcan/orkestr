@@ -128,8 +128,16 @@ async fn needs_you_limits_oldest_cards_and_preserves_exact_owner_counts() {
     let task = created["task"]["id"].as_str().unwrap();
     let mut ids = Vec::new();
     for n in 0..=LEDGER_PAGE_MAX {
-        let body = request_open(&format!("open-{n}"), task, &format!("question-{n}"));
-        let (status, opened) = send(&case.state, "POST", &agent, &[&grant], &body).await;
+        let mut body: Value = serde_json::from_str(&request_open(
+            &format!("open-{n}"),
+            task,
+            &format!("question-{n}"),
+        ))
+        .unwrap();
+        body["command"]["question"] =
+            json!(format!("Which address goes on synthetic cover page {n}?"));
+        let (status, opened) =
+            send(&case.state, "POST", &agent, &[&grant], &body.to_string()).await;
         assert_eq!(status, 201, "{opened}");
         ids.push(opened["request"]["id"].as_str().unwrap().to_owned());
     }

@@ -74,6 +74,18 @@ async fn continuous_refusal_and_revised_direction_close_the_proposal_without_rea
             "No.".to_owned()
         };
         owner_text(&lab, &answer, true).await;
+        // The retained versioned composer form binds in the background;
+        // complete that canonical response before dispatching its owner turn.
+        lab.store().ledger_bind_owner_messages(50).await.unwrap();
+        if revised {
+            let answered = lab.detail(task).await;
+            assert_eq!(answered.requests[0].state, RequestState::Declined);
+            assert_eq!(answered.responses.len(), 1);
+            assert_eq!(
+                answered.responses[0].value,
+                text("Instead: compare only the public manifest.")
+            );
+        }
         lab.case.run_queued_turn(&lab.c, "owner-direction").await;
         let mut unchanged = pass(
             &lab,

@@ -83,14 +83,13 @@ async fn whatsapp_goals_footer_counts_open_local_requests_and_goal_directions_on
     assert_eq!(status, 201, "{ordinary}");
     let mut expired: Value =
         serde_json::from_str(&request_open("expired", task_id, "expired")).unwrap();
+    expired["command"]["question"] = json!("Which address goes on the expired sample?");
     expired["command"]["expires_ms"] = json!(1);
     agent(&case, &grant, expired).await;
-    let closed = agent(
-        &case,
-        &grant,
-        serde_json::from_str(&request_open("closed", task_id, "closed")).unwrap(),
-    )
-    .await;
+    let mut closed: Value =
+        serde_json::from_str(&request_open("closed", task_id, "closed")).unwrap();
+    closed["command"]["question"] = json!("Which address goes on the withdrawn sample?");
+    let closed = agent(&case, &grant, closed).await;
     let cancel = json!({"command_id":"cancel","command":{"kind":"request.cancel",
         "request_id":closed["request"]["id"]}});
     assert_eq!(
