@@ -372,6 +372,52 @@ async fn closing_an_already_answered_question_checks_the_revision_and_does_not_c
 }
 
 #[tokio::test]
+async fn cancelling_an_already_cancelled_request_ignores_a_stale_revision() {
+    let lab = Lab::new().await;
+    let question = ask("address", None);
+    let original = lab.open("cancel-original", question.clone()).await;
+    let revised = lab
+        .open(
+            "cancel-revised",
+            RequestOpen {
+                question: "Which office address goes on the report?".into(),
+                ..question
+            },
+        )
+        .await;
+    assert!(revised.revision > original.revision);
+    let cancel = |revision| {
+        LedgerCommand::RequestCancel(RequestCancel {
+            request_id: original.id,
+            reason: None,
+            expected_request_revision: Some(revision),
+        })
+    };
+    let first = lab
+        .owner("cancel-current", cancel(revised.revision))
+        .await
+        .unwrap();
+    assert!(first.applied);
+    let retry = lab
+        .owner("cancel-retry", cancel(original.revision))
+        .await
+        .unwrap();
+    assert!(!retry.applied);
+    assert_eq!(retry.note.as_deref(), Some("request_cancelled"));
+    let request = retry.request.unwrap();
+    assert_eq!(request.state, RequestState::Cancelled);
+    assert_eq!(request.revision, revised.revision);
+    assert!(retry.response.is_none());
+    assert!(retry.continuation.is_none());
+    assert_eq!(
+        lab.count("SELECT count(*) FROM ledger_events WHERE event='request.cancelled'")
+            .await,
+        1
+    );
+    lab.finish().await;
+}
+
+#[tokio::test]
 async fn two_blockers_give_exactly_one_continuation() {
     let lab = Lab::new().await;
     let task = lab.task("report").await;

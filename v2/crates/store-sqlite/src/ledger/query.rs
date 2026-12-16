@@ -265,10 +265,12 @@ impl Store {
             let state = DisplayState::parse(&lifecycle).ok_or(ResourceError::Unavailable)?;
             add(state, u32::try_from(n).map_err(unavailable)?);
         }
+        let reminder = super::needs_you_chat::reminder_needed("?2");
         let open_requests: i64 = sqlx::query_scalar(&format!(
-            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU}"
+            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU} AND {reminder}"
         ))
         .bind(&me)
+        .bind(&chat_answers)
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;

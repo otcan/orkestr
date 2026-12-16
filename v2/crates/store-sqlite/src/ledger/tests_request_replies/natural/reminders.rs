@@ -93,6 +93,16 @@ async fn only_a_scoped_chat_answer_hides_an_optional_reminder() {
             .collect::<Vec<_>>(),
         [blocking.id, unrelated.id]
     );
+    let overview = store.ledger_overview(browser, owner).await.unwrap();
+    assert_eq!(u64::from(overview.open_requests), after.total);
+    assert_eq!(
+        overview
+            .needs_you
+            .iter()
+            .map(|item| item.request.id)
+            .collect::<Vec<_>>(),
+        [blocking.id, unrelated.id]
+    );
     assert_eq!(
         context(&lab, optional.id).await.item.request.state,
         RequestState::Open
