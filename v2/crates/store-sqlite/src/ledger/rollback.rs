@@ -148,18 +148,34 @@ pub(super) async fn downgrade_agent_timer_receipts(c: &mut super::Conn) {
     .await
     .unwrap();
     let expected = Sha384::digest(include_bytes!(
-        "../../migrations/0136_agent_timer_receipts.sql"
+        "../../migrations/0137_agent_timer_terminal_cuts.sql"
     ));
-    assert_eq!(version, 136, "undo later migrations first");
+    assert_eq!(version, 137, "undo later migrations first");
     assert_eq!(checksum.as_slice(), expected.as_slice());
-    let used: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_timer_receipts")
-        .fetch_one(&mut *c)
-        .await
-        .unwrap();
+    let checksum: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=136 AND success=1")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+    assert_eq!(
+        checksum,
+        Sha384::digest(include_bytes!(
+            "../../migrations/0136_agent_timer_receipts.sql"
+        ))
+        .to_vec()
+    );
+    let used: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM agent_timer_receipts)
+              + (SELECT count(*) FROM agent_timer_terminal_cuts)",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
     assert_eq!(used, 0, "historical fixture must preserve timer receipts");
     sqlx::raw_sql(
-        "DROP TABLE agent_timer_receipts;
-         DELETE FROM _sqlx_migrations WHERE version=136;",
+        "DROP TABLE agent_timer_terminal_cuts;
+         DROP TABLE agent_timer_receipts;
+         DELETE FROM _sqlx_migrations WHERE version IN (136,137);",
     )
     .execute(c)
     .await

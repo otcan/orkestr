@@ -2,10 +2,12 @@ use super::*;
 use crate::history_import::timers::{
     authority::DurableTimerEnable, TimerControl, TimerControlRequest, TimerEnableRequest,
 };
-use orkestr_v2_contracts::{
-    ledger::{LedgerCommand, LedgerCommandEnvelope, TaskCheckpoint, TaskCreate},
-    ExecutionControlRequest,
-};
+use orkestr_v2_contracts::{ExecutionControlRequest, InputAuthor, MessageInput};
+
+#[path = "stopped/ledger.rs"]
+mod ledger;
+#[path = "stopped/owner_request.rs"]
+mod owner_request;
 
 async fn stop(f: &Case, c: &ConversationId, busy: ProviderAdmission) {
     let status = f
@@ -374,101 +376,4 @@ async fn agent_upsert_and_control_replay_their_original_views_after_owner_stop()
         refused("agent_timer_owner_stopped")
     );
     finish(&f, &c, &after, "Done.", "replay").await;
-}
-
-#[tokio::test]
-async fn stopped_ledger_work_fences_a_timer_with_a_new_label_schedule_and_instruction() {
-    let f = setup().await;
-    let c = f.conversation.clone();
-    let g = grant(&f, &c).await;
-    let browser = format!("browser:{}", Uuid::new_v4().simple());
-    f.store.save_session(&browser, &f.owner).await.unwrap();
-    f.store
-        .ledger_enroll(&browser, &f.owner, &c, true)
-        .await
-        .unwrap();
-
-    let (_, turn) = asking_turn(&f, &c, "task-start").await;
-    let receipt = f
-        .store
-        .ledger_agent_command(
-            &g,
-            &c,
-            &LedgerCommandEnvelope {
-                command_id: "task-start".into(),
-                command: LedgerCommand::TaskCreate(TaskCreate {
-                    task_key: "report".into(),
-                    title: "Synthetic report".into(),
-                    outcome: "Publish a report.".into(),
-                    acceptance: "All tables are present.".into(),
-                    priority: None,
-                    deadline_ms: None,
-                    deadline_timezone: None,
-                    parent_task_id: None,
-                    lifecycle: None,
-                    registration: None,
-                }),
-            },
-        )
-        .await
-        .unwrap();
-    let task = receipt.task.unwrap().id;
-    let due = now_ms() + DAY;
-    let watcher = f
-        .store
-        .create_agent_timer(
-            &g,
-            &c,
-            &upsert("report", "Report check", due, "Check the report."),
-        )
-        .await
-        .unwrap()
-        .timer
-        .namespace;
-    finish(&f, &c, &turn, "Set.", "task-start").await;
-
-    let checkpoint = |command: &str, text: &str| LedgerCommandEnvelope {
-        command_id: command.into(),
-        command: LedgerCommand::TaskCheckpoint(TaskCheckpoint {
-            task_id: task,
-            expected_revision: None,
-            checkpoint: text.into(),
-            next_step: None,
-        }),
-    };
-    let stopped = owner_turn(&f, &c, "report-in-progress").await;
-    f.store
-        .ledger_agent_command(
-            &g,
-            &c,
-            &checkpoint("report-in-progress", "Checking the tables."),
-        )
-        .await
-        .unwrap();
-    stop(&f, &c, stopped).await;
-
-    let later = owner_turn(&f, &c, "report-revisited").await;
-    f.store
-        .ledger_agent_command(
-            &g,
-            &c,
-            &checkpoint("report-revisited", "Revisiting the report."),
-        )
-        .await
-        .unwrap();
-    let replacement = upsert(
-        "replacement",
-        "Validate tables",
-        due + 60_000,
-        "Ensure every table is present.",
-    );
-    assert_eq!(
-        f.store.upsert_agent_timer(&g, &c, &replacement).await,
-        refused("agent_timer_owner_stopped")
-    );
-    assert_eq!(
-        f.store.agent_timers(&g, &c).await.unwrap().timers[0].namespace,
-        watcher
-    );
-    finish(&f, &c, &later, "Done.", "report-revisited").await;
 }

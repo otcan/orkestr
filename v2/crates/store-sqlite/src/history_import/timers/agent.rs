@@ -356,7 +356,7 @@ pub(crate) async fn agent_timer_reschedule(
         request_key,
         run_id,
     } = edit;
-    owner_stop::check(
+    let owner_renewal = owner_stop::check(
         tx,
         owner,
         conversation,
@@ -416,8 +416,9 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
-    let can_renew = stop_current(tx, owner, namespace, generation, conversation).await?;
-    if same_instruction || (has_authority && (unfinished || !can_renew)) {
+    let can_renew =
+        owner_renewal || stop_current(tx, owner, namespace, generation, conversation).await?;
+    if !owner_renewal && (same_instruction || (has_authority && (unfinished || !can_renew))) {
         let schedule_unchanged =
             state == TimerState::Enabled && current.get::<String, _>("schedule_json") == encoded;
         if same_instruction && schedule_unchanged {
@@ -473,7 +474,7 @@ pub(crate) async fn agent_timer_reschedule(
             .execute(&mut **tx).await.map_err(db)?;
         return Ok(true);
     }
-    // A new generation needs live scheduler authority and no unfinished runs.
+    // A new generation needs live or renewed scheduler authority and no unfinished runs.
     if !can_renew {
         return Err(AgentTimerRefusal::Ended);
     }

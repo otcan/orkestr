@@ -159,6 +159,19 @@ pub(super) async fn control_in_transaction(
         .bind(state).bind(rev).bind(generation).bind(owner.to_string()).bind(request.namespace.to_string()).execute(&mut **tx).await.map_err(unavailable)?;
     sqlx::query("INSERT INTO dormant_timer_controls(owner_id,namespace,request_key,semantic_digest,action,receipt_revision,generation) VALUES(?,?,?,?,?,?,?)")
         .bind(owner.to_string()).bind(request.namespace.to_string()).bind(&request.request_key).bind(digest).bind(action).bind(rev).bind(generation).execute(&mut **tx).await.map_err(unavailable)?;
+    if matches!(request.action, TimerControl::Stop) {
+        sqlx::query(
+            "INSERT INTO agent_timer_terminal_cuts(owner_id,namespace,scope_sequence)
+             SELECT g.owner_id,g.namespace,c.sequence FROM dormant_timer_targets g
+             JOIN conversations c ON c.owner_id=g.owner_id AND c.id=g.conversation_id
+             WHERE g.owner_id=? AND g.namespace=?",
+        )
+        .bind(owner.to_string())
+        .bind(request.namespace.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+    }
     let result = receipt(&row(tx, owner, request.namespace).await?)?;
     Ok(result)
 }
