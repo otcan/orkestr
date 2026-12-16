@@ -1,13 +1,26 @@
-use super::{unavailable, Conn, Result};
+use super::{binding::discussion, binding_text::body, unavailable, Conn, Result};
 use crate::intake::{contains_relay_note, message_origin};
-use orkestr_v2_contracts::InputDisposition;
+use orkestr_v2_contracts::{ledger::HISTORICAL_QUESTION_KEY_PREFIX, InputDisposition};
 use std::collections::BTreeMap;
+
+#[derive(Default, serde::Serialize)]
+pub(super) struct ChatTimes {
+    chat_ms: Option<i64>,
+    reply_ms: Option<i64>,
+}
+
+fn historical_request() -> String {
+    format!("r.delivery='web_only' AND r.request_key GLOB '{HISTORICAL_QUESTION_KEY_PREFIX}*'")
+}
 
 /// A later owner chat message clears the information reminder. Explicit
 /// decisions still use the request and its current revision.
-pub(super) fn reminder_needed(last_chat_ms: &str) -> String {
+pub(super) fn reminder_needed(chat_times: &str) -> String {
+    let historical = historical_request();
     format!(
-        "NOT (r.kind='information' AND r.state='open' AND coalesce({last_chat_ms},0)>max(r.updated_ms,
+        "NOT (r.kind='information' AND r.state='open' AND coalesce(CASE WHEN {historical}
+          THEN json_extract({chat_times},'$.reply_ms') ELSE json_extract({chat_times},'$.chat_ms') END,0)
+          >max(r.updated_ms,
           coalesce((SELECT s.created_ms FROM ledger_request_sources s
             WHERE s.owner_id=r.owner_id AND s.request_id=r.id AND s.request_revision=r.revision),0),
           coalesce((SELECT a.resurfaced_ms FROM ledger_work_attention a
@@ -21,27 +34,36 @@ pub(super) async fn latest(
     c: &mut Conn,
     owner: &str,
     thread: Option<&str>,
-) -> Result<BTreeMap<String, i64>> {
-    let threads: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT conversation_id,min(updated_ms) FROM ledger_requests
-         WHERE owner_id=?1 AND state='open' AND kind='information'
-           AND (?2 IS NULL OR conversation_id=?2) GROUP BY conversation_id",
-    )
+) -> Result<BTreeMap<String, ChatTimes>> {
+    let historical = historical_request();
+    let threads: Vec<(String, i64, bool)> = sqlx::query_as(&format!(
+        "SELECT r.conversation_id,min(r.updated_ms),max({historical}) FROM ledger_requests r
+         WHERE r.owner_id=?1 AND r.state='open' AND r.kind='information'
+           AND (?2 IS NULL OR r.conversation_id=?2) GROUP BY r.conversation_id",
+    ))
     .bind(owner)
     .bind(thread)
     .fetch_all(&mut *c)
     .await
     .map_err(unavailable)?;
     let mut latest = BTreeMap::new();
-    for (thread, since) in threads {
-        if let Some(at) = newest_chat(c, owner, &thread, since).await? {
-            latest.insert(thread, at);
+    for (thread, since, has_historical) in threads {
+        let times = newest_chat(c, owner, &thread, since, has_historical).await?;
+        if times.chat_ms.is_some() {
+            latest.insert(thread, times);
         }
     }
     Ok(latest)
 }
 
-async fn newest_chat(c: &mut Conn, owner: &str, thread: &str, since: i64) -> Result<Option<i64>> {
+async fn newest_chat(
+    c: &mut Conn,
+    owner: &str,
+    thread: &str,
+    since: i64,
+    has_historical: bool,
+) -> Result<ChatTimes> {
+    let mut times = ChatTimes::default();
     let mut before = i64::MAX;
     loop {
         let candidate: Option<(i64, String, String, bool, i64)> = sqlx::query_as(
@@ -69,11 +91,21 @@ async fn newest_chat(c: &mut Conn, owner: &str, thread: &str, since: i64) -> Res
         .await
         .map_err(unavailable)?;
         let Some((sequence, key, text, whatsapp, accepted)) = candidate else {
-            return Ok(None);
+            break;
         };
-        if matches!(message_origin(&key), "web" | "api") && !contains_relay_note(&text, whatsapp) {
-            return Ok(Some(accepted));
-        }
         before = sequence;
+        if matches!(message_origin(&key), "web" | "api") && !contains_relay_note(&text, whatsapp) {
+            times.chat_ms.get_or_insert(accepted);
+            if !has_historical {
+                break;
+            }
+            // A clarification on an adopted question keeps its exact source
+            // available in Needs you. Look for an actual reply behind it.
+            if !discussion(if whatsapp { body(&text) } else { &text }) {
+                times.reply_ms = Some(accepted);
+                break;
+            }
+        }
     }
+    Ok(times)
 }
