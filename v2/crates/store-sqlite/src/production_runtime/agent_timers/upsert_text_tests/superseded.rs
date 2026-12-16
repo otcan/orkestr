@@ -29,11 +29,13 @@ async fn releasing_a_platform_hold_cannot_restore_superseded_timer_text() {
         .request_cancel(&f.owner, &busy.run.run_id, "isolated-runtime-shutdown")
         .await
         .unwrap();
-    sqlx::query("UPDATE production_cancellations SET request_key='platform/' || request_key WHERE run_id=?")
-        .bind(busy.run.run_id.to_string())
-        .execute(&f.store.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE production_cancellations SET request_key='platform/' || request_key WHERE run_id=?",
+    )
+    .bind(busy.run.run_id.to_string())
+    .execute(&f.store.pool)
+    .await
+    .unwrap();
     let stopped = ProviderAdmission {
         run: cancel.new_fenced_admission,
         binding: busy.binding.clone(),

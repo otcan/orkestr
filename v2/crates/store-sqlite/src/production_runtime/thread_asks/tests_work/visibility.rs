@@ -200,7 +200,11 @@ async fn authority_changes_hide_fresh_receiver_state_but_keep_acceptance_and_own
         assert_eq!(view.state, ThreadHandoffState::Accepted, "{cut}");
         assert_eq!(view.responsible_conversation_id, f.target, "{cut}");
         assert_eq!(view.receiver_task_id, Some(receiver.id), "{cut}");
-        assert_eq!(view.receiver_task_revision, Some(receiver.revision), "{cut}");
+        assert_eq!(
+            view.receiver_task_revision,
+            Some(receiver.revision),
+            "{cut}"
+        );
         assert!(view.decision_run_id.is_some(), "{cut}");
         assert_eq!(view.receiver_task_lifecycle, None, "{cut}");
         assert_eq!(view.receiver_task_control, None, "{cut}");
