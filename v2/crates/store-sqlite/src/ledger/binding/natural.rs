@@ -339,7 +339,7 @@ pub(super) async fn web(
     .await
 }
 
-pub(super) fn discussion(words: &str) -> bool {
+pub(in crate::ledger) fn discussion(words: &str) -> bool {
     let words = words.trim().trim_end_matches(['.', '!']).to_lowercase();
     words.contains('?')
         || [

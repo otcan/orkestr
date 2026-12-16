@@ -237,10 +237,13 @@ async fn project(
     })
     .await?;
     let mut summary = thread.summary;
+    let chat_answers =
+        super::super::needs_you_chat::answered(c, owner, Some(&row.conversation_id)).await?;
     let cards: i64 = sqlx::query_scalar(&sql::card_count())
         .bind(owner)
         .bind(now)
         .bind(&row.conversation_id)
+        .bind(chat_answers)
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;

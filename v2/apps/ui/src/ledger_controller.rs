@@ -2,7 +2,9 @@
 use crate::ledger_post::{self, AnswerSend, ObservedSend, Pending, Send};
 use crate::transport::{self, Failure};
 use dioxus::prelude::*;
-use orkestr_v2_contracts::ledger::{NeedsYouSnapshot, ResponseValidation};
+use orkestr_v2_contracts::ledger::{
+    NeedsYouSnapshot, RequestKind, RequestState, ResponseValidation,
+};
 use orkestr_v2_ui::{ledger, session_scope::SessionScope, thread_answer::ThreadAnswer};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -13,12 +15,25 @@ const FALLBACK_MS: u32 = 60_000;
 #[derive(Clone, Copy)]
 pub struct LedgerRequests {
     pub snapshot: Signal<Option<ledger::NeedsYou>>,
+    pub refresh: Signal<u64>,
     pub read_error: Signal<String>,
     pub alerts: Signal<Option<orkestr_v2_contracts::operator_alerts::AlertSnapshot>>,
     pub alerts_error: Signal<String>,
 }
 
 impl LedgerRequests {
+    pub fn owner_message_admitted(mut self, thread: &str) {
+        let has_question = self.snapshot.peek().as_ref().is_some_and(|list| {
+            list.items(thread).iter().any(|item| {
+                item.request.kind == RequestKind::Information
+                    && item.request.state == RequestState::Open
+            })
+        });
+        if has_question {
+            self.refresh += 1;
+        }
+    }
+
     pub fn needs_you_count(self, now_ms: i64) -> u64 {
         self.snapshot.read().as_ref().map_or(0, |list| {
             list.threads()
@@ -77,7 +92,7 @@ pub fn use_ledger(
     let clock = crate::message_time_view::use_now();
     let mut busy = use_signal(BTreeSet::<String>::new);
     let mut feedback = use_signal(Vec::<Feedback>::new);
-    let mut refresh = use_signal(|| 0_u64);
+    let mut refresh = requests.refresh;
     let jump_to = use_signal(|| None::<String>);
     let initial = use_context::<crate::InitialRoute>().0.peek().clone();
     let thread_request = use_signal(|| match initial {

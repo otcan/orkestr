@@ -62,7 +62,13 @@ fn fit_card_bytes(items: &mut Vec<NeedsYouRequest>) -> Result<()> {
     Ok(())
 }
 
-async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYouRequest>> {
+async fn needs_you(
+    c: &mut Conn,
+    owner: &str,
+    order: &str,
+    chat_answers: &str,
+) -> Result<Vec<NeedsYouRequest>> {
+    let reminder = super::needs_you_chat::reminder_needed("?3");
     let rows = sqlx::query(&format!(
         "{UNLISTED_CONVERSATIONS}
          SELECT r.*,t.title AS task_title,t.number AS task_number,d.name AS conversation_title,
@@ -71,10 +77,11 @@ async fn needs_you(c: &mut Conn, owner: &str, order: &str) -> Result<Vec<NeedsYo
          LEFT JOIN ledger_tasks t ON t.id=r.task_id AND t.owner_id=r.owner_id
          LEFT JOIN conversation_directory d ON d.conversation_id=r.conversation_id AND d.owner_id=r.owner_id
          {GOAL_REVIEW_JOIN}
-         {NEEDS_YOU} ORDER BY {order} LIMIT ?2"
+         {NEEDS_YOU} AND {reminder} ORDER BY {order} LIMIT ?2"
     ))
         .bind(owner)
         .bind(i64::from(LEDGER_PAGE_MAX))
+        .bind(chat_answers)
         .fetch_all(&mut *c)
         .await
         .map_err(unavailable)?;
@@ -180,16 +187,19 @@ impl Store {
     ) -> Result<NeedsYouSnapshot> {
         let mut tx = self.ledger_owner_scope(credential, owner, false).await?;
         let me = owner.to_string();
-        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST).await?;
+        let chat_answers = super::needs_you_chat::answered(&mut tx, &me, None).await?;
+        let mut items = needs_you(&mut tx, &me, OLDEST_FIRST, &chat_answers).await?;
         attach_question_anchors(&mut tx, &me, &mut items).await?;
         fit_card_bytes(&mut items)?;
+        let reminder = super::needs_you_chat::reminder_needed("?2");
         let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
             "{UNLISTED_CONVERSATIONS}
              SELECT r.conversation_id,count(*),count(g.id) FILTER (WHERE r.blocking=0)
              FROM ledger_requests r {GOAL_REVIEW_JOIN}
-             {NEEDS_YOU} GROUP BY r.conversation_id"
+             {NEEDS_YOU} AND {reminder} GROUP BY r.conversation_id"
         ))
         .bind(&me)
+        .bind(&chat_answers)
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
@@ -224,7 +234,8 @@ impl Store {
         let c: &mut Conn = &mut tx;
         let me = owner.to_string();
         let now = now_ms();
-        let needs_you = needs_you(c, &me, PRIORITY_FIRST)
+        let chat_answers = super::needs_you_chat::answered(c, &me, None).await?;
+        let needs_you = needs_you(c, &me, PRIORITY_FIRST, &chat_answers)
             .await?
             .into_iter()
             .map(|item| NeedsYouItem {
@@ -254,10 +265,12 @@ impl Store {
             let state = DisplayState::parse(&lifecycle).ok_or(ResourceError::Unavailable)?;
             add(state, u32::try_from(n).map_err(unavailable)?);
         }
+        let reminder = super::needs_you_chat::reminder_needed("?2");
         let open_requests: i64 = sqlx::query_scalar(&format!(
-            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU}"
+            "{UNLISTED_CONVERSATIONS} SELECT count(*) FROM ledger_requests r {NEEDS_YOU} AND {reminder}"
         ))
         .bind(&me)
+        .bind(&chat_answers)
         .fetch_one(&mut *c)
         .await
         .map_err(unavailable)?;

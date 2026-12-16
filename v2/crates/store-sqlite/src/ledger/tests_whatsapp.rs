@@ -28,6 +28,7 @@ async fn footer_counts_open_requests_and_keeps_stable_numbers_and_question_dedup
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: closed.id,
             reason: None,
+            expected_request_revision: None,
         }),
     )
     .await

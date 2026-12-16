@@ -156,7 +156,11 @@ impl LedgerCommand {
                     && !c.question.contains(['\r', '\n'])
             }
             Self::RequestAdoptQuestion(c) => c.is_valid(),
-            Self::RequestCancel(c) => c.reason.as_deref().is_none_or(line),
+            Self::RequestCancel(c) => {
+                c.reason.as_deref().is_none_or(line)
+                    && c.expected_request_revision
+                        .is_none_or(|revision| revision > 0)
+            }
             Self::RequestLinkTask(c) => c.is_valid(),
             Self::RequestRespond(c) => {
                 c.expected_request_revision > 0
@@ -464,6 +468,8 @@ pub struct RequestCancel {
     pub request_id: LedgerRequestId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_request_revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

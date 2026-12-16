@@ -187,6 +187,7 @@ fn App() -> Element {
     let open_metrics = use_context_provider(|| host_metrics_panel::OpenHostMetrics(Signal::new(0)));
     let ledger_requests = use_context_provider(|| ledger_controller::LedgerRequests {
         snapshot: Signal::new(None),
+        refresh: Signal::new(0),
         read_error: Signal::new(String::new()),
         alerts: Signal::new(None),
         alerts_error: Signal::new(String::new()),

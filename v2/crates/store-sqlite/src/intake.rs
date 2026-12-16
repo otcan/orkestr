@@ -3,6 +3,7 @@ use orkestr_v2_application::{Admission, IntakeStore, ProjectAdmission};
 
 mod attributed;
 mod coordinator;
+pub(crate) use coordinator::contains_note as contains_relay_note;
 #[cfg(all(test, unix))]
 mod coordinator_tests;
 mod reply_context;

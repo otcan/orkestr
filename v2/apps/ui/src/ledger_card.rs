@@ -2,8 +2,8 @@
 use crate::ledger_controller::LedgerState;
 use dioxus::prelude::*;
 use orkestr_v2_contracts::ledger::{
-    ApprovalDecision, LedgerTaskId, NeedsYouRequest, QuestionAnchor, RequestDelivery, RequestKind,
-    RequestState,
+    ApprovalDecision, LedgerCommand, LedgerTaskId, NeedsYouRequest, QuestionAnchor, RequestCancel,
+    RequestDelivery, RequestKind, RequestState,
 };
 use orkestr_v2_ui::{ledger, route::Route};
 
@@ -124,6 +124,7 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
     let request_for_approval = request.clone();
     let request_for_answer = request.clone();
     let source_for_answer = item.question_anchor.clone();
+    let request_for_clear = request.clone();
     let checkpoint_task = request.task_id.filter(|_| {
         request.kind == RequestKind::Review
             && request
@@ -251,6 +252,27 @@ pub fn RequestControls(item: NeedsYouRequest, source_unavailable: bool) -> Eleme
                         let _ = document::eval("document.getElementById('composer')?.focus();return null;");
                     },
                     "Answer this request"
+                }
+            }
+            if request.kind == RequestKind::Information && !request.blocking && !goal_proposal
+                && request.state == RequestState::Open && !expired
+            {
+                button { class: "ledger-clear-request", r#type: "button", disabled: busy || changed,
+                    onclick: move |_| {
+                        let request = &request_for_clear;
+                        let key = request.id.to_string();
+                        if ledger.busy.peek().contains(&key) || request.revision != *seen.peek() {
+                            return;
+                        }
+                        let command = LedgerCommand::RequestCancel(RequestCancel {
+                            request_id: request.id,
+                            reason: Some("Owner already answered in chat.".into()),
+                            expected_request_revision: Some(request.revision),
+                        });
+                        ledger.send.call((Some(request.conversation_id.to_string()),
+                            (key, request.short_ref.clone(), command)));
+                    },
+                    "Already answered in chat"
                 }
             }
             if changed {

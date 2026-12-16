@@ -2,7 +2,7 @@
 //! one attempt at a time per chat (in order), chats in parallel. Retries back
 //! off, and start again at once when the network returns, the tab becomes
 //! visible, or the owner presses Retry.
-use crate::{beta_bridge, transport};
+use crate::{beta_bridge, ledger_controller::LedgerRequests, transport};
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ConversationId, ExecutionWindowAdmission, ExecutionWindowQueued, ExecutionWindowState,
@@ -81,6 +81,7 @@ pub fn OutboxDriver(
 ) -> Element {
     let owner = session_scope.read().generation();
     let mut outbox = use_context::<Signal<Outbox>>();
+    let ledger_requests = use_context::<LedgerRequests>();
     let mut restored = use_signal(|| false);
     let mut mounted = use_signal(|| true);
     use_drop(move || mounted.set(false));
@@ -141,7 +142,8 @@ pub fn OutboxDriver(
                     }
                     let (csrf, flying) = (csrf.clone(), flying.clone());
                     spawn(async move {
-                        let result = attempt(target, &csrf, outbox, &current).await;
+                        let result =
+                            attempt(target, &csrf, outbox, ledger_requests, &current).await;
                         flying.borrow_mut().remove(&slot);
                         if result.is_err() && current() {
                             onexpired.call(());
@@ -166,6 +168,7 @@ async fn attempt(
     target: Target,
     csrf: &str,
     mut outbox: Signal<Outbox>,
+    ledger_requests: LedgerRequests,
     current: &impl Fn() -> bool,
 ) -> Result<(), Expired> {
     let now = now_ms().await;
@@ -180,6 +183,11 @@ async fn attempt(
         return Ok(());
     }
     let outcome = outcome?;
+    if let Target::Native(thread) = &target {
+        if item.receipt.is_none() && matches!(outcome, Outcome::Saved(_) | Outcome::Sent { .. }) {
+            ledger_requests.owner_message_admitted(thread);
+        }
+    }
     let now = now_ms().await;
     outbox.write().apply(&item.key, outcome, now);
     Ok(())

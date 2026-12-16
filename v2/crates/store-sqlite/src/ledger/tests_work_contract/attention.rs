@@ -63,10 +63,10 @@ async fn owner_input(lab: &Lab, key: &str, words: &str) -> Uuid {
 }
 
 #[tokio::test]
-async fn optional_ignored_question_becomes_dormant_without_an_answer_or_new_work() {
+async fn optional_ignored_choice_becomes_dormant_without_an_answer_or_new_work() {
     let lab = Lab::new().await;
     let task = lab.task("sample").await;
-    let mut draft = ask("optional-sample", Some(task));
+    let mut draft = super::super::tests_binding::choice("optional-sample", Some(task));
     draft.blocking = false;
     let question = lab
         .agent("publish", publish(draft.clone()))

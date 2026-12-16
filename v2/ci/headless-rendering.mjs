@@ -10,6 +10,7 @@ import { submitLogout } from './headless-logout.mjs';
 import { discoveryMode } from './headless-beta.mjs';
 import { verifyIntake } from './headless-intake.mjs';
 import { installIntakeCapture } from './headless-receipt-capture.mjs';
+import { needsYouAfterChat } from './headless-needs-you-after-chat.mjs';
 
 assert.equal(process.env.CI, 'true', 'Run only in isolated CI');
 const home = await mkdtemp(join(tmpdir(), 'orkestr-v2-browser-'));
@@ -158,6 +159,8 @@ try {
     await page.reload({ waitUntil: 'networkidle2' });
     await checkSurface(mode);
   }
+  stage = 'needs-you-after-chat';
+  await needsYouAfterChat(browser, origin, home);
   stage = 'confirmed-sign-out';
   // Deterministically cover the actual unavailable-revocation contract. The
   // first DELETE does not reach the synthetic server; the UI must retain its

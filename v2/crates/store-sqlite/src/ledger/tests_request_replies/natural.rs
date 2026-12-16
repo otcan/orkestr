@@ -4,6 +4,7 @@ use super::*;
 use orkestr_v2_contracts::ReplyTo;
 
 mod negatives;
+mod reminders;
 mod whatsapp;
 
 fn quote_request(key: &str, words: &str, source: Uuid) -> MessageRequest {

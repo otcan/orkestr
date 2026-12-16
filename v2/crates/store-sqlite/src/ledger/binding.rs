@@ -47,6 +47,7 @@ use sqlx::Connection;
 
 mod natural;
 mod numbered;
+pub(super) use natural::discussion;
 pub(crate) use natural::on_admission;
 
 /// One owner message to consider.

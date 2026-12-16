@@ -218,6 +218,7 @@ async fn goal_completion_defers_a_blocked_successor_until_the_recorded_blocker_r
         LedgerCommand::RequestCancel(RequestCancel {
             request_id: request.id,
             reason: Some("The synthetic acceptance was already recorded.".into()),
+            expected_request_revision: None,
         }),
     )
     .await

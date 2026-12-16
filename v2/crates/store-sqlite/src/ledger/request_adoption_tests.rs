@@ -450,6 +450,22 @@ async fn historical_questions_do_not_bind_legacy_thread_messages_as_answers() {
         .request;
     assert_eq!(request.state, RequestState::Open);
     assert_eq!(request.revision, adopted.revision);
+    lab.message(
+        "owner-plain-reply",
+        "Use the PDF format for the sample.",
+        Some(InputAuthor::Owner),
+    )
+    .await;
+    let remaining = lab
+        .store()
+        .ledger_needs_you(lab.case.browser(), lab.case.owner())
+        .await
+        .unwrap();
+    assert!(remaining
+        .items
+        .iter()
+        .any(|item| item.request.id == adopted.id));
+    assert_eq!(lab.count("SELECT count(*) FROM ledger_responses").await, 0);
     lab.finish().await;
 }
 

@@ -137,8 +137,8 @@ pub(in crate::ledger) async fn before_revision(
 }
 
 /// Called after trusted owner intake and response binding in the same writer.
-/// The reply remains intact. An ignored optional question becomes quiet; it
-/// remains open and no approval, rejection, task or continuation is created.
+/// Ignored optional decisions can become quiet. Information reminders keep
+/// their visibility until a scoped answer or a separate attention action.
 pub(crate) async fn on_owner_input(
     c: &mut Conn,
     owner: &str,
@@ -162,6 +162,7 @@ pub(crate) async fn on_owner_input(
          LEFT JOIN ledger_work_attention a ON a.owner_id=r.owner_id AND a.request_id=r.id
           AND a.request_revision=r.revision
          WHERE r.owner_id=?1 AND r.conversation_id=?2 AND r.state='open' AND r.blocking=0
+          AND r.kind<>'information'
           AND (r.expires_ms IS NULL OR r.expires_ms>?3)
           AND coalesce(a.resurfaced_ms,s.created_ms)<?3 AND a.dormant_ms IS NULL
           AND NOT EXISTS(SELECT 1 FROM ledger_responses answer WHERE answer.owner_id=r.owner_id
