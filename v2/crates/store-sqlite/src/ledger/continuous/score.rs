@@ -7,6 +7,8 @@ const UNKNOWN: &str = "continuous_result_unknown";
 pub(super) struct Score {
     pub outcome: IterationOutcome,
     pub audit: IterationAudit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_outcome_change: Option<bool>,
     pub no_progress_passes: u8,
     pub unchanged: bool,
     pub command_digest: Option<String>,
@@ -32,6 +34,7 @@ impl Score {
             Stored::Legacy(outcome) => Self {
                 outcome,
                 audit: IterationAudit::default(),
+                verified_outcome_change: None,
                 no_progress_passes: 0,
                 unchanged: false,
                 command_digest: None,
@@ -49,7 +52,10 @@ impl Score {
 
     pub fn status(&self) -> &'static str {
         match (self.audit.kind, self.no_progress_passes) {
-            (IterationKind::OutcomeDelta, 0) => "Outcome changed",
+            (IterationKind::OutcomeDelta, 0) if self.verified_outcome_change == Some(true) => {
+                "Outcome changed"
+            }
+            (IterationKind::OutcomeDelta, 0) => "Outcome reported",
             (IterationKind::ActionChanged, 0) => "Action changed",
             (IterationKind::Unknown, _) => "Unknown",
             (IterationKind::Measurement, _) => "Measurement only",
@@ -97,6 +103,7 @@ pub(super) async fn evaluate(
         && old_priorities.is_some()
         && metric.as_ref().or(old_metric) == old_metric
         && priorities.as_ref().or(old_priorities) == old_priorities;
+    let mut verified_outcome_change = (audit.kind != IterationKind::Unknown).then_some(false);
     let progress = match audit.kind {
         IterationKind::ActionChanged
             if audit
@@ -129,18 +136,19 @@ pub(super) async fn evaluate(
                 .as_ref()
                 .is_none_or(|value| Some(value) != old_metric) =>
         {
-            // Reported checkpoint prose alone cannot establish an outcome
-            // delta. A concrete changed metric needs a fresh scoped mark.
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks
-                WHERE owner_id=? AND evidence_id=? AND (? OR verified=1))",
+            // A fresh reported checkpoint can establish useful learning.
+            // Verification of a change also needs a canonical outcome mark.
+            let mark: Option<(bool, bool)> = sqlx::query_as(
+                "SELECT verified, verified=1 AND kind IN ('deliverable','blocker_resolution')
+                 FROM ledger_progress_marks WHERE owner_id=? AND evidence_id=?",
             )
             .bind(log.owner)
             .bind(evidence.to_string())
-            .bind(metric.is_some())
-            .fetch_one(&mut *c)
+            .fetch_optional(&mut *c)
             .await
-            .map_err(unavailable)?
+            .map_err(unavailable)?;
+            verified_outcome_change = Some(mark.is_some_and(|(_, outcome)| outcome));
+            mark.is_some_and(|(verified, _)| verified || metric.is_some())
         }
         _ => false,
     };
@@ -213,6 +221,7 @@ pub(super) async fn evaluate(
     }
     Ok(Score {
         outcome,
+        verified_outcome_change,
         audit: IterationAudit {
             kind: audit.kind,
             outcome_metric: metric.or_else(|| old_metric.cloned()),

@@ -290,7 +290,7 @@ async fn audit_second_unchanged_pass_requires_exact_spending_approval() {
     .await;
     let delta = submit(&lab, "outcome-delta", delta).await;
     let changed = status(&lab).await;
-    assert_eq!(changed.status_line.as_deref(), Some("Outcome changed"));
+    assert_eq!(changed.status_line.as_deref(), Some("Outcome reported"));
     assert_eq!(changed.latest.unwrap().no_progress_passes, 0);
     assert_eq!(
         lab.detail(task).await.requests[0].state,
