@@ -138,7 +138,37 @@ DROP TABLE ledger_goal_completion_fences;
 DELETE FROM _sqlx_migrations WHERE version=125;";
 
 #[cfg(test)]
+pub(super) async fn downgrade_agent_timer_receipts(c: &mut super::Conn) {
+    use sha2::{Digest, Sha384};
+
+    let (version, checksum): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT version,checksum FROM _sqlx_migrations WHERE success=1 ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    let expected = Sha384::digest(include_bytes!(
+        "../../migrations/0136_agent_timer_receipts.sql"
+    ));
+    assert_eq!(version, 136, "undo later migrations first");
+    assert_eq!(checksum.as_slice(), expected.as_slice());
+    let used: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_timer_receipts")
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(used, 0, "historical fixture must preserve timer receipts");
+    sqlx::raw_sql(
+        "DROP TABLE agent_timer_receipts;
+         DELETE FROM _sqlx_migrations WHERE version=136;",
+    )
+    .execute(c)
+    .await
+    .unwrap();
+}
+
+#[cfg(test)]
 pub(crate) async fn downgrade_goal_recovery(c: &mut sqlx::SqliteConnection) {
+    downgrade_agent_timer_receipts(c).await;
     crate::model_rejection_rollback::downgrade(c).await;
     downgrade_whatsapp_goals(c).await;
     downgrade_run_plans(c).await;
