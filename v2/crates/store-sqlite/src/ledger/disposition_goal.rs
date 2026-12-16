@@ -127,7 +127,7 @@ pub(super) async fn validate(
             if !held(
                 c,
                 owner,
-                id.parse().map_err(unavailable)?,
+                LedgerTaskId(id.parse().map_err(unavailable)?),
                 Some(&action),
                 &gates,
                 now,
