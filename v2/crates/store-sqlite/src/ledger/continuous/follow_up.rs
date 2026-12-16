@@ -178,14 +178,10 @@ pub(in crate::ledger) async fn decide(
         receipt.note = Some(BUDGET_EXHAUSTED.into());
         return Ok(receipt);
     }
-    if iteration
-        .recovery_hold
-        .as_deref()
-        .is_some_and(|hold| {
-            !(hold == CONTINUOUS_NO_PROGRESS && stopping
-                || hold == BUDGET_EXHAUSTED && (stopping || completing))
-        })
-        || (!completing && !iteration.current(c, owner, &policy, true).await?)
+    if iteration.recovery_hold.as_deref().is_some_and(|hold| {
+        !(hold == CONTINUOUS_NO_PROGRESS && stopping
+            || hold == BUDGET_EXHAUSTED && (stopping || completing))
+    }) || (!completing && !iteration.current(c, owner, &policy, true).await?)
     {
         return Err(ResourceError::Conflict("continuous_iteration_stale"));
     }

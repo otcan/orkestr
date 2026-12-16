@@ -426,12 +426,16 @@ async fn legacy_lifetime_cap_and_old_held_rows_are_retained() {
         let key = format!("legacy-{index}");
         let result = evidence(&lab, goal, task, &key).await;
         let result = submit(&lab, &key, result).await;
-        let decision = lab.agent(&format!("{key}-decide"), next(&result))
+        let decision = lab
+            .agent(&format!("{key}-decide"), next(&result))
             .await
             .unwrap();
         if index == 13 {
             assert!(decision.system_continuation.is_none());
-            assert_eq!(decision.note.as_deref(), Some("continuous_budget_exhausted"));
+            assert_eq!(
+                decision.note.as_deref(),
+                Some("continuous_budget_exhausted")
+            );
             finish(&lab, &key).await;
             break;
         }
@@ -453,7 +457,10 @@ async fn legacy_lifetime_cap_and_old_held_rows_are_retained() {
     }
     let exhausted = status(&lab).await;
     assert_eq!((exhausted.max_wakes, exhausted.wakes_used), (13, 13));
-    assert_eq!(exhausted.hold.as_deref(), Some("continuous_budget_exhausted"));
+    assert_eq!(
+        exhausted.hold.as_deref(),
+        Some("continuous_budget_exhausted")
+    );
     assert!(exhausted.owner_question.is_none());
     assert!(lab.detail(task).await.requests.is_empty());
     sup.retire_timer_supervisor().await.unwrap();
