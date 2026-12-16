@@ -29,7 +29,8 @@ async fn ignored_split_suggestion_stays_quiet_through_the_next_real_timer() {
         )
         .await
         .unwrap();
-    owner_input(&lab, "ignore", "When will the sample be ready?").await;
+    let ignore_key = Uuid::new_v4().to_string();
+    owner_input(&lab, &ignore_key, "What is the weather in the sample city?").await;
     assert!(attention(&lab, suggestion.id).await.dormant);
     lab.case.next_turn(&lab.c, "ignore").await;
     lab.case.finish_turn(&lab.c, "ignore").await;
@@ -150,7 +151,8 @@ async fn ignored_split_suggestion_stays_quiet_through_the_next_real_timer() {
         0
     );
 
-    let owner = owner_input(&lab, "revisit", "Please revisit R-1 with me.").await;
+    let revisit_key = Uuid::new_v4().to_string();
+    let owner = owner_input(&lab, &revisit_key, "Please revisit R-1 with me.").await;
     lab.case.dispatch_next(&lab.c, "revisit").await;
     let applied = lab
         .agent(
