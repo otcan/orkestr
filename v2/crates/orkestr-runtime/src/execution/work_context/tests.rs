@@ -104,8 +104,7 @@ fn input_budget_falls_back_without_truncating_the_owner_message() {
     // One byte less room for the notice, and an input using the entire bound,
     // both need a separate native block. The owner block remains byte-exact.
     for raw in [format!("{raw}x"), "x".repeat(MAX_INPUT_BYTES)] {
-        let (rendered, delivery) =
-            with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
+        let (rendered, delivery) = with_text(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
         assert_eq!(delivery, Delivery::SeparateContext);
         assert_eq!(rendered, raw);
         let input = render(&context, Role::Deep, &raw, raw.clone(), Some(&rules));
