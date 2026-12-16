@@ -299,13 +299,12 @@ async fn a_later_generation_never_uses_a_recorded_text() {
     assert!(texts[1].ends_with("\n\nFresh grant."), "{}", texts[1]);
 }
 
-/// ORK-795 (2026-11-11): the owner's Stop holds the fired input
+/// ORK-795 (2026-11-11): a runtime Stop holds the fired input
 /// behind the stopped turn. That firing never runs, so it is not unfinished:
-/// it used to make every later reschedule `agent_timer_busy` for good. The
-/// Stop still invalidated this generation, so the change takes a new one; the
-/// held firing stays held and only the new generation's firing runs.
+/// it used to make every later reschedule `agent_timer_busy` for good.
+/// Editing the schedule and its text keeps the old firing held.
 #[tokio::test]
-async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
+async fn a_firing_held_by_a_runtime_stop_does_not_block_a_new_generation() {
     let f = setup().await;
     let c = conversation(&f, "text-stop").await;
     let g = grant(&f, &c).await;
@@ -313,7 +312,7 @@ async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
     let first = generation(&f, watcher).await;
     let stopped = owner_turn(&f, &c, "stopped").await;
     fire(&f, watcher, 1).await;
-    // The owner's Stop ends that turn and holds the fired input behind it.
+    // The runtime Stop ends that turn and holds the fired input behind it.
     let cancel = f
         .handle
         .request_cancel(&f.owner, &stopped.run.run_id, "stop")
@@ -374,6 +373,88 @@ async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
         .unwrap();
     assert_eq!(runs, 0, "a stopped firing is never re-run");
     assert_eq!(held_inputs(&f, watcher).await, 1);
+}
+
+#[tokio::test]
+async fn owner_stop_fences_agent_timer_replacement_even_with_a_new_key() {
+    let f = setup().await;
+    let c = conversation(&f, "owner-stop-edit").await;
+    let g = grant(&f, &c).await;
+    let watcher = armed_watcher(&f, &c, &g).await;
+    let original = generation(&f, watcher).await;
+    let busy = owner_turn(&f, &c, "before-stop").await;
+    let status = f
+        .handle
+        .execution_run_status_authenticated(&f.token, &c, &busy.run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, stop) = f
+        .handle
+        .stop_execution_control_authenticated_holding(
+            &f.token,
+            &c,
+            &orkestr_v2_contracts::ExecutionControlRequest {
+                run_id: busy.run.run_id,
+                expected_revision: status.revision,
+                expected_control_revision: status.control_revision,
+                request_key: "owner-stop".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    let stopped = ProviderAdmission {
+        run: stop.new_fenced_admission,
+        binding: busy.binding,
+    };
+    f.handle
+        .append_provider_event(
+            &f.owner,
+            &stopped,
+            &input(&stopped, 1, ProviderEvent::Stopped),
+        )
+        .await
+        .unwrap();
+
+    let later = owner_turn(&f, &c, "unrelated-question").await;
+    let replacement = upsert("replace", " watcher ", now_ms() + DAY, "Updated check.");
+    assert_eq!(
+        f.store.upsert_agent_timer(&g, &c, &replacement).await,
+        refused("agent_timer_owner_stopped")
+    );
+    assert_eq!(
+        f.store
+            .control_agent_timer(
+                &g,
+                &c,
+                watcher,
+                &control("cancel", AgentTimerOperation::Cancel, None)
+            )
+            .await,
+        refused("agent_timer_owner_stopped")
+    );
+    assert_eq!(
+        f.store.create_agent_timer(&g, &c, &replacement).await,
+        refused("agent_timer_owner_stopped")
+    );
+    assert_eq!(agent_rows(&f, &c).await, 1);
+    assert_eq!(generation(&f, watcher).await, original);
+    assert_eq!(updates(&f, watcher).await, 0);
+    let independent = upsert(
+        "independent",
+        "Independent review",
+        now_ms() + DAY,
+        "Review.",
+    );
+    assert!(
+        f.store
+            .create_agent_timer(&g, &c, &independent)
+            .await
+            .unwrap()
+            .changed
+    );
+    finish(&f, &c, &later, "Done.", "unrelated-question").await;
 }
 
 #[path = "upsert_text_tests/superseded.rs"]

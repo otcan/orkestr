@@ -36,8 +36,8 @@ pub enum AgentTimerRefusal {
     Ended,
     Dormant,
     OwnerPaused,
-    /// An upsert needs a new generation (a Stop invalidated this one) while
-    /// one of the timer's runs is unfinished (it would fence that run).
+    OwnerStopped,
+    /// An upsert would fence an unfinished run by issuing a new generation.
     Busy,
     Unavailable,
 }
@@ -56,6 +56,7 @@ impl AgentTimerRefusal {
             Self::Ended => "agent_timer_ended",
             Self::Dormant => "agent_timer_dormant",
             Self::OwnerPaused => "agent_timer_owner_paused",
+            Self::OwnerStopped => "agent_timer_owner_stopped",
             Self::Busy => "agent_timer_busy",
             Self::Unavailable => "agent_timer_unavailable",
         }
@@ -224,6 +225,26 @@ pub(crate) async fn agent_timer_create(
             Err(AgentTimerRefusal::Conflict)
         };
     }
+    let revoked = super::input::stop_revoked("t.owner_id", "t.conversation_id", "g.stop_sequence");
+    let stopped: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM agent_timers a
+         JOIN dormant_timers t ON t.owner_id=a.owner_id AND t.namespace=a.namespace
+         JOIN dormant_timer_targets target ON target.owner_id=t.owner_id AND target.namespace=t.namespace
+         LEFT JOIN dormant_timer_input_guards g ON g.owner_id=t.owner_id AND g.namespace=t.namespace
+            AND g.generation=t.generation AND g.conversation_id=t.conversation_id
+         WHERE a.owner_id=? AND a.conversation_id=? AND t.conversation_id=a.conversation_id
+           AND lower(trim(target.label))=lower(?)
+           AND (t.state='stopped' OR (t.state IN ('enabled','exhausted') AND {revoked})))"
+    ))
+    .bind(owner.to_string())
+    .bind(conversation.to_string())
+    .bind(new.label)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if stopped {
+        return Err(AgentTimerRefusal::OwnerStopped);
+    }
     let now_ms = store_clock(tx).await?;
     let receipt = import_for_in(
         tx,
@@ -314,11 +335,9 @@ pub(crate) async fn agent_timer_by_label(
 ///   recorded for this generation's next firing (`instruction_update`). That
 ///   admitted run is untouched. Unstarted old inputs are retired; a text-only
 ///   edit schedules one replacement through the existing timer supervisor.
-/// - otherwise the timer is disabled, edited and enabled again under a new
-///   generation with the new instruction, which is refused (`Busy`) while
-///   one of its runs is still queued or running (an owner Stop already invalidated
-///   this generation, so it cannot be edited in place). A firing the Stop
-///   held is neither: it never runs, so it does not block the new generation.
+/// - otherwise a current timer can be disabled, edited and enabled under a
+///   new generation if none of its runs is unfinished.
+/// An owner Stop requires the owner to restore authority before an agent edit.
 pub(crate) async fn agent_timer_reschedule(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
@@ -339,6 +358,9 @@ pub(crate) async fn agent_timer_reschedule(
         return Err(AgentTimerRefusal::Ended);
     }
     let generation: i64 = current.get("generation");
+    if !super::input::stop_current(tx, owner, namespace, generation, conversation).await? {
+        return Err(AgentTimerRefusal::OwnerStopped);
+    }
     let encoded = schedule::encode(schedule)?;
     let digest = super::timer_source_digest(&TimerImportRequest {
         namespace,
@@ -356,9 +378,6 @@ pub(crate) async fn agent_timer_reschedule(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    // No owner Stop since this generation's enable; a system Stop does not count.
-    let stop_current =
-        super::input::stop_current(tx, owner, namespace, generation, conversation).await?;
     // Runs of this timer still in progress, in any generation. A held firing
     // (an owner Stop, a retirement, a cancelled claim) never runs again, so it
     // is not in progress: counting it made the timer busy for good (ORK-795).
@@ -378,7 +397,7 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
-    if stop_current && (same_instruction || (unfinished && has_authority)) {
+    if same_instruction || (unfinished && has_authority) {
         let schedule_unchanged =
             state == TimerState::Enabled && current.get::<String, _>("schedule_json") == encoded;
         if same_instruction && schedule_unchanged {
@@ -531,6 +550,18 @@ pub(crate) async fn agent_timer_control(
         AgentTimerOperation::Cancel => {
             if !live {
                 return Ok(false);
+            }
+            if facts.created_by_agent
+                && !super::input::stop_current(
+                    tx,
+                    owner,
+                    namespace,
+                    receipt.generation,
+                    conversation,
+                )
+                .await?
+            {
+                return Err(AgentTimerRefusal::OwnerStopped);
             }
             super::control::control_in_transaction(
                 tx,
