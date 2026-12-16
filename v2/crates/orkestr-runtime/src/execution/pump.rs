@@ -108,7 +108,18 @@ impl Provider for CodexOutput {
             Ok(Output::Frame(bytes)) => {
                 let bytes = match self.broker.as_mut() {
                     Some(broker) => match broker.receive(&bytes) {
-                        Ok(Some(frame)) => frame.to_string().into_bytes(),
+                        Ok(Some(frame)) => {
+                            let rejection = ["/error/class", "/params/turn/error/class"]
+                                .iter()
+                                .any(|path| {
+                                    frame.pointer(path).and_then(serde_json::Value::as_str)
+                                        == Some("model_unavailable")
+                                });
+                            if rejection && !broker.turn_side_effect_free() {
+                                self.stream.fence_model_replay();
+                            }
+                            frame.to_string().into_bytes()
+                        }
                         Ok(None) => {
                             if serde_json::from_slice::<serde_json::Value>(&bytes)
                                 .ok()

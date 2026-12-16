@@ -596,6 +596,53 @@ answers that switching is not configured. The tool keeps its own record and
 coordination log; the adapter also writes one `SWITCH orkestr-v2-wa-adapter
 conversation=... exit=... args=...` line to stderr per call and refusal.
 
+A Codex model rejection on a verified owner's Deep turn can trigger one
+automatic retry. Core closes the failed window using its normal custody and
+lease checks. If the broker proved that the attempt did no work, the adapter
+uses the root switch tool to restore the previous same-provider override from
+the current switch record, or clears it to Core's default. The retry opens a
+successor window and the chat receives a switch-back notice through the
+ordinary export path. This resets the model setting for the whole chat and
+the setting persists until changed again. An unavailable fallback, a refused reset or a second
+model rejection settles the input. The adapter records one operator alert per
+chat and rejected model per hour in its binding ledger and health output.
+
+### Shipping model-unavailable recovery
+
+Ship the Codex, Claude and Worker broker packages together. Each package
+pins `v2/provider-broker/protocol.py` in its `codex-package.json`,
+`claude-package.json` or `worker-package.json`. Deploy those packages, Core
+and its Rust Runtime, UI, and the `v2/compat/v1_runtime` adapter in the same
+V2 release train. Apply migration `0135_model_unavailable.sql` after the
+earlier train migrations and before Core starts writing the new failure class.
+The adapter needs Core to expose that class and the broker to supply correlated
+rejection evidence. Merge the
+checksum-pinned down-step before release preparation. Use it only while
+there are zero `model_unavailable` rows.
+Once any such row exists, use the train rollback and its retained snapshot.
+
+Run the feature canary in a dedicated hidden conversation outside the
+train's `zz-canary` pool. On a managed train host, use
+`/var/lib/orkestr-v2-canary/state.json` to confirm that the conversation ID
+is outside the pool before introducing test state.
+
+- Verify one chat-wide reset and one retry when Core closes a rejected Deep
+  window. Check the owner notice and confirm that a second rejection settles
+  the input.
+- Exercise a failed window that enters `reconciliation_required`. Measure
+  from the first observed rejection and confirm that Core closes the window
+  and that the adapter exits reconciliation before its 150-second limit.
+  If the window is still unconfirmed at the deadline, the adapter settles the
+  input with `window_close_unconfirmed` on its next observation and performs
+  zero resets or retries. Verify that a subsequent input can proceed after
+  Core closes the original window.
+- Use the offline deadline hook to hold the synthetic window in
+  `reconciliation_required` and check both sides of the limit without sleeping.
+
+  ```sh
+  python3 -B -m unittest v2.compat.v1_runtime.tests.test_model_recovery.ModelRecoveryTests.test_window_close_deadline_settles_without_reset_or_retry
+  ```
+
 ## Delivery acknowledgement
 
 `GET /threads/<id>/messages` lists, oldest first, every **unsettled** input and

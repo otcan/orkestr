@@ -62,6 +62,7 @@ struct Abandon {
     /// The owner can read and accept it: it keeps the acceptance grace.
     acceptable: bool,
     worker: bool,
+    fast: bool,
 }
 
 struct Plan {
@@ -89,6 +90,7 @@ struct Turns {
     prior_session: String,
     provenance_exists: bool,
     abandon: Vec<Abandon>,
+    rejected_model_with_only_fast_proposals: bool,
     fail: Vec<Fail>,
     release: Vec<String>,
     /// Read-only parallel Deep slot runs whose input goes back to the writer
@@ -325,9 +327,12 @@ fn startup_allowed(plan: &Plan, actor: Actor) -> Result<()> {
         return Err(RuntimeStoreError::Fenced);
     }
     // The server's immediate recovery of a window whose process is provably
-    // gone may close it before the deadline, but never abandons a run: that
-    // stays the owner's decision or the deadline's.
-    if actor == Actor::Server && !plan.public.abandoned_run_ids.is_empty() {
+    // gone may close it before the deadline. After Deep rejected its model,
+    // a legacy Fast proposal with no live Fast scope is unreadable. Allow
+    // only those proposals to be released as part of this failed closure.
+    let can_release_fast = matches!(&plan.kind, Kind::Turns(turns)
+        if turns.rejected_model_with_only_fast_proposals);
+    if actor == Actor::Server && !plan.public.abandoned_run_ids.is_empty() && !can_release_fast {
         return Err(RuntimeStoreError::Fenced);
     }
     Ok(())

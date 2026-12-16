@@ -17,7 +17,7 @@ import sys
 # without them /switch answers that switching is not configured here.
 TOOL_ENV = "ORKESTR_V2_ADAPTER_MODEL_SWITCH"
 RECORDS_ENV = "ORKESTR_V2_ADAPTER_MODEL_SWITCH_RECORDS"
-TIMEOUTS = {"status": 45, "dry": 90, "apply": 180}
+TIMEOUTS = {"status": 45, "dry": 90, "apply": 180, "recovery": 45}
 CATALOG_REFUSED = 5
 PLAN_ROW = re.compile(r"^  (.+?)\s+(\S+) -> (\S+)(.*)$")
 

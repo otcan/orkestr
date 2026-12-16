@@ -198,6 +198,8 @@ class Ledger:
             initialize_fast_watch(db)
             from .recovery import initialize as initialize_recovery
             initialize_recovery(db)
+            from .model_recovery import initialize as initialize_model_recovery
+            initialize_model_recovery(db)
             from .input_revisions import initialize as initialize_input_revisions
             initialize_input_revisions(db)
             version = db.execute("SELECT value FROM ledger_meta WHERE key='schema'").fetchone()
@@ -640,7 +642,7 @@ class Ledger:
             data["phase"] = "completed"
             self._settle(db, data, outcome)
 
-    def refuse(self, data, reason, alert=False, notice=None, level="ALERT"):
+    def refuse(self, data, reason, alert=False, notice=None, level="ALERT", alert_model=None):
         """Close an input that will not get a reply, with a visible owner notice.
 
         The notice is exported as the input's final reply, so V1 delivers it
@@ -648,6 +650,7 @@ class Ledger:
         are no longer held behind it. Nothing is resent to Rust. With `alert`
         the input also keeps a terminal `stalled` marker (`failed` set), which
         the operator stall watch reports once although the input is completed.
+        A model alert claims its chat cooldown in that same transaction.
         """
         reason = str(reason)[:200] or "refused"
         with self.connect() as db:
@@ -692,6 +695,9 @@ class Ledger:
                 message["text"] += notices.render(lang, "steered", count=riding)
             data["notice_language"] = lang  # Audit only; the export shape is unchanged.
             data.pop("blocked", None)
+            if alert_model is not None:
+                from .model_recovery import claim_alert
+                alert = claim_alert(db, alert_model, time.time())
             if alert:
                 now = time.time()
                 data["stalled"] = {"at": now, "phase": data.get("phase"), "since": arrived(data, now), "failed": reason}
