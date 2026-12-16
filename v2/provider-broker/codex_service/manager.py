@@ -229,6 +229,10 @@ class Manager:
         if operation == 'workspace_attest':
             from .workspace_setup import dispatch
             return dispatch(self,request,descriptors)
+        if operation == 'provider_model_catalog':
+            from .model_catalog import models
+            return {"ok": True, "receipt": self.ledger.status(request["conversation_id"]),
+                    "model_catalog": {"models": models(self.package)}}
         if operation.startswith('provider_'):
             from .provider_login import dispatch
             return dispatch(self,request)

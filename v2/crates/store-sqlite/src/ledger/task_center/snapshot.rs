@@ -97,9 +97,10 @@ pub(super) async fn scan(c: &mut Conn, owner: &str, now: i64) -> Result<(Counter
         .map_err(unavailable)?;
     hash.update(last_event.to_le_bytes());
     let last_goal_event: i64 = sqlx::query_scalar(
-        "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=?1",
+        "SELECT coalesce(max(sequence),0) FROM ledger_goal_events WHERE owner_id=? AND event<>?",
     )
     .bind(owner)
+    .bind(crate::conversation_resources::goal_footer::EVENT)
     .fetch_one(&mut *c)
     .await
     .map_err(unavailable)?;

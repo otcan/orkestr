@@ -208,6 +208,19 @@ class FooterExportTests(Harness):
             line.assert_not_called()
         self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep result")
 
+    def test_chat_settings_can_silence_a_binding_that_enabled_summaries(self):
+        binding = self.binding(1)
+        binding.ledger.goal_footer = True
+        worker = binding.worker
+        with patch.object(worker, "client") as client:
+            client.read_whatsapp_ledger_hint.return_value = (200, {"goal_footer": False})
+            worker.refresh_goal_footer()
+        client.read_whatsapp_ledger_hint.assert_called_once_with("/settings?include_goal_footer=true", 1.5)
+        self.finish(1)
+        self.assertEqual(self.listing(1)["messages"][-1]["text"], "deep")
+        self.assertEqual(self.calls, [])
+        self.assertTrue(binding.ledger.goal_footer)
+
     def test_default_web_and_local_exports_keep_questions_without_routine_work(self):
         ledger = self.binding(1).ledger
         question = {"text": "Which address should I use?", "items": [{"number": 1, "revision": 1}]}

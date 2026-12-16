@@ -5,20 +5,6 @@
 use orkestr_v2_contracts::{valid_observed_model, ConversationProvider, ConversationSettings};
 use serde_json::Value;
 
-/// Suggested models for a provider; any other valid name may be typed.
-pub fn model_suggestions(provider: ConversationProvider) -> &'static [&'static str] {
-    match provider {
-        ConversationProvider::Codex => &[
-            "gpt-6.1-sol",
-            "gpt-6-sol",
-            "gpt-6-astra",
-            "gpt-6.1-terra",
-            "gpt-6-luna",
-        ],
-        ConversationProvider::Claude => &["opus", "sonnet"],
-    }
-}
-
 /// The model a role's latest run reported: the answering model, else the
 /// one the native initialized with. A refusal is not an answer.
 pub fn observed_model(status: &Value) -> Option<String> {

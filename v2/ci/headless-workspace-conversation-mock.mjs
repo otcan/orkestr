@@ -175,6 +175,16 @@ export async function conversationApi(state, req, res, url) {
     return json(res, 200, { schema_version: 1, conversation_id: B, run_id: uuid(204), revision: 3, observed_at_ms: Date.now(), phase: 'running',
       queue_age_ms: null, progress: null, resources: null, capabilities: { stop: true, steer: true } });
   }
+  if (rest === '/settings/models' && req.method === 'GET') return state.catalogUnavailable
+    ? json(res, 503, { code: 'model_catalog_unavailable', message: 'Codex model catalog unavailable' })
+    : json(res, 200, { models: [
+    { id: 'synthetic-model', efforts: ['medium', 'high'] },
+    { id: 'synthetic-next-model', efforts: ['high', 'xhigh'] },
+  ] });
+  if (rest === '/ledger/system-limits' && req.method === 'GET') {
+    const defaults = { per_hour: 6, per_day: 24, max_hops: 3 };
+    return json(res, 200, { limits: defaults, overridden: false, defaults });
+  }
   if (rest === '/settings' && req.method === 'GET') {
     const { default_model, ...settings } = state.settings;
     const includeDefault = q.get('include_default_model') === 'true';
@@ -190,6 +200,7 @@ export async function conversationApi(state, req, res, url) {
     return json(res, 200, { ...state.fastSettings, conversation_id: id });
   }
   if (rest === '/settings' && req.method === 'PUT') {
+    if (req.headers['x-orkestr-csrf'] !== 'synthetic-csrf') return json(res, 403, { code: 'csrf', message: 'CSRF required' });
     const update = JSON.parse(await body(req)); state.settingsPuts.push(update);
     if (update.expected_revision !== state.settings.revision) return json(res, 409, { code: 'settings_revision_conflict', message: 'Settings changed elsewhere.' });
     const { expected_revision, ...fields } = update;

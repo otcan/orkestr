@@ -232,7 +232,11 @@ async function everyRouteBookmarkable() {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#settings-model', { timeout: 20000 });
   assert.equal(await page.$$eval(OWNER_PANELS, n => n.length), 0, 'no account or server-wide panel under the chat');
-  await clickVisible('Open Orkestr settings');
+  await page.click('.chat-settings-advanced > summary');
+  const globalSettings = '.chat-settings-advanced[open] .advanced-settings-body > button';
+  await page.waitForSelector(globalSettings, { visible: true });
+  assert.equal(await page.$eval(globalSettings, button => button.textContent), 'Open Orkestr settings');
+  await page.click(globalSettings);
   await waitHash('#settings');
   await page.waitForSelector('.orkestr-settings [aria-label="Account settings"] .owner-password');
   // An old conversation-scoped desks link opens the global view.

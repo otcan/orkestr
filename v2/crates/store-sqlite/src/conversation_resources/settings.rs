@@ -1,5 +1,5 @@
 //! Owner conversation settings with optimistic revision control.
-use super::{now_ms, unavailable, ResourceError, Result};
+use super::{goal_footer, now_ms, unavailable, ResourceError, Result};
 use crate::Store;
 use orkestr_v2_contracts::*;
 use sqlx::{Row, Sqlite, Transaction};
@@ -43,6 +43,7 @@ pub(crate) async fn current(
         parallel_deep: row
             .try_get::<i64, _>("parallel_deep")
             .is_ok_and(|value| value == 1),
+        goal_footer: None,
     })
 }
 
@@ -108,7 +109,8 @@ impl Store {
         let mut tx = self
             .owner_scope(credential, owner, conversation, false)
             .await?;
-        let settings = current(&mut tx, conversation).await?;
+        let mut settings = current(&mut tx, conversation).await?;
+        settings.goal_footer = goal_footer::read(&mut tx, owner, conversation).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(settings)
     }
@@ -129,7 +131,8 @@ impl Store {
         let mut tx = self
             .owner_scope(credential, owner, conversation, true)
             .await?;
-        let before = current(&mut tx, conversation).await?;
+        let mut before = current(&mut tx, conversation).await?;
+        before.goal_footer = goal_footer::read(&mut tx, owner, conversation).await?;
         if before.provider != update.provider {
             let history: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM execution_windows WHERE conversation_id=?) + (SELECT count(*) FROM session_bindings WHERE conversation_id=? AND native_session_id IS NOT NULL)")
                 .bind(conversation.to_string()).bind(conversation.to_string())
@@ -152,6 +155,9 @@ impl Store {
                 && update
                     .parallel_deep
                     .is_none_or(|parallel| parallel == s.parallel_deep)
+                && update
+                    .goal_footer
+                    .is_none_or(|footer| Some(footer) == s.goal_footer)
         };
         if before.revision != update.expected_revision {
             if before.revision == update.expected_revision + 1 && same(&before) {
@@ -205,7 +211,14 @@ impl Store {
                 .await
                 .map_err(unavailable)?;
         }
-        let after = current(&mut tx, conversation).await?;
+        if let Some(footer) = update
+            .goal_footer
+            .filter(|footer| Some(*footer) != before.goal_footer)
+        {
+            goal_footer::record(&mut tx, owner, conversation, footer).await?;
+        }
+        let mut after = current(&mut tx, conversation).await?;
+        after.goal_footer = update.goal_footer.or(before.goal_footer);
         self.commit_inbox(tx, conversation)
             .await
             .map_err(unavailable)?;

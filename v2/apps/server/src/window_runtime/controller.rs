@@ -63,6 +63,12 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
+    pub(crate) async fn codex_model_catalog(
+        &self,
+    ) -> Option<orkestr_v2_contracts::CodexModelCatalog> {
+        self.manager.codex_model_catalog().await.ok()
+    }
+
     pub(crate) fn new(
         config: BetaConfig,
         home: PathBuf,

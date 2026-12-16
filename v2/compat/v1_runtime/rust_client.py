@@ -501,7 +501,7 @@ class RustClient:
         read = {"/ledger/whatsapp-activity": (), "/ledger/whatsapp-status": (), "": ("after", "limit"), "/window": (), "/execution": ("run_id",),
                 "/fast/execution": ("run_id",), "/accepted-results": ("after_sequence", "limit"),
                 "/intelligence": (), "/held-inputs": ("after_sequence", "limit", "message_id"), "/window/queue": (), "/events": ("after", "limit"),
-                "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": (), "/ledger/whatsapp/goals": (),
+                "/timer-inputs": ("after_sequence", "limit", "include"), "/settings": ("include_goal_footer",), "/ledger/whatsapp/goals": (),
                 "/timer-digests": ("limit",), "/posts": ("pending", "limit"),
                 "/thread-ask-inputs": ("after_sequence", "limit"),
                 "/ledger/whatsapp/tasks": (), "/ledger/whatsapp/goals": ()}
@@ -536,7 +536,7 @@ class RustClient:
         for key, value in query:
             if key in ("run_id", "message_id"):
                 identity(value)
-            elif key == "pending":
+            elif key in ("pending", "include_goal_footer"):
                 require(value == "true", "query_refused")
             elif key == "include":
                 # ORK-896: task ledger system continuations with timer inputs.
@@ -564,7 +564,8 @@ class RustClient:
 
     def read_whatsapp_ledger_hint(self, suffix, timeout_s):
         """A background hint can use an already verified session without renewing it."""
-        require(suffix in ("/ledger/whatsapp/tasks", "/ledger/whatsapp/goals"), "route_refused")
+        require(suffix in ("/ledger/whatsapp/tasks", "/ledger/whatsapp/goals",
+                           "/settings?include_goal_footer=true"), "route_refused")
         generation = self._verified
         require(generation is not None and not self._scope_refused, "conversation_scope_unverified")
         allowed = (200, 403, 404, 409) if suffix == "/ledger/whatsapp/goals" else (200,)

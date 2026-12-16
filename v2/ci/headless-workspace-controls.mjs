@@ -6,8 +6,9 @@ import { credentialsPage } from './headless-credentials.mjs';
 import { sitesPage } from './headless-sites.mjs';
 import { appsPage } from './headless-apps.mjs';
 import { providerSignIn } from './headless-provider-sign-in.mjs';
+import { chatModelSettings } from './headless-chat-settings.mjs';
 
-export function controlsScenarios({ page, state, text, waitText, clickText, openDrawer, rowText, choose, screenshot, clickWithin, noHorizontalScroll, until, composerValue, replyTo }) {
+export function controlsScenarios({ page, state, origin, text, waitText, clickText, openDrawer, rowText, choose, screenshot, clickWithin, noHorizontalScroll, until, composerValue, replyTo }) {
   return [
     ['live-map', async () => {
       await clickText('Live map');
@@ -176,12 +177,14 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       });
       assert.ok(wraps, 'the versioned model label wraps in a narrow heading');
       await page.$eval('.heading-models', button => button.click());
+      await page.click('.chat-settings-advanced > summary');
       await page.waitForSelector('.model-summary[aria-label="Model"]');
       assert.doesNotMatch(await text('.model-summary'), /Deep|Fast/);
       assert.equal(await page.$('#fast-model'), null);
       assert.equal(state.requests.slice(requestStart).some(request => request.includes('/fast/settings')), false);
       state.settings = originalSettings;
     }],
+    ['chat-model-and-lean-layout', () => chatModelSettings({ page, state, origin })],
     ['chat-settings', async label => {
       state.fastConversation = A;
       await openDrawer(label);
@@ -201,7 +204,8 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       await page.waitForSelector('#settings-model');
       assert.equal(new URL(page.url()).hash, `#conversation/${A}/settings`);
       assert.equal(await page.$eval('#settings-model', n => n.value), 'synthetic-model');
-      assert.deepEqual(await page.$$eval('#settings-models option', o => o.map(n => n.value)).then(v => v[0]), 'gpt-6.1-sol', 'Sol is the first Deep suggestion');
+      await page.click('.chat-settings-advanced > summary');
+      await page.waitForSelector('.model-summary[aria-label="Model"]');
       const facts = () => page.$eval('.model-summary[aria-label="Model"]', n => [...n.querySelectorAll('dd')].map(d => d.textContent));
       assert.deepEqual(await facts(), ['codex', 'synthetic-model', 'medium', 'not reported yet']);
       assert.equal(await page.$('#fast-model'), null);
@@ -210,7 +214,7 @@ export function controlsScenarios({ page, state, text, waitText, clickText, open
       await page.type('#settings-prefix', 'synthetic-new:');
       // Auto-accept (V1) is the default; review before accepting is an opt-in.
       await waitText('Review replies before accepting');
-      await clickText('Save settings');
+      await clickText('Save thread settings');
       await waitText('Saved (revision 3)');
       assert.deepEqual(state.settingsPuts.at(-1), { expected_revision: 2, provider: 'codex', model: 'synthetic-model', reasoning_effort: 'high',
         honor_no_reply: true, reply_prefix: 'synthetic-new:', reply_footer: null, review_before_accepting: false });

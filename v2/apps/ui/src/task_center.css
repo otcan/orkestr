@@ -35,11 +35,11 @@
   .request-reminder a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
-.background-work-settings, .background-policies, .background-policy {
+.background-work-settings, .background-goal-settings, .background-policies, .background-policy {
   display: grid; gap: .6rem; min-width: 0; justify-items: start;
 }
 .background-work-settings { padding: .8rem 0; }
-.background-work-settings :is(p, h4, h5) { margin: 0; }
+.background-work-settings :is(p, h4, h5), .background-goal-settings :is(p, h4, h5) { margin: 0; }
 .background-work-settings p { max-width: 65ch; }
 .background-work-settings button, .background-policy summary { min-height: 44px; }
 .background-policy { border-top: 1px solid var(--border); padding-block: .65rem; width: 100%; }

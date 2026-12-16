@@ -110,7 +110,7 @@ def copy(ledger, db, data, message, footer=None):
              "phase": "final_answer", "source": message.get("source") or "rust-v2-pilot",
              "parentMessageId": remote_id, "text": text}
     from . import needs_you
-    needs_you.append(reply, footer, include_work=ledger.goal_footer)
+    needs_you.append(reply, footer, include_work=ledger.routine_footer)
     reply.update({k: message[k] for k in IDENTITY_FIELDS if message.get(k)})
     if message.get("kind") == "notice":
         reply["kind"] = "notice"

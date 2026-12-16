@@ -12,6 +12,7 @@ pub(crate) fn router() -> Router<AppState> {
             get(settings).put(update_settings),
         )
         .route("/api/v2/conversations/{id}/settings/render", post(render))
+        .route("/api/v2/conversations/{id}/settings/models", get(models))
         .route(
             "/api/v2/conversations/{id}/legacy-workers",
             get(workers).post(register_workers),
@@ -21,6 +22,32 @@ pub(crate) fn router() -> Router<AppState> {
             post(transition_worker),
         )
         .layer(DefaultBodyLimit::max(512 * 1024))
+}
+
+async fn models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<CodexModelCatalog>, Error> {
+    let (owner, credential) = owner_credential(&state, &headers).await?;
+    let conversation = conversation(&id)?;
+    state
+        .store
+        .conversation_settings(&credential, &owner, &conversation)
+        .await
+        .map_err(failure)?;
+    let catalog = match &state.window_controller {
+        Some(controller) => controller.codex_model_catalog().await,
+        None => None,
+    };
+    catalog
+        .filter(|catalog| !catalog.models.is_empty())
+        .map(Json)
+        .ok_or(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_catalog_unavailable",
+            "Codex model catalog unavailable",
+        ))
 }
 
 pub(crate) fn conversation(id: &str) -> Result<ConversationId, Error> {
@@ -74,6 +101,9 @@ async fn settings(
     if heading {
         value.coordinator_attached = state.store.coordinator_label(&conversation).await;
     }
+    if query.as_deref() != Some("include_goal_footer=true") {
+        value.goal_footer = None;
+    }
     Ok(Json(value).into_response())
 }
 
@@ -81,6 +111,7 @@ async fn update_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
     request: Result<Json<ConversationSettingsUpdate>, JsonRejection>,
 ) -> Result<Response, Error> {
     let (owner, credential) = owner_credential(&state, &headers).await?;
@@ -95,11 +126,14 @@ async fn update_settings(
             "Claude turns are not installed for this conversation",
         ));
     }
-    let value = state
+    let mut value = state
         .store
         .update_conversation_settings(&credential, &owner, &conversation, &request)
         .await
         .map_err(failure)?;
+    if query.as_deref() != Some("include_goal_footer=true") {
+        value.goal_footer = None;
+    }
     Ok(Json(value).into_response())
 }
 

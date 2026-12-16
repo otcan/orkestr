@@ -96,6 +96,7 @@ def decode(raw):
         "desk_login_poll": {"window_id","generation","operation_id"},
         "desk_login_cancel": {"window_id","generation","operation_id"},
         "provider_login_status": set(),
+        "provider_model_catalog": set(),
         "provider_login_start": {"provider"},
         "provider_login_code": {"provider", "code"},
         "provider_login_cancel": {"provider"},
