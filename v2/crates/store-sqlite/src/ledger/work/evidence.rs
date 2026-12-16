@@ -19,7 +19,7 @@ pub(in crate::ledger) async fn record_evidence(
 }
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ReceiptFact {
+pub(in crate::ledger) struct ReceiptFact {
     pub event: String,
     pub entity_id: String,
     pub occurred_ms: i64,
@@ -28,7 +28,7 @@ pub(super) struct ReceiptFact {
 
 /// Join the requested event to its applied command receipt. Satisfaction
 /// events can precede the continuation event at the receipt's final sequence.
-pub(super) async fn receipt_event(
+pub(in crate::ledger) async fn receipt_event(
     c: &mut Conn,
     owner: &str,
     conversation: &str,

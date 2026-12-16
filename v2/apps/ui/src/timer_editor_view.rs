@@ -199,10 +199,10 @@ pub fn TimerEditor(
             }
             label { r#for: "timer-skip", "Skip these dates (YYYY-MM-DD, comma separated)" }
             input { id: "timer-skip", value: "{current.skip_dates}", placeholder: "2026-12-25, 2026-12-26", oninput: move |e| form.write().skip_dates = e.value() }
-            if !is_edit {
+            if !is_edit || current.editing.as_ref().is_some_and(|e| e.instruction_before.is_some()) {
                 label { r#for: "timer-text", "Instructions for each run" }
                 textarea { id: "timer-text", rows: 4, value: "{current.instruction}", oninput: move |e| form.write().instruction = e.value() }
-                p { class: "field-help", "The instructions are fixed when the timer is created. To change them, create a new timer and turn this one off." }
+                p { class: "field-help", "Changes apply to future runs. A run already started keeps its original instructions." }
             }
             match preview {
                 Ok(built) => rsx! { p { class: "timer-preview", role: "status", "{built.summary}" } },

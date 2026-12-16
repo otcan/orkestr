@@ -44,6 +44,7 @@ pub struct Editing {
     pub revision: i64,
     pub policy_revision: i64,
     pub schedule_before: Option<Value>,
+    pub instruction_before: Option<String>,
     /// An active pause survives an edit: the policy is a full replace.
     pub pause_until_ms: Option<i64>,
 }
@@ -249,12 +250,22 @@ impl RuleForm {
         }))
     }
 
-    /// Bodies for an edit: the schedule (only when it changed) and the policy.
+    /// Bodies for an edit: changed schedule/instructions and the policy.
     pub fn edit_bodies(&self) -> Result<(Option<Value>, Value), String> {
         let editing = self.editing.as_ref().ok_or("Nothing is being edited.")?;
         let built = self.build()?;
-        let schedule = (editing.schedule_before.as_ref() != Some(&built.schedule))
-            .then(|| json!({"expected_revision": editing.revision, "schedule": built.schedule}));
+        let text_changed = editing.instruction_before.as_ref().is_some_and(|text| text != &self.instruction);
+        if text_changed && (self.instruction.trim().is_empty() || self.instruction.len() > 32768) {
+            return Err("Enter the instructions each run should follow.".into());
+        }
+        let schedule = (editing.schedule_before.as_ref() != Some(&built.schedule) || text_changed)
+            .then(|| {
+                let mut body = json!({"expected_revision": editing.revision, "schedule": built.schedule});
+                if text_changed {
+                    body["text"] = json!(self.instruction);
+                }
+                body
+            });
         let policy = json!({"expected_revision": editing.policy_revision, "policy": built.policy});
         Ok((schedule, policy))
     }
@@ -263,6 +274,7 @@ impl RuleForm {
     pub fn from_listed(row: &Listed) -> Self {
         let mut form = Self {
             label: row.label.clone().unwrap_or_default(),
+            instruction: row.detail.instruction.clone().unwrap_or_default(),
             ..Self::default()
         };
         let mut before = None;
@@ -330,6 +342,7 @@ impl RuleForm {
             revision: row.detail.revision,
             policy_revision,
             schedule_before: before,
+            instruction_before: row.detail.instruction.clone(),
             pause_until_ms: row.policy.as_ref().and_then(|p| p.pause_until_ms),
         });
         form

@@ -340,6 +340,27 @@ impl Store {
             )
             .await?;
         }
+        if route != IntakeRoute::Internal
+            && !admission.duplicate
+            && admission.receipt.disposition.is_none()
+            && crate::ledger::bind_natural_reply_on_admission(
+                &mut tx,
+                &owner.to_string(),
+                &conversation.to_string(),
+                admission.receipt.message_id.0,
+            )
+            .await
+            .map_err(db)?
+        {
+            crate::ledger::ledger_attention_on_owner_input(
+                &mut tx,
+                &owner.to_string(),
+                &conversation.to_string(),
+                admission.receipt.message_id.0,
+            )
+            .await
+            .map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
         if !admission.duplicate {
             if admission.receipt.disposition.is_some() {

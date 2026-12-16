@@ -11,7 +11,10 @@ use sqlx::{sqlite::SqliteRow, Row};
 
 /// Every Needs You projection counts the same visible requests before paging.
 const NEEDS_YOU: &str = "WHERE r.owner_id=?1 AND r.state IN ('open','response_received')
- AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)";
+ AND NOT EXISTS(SELECT 1 FROM unlisted WHERE id=r.conversation_id)
+ AND NOT (r.blocking=0 AND EXISTS(SELECT 1 FROM ledger_work_attention a
+  WHERE a.owner_id=r.owner_id AND a.request_id=r.id AND a.request_revision=r.revision
+   AND a.dormant_ms IS NOT NULL))";
 const OLDEST_FIRST: &str = "r.created_ms, r.number";
 const PRIORITY_FIRST: &str =
     "coalesce(t.priority,1) DESC, t.deadline_ms IS NULL, t.deadline_ms, r.created_ms, r.number";

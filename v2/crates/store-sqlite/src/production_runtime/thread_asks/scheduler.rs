@@ -198,15 +198,19 @@ impl Store {
         let target_name = name(&mut tx, row.get("target_conversation_id"))
             .await
             .map_err(bad)?;
+        let mut text = reply_text(
+            &target_name,
+            uuid(id).map_err(bad)?,
+            &outcome,
+            row.get::<Option<&str>, _>("outcome_detail"),
+            row.get::<Option<&str>, _>("answer_text"),
+        );
+        if let Some(handoff) = handoff::view(&mut tx, &row).await.map_err(bad)? {
+            text.push_str(&format!("\n\n[Orkestr handoff receipt: {}]", handoff::summary(&handoff)));
+        }
         let input = MessageInput {
             client_message_id: format!("thread-ask-reply:{id}"),
-            text: reply_text(
-                &target_name,
-                uuid(id).map_err(bad)?,
-                &outcome,
-                row.get::<Option<&str>, _>("outcome_detail"),
-                row.get::<Option<&str>, _>("answer_text"),
-            ),
+            text,
         };
         let admitted = crate::intake::admit_in_transaction(&mut tx, owner, &source, &input)
             .await

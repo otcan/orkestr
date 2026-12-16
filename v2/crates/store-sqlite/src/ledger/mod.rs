@@ -187,12 +187,14 @@ pub use thread_work::activity::WhatsappActivity;
 pub use whatsapp::WhatsappLedgerFooter;
 
 pub(crate) use caller::Caller;
+pub(crate) use binding::on_admission as bind_natural_reply_on_admission;
 pub(crate) use command::ledger_apply;
 pub(crate) use goals::{enabled as goals_enabled, take_notice as take_goal_notice};
 pub use request_source_rollback::*;
 pub use rollback::*;
 use source::{binding_input, owner_message, relayed_message, OwnerInput};
 pub use system_inputs::LedgerSystemInput;
+pub(crate) use work_contract::attention::on_owner_input as ledger_attention_on_owner_input;
 pub(crate) use task_center::RaisedSignalCache;
 pub use task_links::{goal_for_task, task_ids_for_goal};
 pub use task_rollback::*;

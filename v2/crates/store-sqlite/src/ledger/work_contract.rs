@@ -2,9 +2,11 @@
 use super::command::{apply_work_part, Ctx};
 use super::*;
 
+pub(super) mod attention;
 mod metadata;
 mod provenance;
-pub(super) use metadata::{attention, brief};
+pub(super) use attention::read as attention;
+pub(super) use metadata::brief;
 pub(super) use provenance::{authority_source, equivalent_task};
 
 pub(super) async fn revision(

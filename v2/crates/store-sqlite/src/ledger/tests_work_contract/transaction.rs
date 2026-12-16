@@ -153,6 +153,7 @@ async fn work_contract_attention_metadata_follows_only_the_exact_request_revisio
         expected_request_revision: opened.revision,
         affected_action: Some("Choose the sample cutoff.".into()),
         resurface_when: Some("The sample deadline changes.".into()),
+        presentation: None,
     });
     lab.agent(
         "attention",

@@ -6,6 +6,8 @@ use super::tests_request_sources::{context, publish};
 use super::*;
 use orkestr_v2_contracts::{InputAuthor, MessageRequest, OwnerInputSource};
 
+mod natural;
+
 async fn web(lab: &Lab, credential: &str, words: &str, marked: bool) -> Uuid {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     lab.store()

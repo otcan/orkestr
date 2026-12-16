@@ -19,12 +19,28 @@ Commands require explicit paths:
 - `ledger-export LEDGER_FILE FRESH_ARCHIVE_FILE`: self-digested ledger recovery.
 - `ledger-restore ARCHIVE_FILE FRESH_LEDGER_FILE`: fresh inert ledger recovery.
 
-Create private output parents yourself. No home discovery, database access,
+Create private output parents yourself. No home discovery, live database access,
 credential transfer, runtime admission, effect dispatch or product restore is
 implemented. Runs/timers/routes/approvals remain PAUSED plan entries. Unknown or
 conflicting records retain exact source evidence and quarantine reasons. Structural
 exclusions are not a secret scanner. Producer consistency receipts are not verified
 by contacting a source; real snapshot/export/apply requires Core's reviewed ports.
+
+## Thread-autonomy preservation audit
+
+`migrate.py autonomy-snapshot COPIED_DATABASE FRESH_AUDIT_FILE --source-revision FULL_COMMIT`
+reads one explicit Core SQLite copy using `mode=ro`, `query_only`, and one read
+transaction. `autonomy-compare BEFORE_AUDIT AFTER_AUDIT FRESH_REPORT` compares
+canonical identities, revisions, control state, limits, pauses, Stop boundaries,
+timer histories, requests/responses, and queued/running work. Use
+`--mode rollback --rollback-target VERSION` to inspect an independently prepared
+older-schema copy. No command applies migrations, changes a database, performs
+cutover, or grants rollback permission. Known schema versions are 0129 through
+0134; migration checksums must match the reviewed source. Reports are private
+0600 files; stdout contains counts only. Exit 3 means differences need review.
+
+See [the operator runbook](../../docs/v2/thread-autonomy-audit.md) for the snapshot
+boundary, read-only shadow procedure, preservation criteria and limitations.
 
 ## Per-thread history moves
 

@@ -9,6 +9,9 @@ use crate::history_import::timers::{
 use crate::production_runtime::tests::{setup, Case};
 use orkestr_v2_contracts::{CalendarRule, ConversationId};
 
+#[path = "timer_schedule_event_edit_tests.rs"]
+mod event_edits;
+
 fn every_hour_utc() -> CalendarRule {
     CalendarRule {
         timezone: "UTC".into(),

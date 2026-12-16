@@ -340,6 +340,7 @@ impl LedgerCase {
             request_key: "ledger-ask".into(),
             target_conversation_id: target.clone(),
             text: "Synthetic question".into(),
+            handoff: None,
         };
         self.case
             .store

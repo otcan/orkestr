@@ -1,7 +1,7 @@
-//! Text an agent set for its own timer while one of that timer's runs was
-//! still unfinished (ORK-756). A new generation would fence that run, so the
-//! text is recorded against the generation it was set in: the next firing of
-//! that generation uses the newest row, and a later generation never sees it.
+//! Append-only text revisions for an existing timer generation. The original
+//! authority remains intact. Future firings use the latest revision, unstarted
+//! old inputs are retired by the edit transaction, and admitted runs retain
+//! their original text. A later generation never reads this history.
 use super::authority::instruction_digest;
 use super::*;
 

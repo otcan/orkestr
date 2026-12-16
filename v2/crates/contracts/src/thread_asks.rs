@@ -8,6 +8,8 @@
 use crate::ConversationId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+mod work;
+pub use work::*;
 
 /// Header carrying a per-conversation thread-ask grant (64 lowercase hex).
 pub const THREAD_ASK_GRANT_HEADER: &str = "x-orkestr-thread-ask-grant";
@@ -91,6 +93,8 @@ pub struct ThreadAskRequest {
     pub request_key: String,
     pub target_conversation_id: ConversationId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<ThreadHandoffRequest>,
 }
 impl ThreadAskRequest {
     pub fn is_valid(&self) -> bool {
@@ -99,6 +103,7 @@ impl ThreadAskRequest {
             && !self.text.trim().is_empty()
             && self.text.len() <= THREAD_ASK_TEXT_MAX
             && !self.text.contains('\0')
+            && self.handoff.as_ref().is_none_or(ThreadHandoffRequest::is_valid)
     }
 }
 
@@ -154,6 +159,8 @@ pub struct ThreadAskView {
     /// Present only in the one `collect` response that returns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<ThreadHandoffView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +174,8 @@ pub struct ThreadAskReceipt {
 pub struct ThreadAskTarget {
     pub conversation_id: ConversationId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
 }
 
 /// One returned outcome admitted as an input of the asking conversation, for
@@ -259,6 +268,7 @@ mod tests {
             request_key: "ask-1".into(),
             target_conversation_id: target.clone(),
             text: "Which Bedrock region?".into(),
+            handoff: None,
         };
         assert!(ok.is_valid());
         for bad in [

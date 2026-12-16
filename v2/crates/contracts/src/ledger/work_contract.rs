@@ -151,6 +151,40 @@ impl WorkBriefUpdate {
 pub struct WorkAttention {
     pub affected_action: Option<String>,
     pub resurface_when: Option<String>,
+    /// Presentation only. This never approves, declines or closes the request.
+    #[serde(default)]
+    pub dormant: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<WorkPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resurfaced_ms: Option<i64>,
+}
+
+/// The existing question source and conversation delivery journal. A recorded
+/// source is not evidence that the owner read it or agreed with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkPresentation {
+    pub source: RequestSource,
+    pub recorded_ms: i64,
+    pub delivery_recorded_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkAttentionChange {
+    Dormant,
+    Resurface {
+        reason: String,
+        basis: WorkAttentionBasis,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkAttentionBasis {
+    NewEvidence { receipt: EvidenceReceipt },
+    ChangedCircumstance { receipt: EvidenceReceipt },
+    OwnerRequest { message_id: Uuid },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +194,8 @@ pub struct WorkAttentionUpdate {
     pub expected_request_revision: i64,
     pub affected_action: Option<String>,
     pub resurface_when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<WorkAttentionChange>,
 }
 
 impl WorkAttentionUpdate {
@@ -167,11 +203,25 @@ impl WorkAttentionUpdate {
         let fields = [&self.affected_action, &self.resurface_when];
         !self.request_id.0.is_nil()
             && self.expected_request_revision > 0
-            && fields.iter().any(|field| field.is_some())
+            && (fields.iter().any(|field| field.is_some()) || self.presentation.is_some())
             && fields
                 .into_iter()
                 .flatten()
                 .all(|text| text.is_empty() || short_line(text))
+            && self.presentation.as_ref().is_none_or(|change| match change {
+                WorkAttentionChange::Dormant => true,
+                WorkAttentionChange::Resurface { reason, basis } => {
+                    short_line(reason)
+                        && match basis {
+                            WorkAttentionBasis::NewEvidence { receipt }
+                            | WorkAttentionBasis::ChangedCircumstance { receipt } => match receipt {
+                                EvidenceReceipt::LedgerEvent { sequence }
+                                | EvidenceReceipt::GoalEvent { sequence } => *sequence > 0,
+                            },
+                            WorkAttentionBasis::OwnerRequest { message_id } => !message_id.is_nil(),
+                        }
+                }
+            })
     }
 }
 

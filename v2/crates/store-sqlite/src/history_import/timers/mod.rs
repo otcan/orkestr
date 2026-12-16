@@ -18,6 +18,7 @@ pub(crate) mod occurrence_retry;
 pub mod outcome;
 pub mod policy;
 mod policy_pause;
+mod replacement;
 mod schedule;
 mod target;
 pub mod trigger;

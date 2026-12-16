@@ -40,27 +40,6 @@ pub(super) async fn update_brief(
     Ok(receipt)
 }
 
-pub(in crate::ledger) async fn attention(
-    c: &mut Conn,
-    owner: &str,
-    request: &LedgerRequest,
-) -> Result<Option<WorkAttention>> {
-    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT affected_action,resurface_when FROM ledger_work_attention
-         WHERE owner_id=? AND request_id=? AND request_revision=?",
-    )
-    .bind(owner)
-    .bind(request.id.to_string())
-    .bind(request.revision)
-    .fetch_optional(c)
-    .await
-    .map_err(unavailable)?;
-    Ok(row.map(|(affected_action, resurface_when)| WorkAttention {
-        affected_action,
-        resurface_when,
-    }))
-}
-
 pub(super) async fn update_attention(
     c: &mut Conn,
     ctx: &Ctx<'_>,
@@ -75,21 +54,28 @@ pub(super) async fn update_attention(
     if !request.state.is_unresolved() || request.expires_ms.is_some_and(|at| at <= ctx.now) {
         return Err(ResourceError::Conflict("ledger_request_closed"));
     }
-    let old = attention(c, &ctx.owner, &request)
+    let old = attention::read(c, &ctx.owner, &request)
         .await?
         .unwrap_or_default();
     let next = WorkAttention {
         affected_action: patch(&old.affected_action, &change.affected_action),
         resurface_when: patch(&old.resurface_when, &change.resurface_when),
+        ..old.clone()
     };
     let mut receipt = ctx.receipt("work.attention.update");
+    let id = request.id.to_string();
+    if let Some(presentation) = &change.presentation {
+        receipt.applied = attention::change(c, ctx, &request, presentation).await?;
+    }
     if old != next {
-        let id = request.id.to_string();
         sqlx::query("INSERT INTO ledger_work_attention(owner_id,request_id,request_revision,affected_action,resurface_when)
            VALUES(?,?,?,?,?) ON CONFLICT(owner_id,request_id,request_revision) DO UPDATE SET
            affected_action=excluded.affected_action,resurface_when=excluded.resurface_when")
             .bind(&ctx.owner).bind(&id).bind(request.revision).bind(next.affected_action)
             .bind(next.resurface_when).execute(&mut *c).await.map_err(unavailable)?;
+        receipt.applied = true;
+    }
+    if receipt.applied {
         ctx.log()
             .append(
                 c,
@@ -100,7 +86,6 @@ pub(super) async fn update_attention(
                 "request.attention_updated",
             )
             .await?;
-        receipt.applied = true;
     }
     receipt.request = Some(rows::ref_of_request(&request));
     Ok(receipt)

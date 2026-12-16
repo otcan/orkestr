@@ -163,7 +163,7 @@ async fn work_contract_held_wait_does_not_absorb_validation_scope_or_stop_errors
     let lab = Lab::new().await;
     let task = lab.task("held-validation").await;
     disable_continuations(&lab).await;
-    let other = lab.case.conversation("Other work scope").await;
+    let other = lab.case.conversation("other-work-scope").await;
     let grant = lab.case.grant(&other).await;
     lab.case.running_turn(&other, "other-turn").await;
     lab.store()

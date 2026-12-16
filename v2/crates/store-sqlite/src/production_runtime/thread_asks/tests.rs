@@ -198,6 +198,7 @@ pub(super) fn ask(key: &str, target: &ConversationId, text: &str) -> ThreadAskRe
         request_key: key.into(),
         target_conversation_id: target.clone(),
         text: text.into(),
+        handoff: None,
     }
 }
 pub(in crate::production_runtime) async fn count(f: &Case, sql: &str, bind: &str) -> i64 {

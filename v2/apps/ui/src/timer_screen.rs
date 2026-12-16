@@ -77,6 +77,33 @@ pub fn Timers(
             },
         )
     };
+    // Listings intentionally omit instructions. Fetch this timer once when
+    // editing so hidden or stale text is never replaced by an empty form.
+    let edit = Callback::new(move |mut row: Listed| {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        status.set(String::new());
+        spawn(async move {
+            let path = format!("/api/v2/timers/{}", row.detail.namespace);
+            let result = crate::transport::request::<Detail>("GET", &path, Value::Null, "", "").await;
+            if !session_scope.read().is_current(owner) {
+                return;
+            }
+            busy.set(false);
+            match result {
+                Ok(detail) if detail.valid_for(&row.detail.namespace)
+                    && detail.conversation_id == row.detail.conversation_id
+                    && detail.revision >= row.detail.revision => {
+                    row.detail = detail;
+                    editor.set(Some(RuleForm::from_listed(&row)));
+                }
+                Err(error) if matches!(error.status, 401 | 403) => onexpired.call(()),
+                _ => status.set("Timer details could not be verified. Refresh and try again.".into()),
+            }
+        });
+    });
     let chat_pause = timers.read().as_ref().and_then(|l| l.pause_until_ms);
     let chat_local = timers
         .read()
@@ -108,7 +135,7 @@ pub fn Timers(
                     for row in listing.rows.clone() {
                         crate::timer_card_view::TimerCard { key: "{row.detail.namespace}", row: row.clone(), chat_pause_ms: chat_pause, chat_pause_local: chat_local.clone(), now_ms: now_ms(), busy: busy(), selected: selected() == row.detail.namespace,
                             onpause: move |(namespace, until): (String, Option<i64>)| write.call(("POST", format!("/api/v2/timers/{namespace}/pause"), pause_body(until), if until.is_some() { "Timer paused." } else { "Timer resumed." })),
-                            onedit: move |row: Listed| editor.set(Some(RuleForm::from_listed(&row))),
+                            onedit: move |row: Listed| edit.call(row),
                             onadvanced: move |namespace: String| {
                                 let open = *selected.read() == namespace;
                                 selected.set(if open { String::new() } else { namespace });

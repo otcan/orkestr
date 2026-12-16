@@ -3,6 +3,7 @@ use crate::ledger::task_wait_label::current_wait;
 use sqlx::Row;
 
 mod scope;
+mod handoff_hash;
 
 const DETAIL_LIMIT: i64 = 50;
 const THREAD_LIMIT: i64 = 4;
@@ -193,6 +194,15 @@ asks AS (
    a.target_conversation_id,e.id,a.return_path,json_array(a.reply_message_id,a.collected_run_id)
  FROM ask_links l JOIN thread_asks a ON a.owner_id=?1 AND a.id=l.id
  JOIN ledger_evidence_refs e ON e.owner_id=a.owner_id AND e.sequence=l.evidence_seq
+ WHERE NOT EXISTS(SELECT 1 FROM thread_ask_handoffs h WHERE h.ask_id=a.id AND h.owner_id=a.owner_id)
+),
+handoffs AS (
+ SELECT 'task',h.source_task_id,a.id,h.desired_result,
+   coalesce(h.decision,'proposed'),h.reason,0,'thread_handoff',4,0,
+   CASE WHEN h.decision='accepted' THEN a.target_conversation_id ELSE a.source_conversation_id END,
+   NULL,h.revision,NULL
+ FROM subjects s JOIN thread_ask_handoffs h ON s.kind='task' AND h.source_task_id=s.id AND h.owner_id=?1
+ JOIN thread_asks a ON a.id=h.ask_id AND a.owner_id=h.owner_id
 ),
 holds AS (
  SELECT 'task',c.task_id,c.id,'Continuation held',c.state,c.hold,1,'continuation',3,0,
@@ -207,7 +217,7 @@ holds AS (
 ),
 candidates AS (
  SELECT * FROM m2 UNION ALL SELECT * FROM requests UNION ALL SELECT * FROM holds
- UNION ALL SELECT * FROM conditions UNION ALL SELECT * FROM asks
+ UNION ALL SELECT * FROM conditions UNION ALL SELECT * FROM asks UNION ALL SELECT * FROM handoffs
 )"#;
 
 async fn decode(
@@ -241,6 +251,8 @@ async fn decode(
             conversation_id: ConversationId(id),
         });
     let mut evidence = Vec::new();
+    let mut state = get("state")?;
+    let mut reason = optional("reason")?;
     let source = match get("source")?.as_str() {
         "m2" => {
             let dependency =
@@ -297,13 +309,41 @@ async fn decode(
                 collected_run_id,
             }
         }
+        "thread_handoff" => {
+            use orkestr_v2_contracts::ThreadHandoffState;
+            let id = uuid(&get("id")?)?;
+            let Some(handoff) = Store::thread_handoff_projection(c, owner, id).await? else {
+                return Ok(None);
+            };
+            actor = ResponsibleParty::Thread { conversation_id: handoff.responsible_conversation_id };
+            state = match handoff.state {
+                ThreadHandoffState::Proposed => "proposed",
+                ThreadHandoffState::Declined => "declined",
+                ThreadHandoffState::Unavailable => "unavailable",
+                ThreadHandoffState::Accepted => match handoff.receiver_task_lifecycle {
+                    Some(TaskLifecycle::Completed) => "fulfilled",
+                    Some(TaskLifecycle::Cancelled) => "cancelled",
+                    _ => "accepted",
+                },
+            }.into();
+            reason = handoff.reason;
+            for evidence_id in handoff.evidence_ids {
+                evidence.extend(dependency_evidence(c, owner, &subject, evidence_id).await?);
+            }
+            WorkDependencySource::ThreadHandoff {
+                id,
+                revision: handoff.revision,
+                receiver_task_id: handoff.receiver_task_id,
+                decision_run_id: handoff.decision_run_id,
+            }
+        }
         _ => return Err(ResourceError::Unavailable),
     };
     Ok(Some(WorkDependency {
         subject,
         condition: get("condition")?,
-        reason: optional("reason")?,
-        state: get("state")?,
+        reason,
+        state,
         actor,
         inferred: matches!(source, WorkDependencySource::ThreadAsk { .. }),
         evidence,
@@ -352,7 +392,8 @@ pub(in crate::ledger) async fn hash_ask_receipts(
             after = id;
         }
         if done {
-            return Ok(());
+            break;
         }
     }
+    handoff_hash::update(c, owner, hash).await
 }

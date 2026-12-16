@@ -309,11 +309,15 @@ async fn work_contract_retries_and_equivalent_keys_create_no_duplicate_task() {
     );
 }
 
+mod attention;
 mod held_wait;
+mod reuse;
+mod rollback;
 mod scope;
 mod transaction;
 
 pub(super) async fn downgrade_empty_work_contract(c: &mut Conn) {
+    rollback::later_migrations(c).await;
     let used: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM ledger_work_authority_sources)
           +(SELECT count(*) FROM ledger_work_briefs)

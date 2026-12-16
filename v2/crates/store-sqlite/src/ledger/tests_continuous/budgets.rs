@@ -56,11 +56,12 @@ async fn exact_allowance_and_history_survive_policy_task_and_priority_changes() 
     let mut omitted = serde_json::to_value(policy(id, task, 1, 1)).unwrap();
     omitted.as_object_mut().unwrap().remove("max_wakes");
     assert!(serde_json::from_value::<LedgerCommand>(omitted).is_err());
-    assert!(lab
-        .owner("reduce-allowance", policy(id, task, 1, 1))
-        .await
-        .unwrap()
-        .applied);
+    assert!(
+        lab.owner("reduce-allowance", policy(id, task, 1, 1))
+            .await
+            .unwrap()
+            .applied
+    );
     assert_eq!(status(&lab).await.policy_revision, 2);
 
     let mut first = evidence(&lab, id, task, "first").await;
@@ -101,14 +102,18 @@ async fn exact_allowance_and_history_survive_policy_task_and_priority_changes() 
         .await
         .unwrap();
     assert!(stopped.applied);
-    assert_eq!(status(&lab).await.hold.as_deref(), Some("continuous_stopped"));
+    assert_eq!(
+        status(&lab).await.hold.as_deref(),
+        Some("continuous_stopped")
+    );
     finish(&lab, "last-finished").await;
     quiet(&lab).await;
-    assert!(!lab
-        .owner("same-cap", policy(id, task, 2, 1))
-        .await
-        .unwrap()
-        .applied);
+    assert!(
+        !lab.owner("same-cap", policy(id, task, 2, 1))
+            .await
+            .unwrap()
+            .applied
+    );
     assert_eq!(
         lab.agent("agent-extension", policy(id, task, 2, 2)).await,
         Err(ResourceError::Unauthorized)
@@ -343,7 +348,10 @@ async fn planning_consumes_the_same_allowance_as_execution() {
     .await
     .unwrap();
     finish(&lab, "planning-ended").await;
-    assert_eq!(status(&lab).await.hold.as_deref(), Some("continuous_stopped"));
+    assert_eq!(
+        status(&lab).await.hold.as_deref(),
+        Some("continuous_stopped")
+    );
     assert_eq!(status(&lab).await.wakes_used, 1);
     quiet(&lab).await;
     lab.finish().await;

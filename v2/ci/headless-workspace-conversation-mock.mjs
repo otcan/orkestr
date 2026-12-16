@@ -232,7 +232,7 @@ export async function conversationApi(state, req, res, url) {
     timers: id !== A ? [] : [
     { namespace: uuid(702), source_digest: 'synthetic-calendar', schedule: { kind: 'calendar', timezone: 'Europe/Berlin', weekdays: [1, 2, 3, 4, 5],
         start_minute: 480, end_minute: 1140, every_hours: 1, minutes: [0], summary: 'Hourly at :00, Mon\u2013Fri, 08:00\u201319:00 Europe/Berlin' },
-      conversation_id: id, state: 'enabled', dormant_reason: null, revision: 2, generation: 1, next_due_ms: Date.now() + 1800000,
+      conversation_id: id, state: 'enabled', dormant_reason: null, revision: state.timerRevision ?? 2, generation: 1, next_due_ms: Date.now() + 1800000,
       controller_armed: true, controller_hold: null, label: 'Synthetic triage', source_thread_id: 'orkestr:calendar', source_namespace: 'orkestr:calendar',
       source_timer_id: uuid(702), source_enabled: false, native: true,
       policy: { revision: 3, silent_mode: 'unless_changed', pause_until_ms: state.timerPause, skip_dates: ['2026-12-25'], skip_timezone: null,

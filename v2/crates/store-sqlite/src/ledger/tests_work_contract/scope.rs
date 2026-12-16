@@ -155,7 +155,7 @@ async fn work_follow_on_rejects_foreign_sources_goals_and_run_identity() {
     let lab = trusted_lab().await;
     let goal = LedgerGoalId(Uuid::new_v4());
     let goal_change = task_goal(&lab, goal).await;
-    let other = lab.case.conversation("Other synthetic thread").await;
+    let other = lab.case.conversation("other-synthetic-thread").await;
     lab.store()
         .ledger_enroll(lab.case.browser(), lab.case.owner(), &other, true)
         .await

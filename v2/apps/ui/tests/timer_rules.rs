@@ -213,6 +213,23 @@ fn editing_round_trips_and_only_changed_parts_are_sent() {
 }
 
 #[test]
+fn instruction_edits_reuse_the_timer_revision_without_another_timer() {
+    let value = listed(calendar_schedule(), policy(json!({})));
+    let mut row = full_listing(&value, CONVERSATION).unwrap().rows.remove(0);
+    row.detail.instruction = Some("Check the recorded result.".into());
+    let mut form = RuleForm::from_listed(&row);
+    assert_eq!(form.instruction, "Check the recorded result.");
+    assert!(form.edit_bodies().unwrap().0.is_none());
+    form.instruction = "Check once for the revised result.".into();
+    let edit = form.edit_bodies().unwrap().0.unwrap();
+    assert_eq!(edit["expected_revision"], row.detail.revision);
+    assert_eq!(edit["text"], form.instruction);
+    assert!(edit.get("namespace").is_none());
+    form.instruction.clear();
+    assert!(form.edit_bodies().is_err());
+}
+
+#[test]
 fn full_week_edits_normalise_to_every_day() {
     let mut schedule = calendar_schedule();
     schedule["weekdays"] = json!([]);

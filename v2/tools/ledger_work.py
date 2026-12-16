@@ -27,6 +27,17 @@ Follow-on tasks keep agent authorship. An owner source is checked provenance,
 not approval for new methods, spending, outreach or permission changes.
 Keep routine receipts internal. Snapshot and individual commands remain
 fallbacks; there is no need to create a task for an informational exchange.
+Attention is communication state on the exact request revision. After an
+optional suggestion is shown and ignored, keep it dormant. Silence is neither
+approval nor rejection; the affected action still needs its existing authority.
+An attention change can use presentation={{"state":"dormant"}}. Resurfacing
+requires state=resurface, a short reason, and a newer scoped receipt under
+basis.kind=new_evidence or changed_circumstance, or a direct trusted owner
+message under basis.kind=owner_request. A renamed task or tool is no new need.
+An existing_request, existing_request_decision or existing_exact_action_decision
+receipt points to the canonical question or decision. Inspect the request state
+and recorded answer; a declined action stays unapproved. Do not repeat the
+question or completed effect. Destination, amount, version and scope stay fixed.
 """
 
 ACTIONS = ('work-fields', 'work-evidence', 'work-progress', 'work-unassigned', 'work-commit')
