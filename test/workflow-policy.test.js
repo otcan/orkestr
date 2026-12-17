@@ -309,7 +309,7 @@ for (const [name, before, after] of [
 const awsFixture = (selection) => fixture.replace("runs-on: ubuntu-24.04", `runs-on: ${JSON.stringify(selection)}`);
 test("exact AWS runner selections pass only in the V2 build and test workflows", () => {
   for (const selection of Object.values(awsRunnerSelections)) {
-    for (const filename of ["v2-rust.yml", "v2-image.yml", "v2-browser.yml"])
+    for (const filename of ["v2-rust.yml", "v2-image.yml", "v2-image-arm64.yml", "v2-browser.yml"])
       assert.deepEqual(validateWorkflow(awsFixture(selection), filename), { jobs: 1, actions: 1 }, filename);
     for (const filename of ["", "ci.yml", "v2-publish.yml", "external-reachability.yml", "v2-rust.yaml"])
       assert.throws(() => validateWorkflow(awsFixture(selection), filename), /workflow_runner/, filename);

@@ -104,11 +104,13 @@ reported by that integration run rather than by the PR.
 
 Most CI time used to be spent queueing for a GitHub-hosted runner. The jobs
 that build or test Rust (`http` and the `unit` shards in `v2-rust.yml`, both
-image builds in `v2-image.yml`, and headless rendering) can run on ephemeral
+image builds in `v2-image.yml` and `v2-image-arm64.yml`, and headless rendering) can run on ephemeral
 self-hosted runners in the owner's AWS account instead. `lint` and `service`
 are short and stay on GitHub-hosted runners, which leaves the AWS runners for
 the longer jobs (ORK-791). Pull requests build only the amd64 image; the arm64
-image is built on integration pushes, cache-warming pushes and manual runs.
+image is built by its own workflow (`v2-image-arm64.yml`) on integration pushes,
+cache-warming pushes and manual runs, so a failed arm64 build never fails the
+amd64 run that the host release train imports.
 The policy accepts exactly two runner selections for them
 (`awsRunnerSelections` in `scripts/security/workflow-policy.mjs`), only in
 those three workflows and only in jobs that hold read permissions. Plain

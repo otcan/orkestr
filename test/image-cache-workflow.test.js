@@ -6,11 +6,18 @@ import { validateWorkflow } from "../scripts/security/workflow-policy.mjs";
 
 const source = await fs.readFile(new URL("../.github/workflows/v2-image.yml", import.meta.url), "utf8");
 const workflow = parse(source);
+const armSource = await fs.readFile(new URL("../.github/workflows/v2-image-arm64.yml", import.meta.url), "utf8");
+const armWorkflow = parse(armSource);
+// One job per architecture, in two workflows: a red arm64 run must not fail the amd64 run.
+const jobs = { ...workflow.jobs, ...armWorkflow.jobs };
 
 test("native image cache jobs keep PR imports read only and exact-source checks", () => {
   validateWorkflow(source, "v2-image.yml");
+  validateWorkflow(armSource, "v2-image-arm64.yml");
+  assert.deepEqual(Object.keys(workflow.jobs), ["linux-image-amd64"]);
+  assert.deepEqual(Object.keys(armWorkflow.jobs), ["linux-image-arm64"]);
   const scopes = new Set();
-  for (const [name, job] of Object.entries(workflow.jobs)) {
+  for (const [name, job] of Object.entries(jobs)) {
     assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
     // GitHub rejected the original run before allocating any runner because
     // runner.temp is unavailable in job-level env expressions.
@@ -70,7 +77,7 @@ test("paired candidates keep diagnostic and empty files outside the import contr
       .replaceAll("*", ".*") + "$"));
     return [...files].filter(([name]) => patterns.some(pattern => pattern.test(name)));
   };
-  for (const [name, job] of Object.entries(workflow.jobs)) {
+  for (const [name, job] of Object.entries(jobs)) {
     const arch = name.endsWith("amd64") ? "amd64" : "arm64";
     const candidate = job.steps.find(step => step.with?.name === `v2-linux-${arch}-candidate-\${{ github.run_id }}`);
     assert.ok(candidate);

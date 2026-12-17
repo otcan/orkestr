@@ -26,11 +26,12 @@ const requirePolicy = (condition, code) => { if (!condition) throw new Error(cod
 function permissions(value) {
   requirePolicy(record(value) && Object.keys(value).every(key => key === "contents") && value.contents === "read", "workflow_permissions");
 }
+const imageWorkflowFiles = new Set(["v2-image.yml", "v2-image-arm64.yml"]);
 // Image cache admission reads aggregate repository usage. It never holds
 // actions:write and never changes storage limits or deletes other caches.
 function imageCacheReadPermissions(job, filename) {
   const value = job.permissions;
-  if (filename !== "v2-image.yml" || !record(value) || !("actions" in value)) return false;
+  if (!imageWorkflowFiles.has(filename) || !record(value) || !("actions" in value)) return false;
   requirePolicy(Object.keys(value).sort().join(",") === "actions,contents" &&
     value.contents === "read" && value.actions === "read", "workflow_permissions");
   return true;
@@ -96,7 +97,7 @@ export const awsRunnerSelections = Object.freeze({
   x64: `\${{ ${awsTrustedEvent} && fromJSON('["self-hosted","orkestr-aws-x64"]') || 'ubuntu-24.04' }}`,
   arm64: `\${{ ${awsTrustedEvent} && fromJSON('["self-hosted","orkestr-aws-arm64"]') || 'ubuntu-24.04-arm' }}`,
 });
-const awsRunnerFiles = new Set(["v2-rust.yml", "v2-image.yml", "v2-browser.yml"]);
+const awsRunnerFiles = new Set(["v2-rust.yml", "v2-image.yml", "v2-image-arm64.yml", "v2-browser.yml"]);
 const awsRunnerSelection = runner => Object.values(awsRunnerSelections).includes(runner);
 function awsRunnerJob(job, filename) {
   if (!awsRunnerSelection(job["runs-on"])) return false;

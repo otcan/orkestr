@@ -200,7 +200,7 @@ test("ci.yml: draft and docs-only PRs run only the cheap checks", () => {
 
 // Pull requests build the amd64 image only; the arm64 image is built on every
 // other event, so each integration push still produces both (ORK-791).
-const prSkips = { "v2-image.yml": ["linux-image-arm64"] };
+const prSkips = {};
 for (const [name, cheap] of [["v2-rust.yml", ["cargo-advisories", "cargo-policy"]], ["v2-browser.yml", []], ["v2-image.yml", []]]) {
   test(`${name}: draft PRs skip every Rust, browser and image job`, () => {
     const workflow = load(name);
@@ -211,10 +211,20 @@ for (const [name, cheap] of [["v2-rust.yml", ["cargo-advisories", "cargo-policy"
   });
 }
 
-test("v2-image.yml: pull requests build amd64 only, integration pushes both architectures", () => {
+test("v2-image.yml: the amd64 run has no arm64 job, arm64 builds in its own push-only workflow", () => {
   const workflow = load("v2-image.yml");
   assert.deepEqual(runningJobs(workflow, pr(false)), ["linux-image-amd64"]);
-  assert.deepEqual(runningJobs(workflow, events.integration(7)), ["linux-image-amd64", "linux-image-arm64"]);
+  assert.deepEqual(runningJobs(workflow, events.integration(7)), ["linux-image-amd64"]);
+  const arm = load("v2-image-arm64.yml");
+  assert.deepEqual(Object.keys(arm.on).sort(), ["push", "workflow_dispatch"]);
+  for (const event of ["integration", "imageCache", "dispatch"]) assert.deepEqual(runningJobs(arm, events[event](7)), ["linux-image-arm64"], event);
+  const at = (event, run) => concurrency(arm, events[event](run));
+  assert.equal(at("integration", 101).group, at("integration", 102).group);
+  assert.equal(at("integration", 101).cancel, true);
+  for (const event of ["imageCache", "dispatch"]) {
+    assert.notEqual(at(event, 101).group, at(event, 102).group, event);
+    assert.equal(at(event, 101).cancel, false, event);
+  }
 });
 
 // The `changes` job's own script, run against a synthetic repository.
