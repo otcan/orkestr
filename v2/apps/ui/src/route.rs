@@ -15,10 +15,9 @@
 //!   opened from Orkestr settings.
 //! - `#sites`: the sites and apps the owner's chats published (ORK-834),
 //!   opened from Orkestr settings, a chat's Site link or the Apps page.
-//! - Task Center starts at `#ledger`, a compact thread catch-up. Legacy
-//!   overview/all/threads/goals/coverage links remain readable there; a
-//!   conversation-filtered task link opens Current work. `#ledger/alerts`
-//!   remains an on-demand system inspector.
+//! - Today opens at `#ledger` and the old overview/threads/goals/coverage
+//!   bookmarks. `#ledger/all` opens Catch up and links to `#ledger/alerts`.
+//!   A conversation-filtered task link opens Current work.
 //! - `#apps`: the owner's tools and apps the host lists (for example the
 //!   credential store's own UI) and his live sites, opened from the header.
 //!
@@ -128,7 +127,7 @@ impl Tab {
             Tab::Credentials => "Credentials",
             Tab::Sites => "Sites",
             Tab::Apps => "Apps",
-            Tab::Ledger => "Task Center",
+            Tab::Ledger => "Today",
         }
     }
     pub fn slug(self) -> &'static str {
@@ -172,11 +171,7 @@ pub enum Route {
     Apps,
     Ledger,
     LedgerAll(TaskFilters),
-    LedgerThreads,
     LedgerAlerts,
-    LedgerGoals,
-    LedgerOverview,
-    LedgerCoverage,
     Conversation {
         id: String,
         tab: Tab,
@@ -276,16 +271,7 @@ fn question_anchor(query: &str) -> Option<QuestionAnchor> {
 
 impl Route {
     pub fn is_task_center(&self) -> bool {
-        matches!(
-            self,
-            Self::Ledger
-                | Self::LedgerAll(_)
-                | Self::LedgerThreads
-                | Self::LedgerAlerts
-                | Self::LedgerOverview
-                | Self::LedgerGoals
-                | Self::LedgerCoverage
-        )
+        matches!(self, Self::Ledger | Self::LedgerAll(_) | Self::LedgerAlerts)
     }
 
     pub fn parse(hash: &str) -> Option<Route> {
@@ -323,13 +309,11 @@ impl Route {
             ["credentials"] => Some(Route::Credentials),
             ["sites"] => Some(Route::Sites),
             ["apps"] => Some(Route::Apps),
-            ["ledger"] => Some(Route::Ledger),
+            ["ledger"] | ["ledger", "threads" | "overview" | "goals" | "coverage"] => {
+                Some(Route::Ledger)
+            }
             ["ledger", "all"] => Some(Route::LedgerAll(TaskFilters::from_query(query))),
-            ["ledger", "threads"] => Some(Route::LedgerThreads),
             ["ledger", "alerts"] => Some(Route::LedgerAlerts),
-            ["ledger", "overview"] => Some(Route::LedgerOverview),
-            ["ledger", "goals"] => Some(Route::LedgerGoals),
-            ["ledger", "coverage"] => Some(Route::LedgerCoverage),
             ["conversation", id, slug] => Some(Route::Conversation {
                 id: uuid(id)?,
                 tab: Tab::from_slug(slug)?,
@@ -370,11 +354,7 @@ impl Route {
                     format!("#ledger/all?{query}")
                 }
             }
-            Route::LedgerThreads => "#ledger/threads".into(),
             Route::LedgerAlerts => "#ledger/alerts".into(),
-            Route::LedgerOverview => "#ledger/overview".into(),
-            Route::LedgerGoals => "#ledger/goals".into(),
-            Route::LedgerCoverage => "#ledger/coverage".into(),
             Route::Conversation { id, tab: Tab::Chat } => format!("#conversation/{id}"),
             Route::Conversation { id, tab } => format!("#conversation/{id}/{}", tab.slug()),
             Route::ConversationRequest { id, request } => {

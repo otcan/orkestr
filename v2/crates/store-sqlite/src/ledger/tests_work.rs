@@ -477,6 +477,15 @@ async fn a_deliverable_needs_material_completion_and_a_blocker_must_be_satisfied
     )
     .await
     .unwrap();
+    // Both marks are outside Catch up's recent-work window but within Today.
+    sqlx::query(
+        "UPDATE ledger_progress_marks SET occurred_ms=occurred_ms-? WHERE conversation_id=?",
+    )
+    .bind(3 * 60 * 60 * 1000_i64)
+    .bind(lab.c.to_string())
+    .execute(&lab.store().pool)
+    .await
+    .unwrap();
     let page = lab
         .store()
         .task_center_threads(

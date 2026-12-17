@@ -44,7 +44,7 @@ pub fn Workspace(
         initial
             .clone()
             .filter(Route::is_task_center)
-            .unwrap_or(Route::LedgerOverview)
+            .unwrap_or(Route::Ledger)
     });
     let mut tab = use_signal(|| match &initial {
         Some(Route::Conversation { tab, .. }) => *tab,
@@ -300,7 +300,9 @@ pub fn Workspace(
                         // An owner-wide view: named as such, with no conversation tabs.
                         div { class: "heading-title",
                             h2 { "{tab().label()}" }
-                            p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
+                            if tab() != Tab::Ledger || ledger_route() != Route::Ledger {
+                                p { class: "heading-meta heading-scope", "Global · shared by all conversations" }
+                            }
                         }
                         button { class: "back-to-chat", r#type: "button", title: "Back to {title}",
                             onclick: move |_| {

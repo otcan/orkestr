@@ -20,6 +20,8 @@ export async function operatorAlerts({ page, state, origin, phone }) {
   const badge = count => page.waitForFunction(n => document.querySelector('.global-needs-you .ledger-count')?.textContent === String(n), {}, count);
   const tab = '.task-center-diagnostics[href="#ledger/alerts"]';
   const openAlerts = async () => {
+    await page.click('.today-all');
+    await page.waitForSelector(tab, { visible: true });
     await page.focus(tab);
     await page.keyboard.press('Enter');
     await page.waitForSelector('.operator-alerts');
@@ -41,11 +43,11 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     const priorChatCounts = await chatCounts();
     await page.click('.global-needs-you');
     await page.waitForFunction(() => location.hash === '#ledger');
-    await page.waitForSelector('.thread-snapshot .current-work-questions');
+    await page.waitForSelector('.ledger-today .today-answer');
     assert.equal(await page.evaluate(() => location.hash), '#ledger');
     assert.equal(await page.$('.task-center-views, .task-center-counters'), null);
     assert.equal(reads(), closedReads, 'catch-up itself does not read operator diagnostics');
-    assert.equal(await page.$('.operator-alerts'), null);
+    assert.equal(await page.$(`.operator-alerts, ${tab}`), null);
     await openAlerts();
     await page.waitForFunction(() =>
       document.querySelector('.operator-alerts .ledger-status')?.textContent === 'No firing alerts.');
@@ -63,13 +65,15 @@ export async function operatorAlerts({ page, state, origin, phone }) {
     const resolved = row('cleared', 'sample', 'ok', now, false, 'resolved');
     const info = { ...row('notice', 'other', 'info', now - 1000, false), link: 'http://example.invalid/alert' };
     const nonAction = row('older', 'synthetic:dev', 'warn', now - 2000, false);
+    await page.click('.ledger-page > a[href="#ledger/all"]');
+    await page.waitForSelector(tab, { visible: true });
     await page.click('.ledger-page > a[href="#ledger"]');
-    await page.waitForSelector('.thread-snapshot .current-work-questions');
+    await page.waitForSelector('.ledger-today .today-answer');
     publish({
       alerts: [first, info, nonAction, resolved], totals: { firing_action: 4, firing: 6, resolved: 1 }, truncated: true,
     });
     await badge(1);
-    assert.equal(await page.$$eval('.thread-snapshot .current-work-questions li', cards => cards.length), 1);
+    assert.equal(await page.$$eval('.ledger-today .today-answer', links => links.length), 1);
     assert.equal(await page.$('.operator-alerts'), null, 'alerts stay out of Needs you after a live update');
     await openAlerts();
     assert.equal(await page.$('.thread-snapshot'), null, 'system details have no duplicate thread questions');

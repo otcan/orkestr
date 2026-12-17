@@ -5,7 +5,15 @@
 .task-center-more[aria-disabled=true] { color: var(--muted); }
 .task-center :is(a, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* Catch-up is a list of thread updates, not a task management dashboard. */
+.ledger-today { max-width: 56rem; gap: 1.5rem; }
+.ledger-today h3 { margin: 0 0 .45rem; font-size: 1rem; }
+.ledger-today :is(ul, p) { margin: 0; padding: 0; }
+.ledger-today ul { list-style: none; }
+.ledger-today li + li { margin-top: .55rem; }
+.ledger-today time, .today-all { color: var(--muted); font-size: .85rem; }
+.today-all { align-self: start; padding-block: .25rem; }
+.app-shell:has(.ledger-today) .global-needs-you :is(.ledger-count, .ledger-update-error) { display: none; }
+
 .thread-snapshots { list-style: none; padding: 0; margin: .6rem 0; }
 .thread-snapshot { display: grid; gap: .3rem; min-width: 0; padding: .8rem 0;
   border-top: 1px solid var(--border); overflow-wrap: anywhere; }

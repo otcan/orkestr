@@ -43,7 +43,7 @@ export async function taskCenterGoals({ page, state, origin }) {
     document.querySelector(selector)?.textContent.includes(phrase), {}, selector, phrase);
   const link = item => `a[href="#conversation/${item.request.conversation_id}/request/${item.request.id}"]`;
   const posts = state.ledgerPosts.length;
-  await page.goto(`${origin}/#ledger/goals`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
   // Replacing the synthetic live channel requires a fresh document subscription.
   await page.reload({ waitUntil: 'domcontentloaded' });
   await text('.thread-overview', required.request.question);
@@ -99,7 +99,7 @@ export async function taskCenterGoals({ page, state, origin }) {
   state.taskCenter.threads = [];
   state.ledgerOffline = true;
   try {
-    await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await text('.thread-overview', 'Current questions are unavailable.');
     assert.equal(await page.$eval('.thread-overview', node => node.textContent.includes('Nothing new to show.')), false);

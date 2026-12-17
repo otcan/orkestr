@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer from 'puppeteer';
 import { A, V1_GROUP, createState, startMock } from './headless-workspace-mock.mjs';
 import { needsYou, needsYouTablet } from './headless-needs-you.mjs';
+import { ledgerToday } from './headless-ledger-today.mjs';
 import { taskCenter } from './headless-task-center.mjs';
 import { currentWork } from './headless-thread-goals.mjs';
 import { sidebarDesktop, sidebarRows } from './headless-shell-sidebar.mjs';
@@ -36,11 +37,11 @@ const VIEWPORTS = [
   ['zoom200', { width: 640, height: 430 }],
 ];
 
-const screenshot = async (label, name) => {
+const screenshot = async (label, name, prefix = 'shell') => {
   const dir = process.env.SCREENSHOT_DIR;
   if (!dir) return;
   await mkdir(dir, { recursive: true });
-  await page.screenshot({ path: `${dir}/shell-${label}-${name}.png` });
+  await page.screenshot({ path: `${dir}/${prefix}-${label}-${name}.png` });
 };
 const count = what => state.requests.filter(r => r === what).length;
 const hash = () => page.evaluate(() => location.hash);
@@ -101,8 +102,8 @@ async function headerAndBadge(label, phone) {
         b.querySelector('.global-needs-you-label')?.textContent ?? b.textContent.trim()),
       inConversationNav: [...document.querySelectorAll('nav[aria-label="Conversation"] button')].map(b => b.textContent.trim()) };
   });
-  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Task Center', 'Settings'], 'global resources live in the header');
-  for (const global of ['Virtual desks', 'Apps', 'Task Center', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
+  assert.deepEqual(view.global, ['Virtual desks', 'Apps', 'Today', 'Settings'], 'global resources live in the header');
+  for (const global of ['Virtual desks', 'Apps', 'Today', 'Host resources', 'Settings', 'Orkestr settings']) assert.ok(!view.inConversationNav.includes(global), `${global} is not a conversation tab`);
   if (!phone) assert.ok(view.height <= 64, `${label}: one compact header row, got ${view.height}px`);
   const rows = await page.evaluate(() => ['.global-link', '.global-apps', '.global-needs-you', '.global-settings', '.build-badge > button', '.app-heading > .sign-out']
     .map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.top + r.height / 2)]; }));
@@ -467,6 +468,8 @@ try {
       await needsYou({ page, state, origin, phone });
       stage = `${label}:task-center`;
       await taskCenter({ page, state, origin, phone });
+      stage = `${label}:today`;
+      await ledgerToday({ page, state, origin, screenshot: name => screenshot(label, name, 'today') });
     }
     if (label === '768') {
       stage = `${label}:needs-you-live-and-truncated`;

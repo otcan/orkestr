@@ -34,7 +34,7 @@ pub(in crate::ledger) async fn summary(
         None => AdvisoryCheck::Unknown,
     };
     let last_verified_progress = reads::progress_in_thread(c, owner, conversation, None).await?;
-    let since = now.saturating_sub(RECENT_VERIFIED_WORK_MS - 1);
+    let since = now.saturating_sub(VERIFIED_OUTCOME_WINDOW_MS - 1);
     let outcome_before_checkpoint = if last_verified_progress.as_ref().is_some_and(|mark| {
         mark.progress_kind == ProgressKind::Checkpoint && mark.occurred_ms >= since
     }) {
