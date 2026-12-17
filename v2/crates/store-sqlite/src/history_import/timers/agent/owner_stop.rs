@@ -141,12 +141,13 @@ pub(super) async fn check(
             COALESCE((SELECT u.instruction FROM agent_timer_instruction_updates u
                       WHERE u.owner_id=t.owner_id AND u.namespace=t.namespace AND u.generation=d.generation
                       ORDER BY u.sequence DESC LIMIT 1), d.instruction) AS instruction,
-            t.schedule_json, g.stop_sequence AS stop_cut, terminal.scope_sequence AS terminal_cut
+            t.schedule_json, g.stop_sequence AS stop_cut, json_extract(terminal.receipt,'$') AS terminal_cut
          FROM dormant_timer_targets target
          JOIN dormant_timers t ON t.owner_id=target.owner_id AND t.namespace=target.namespace
          LEFT JOIN agent_timers a ON a.owner_id=t.owner_id AND a.namespace=t.namespace
-         LEFT JOIN agent_timer_terminal_cuts terminal ON terminal.owner_id=t.owner_id
-            AND terminal.namespace=t.namespace
+         LEFT JOIN ledger_command_receipts terminal ON terminal.owner_id=t.owner_id
+            AND terminal.scope='timer-control:'||t.namespace AND terminal.command_id='stop'
+            AND terminal.kind='timer.stop'
          LEFT JOIN dormant_timer_input_guards g ON g.owner_id=t.owner_id AND g.namespace=t.namespace
             AND g.conversation_id=target.conversation_id
             AND g.generation=(SELECT max(x.generation) FROM dormant_timer_input_guards x

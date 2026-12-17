@@ -48,5 +48,15 @@ async fn schedule_only_edits_and_no_op_receipts_survive_stop() {
             .await,
         Ok(no_control)
     );
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_command_receipts
+         WHERE owner_id=? AND scope=? AND kind='agent-timer.mutation'",
+    )
+    .bind(f.owner.to_string())
+    .bind(format!("agent-timer:{c}"))
+    .fetch_one(&f.store.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 4, "create, edit and two no-ops, each recorded once");
     finish(&f, &c, &turn, "Done.", "schedule-only").await;
 }

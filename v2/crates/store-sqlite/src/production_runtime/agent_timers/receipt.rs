@@ -9,28 +9,34 @@ pub(super) struct MutationKey<'a> {
 }
 
 impl MutationKey<'_> {
+    fn command_id(&self) -> String {
+        crate::digest(&format!(
+            "{}:{}:{}",
+            self.operation, self.target, self.request
+        ))
+    }
+
     pub async fn replay(
         &self,
         tx: &mut SqliteConnection,
         owner: &OwnerId,
         conversation: &ConversationId,
     ) -> Step<Option<Mutation>> {
-        let prior: Option<(Option<String>, String)> = sqlx::query_as(
-            "SELECT request_digest,timer_view FROM agent_timer_receipts
-             WHERE owner_id=? AND conversation_id=? AND operation=? AND target_namespace=? AND request_key=?",
+        let command_id = self.command_id();
+        let prior: Option<(String, String)> = sqlx::query_as(
+            "SELECT digest,receipt FROM ledger_command_receipts
+             WHERE owner_id=? AND scope=? AND command_id=? AND kind='agent-timer.mutation'",
         )
         .bind(owner.to_string())
-        .bind(conversation.to_string())
-        .bind(self.operation)
-        .bind(self.target.to_string())
-        .bind(self.request)
+        .bind(format!("agent-timer:{conversation}"))
+        .bind(&command_id)
         .fetch_optional(tx)
         .await
         .map_err(|_| "agent_timer_unavailable")?;
         let Some((digest, view)) = prior else {
             return Ok(None);
         };
-        if digest.is_some() && digest.as_deref() != self.digest {
+        if digest != command_id && self.digest != Some(digest.as_str()) {
             return Err("agent_timer_conflict");
         }
         let view = serde_json::from_str(&view).map_err(|_| "agent_timer_unavailable")?;
@@ -45,17 +51,18 @@ impl MutationKey<'_> {
         view: &AgentTimerView,
         digest: Option<&str>,
     ) -> R<()> {
+        let command_id = self.command_id();
         sqlx::query(
-            "INSERT INTO agent_timer_receipts(owner_id,conversation_id,operation,target_namespace,request_key,request_digest,timer_view)
-             VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO ledger_command_receipts(owner_id,scope,command_id,kind,digest,receipt,created_ms)
+             VALUES(?,?,?,'agent-timer.mutation',?,?,?)",
         )
         .bind(owner.to_string())
-        .bind(conversation.to_string())
-        .bind(self.operation)
-        .bind(self.target.to_string())
-        .bind(self.request)
-        .bind(digest)
+        .bind(format!("agent-timer:{conversation}"))
+        .bind(&command_id)
+        // Moves and controls replay by identity. Creates also bind the original body.
+        .bind(digest.unwrap_or(&command_id))
         .bind(serde_json::to_string(view).map_err(unavailable)?)
+        .bind(now_ms())
         .execute(tx)
         .await
         .map_err(unavailable)?;
