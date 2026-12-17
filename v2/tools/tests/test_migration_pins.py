@@ -14,6 +14,19 @@ FIXTURE = Path(__file__).with_name('fixtures') / 'migration_pins'
 MIGRATION = '0128_ledger_run_plans.sql'
 
 
+class PublicMigrationPolicy(unittest.TestCase):
+    def test_public_cutoff_cannot_exempt_migration_0136_without_companions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Path(temporary)
+            forward = store / 'migrations' / '0136_cutoff_probe.sql'
+            forward.parent.mkdir()
+            forward.write_text('CREATE TABLE cutoff_probe (id);')
+            marker = store / 'migrations-down' / PINS.READER.FIRST_VERSION_FILE
+            marker.parent.mkdir()
+            shutil.copyfile(PINS.STORE / 'migrations-down' / marker.name, marker)
+            self.assertEqual(PINS.check(store), ([], [f'{forward.name} missing down.sql, sha384']))
+
+
 class MigrationPins(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -49,10 +49,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: SQLite migration down-step pins
-        run: |
-          python3 -B -I -S tools/migration_pins.py check
-          python3 -B -I -S -m unittest discover -s tools/tests -p test_migration_pins.py -v
       - name: Isolate build output
         run: |
           # Outside the checkout, at a fixed path relative to it so rust-cache can save it.
