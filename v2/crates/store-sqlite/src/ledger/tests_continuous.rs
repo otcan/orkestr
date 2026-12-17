@@ -538,6 +538,7 @@ mod budgets;
 mod effectiveness;
 mod lifecycle;
 mod mandate;
+mod no_progress_pin;
 mod outcomes;
 mod resource_limits;
 mod settling;

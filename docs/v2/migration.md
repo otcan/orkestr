@@ -2,6 +2,9 @@
 
 Status: target runbook, 2026-10-18. The implementation tasks must make this executable and attach evidence. At this revision there is no verified v2 server binary, Cargo demo or installer. Do not run documentation-only commands as though those targets exist.
 
+For schema changes to the V2 SQLite store, see the
+[reviewed down-step workflow](../../v2/crates/store-sqlite/migrations-down/README.md).
+
 ## 1. Separate installation contract
 
 Keep `v2/rust-rewrite` in a new worktree. Never switch the checkout used by a live Orkestr service or another worker. The candidate's launcher must display its commit, schema version, home, bind address, execution mode and enabled connections before it can perform work.

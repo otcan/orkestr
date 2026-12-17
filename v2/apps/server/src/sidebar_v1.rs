@@ -266,7 +266,19 @@ pub(crate) fn preview_text(value: &str) -> String {
     out
 }
 
+/// The bare `NO_REPLY` control token: a message whose whole text, after
+/// trimming space, tab, CR and LF, is exactly `NO_REPLY`. It means "send
+/// nothing" and must never be shown as an assistant preview. Any other text
+/// (other case, punctuation, or the word inside a sentence) is not a control
+/// token. The store's SQL preview selection uses the same definition.
+pub(crate) fn is_no_reply_token(value: &str) -> bool {
+    value.trim_matches([' ', '\t', '\n', '\r']) == "NO_REPLY"
+}
+
 pub(crate) fn preview(author: SidebarAuthor, value: &str) -> Option<SidebarPreview> {
+    if author == SidebarAuthor::Assistant && is_no_reply_token(value) {
+        return None;
+    }
     let text = preview_text(value);
     (!text.is_empty()).then_some(SidebarPreview { author, text })
 }
@@ -752,6 +764,40 @@ pub(crate) async fn send_input(
     {
         Ok((status, value)) => input_receipt(thread, input, status, &value),
         Err(_) => Err(InputFailure::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod no_reply_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_token_is_never_a_preview() {
+        for t in ["NO_REPLY", "NO_REPLY\n", " NO_REPLY ", "\t NO_REPLY\r\n"] {
+            assert!(preview(SidebarAuthor::Assistant, t).is_none(), "{t:?}");
+        }
+        for t in [
+            "no_reply",
+            "NO_REPLY.",
+            "No_Reply!",
+            "Say NO_REPLY when done",
+        ] {
+            assert_eq!(preview(SidebarAuthor::Assistant, t).unwrap().text, t);
+        }
+        // An owner (or participant) message with the same text is real input.
+        for author in [SidebarAuthor::Owner, SidebarAuthor::Participant] {
+            assert_eq!(preview(author, "NO_REPLY").unwrap().text, "NO_REPLY");
+        }
+    }
+
+    #[test]
+    fn latest_preview_falls_back_to_previous_real_message() {
+        let page = json!({"messages": [
+            {"cursor": 1, "role": "assistant", "text": "Real answer"},
+            {"cursor": 2, "role": "assistant", "text": "NO_REPLY"},
+        ]});
+        assert_eq!(latest_preview(&page).unwrap().text, "Real answer");
     }
 }
 
