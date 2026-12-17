@@ -9,13 +9,19 @@ on:
     paths: ['v2/**', '.github/workflows/v2-rust.yml', 'scripts/security/cargo-*', 'scripts/security/dependency-*']
     # Draft PRs run only the advisory scan; ready_for_review starts the full run.
     types: [opened, synchronize, reopened, ready_for_review]
+  # A merge queue tests the exact commit that lands. merge_group takes no path
+  # filter, so every queued change runs the whole suite on the combined head.
+  merge_group:
+    types: [checks_requested]
+    branches: [integration]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 # A newer run replaces an older one for the same PR, and a newer push to
-# integration replaces the older integration run. Manual runs stay independent.
+# integration replaces the older integration run. Merge groups and manual runs
+# stay independent.
 concurrency:
   group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'push' && github.ref == 'refs/heads/integration' && format('push-{0}', github.ref)) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/integration') }}
@@ -480,8 +486,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      # PR content cannot supply its own scanner or exception policy.
-      POLICY_REF: ${{ github.event.pull_request.base.sha || github.sha }}
+      # PR and merge-queue content cannot supply its own scanner or exception policy.
+      POLICY_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
       TARGET_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       evidence-id: ${{ steps.evidence.outputs.artifact-id }}

@@ -8,12 +8,17 @@ on:
     paths: ['v2/**', '.github/workflows/v2-browser.yml', 'package-lock.json']
     # Draft PRs skip the job; ready_for_review starts the full run.
     types: [opened, synchronize, reopened, ready_for_review]
+  # A merge queue tests the exact commit that lands (no path filter on merge_group).
+  merge_group:
+    types: [checks_requested]
+    branches: [integration]
   workflow_dispatch:
 
 permissions:
   contents: read
 # A newer run replaces an older one for the same PR, and a newer push to
-# integration replaces the older integration run. Manual runs stay independent.
+# integration replaces the older integration run. Merge groups and manual runs
+# stay independent.
 concurrency:
   group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'push' && github.ref == 'refs/heads/integration' && format('push-{0}', github.ref)) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/integration') }}

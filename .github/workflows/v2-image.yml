@@ -8,12 +8,18 @@ on:
   push:
     branches: [integration, 'ci/image-cache/**']
     paths: ['v2/**', '.github/workflows/v2-image.yml']
+  # A merge queue builds the exact commit that lands (no path filter on
+  # merge_group). Queue runs never write the shared cache: every cache step
+  # below runs for push and workflow_dispatch only.
+  merge_group:
+    types: [checks_requested]
+    branches: [integration]
   workflow_dispatch:
 permissions:
   contents: read
 # A newer run replaces an older one for the same PR, and a newer push to
-# integration replaces the older integration run. Manual runs and the
-# ci/image-cache/** branches keep a unique group and are never cancelled.
+# integration replaces the older integration run. Merge groups, manual runs and
+# the ci/image-cache/** branches keep a unique group and are never cancelled.
 concurrency:
   group: v2-image-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/integration' && format('push-{0}', github.ref)) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/integration') }}
@@ -233,8 +239,8 @@ jobs:
   linux-image-arm64:
     # Native builds only (no QEMU). The runner selection is one of the exact
     # expressions the workflow policy allows (scripts/security/workflow-policy.mjs).
-    # Pull requests build amd64 only; integration pushes, cache-warming pushes
-    # and manual runs build both architectures (ORK-791).
+    # Pull requests build amd64 only; integration pushes, merge groups,
+    # cache-warming pushes and manual runs build both architectures (ORK-791).
     if: ${{ github.event_name != 'pull_request' }}
     # Ephemeral AWS runner for trusted events, GitHub-hosted otherwise (ORK-774).
     runs-on: >-

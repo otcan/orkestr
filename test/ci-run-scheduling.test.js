@@ -270,3 +270,72 @@ test("ci.yml changes job: only docs/** and Markdown changes count as docs-only",
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Merge queue (merge_group): the queue tests the exact commit that lands. The
+// four checked workflows must run on it in full, take their scanner and
+// exception policy from the queue's base (integration) rather than from the
+// candidate, run on GitHub-hosted runners and never write a shared cache.
+const queueBase = "b".repeat(40);
+const queueHead = "c".repeat(40);
+const queued = (run) => ({ ...events.mergeGroup(run), sha: queueHead, repository: "otcan/orkestr",
+  event: { merge_group: { base_sha: queueBase, head_sha: queueHead, base_ref: "refs/heads/integration",
+    head_ref: `refs/heads/gh-readonly-queue/integration/pr-12-${queueBase}` } } });
+const queueWorkflows = ["ci.yml", "v2-rust.yml", "v2-browser.yml", "v2-image.yml"];
+
+for (const name of queueWorkflows) {
+  test(`${name}: a merge group targeting integration runs every gate on the combined head`, () => {
+    const workflow = load(name);
+    assert.ok(Object.hasOwn(workflow.on, "merge_group"), "merge_group trigger");
+    if (workflow.on.merge_group !== null) {
+      assert.deepEqual(workflow.on.merge_group.types, ["checks_requested"]);
+      assert.deepEqual(workflow.on.merge_group.branches, ["integration"]);
+      assert.ok(!("paths" in workflow.on.merge_group), "merge_group takes no path filter");
+    }
+    const all = Object.keys(workflow.jobs).sort();
+    // Only signing (provenance) and the legacy tag-only image publication stay
+    // with trusted pushes; every test and build job runs on the queue.
+    const trustedOnly = { "ci.yml": ["image-arm64", "image-publish", "provenance"] }[name] || [];
+    assert.deepEqual(runningJobs(load(name), queued(7), docsOnly("false")), all.filter((job) => !trustedOnly.includes(job)));
+  });
+
+  test(`${name}: merge group runs build the queued commit with base policy and write no shared cache`, () => {
+    const workflow = load(name);
+    const context = (shard, env = {}) => expressionContext(queued(7), {
+      values: { vars: { ORKESTR_AWS_RUNNERS: "on" }, matrix: { shard }, env,
+        steps: { "cache-budget": { outputs: { allowed: "true" } }, "cache-allowance": { outputs: { bytes: "1" } } } },
+      functions: { fromJSON: JSON.parse, hashFiles: () => "h", always: () => true, success: () => true },
+    });
+    let checked = 0;
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      const shards = job.strategy?.matrix?.shard || [1];
+      for (const shard of shards) {
+        const env = Object.fromEntries(Object.entries(job.env || {}).map(([key, value]) => [key, field(value, context(shard))]));
+        const ctx = context(shard, env);
+        if (typeof job["runs-on"] === "string" && job["runs-on"].includes("${{"))
+          assert.match(String(field(job["runs-on"], ctx)), /^ubuntu-24\.04(-arm)?$/, `${id}: queue runs stay on GitHub-hosted runners`);
+        if (job.env?.POLICY_REF) { assert.equal(field(job.env.POLICY_REF, ctx), queueBase, `${id}: policy from the queue base`); checked++; }
+        for (const step of job.steps) {
+          const uses = String(step.uses || "");
+          const enabled = step.if === undefined || truthy(field(step.if, ctx));
+          if (uses.startsWith("Swatinem/rust-cache@")) {
+            assert.equal(truthy(field(step.with["save-if"], ctx)), false, `${id}: rust cache is restore-only on the queue`); checked++;
+          }
+          if (/type=gha/.test(String(step.with?.["cache-to"] || ""))) {
+            assert.equal(enabled, false, `${id}: ${step.name} never exports the shared image cache from the queue`); checked++;
+          }
+          if (/cache_budget\.py/.test(String(step.run || ""))) assert.equal(enabled, false, `${id}: ${step.name}`);
+          // A policy checkout reads the queue base; a candidate checkout reads the queued commit.
+          if (uses.startsWith("actions/checkout@") && step.with?.ref) {
+            const base = /base\.sha|base_sha|POLICY_REF/.test(step.with.ref);
+            assert.equal(field(step.with.ref, ctx), base ? queueBase : queueHead, `${id}: checkout ${step.with.ref}`); checked++;
+          }
+          for (const value of [...Object.values(step.env || {}), ...Object.values(job.env || {})])
+            if (/head\.sha \|\| github\.sha/.test(String(value))) assert.equal(field(value, ctx), queueHead, `${id}: ${step.name}`);
+          if (/SOURCE_COMMIT=/.test(String(step.with?.["build-args"] || "")))
+            assert.match(field(step.with["build-args"], ctx), new RegExp(`SOURCE_COMMIT=${queueHead}\\n`), `${id}: builds the queued commit`);
+        }
+      }
+    }
+    assert.ok(checked > 0, "the workflow has queue-relevant settings to check");
+  });
+}
