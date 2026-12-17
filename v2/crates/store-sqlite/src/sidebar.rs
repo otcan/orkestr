@@ -59,7 +59,7 @@ const LIST: &str = "SELECT d.conversation_id,d.name,c.sequence,
  l.source_instance AS lineage_instance,l.source_thread_id AS lineage_thread,l.source_parent_thread_id AS lineage_parent,
  coalesce(source.source_thread_id,(SELECT p.v1_thread_id FROM whatsapp_chat_provisions p WHERE p.owner_id=d.owner_id AND p.conversation_id=d.conversation_id)) AS source_thread_id,
  e.kind AS preview_kind,m.text AS owner_text,
- (SELECT p.text FROM production_acceptances a CROSS JOIN production_payloads p ON p.run_id=a.run_id AND p.owner_id=a.owner_id AND upper(rtrim(trim(p.text),'.! '))<>'NO_REPLY'
+ (SELECT p.text FROM production_acceptances a CROSS JOIN production_payloads p ON p.run_id=a.run_id AND p.owner_id=a.owner_id AND trim(p.text,char(32,9,10,13))<>'NO_REPLY'
    CROSS JOIN production_observations o ON o.event_id=p.event_id AND o.kind='progress'
    WHERE a.event_id=e.id ORDER BY o.run_sequence DESC LIMIT 1) AS reply_text,
  archived.role AS archived_role,archived.text AS archived_text
@@ -75,7 +75,7 @@ const LIST: &str = "SELECT d.conversation_id,d.name,c.sequence,
  LEFT JOIN messages m ON m.id=e.message_id AND m.owner_id=e.owner_id
  LEFT JOIN archived_history_messages archived ON archived.archive_sequence=CASE WHEN e.id IS NULL THEN (
    SELECT a.archive_sequence FROM archived_history_messages a
-   WHERE upper(rtrim(trim(a.text),'.! '))<>'NO_REPLY' AND a.source_row=(SELECT max(s.row_sequence) FROM archived_history_sources s
+   WHERE (a.role IN ('user','owner') OR trim(a.text,char(32,9,10,13))<>'NO_REPLY') AND a.source_row=(SELECT max(s.row_sequence) FROM archived_history_sources s
      WHERE s.conversation_id=d.conversation_id AND s.owner_id=d.owner_id
      AND EXISTS(SELECT 1 FROM archived_history_messages x WHERE x.source_row=s.row_sequence))
    ORDER BY a.source_position DESC LIMIT 1) END

@@ -266,19 +266,17 @@ pub(crate) fn preview_text(value: &str) -> String {
     out
 }
 
-/// The bare `NO_REPLY` control token (any case, optional trailing punctuation):
-/// it means "send nothing" and must never be shown as a preview. Text that
-/// merely contains the word in a sentence is not a control token.
+/// The bare `NO_REPLY` control token: a message whose whole text, after
+/// trimming space, tab, CR and LF, is exactly `NO_REPLY`. It means "send
+/// nothing" and must never be shown as an assistant preview. Any other text
+/// (other case, punctuation, or the word inside a sentence) is not a control
+/// token. The store's SQL preview selection uses the same definition.
 pub(crate) fn is_no_reply_token(value: &str) -> bool {
-    value
-        .trim()
-        .trim_end_matches(['.', '!'])
-        .trim_end()
-        .eq_ignore_ascii_case("NO_REPLY")
+    value.trim_matches([' ', '\t', '\n', '\r']) == "NO_REPLY"
 }
 
 pub(crate) fn preview(author: SidebarAuthor, value: &str) -> Option<SidebarPreview> {
-    if is_no_reply_token(value) {
+    if author == SidebarAuthor::Assistant && is_no_reply_token(value) {
         return None;
     }
     let text = preview_text(value);
@@ -776,11 +774,21 @@ mod no_reply_tests {
 
     #[test]
     fn control_token_is_never_a_preview() {
-        for t in ["NO_REPLY", " no_reply ", "NO_REPLY.", "No_Reply!\n"] {
+        for t in ["NO_REPLY", "NO_REPLY\n", " NO_REPLY ", "\t NO_REPLY\r\n"] {
             assert!(preview(SidebarAuthor::Assistant, t).is_none(), "{t:?}");
         }
-        let kept = preview(SidebarAuthor::Assistant, "Say NO_REPLY when done").unwrap();
-        assert_eq!(kept.text, "Say NO_REPLY when done");
+        for t in [
+            "no_reply",
+            "NO_REPLY.",
+            "No_Reply!",
+            "Say NO_REPLY when done",
+        ] {
+            assert_eq!(preview(SidebarAuthor::Assistant, t).unwrap().text, t);
+        }
+        // An owner (or participant) message with the same text is real input.
+        for author in [SidebarAuthor::Owner, SidebarAuthor::Participant] {
+            assert_eq!(preview(author, "NO_REPLY").unwrap().text, "NO_REPLY");
+        }
     }
 
     #[test]
