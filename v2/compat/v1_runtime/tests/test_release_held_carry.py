@@ -366,6 +366,22 @@ class WindowClosingTests(CarryCase):
 
 
 class UnchangedTests(CarryCase):
+    def test_held_host_result_stays_with_core(self):
+        self.busy_turn()
+        operation = "12345678-1234-1234-1234-123456789abc"
+        host = self.joined("automatic-host-result-" + operation,
+                           "Host tool result for operation %s. Synthetic result." % operation,
+                           author=dict(role="v1_agent", id="synthetic-host"))
+        user = self.joined("owner-input", "follow-up")
+        self.cut()
+        log = self.step()
+        self.assertEqual(self.head()["held_carry"]["inputs"], [user["remote_id"]])
+        self.assertNotIn(host["text"], self.head()["intake_text"])
+        self.assertEqual([message for message, _, _ in self.peer.retire_calls], ["m-owner-input"])
+        self.assertIn(host["intake"]["message_id"], self.peer.holds)
+        self.assertNotIn("absorbed_into", self.ledger.input(host["remote_id"]))
+        self.assertNotIn("ALERT", log)
+
     def test_an_owner_stop_carries_nothing_and_closes_held_messages_as_before(self):
         self.busy_turn()
         row = self.joined("p1", "first")

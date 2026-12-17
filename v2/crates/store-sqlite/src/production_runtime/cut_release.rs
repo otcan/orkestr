@@ -21,9 +21,10 @@
 //! held inputs, in queue order.
 //!
 //! - A retired input never runs and is never released (the adapter retires
-//!   one it carries into the cut turn's continuation, ORK-902 PR C). An input
-//!   that is not a person's or a timer's (an automatic result: ORK-783
-//!   settles those; external content) stays held. Neither blocks the rest.
+//!   one it carries into the cut turn's continuation, ORK-902 PR C). A host
+//!   tool result stays held for the Deep dispatch of the next post-cut input
+//!   on the same native session (ORK-919). Other automatic results and external
+//!   content stay held. These inputs do not block the rest.
 //! - People: the owner, group participants and local agents (owner decision
 //!   2026-11-18), and timer occurrences (a revoked timer stays held by its
 //!   own rule). A task ledger system continuation (ORK-896) is released like
@@ -58,6 +59,7 @@
 //! supervisor admits no task ledger system continuation of its conversation
 //! (`ledger_system.rs`): it would overtake them and count as the resume.
 mod held;
+pub(crate) mod host_results;
 use super::retired_inputs::InputRetirement;
 use super::*;
 use crate::change_feed::CutReleaseMark;
@@ -151,9 +153,17 @@ fn candidates_sql() -> String {
  JOIN production_cancellations sc ON sc.event_id=b.event_id AND sc.run_id=b.run_id
  JOIN events cut ON cut.id=b.event_id
  WHERE {} AND {cut}<?1 AND (?2 IS NULL OR {cut}>=?2)
-  AND EXISTS(SELECT 1 FROM production_held_inputs h WHERE h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id)
+  AND EXISTS(SELECT 1 FROM production_held_inputs h
+    JOIN messages m ON m.id=h.message_id
+    LEFT JOIN source_admission_fences f ON f.message_id=m.id
+    LEFT JOIN message_authors a ON a.message_id=m.id
+    WHERE h.boundary_event_id=b.event_id AND h.conversation_id=b.conversation_id
+      AND NOT ({})
+      AND NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.event_id=h.event_id)
+      AND NOT EXISTS(SELECT 1 FROM cut_timer_retry_dispositions d WHERE d.event_id=h.event_id))
  ORDER BY {cut} DESC LIMIT ?3",
-        release_stop("sc")
+        release_stop("sc"),
+        host_results::HOST_RESULT,
     )
 }
 
@@ -180,7 +190,8 @@ pub struct CutPassRule {
 impl Store {
     /// Cuts that may be released (see the module notes): made by a guarded
     /// `release-…` or `forced-release…` Stop before `before_ms` (and at or
-    /// after `since_ms`), that still hold an input. Newest first. Read only.
+    /// after `since_ms`), with holds still eligible for a cut pass. Deferred
+    /// host results have their own lifecycle. Newest first. Read only.
     pub async fn cut_release_candidates(
         &self,
         since_ms: Option<i64>,

@@ -151,6 +151,43 @@ async fn root_intake_projects_each_group_member_with_its_own_actual_authenticati
         proof.agent_request.summary,
         proof.consumed_inputs[1].original_text
     );
+    for index in 2..13 {
+        let input = f
+            .store
+            .admit_attributed(
+                &f.owner,
+                &f.conversation,
+                &MessageInput {
+                    client_message_id: format!("synthetic-group-{index}"),
+                    text: format!("Synthetic group member {index}"),
+                },
+                None,
+                None,
+                None,
+                Some(InputAuthor::Owner),
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE reasoning_inbox SET state='consumed',admitted_run_id=? WHERE message_id=?",
+        )
+        .bind(parent.parent.run.run_id.to_string())
+        .bind(input.receipt.message_id.to_string())
+        .execute(&f.store.pool)
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        f.store
+            .root_intake(
+                &f.token,
+                &f.owner,
+                &f.conversation,
+                &RootIntakeQuery { operation_id: id }
+            )
+            .await,
+        Err(crate::StoreError::Conflict)
+    ));
     f.store.close().await;
     std::fs::remove_dir_all(f.root).unwrap();
 }

@@ -8,12 +8,16 @@
 //! visibly. It then wakes the dispatcher, which repeats every check.
 //! ORK-902: each tick also releases the queue holds of the release cuts this
 //! process accepted (`cut_release::CutReleases`).
+//! ORK-919: a separate sweep retires deferred host results after their cut
+//! has left the release pass.
 use crate::cut_release::CutReleases;
 use orkestr_v2_store_sqlite::Store;
 use std::{sync::Arc, time::Duration};
+use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 
 const PERIOD: Duration = Duration::from_secs(5);
+const HOST_RESULT_SWEEP_PERIOD: Duration = Duration::from_secs(60);
 /// Continuations moved per pass; a full pass is followed by another one at
 /// once, at most `PASSES` times before the next tick.
 const BATCH: u32 = 64;
@@ -51,6 +55,7 @@ pub fn start_waking(
 ) -> LedgerObserver {
     let (stop, mut stopped) = watch::channel(false);
     let handle = tokio::spawn(async move {
+        let mut next_host_result_sweep = Instant::now();
         loop {
             for _ in 0..PASSES {
                 if *stopped.borrow() {
@@ -74,6 +79,18 @@ pub fn start_waking(
                 Some(cuts) => cuts.pass(&store, now_ms()).await,
                 None => 0,
             };
+            if Instant::now() >= next_host_result_sweep {
+                match store.retire_deferred_host_results(BATCH).await {
+                    Ok(moved) if moved == BATCH as usize => {}
+                    Ok(_) => next_host_result_sweep = Instant::now() + HOST_RESULT_SWEEP_PERIOD,
+                    Err(error) => {
+                        eprintln!(
+                            "orkestr-v2-server held_host_result_retirement_failed error={error:?}"
+                        );
+                        next_host_result_sweep = Instant::now() + HOST_RESULT_SWEEP_PERIOD;
+                    }
+                }
+            }
             let rebound = match store.ledger_rebind(BATCH).await {
                 Ok(moved) => moved,
                 Err(error) => {

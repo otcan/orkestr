@@ -332,3 +332,6 @@ mod rules;
 
 #[path = "cut_retry_tests.rs"]
 mod retry;
+
+#[path = "cut_host_results_tests.rs"]
+mod host_results;

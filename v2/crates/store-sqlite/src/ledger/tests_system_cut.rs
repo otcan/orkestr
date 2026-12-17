@@ -13,7 +13,7 @@ use super::*;
 use crate::production_runtime::ledger_fixture::Cut;
 use crate::{CutPassRule, CutReleasePass};
 use orkestr_v2_application::runtime::RuntimeStoreError;
-use orkestr_v2_contracts::InputAuthor;
+use orkestr_v2_contracts::{InputAuthor, MessageInput, RunId};
 use std::collections::HashSet;
 
 pub(super) const HOUR: i64 = 3_600_000;
@@ -155,6 +155,49 @@ async fn a_withdrawn_held_system_continuation_is_restored_once_across_restarts()
         1
     );
     lab.finish().await;
+}
+
+#[tokio::test]
+async fn a_held_system_continuation_is_released_while_the_host_result_stays_deferred() {
+    let lab = Lab::new().await;
+    let (_, system) = system_input(&lab).await;
+    let operation = Uuid::new_v4();
+    let result = lab
+        .store()
+        .admit_authenticated_attributed(
+            lab.case.token(),
+            lab.case.owner(),
+            &lab.c,
+            &MessageInput {
+                client_message_id: format!("automatic-host-result-{operation}"),
+                text: format!("Host tool result for operation {operation}. Synthetic result."),
+            },
+            None,
+            Some(0),
+            Some(&RunId(lab.run)),
+            Some(InputAuthor::V1Agent),
+            None,
+        )
+        .await
+        .unwrap()
+        .receipt
+        .message_id
+        .0;
+    lab.case
+        .stop_turn(
+            &lab.c,
+            &RELEASE.replace("{run}", &lab.run.to_string()),
+            Cut::Guarded,
+        )
+        .await;
+    assert_eq!(
+        released(&release_all(&lab, false).await),
+        vec![(system.to_string(), false)]
+    );
+    assert_eq!(held_rows(&lab, system).await, 0);
+    assert_eq!(held_rows(&lab, result).await, 1);
+    assert!(release_all(&lab, false).await.is_empty());
+    lab.case.finish().await;
 }
 
 #[tokio::test]
