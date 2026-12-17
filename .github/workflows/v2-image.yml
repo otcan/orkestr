@@ -118,6 +118,10 @@ jobs:
           target: bundle
           outputs: type=local,dest=${{ runner.temp }}/bundle
           cache-from: type=gha,version=2,scope=v2-image-v1-amd64-${{ hashFiles('v2/packaging/oss/Dockerfile', 'v2/rust-toolchain.toml', 'v2/Cargo.lock', 'package-lock.json') }},timeout=2m
+      - name: Server binary stays within the importer's per-member bound (ORK-918)
+        run: python3 -B -I -S v2/tools/binary_size_budget.py "$RUNNER_TEMP/bundle"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
       - name: Everyday Compose commands need no exported commit
         env:
           SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -332,6 +336,10 @@ jobs:
           target: bundle
           outputs: type=local,dest=${{ runner.temp }}/bundle
           cache-from: type=gha,version=2,scope=v2-image-v1-arm64-${{ hashFiles('v2/packaging/oss/Dockerfile', 'v2/rust-toolchain.toml', 'v2/Cargo.lock', 'package-lock.json') }},timeout=2m
+      - name: Server binary stays within the importer's per-member bound (ORK-918)
+        run: python3 -B -I -S v2/tools/binary_size_budget.py "$RUNNER_TEMP/bundle"
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
       - name: Everyday Compose commands need no exported commit
         env:
           SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
