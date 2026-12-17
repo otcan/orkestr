@@ -44,7 +44,7 @@ async fn mandated_task(lab: &Lab, goal: LedgerGoalId) -> LedgerTaskId {
 }
 
 async fn schedule_next(lab: &Lab, goal: LedgerGoalId, task: LedgerTaskId, key: &str) {
-    let mut result = evidence(lab, goal, task, key).await;
+    let mut result = verified_evidence(lab, goal, task, key).await;
     result.expected_policy_revision = 2;
     let result = submit(lab, key, result).await;
     assert!(lab
