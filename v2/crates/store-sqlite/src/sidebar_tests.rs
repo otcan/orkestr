@@ -394,3 +394,152 @@ async fn hidden_entries_are_owner_marks_that_never_touch_the_chat() {
         Err(ResourceError::Unauthorized)
     );
 }
+
+/// SQL and Rust share one definition: only an assistant message whose whole
+/// text, trimmed of space/tab/CR/LF, is exactly `NO_REPLY` is hidden.
+const NO_REPLY_CASES: [(&str, bool); 6] = [
+    ("NO_REPLY", true),
+    ("NO_REPLY\n", true),
+    (" NO_REPLY ", true),
+    ("no_reply", false),
+    ("NO_REPLY.", false),
+    ("Say NO_REPLY when done", false),
+];
+
+#[tokio::test]
+async fn archived_no_reply_tokens_never_become_the_preview() {
+    let case = Case::new().await;
+    for (i, (text, hidden)) in NO_REPLY_CASES.iter().enumerate() {
+        let chat = case.conversation(&format!("synthetic-no-reply-{i}")).await;
+        case.store
+            .import_archived_history(
+                &case.token,
+                &case.owner,
+                &chat,
+                &archived(
+                    &format!("synthetic-no-reply-thread-{i}"),
+                    &[
+                        ("user", "Synthetic start", "2026-01-01T00:00:00.000Z"),
+                        (
+                            "assistant",
+                            "Synthetic real answer",
+                            "2026-01-02T00:00:00.000Z",
+                        ),
+                        ("assistant", text, "2026-01-03T00:00:00.000Z"),
+                    ],
+                ),
+            )
+            .await
+            .unwrap();
+        let list = case
+            .store
+            .sidebar_conversations(&case.token, &case.owner)
+            .await
+            .unwrap();
+        let expected = if *hidden {
+            "Synthetic real answer"
+        } else {
+            text.trim()
+        };
+        assert_eq!(
+            find(&list, &chat).preview,
+            Some((SidebarAuthor::Assistant, expected.into())),
+            "{text:?}"
+        );
+    }
+    case.finish().await;
+}
+
+#[tokio::test]
+async fn an_owner_authored_no_reply_message_still_shows() {
+    let case = Case::new().await;
+    let chat = case.conversation("synthetic-owner-no-reply").await;
+    case.store
+        .import_archived_history(
+            &case.token,
+            &case.owner,
+            &chat,
+            &archived(
+                "synthetic-owner-no-reply-thread",
+                &[
+                    (
+                        "assistant",
+                        "Synthetic real answer",
+                        "2026-01-01T00:00:00.000Z",
+                    ),
+                    ("user", "NO_REPLY", "2026-01-02T00:00:00.000Z"),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    let list = case
+        .store
+        .sidebar_conversations(&case.token, &case.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        find(&list, &chat).preview,
+        Some((SidebarAuthor::Owner, "NO_REPLY".into()))
+    );
+    case.finish().await;
+}
+
+/// V2 run payloads: the newest accepted reply whose text is not the control
+/// token is the preview (a latest run that produced only `NO_REPLY` gives a
+/// blank preview, a documented limitation).
+#[tokio::test]
+async fn production_payload_no_reply_tokens_are_skipped() {
+    let case = Case::new().await;
+    for (i, (text, hidden)) in NO_REPLY_CASES.iter().enumerate() {
+        let chat = case.conversation(&format!("synthetic-payload-{i}")).await;
+        accepted_reply(&case, &chat, 2).await;
+        let event: String =
+            sqlx::query_scalar("SELECT id FROM events WHERE conversation_id=? AND sequence=2")
+                .bind(chat.to_string())
+                .fetch_one(&case.store.pool)
+                .await
+                .unwrap();
+        let run = format!("run-{i}");
+        let mut conn = case.store.pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys=OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        for (seq, body, obs) in [(1, "Synthetic real answer", "obs-a"), (2, *text, "obs-b")] {
+            let obs = format!("{obs}-{i}");
+            sqlx::query("INSERT INTO production_observations(event_id,run_id,run_sequence,semantic_digest,kind,lease_generation,dispatch_fence,receipt_state) VALUES(?,?,?,?,'progress',1,1,'running')")
+                .bind(&obs).bind(&run).bind(seq).bind(&obs)
+                .execute(&mut *conn).await.unwrap();
+            sqlx::query("INSERT INTO production_payloads(id,event_id,owner_id,conversation_id,run_id,text) VALUES(?,?,?,?,?,?)")
+                .bind(format!("payload-{obs}")).bind(&obs).bind(case.owner.to_string())
+                .bind(chat.to_string()).bind(&run).bind(body)
+                .execute(&mut *conn).await.unwrap();
+        }
+        sqlx::query("INSERT INTO production_acceptances(run_id,owner_id,conversation_id,completion_event_id,event_id,request_key,requested_revision,receipt_revision) VALUES(?,?,?,?,?,?,0,1)")
+            .bind(&run).bind(case.owner.to_string()).bind(chat.to_string())
+            .bind(format!("obs-b-{i}")).bind(&event).bind(format!("key-{i}"))
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys=ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let list = case
+            .store
+            .sidebar_conversations(&case.token, &case.owner)
+            .await
+            .unwrap();
+        let expected = if *hidden {
+            "Synthetic real answer"
+        } else {
+            text.trim()
+        };
+        assert_eq!(
+            find(&list, &chat).preview,
+            Some((SidebarAuthor::Assistant, expected.into())),
+            "{text:?}"
+        );
+    }
+    case.finish().await;
+}
