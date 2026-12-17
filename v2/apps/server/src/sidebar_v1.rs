@@ -266,7 +266,21 @@ pub(crate) fn preview_text(value: &str) -> String {
     out
 }
 
+/// The bare `NO_REPLY` control token (any case, optional trailing punctuation):
+/// it means "send nothing" and must never be shown as a preview. Text that
+/// merely contains the word in a sentence is not a control token.
+pub(crate) fn is_no_reply_token(value: &str) -> bool {
+    value
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .trim_end()
+        .eq_ignore_ascii_case("NO_REPLY")
+}
+
 pub(crate) fn preview(author: SidebarAuthor, value: &str) -> Option<SidebarPreview> {
+    if is_no_reply_token(value) {
+        return None;
+    }
     let text = preview_text(value);
     (!text.is_empty()).then_some(SidebarPreview { author, text })
 }
@@ -752,6 +766,30 @@ pub(crate) async fn send_input(
     {
         Ok((status, value)) => input_receipt(thread, input, status, &value),
         Err(_) => Err(InputFailure::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod no_reply_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn control_token_is_never_a_preview() {
+        for t in ["NO_REPLY", " no_reply ", "NO_REPLY.", "No_Reply!\n"] {
+            assert!(preview(SidebarAuthor::Assistant, t).is_none(), "{t:?}");
+        }
+        let kept = preview(SidebarAuthor::Assistant, "Say NO_REPLY when done").unwrap();
+        assert_eq!(kept.text, "Say NO_REPLY when done");
+    }
+
+    #[test]
+    fn latest_preview_falls_back_to_previous_real_message() {
+        let page = json!({"messages": [
+            {"cursor": 1, "role": "assistant", "text": "Real answer"},
+            {"cursor": 2, "role": "assistant", "text": "NO_REPLY"},
+        ]});
+        assert_eq!(latest_preview(&page).unwrap().text, "Real answer");
     }
 }
 

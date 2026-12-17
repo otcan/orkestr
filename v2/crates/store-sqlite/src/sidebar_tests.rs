@@ -394,3 +394,40 @@ async fn hidden_entries_are_owner_marks_that_never_touch_the_chat() {
         Err(ResourceError::Unauthorized)
     );
 }
+
+#[tokio::test]
+async fn archived_no_reply_tokens_never_become_the_preview() {
+    let case = Case::new().await;
+    let chat = case.conversation("synthetic-no-reply").await;
+    case.store
+        .import_archived_history(
+            &case.token,
+            &case.owner,
+            &chat,
+            &archived(
+                "synthetic-no-reply-thread",
+                &[
+                    ("user", "Synthetic start", "2026-01-01T00:00:00.000Z"),
+                    (
+                        "assistant",
+                        "Synthetic real answer",
+                        "2026-01-02T00:00:00.000Z",
+                    ),
+                    ("assistant", "NO_REPLY", "2026-01-03T00:00:00.000Z"),
+                    ("assistant", " no_reply. ", "2026-01-04T00:00:00.000Z"),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    let list = case
+        .store
+        .sidebar_conversations(&case.token, &case.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        find(&list, &chat).preview,
+        Some((SidebarAuthor::Assistant, "Synthetic real answer".into()))
+    );
+    case.finish().await;
+}
