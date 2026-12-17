@@ -30,22 +30,45 @@ struct Scope {
     eligible: bool,
 }
 
-const ELIGIBLE: &str = "json_extract(g.state,'$.status')='active'
-    AND json_extract(g.state,'$.owner_authored')=1
-    AND g.source_failure IS NULL AND t.created_by='owner'
-    AND t.lifecycle='active' AND t.control='enabled'
-    AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
-          WHERE l.owner_id=g.owner_id AND l.task_id=t.id AND l.goal_id=g.id AND l.set_by='owner')";
+/// A mandate can be any current owner message checked and cited as the task's
+/// source. Eligibility only makes the task a candidate for bounded continuation
+/// and grants no authority. Spending, outreach, and credential use stay gated.
+fn eligible() -> String {
+    let revoked = crate::history_import::timers::input::owner_stopped_after(
+        "t.owner_id",
+        "t.conversation_id",
+        "accepted.sequence",
+    );
+    format!(
+        "json_extract(g.state,'$.status')='active'
+         AND json_extract(g.state,'$.owner_authored')=1 AND g.source_failure IS NULL
+         AND t.lifecycle='active' AND t.control='enabled'
+         AND EXISTS (SELECT 1 FROM ledger_task_goal_links l
+           WHERE l.owner_id=g.owner_id AND l.task_id=t.id AND l.goal_id=g.id
+             AND ((t.created_by='owner' AND l.set_by='owner')
+              OR (t.created_by='agent' AND EXISTS (
+               SELECT 1 FROM ledger_work_authority_sources a
+               JOIN events accepted ON accepted.message_id=a.message_id
+                 AND accepted.owner_id=a.owner_id AND accepted.conversation_id=a.conversation_id
+                 AND accepted.kind='message_accepted'
+               WHERE a.owner_id=t.owner_id AND a.conversation_id=t.conversation_id
+                 AND a.task_id=t.id AND a.goal_id=g.id AND NOT {revoked}
+                 AND NOT EXISTS(SELECT 1 FROM owner_input_retirements r WHERE r.message_id=a.message_id)
+                 AND NOT EXISTS(SELECT 1 FROM message_revisions r WHERE r.target_message_id=a.message_id)
+              ))))"
+    )
+}
 
 async fn scope(c: &mut Conn, owner: &str, goal: &str) -> Result<Option<Scope>> {
     sqlx::query_as(&format!(
         "SELECT g.conversation_id,p.task_id,p.revision,p.max_wakes,g.revision AS goal_revision,
             COALESCE(json_extract(g.state,'$.status')='done'
               AND json_array_length(g.state,'$.evidence')>0,0) AS done,
-            COALESCE(({ELIGIBLE}) AND NOT ({LINKED_PAUSE}),0) AS eligible
+            COALESCE(({}) AND NOT ({LINKED_PAUSE}),0) AS eligible
          FROM ledger_continuous_goals p JOIN ledger_goals g ON g.id=p.goal_id AND g.owner_id=p.owner_id
          JOIN ledger_tasks t ON t.id=p.task_id AND t.owner_id=g.owner_id
-              AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?"
+              AND t.conversation_id=g.conversation_id WHERE p.owner_id=? AND p.goal_id=?",
+        eligible()
     ))
     .bind(owner)
     .bind(goal)
@@ -76,8 +99,8 @@ async fn used(c: &mut Conn, owner: &str, goal: &str) -> Result<i64> {
     .map_err(unavailable)
 }
 
-/// Authoritative choices for the owner control. Agent-created or paused
-/// tasks cannot become the standing authorization for automatic follow-ups.
+/// Choices for the owner's bounded follow-up policy. An agent-created task
+/// needs a current, independently validated owner mandate for the same goal.
 pub(super) async fn standing_tasks(
     c: &mut Conn,
     owner: &str,
@@ -88,9 +111,9 @@ pub(super) async fn standing_tasks(
          JOIN ledger_task_goal_links l ON l.owner_id=g.owner_id AND l.goal_id=g.id
          JOIN ledger_tasks t ON t.id=l.task_id AND t.owner_id=g.owner_id
            AND t.conversation_id=g.conversation_id
-         WHERE g.owner_id=? AND g.id=? AND l.set_by='owner' AND t.created_by='owner'
-           AND t.lifecycle='active' AND t.control='enabled' AND NOT ({LINKED_PAUSE})
-         ORDER BY t.number"
+         WHERE g.owner_id=? AND g.id=? AND ({}) AND NOT ({LINKED_PAUSE})
+         ORDER BY t.number",
+        eligible()
     ))
     .bind(owner)
     .bind(goal.to_string())

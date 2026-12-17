@@ -108,9 +108,6 @@ pub(super) async fn follow_on(
         .filter(|input| input.accepted_ms.is_some())
         .ok_or(source::NOT_OWNER)?;
 
-    if goal.is_none() {
-        task_links::assign_goal(c, ctx, &task, Some(change.goal_id)).await?;
-    }
     // Leave an existing source link (and its real author) in place.
     let message_link: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ledger_task_message_links WHERE owner_id=? AND task_id=? AND message_id=?)")
         .bind(&ctx.owner).bind(id.to_string()).bind(source.to_string())
@@ -121,6 +118,9 @@ pub(super) async fn follow_on(
     sqlx::query("INSERT INTO ledger_work_authority_sources(owner_id,conversation_id,task_id,goal_id,message_id) VALUES(?,?,?,?,?)")
         .bind(&ctx.owner).bind(here).bind(id.to_string()).bind(change.goal_id.to_string())
         .bind(source.to_string()).execute(&mut *c).await.map_err(unavailable)?;
+    if goal.is_none() {
+        task_links::attach_mandated_goal(c, ctx, id).await?;
+    }
     if created.applied {
         sqlx::query("UPDATE ledger_tasks SET next_step=? WHERE id=?")
             .bind(&change.next_step)

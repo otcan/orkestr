@@ -537,6 +537,7 @@ mod audit;
 mod budgets;
 mod effectiveness;
 mod lifecycle;
+mod mandate;
 mod outcomes;
 mod resource_limits;
 mod settling;

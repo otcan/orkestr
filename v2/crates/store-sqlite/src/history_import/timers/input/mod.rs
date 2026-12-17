@@ -57,7 +57,7 @@ async fn watermark(
     sqlx::query_scalar("SELECT COALESCE(max(e.sequence),0) FROM production_stop_boundaries b JOIN events e ON e.id=b.event_id WHERE b.owner_id=? AND b.conversation_id=?")
         .bind(owner.to_string()).bind(conversation.to_string()).fetch_one(&mut **tx).await.map_err(unavailable)
 }
-/// SQL predicate: the enable-time Stop cut no longer authorizes timer input.
+/// SQL predicate: an owner Stop followed the given event sequence.
 ///
 /// ORK-878: only the owner's Stop revokes a timer generation's input
 /// authority. A Stop is not the owner's when its cancellation is:
@@ -67,12 +67,16 @@ async fn watermark(
 /// - a release-train or operator Stop by its request key
 ///   (`source_context::stop_origin`).
 ///
-/// Every other boundary still counts as the owner's Stop, unknown keys
-/// included. A cut ahead of every recorded boundary is not this
-/// conversation's history and stays refused, as before.
-/// Also the owner Stop check of the ledger's system continuations (ORK-896).
+/// Every other boundary counts as the owner's Stop, including unknown keys.
+pub(crate) fn owner_stopped_after(owner: &str, conversation: &str, sequence: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{sequence} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND ({} OR {})))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL, crate::source_context::NOT_OWNER_STOP_SQL)
+}
+
+/// SQL predicate for the Stop cut captured by timers and system continuations.
+/// The cut must also be within the conversation's recorded Stop history.
 pub(crate) fn stop_revoked(owner: &str, conversation: &str, cut: &str) -> String {
-    format!("(EXISTS(SELECT 1 FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation} AND se.sequence>{cut} AND NOT EXISTS(SELECT 1 FROM production_cancellations sc WHERE sc.event_id=sb.event_id AND ({} OR {}))) OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))", crate::production_runtime::stop_origin::PLATFORM_CUT_SQL, crate::source_context::NOT_OWNER_STOP_SQL)
+    let stopped = owner_stopped_after(owner, conversation, cut);
+    format!("({stopped} OR {cut}>(SELECT COALESCE(max(se.sequence),0) FROM production_stop_boundaries sb JOIN events se ON se.id=sb.event_id WHERE sb.owner_id={owner} AND sb.conversation_id={conversation}))")
 }
 /// The generation's enable-time Stop cut while no owner Stop followed it.
 async fn current_cut(
