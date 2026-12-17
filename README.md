@@ -1,5 +1,6 @@
 # Orkestr
 
+Product development has moved to [Metastatebio/orkestr](https://github.com/Metastatebio/orkestr).
 Orkestr V2 is the primary application: a self-hosted Rust runtime for persistent
 agent conversations, browser desktops, schedules and provider integrations.
 It is a local-first workstation for running persistent coding and
