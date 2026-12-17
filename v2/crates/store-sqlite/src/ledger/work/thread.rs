@@ -1,4 +1,5 @@
 use super::*;
+use orkestr_v2_contracts::ledger::VERIFIED_OUTCOME_WINDOW_MS;
 
 pub(in crate::ledger) struct ThreadWork {
     pub dependencies: WorkDependencies,
