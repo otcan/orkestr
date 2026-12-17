@@ -1,6 +1,15 @@
 use super::*;
+use orkestr_v2_contracts::{
+    MessageId, MessageRevisionKind, MessageRevisionRequest, MessageRevisionSource,
+};
 
-async fn write_input(f: &Case, c: &ConversationId, key: &str, text: &str, author: InputAuthor) {
+async fn write_input(
+    f: &Case,
+    c: &ConversationId,
+    key: &str,
+    text: &str,
+    author: InputAuthor,
+) -> MessageId {
     f.store
         .admit_attributed(
             &f.owner,
@@ -15,7 +24,74 @@ async fn write_input(f: &Case, c: &ConversationId, key: &str, text: &str, author
             Some(author),
         )
         .await
+        .unwrap()
+        .receipt
+        .message_id
+}
+
+#[tokio::test]
+async fn routed_fenced_and_revised_owner_inputs_cannot_lift_terminal_stop() {
+    let f = setup().await;
+    let c = f.conversation.clone();
+    let g = grant(&f, &c).await;
+    let watcher = armed_watcher(&f, &c, &g).await;
+    let due = next_due(&f, watcher).await;
+    terminal_stop(&f, watcher).await;
+    let replace = upsert("replace-watcher", "Watcher", due, "Check.");
+    for (key, source_sql) in [
+        (
+            "adapter",
+            "INSERT INTO message_request_sources(message_id,owner_id,session_kind,credential_hash,owner_input_source)
+             SELECT message_id,owner_id,'service_browser','synthetic','whatsapp_adapter' FROM production_runs WHERE id=?",
+        ),
+        (
+            "fenced",
+            "INSERT INTO source_admission_fences(message_id,expected_provider_generation,source_run_id,source_native_session_id,source_provider,source_binding_generation)
+             SELECT message_id,0,id,'synthetic','codex',1 FROM production_runs WHERE id=?",
+        ),
+    ] {
+        write_input(&f, &c, key, "Please restart Watcher.", InputAuthor::Owner).await;
+        let turn = next_turn(&f, &c, key).await;
+        sqlx::query(source_sql)
+            .bind(turn.run.run_id.to_string())
+            .execute(&f.store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.store.upsert_agent_timer(&g, &c, &replace).await,
+            refused("agent_timer_owner_stopped"),
+            "{key}"
+        );
+        finish(&f, &c, &turn, "Done.", key).await;
+    }
+
+    let key = Uuid::new_v4().to_string();
+    let message = write_input(&f, &c, &key, "Please restart Watcher.", InputAuthor::Owner).await;
+    let turn = next_turn(&f, &c, "revised").await;
+    let browser = format!("browser:{}", Uuid::new_v4().simple());
+    f.store.save_session(&browser, &f.owner).await.unwrap();
+    f.store
+        .revise_owner_message(
+            &browser,
+            &f.owner,
+            &c,
+            &message,
+            &MessageRevisionRequest {
+                request_key: "withdraw".into(),
+                kind: MessageRevisionKind::Delete,
+                text: None,
+                source: MessageRevisionSource::Web,
+                expected_revision: Some(0),
+                part: false,
+            },
+        )
+        .await
         .unwrap();
+    assert_eq!(
+        f.store.upsert_agent_timer(&g, &c, &replace).await,
+        refused("agent_timer_owner_stopped")
+    );
+    finish(&f, &c, &turn, "Done.", "revised").await;
 }
 
 #[tokio::test]
@@ -42,13 +118,28 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
         ),
         (
             "daily-query",
-            "Could you do the daily check again?",
+            "What is the status of the daily check?",
             InputAuthor::Owner,
         ),
         (
             "daily-member",
             "Do the daily check again.",
             InputAuthor::Member,
+        ),
+        (
+            "daily-agent",
+            "Could you restart the daily check?",
+            InputAuthor::V1Agent,
+        ),
+        (
+            "daily-relay",
+            "Could you restart the daily check?",
+            InputAuthor::V1Owner,
+        ),
+        (
+            "ledger:daily-restart",
+            "Could you restart the daily check?",
+            InputAuthor::Owner,
         ),
     ] {
         write_input(&f, &c, key, text, author).await;
@@ -64,7 +155,7 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
         &f,
         &c,
         "daily-restart",
-        "Do the daily check again.",
+        "Could you please\nrestart the daily check again?",
         InputAuthor::Owner,
     )
     .await;
@@ -111,7 +202,15 @@ async fn owner_can_request_a_replacement_for_a_terminal_stopped_timer() {
     );
     finish(&f, &c, &stale, "Done.", "before-stop").await;
 
-    write_input(&f, &c, "after-stop", "Restart Watcher.", InputAuthor::Owner).await;
+    let web_key = Uuid::new_v4().to_string();
+    write_input(
+        &f,
+        &c,
+        &web_key,
+        &format!("Would you restart timer {original}?"),
+        InputAuthor::Owner,
+    )
+    .await;
     let restart = next_turn(&f, &c, "after-stop").await;
     let restarted = f
         .store
