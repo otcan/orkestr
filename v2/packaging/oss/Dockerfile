@@ -55,6 +55,8 @@ RUN cd /dependencies/v2 && cargo fetch --locked \
 # sources, with the exact cargo invocations build.py and bundle.sh use later. The
 # layer depends only on manifests, Cargo.lock, the toolchain and the vendored
 # patch crate, so ordinary source commits reuse it from the trusted-branch cache.
+# The stub-built workspace crates are cleaned afterwards (the real sources carry
+# older file times than the stub artifacts and would otherwise look fresh).
 # Only /build/target crosses into the build stage; the stub tree never does, so
 # no stub file can reach the shipped source tree.
 FROM dependencies AS dependency-build
@@ -66,7 +68,12 @@ RUN find /src/v2 -path /src/v2/vendor -prune -o -type f \( -name main.rs -o -nam
     && cd /src/v2 \
     && cargo build --release --offline --locked -p orkestr-v2-server \
     && cargo build --profile wasm-release --offline --locked -p orkestr-v2-ui \
-         --no-default-features --features web,execution-controls --target wasm32-unknown-unknown
+         --no-default-features --features web,execution-controls --target wasm32-unknown-unknown \
+    && packages=$(cargo metadata --no-deps --format-version 1 --offline --locked \
+         | python3 -I -S -B -c "import json,sys;print(' '.join('-p ' + p['name'] for p in json.load(sys.stdin)['packages']))") \
+    && cargo clean --release --offline $packages \
+    && cargo clean --profile wasm-release --target wasm32-unknown-unknown --offline $packages \
+    && cargo clean --profile wasm-release --offline $packages
 
 FROM dependencies AS build
 COPY --from=dependency-build /build/target /build/target

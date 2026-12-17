@@ -195,6 +195,10 @@ class LocalOriginTests(unittest.TestCase):
         self.assertIn('--profile wasm-release --offline --locked -p orkestr-v2-ui', stage)
         self.assertIn('--no-default-features --features web,execution-controls --target wasm32-unknown-unknown', stage)
         self.assertIn('features=web,execution-controls', bundle_sh)
+        # Stub-built workspace artifacts must be dropped: real sources have older mtimes and would look fresh.
+        self.assertIn('cargo clean --release --offline $packages', stage)
+        self.assertIn('cargo clean --profile wasm-release --target wasm32-unknown-unknown --offline $packages', stage)
+        self.assertIn('cargo clean --profile wasm-release --offline $packages', stage)  # host build scripts
         # Only the real vendored patch crate is copied; no commit-specific source.
         self.assertEqual(re.findall(r'(?m)^COPY --from=source (\S+)', stage), ['/src/v2/vendor'])
         # The build stage takes the compiled target directory and nothing else from it.
