@@ -118,6 +118,8 @@ str_enum!(
     }
 );
 
+pub const VERIFIED_OUTCOME_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProgressRecord {

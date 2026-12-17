@@ -139,13 +139,27 @@ impl Store {
         query: &ThreadListQuery,
         cuts: &[String],
     ) -> Result<ThreadListPage> {
+        self.task_center_threads_at(credential, owner, query, cuts, now_ms())
+            .await
+    }
+
+    /// The list at an explicit time. Progress marks are append-only, so tests
+    /// age them by moving this clock forward instead.
+    pub(super) async fn task_center_threads_at(
+        &self,
+        credential: &str,
+        owner: &OwnerId,
+        query: &ThreadListQuery,
+        cuts: &[String],
+        now: i64,
+    ) -> Result<ThreadListPage> {
         let mut tx = self
             .ledger_session_scope(credential, owner, false, true)
             .await?;
         let value = threads::list(
             &mut tx,
             &owner.to_string(),
-            now_ms(),
+            now,
             query,
             &signals::cut_json(cuts)?,
             self.goal_completion_pilot.as_deref(),

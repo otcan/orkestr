@@ -23,7 +23,7 @@ export async function unassignedInput({ page, state, origin }) {
         run_id: '00000000-0000-4000-8000-000000009302', source_message_id: source.message_id,
         source_sequence: source.sequence, declared_ms: 1000, next_action: 'Classify the synthetic input',
       } }] };
-    await page.goto(`${origin}/#ledger/threads`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.thread-other > summary', { visible: true });
     await page.click('.thread-other > summary');

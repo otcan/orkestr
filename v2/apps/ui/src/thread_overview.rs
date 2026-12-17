@@ -9,7 +9,8 @@ use crate::{
 use dioxus::prelude::*;
 use orkestr_v2_contracts::{
     ledger::{
-        NeedsYouRequest, ProgressKind, ThreadWorkState, Verification, RECENT_VERIFIED_WORK_MS,
+        NeedsYouRequest, ProgressKind, ProgressMark, ThreadWorkState, Verification,
+        RECENT_VERIFIED_WORK_MS,
     },
     task_center::{GoalThreadFilter, ThreadListQuery, ThreadSummary},
 };
@@ -60,7 +61,12 @@ pub fn ThreadOverview() -> Element {
             now,
         );
         seen.insert(id);
-        if update.has_question || update.outcome.is_some() {
+        if update.has_question
+            || update
+                .outcome
+                .as_ref()
+                .is_some_and(|(at, _)| recent(*at, now))
+        {
             priority.push(update);
         } else {
             quiet.push(update);
@@ -181,7 +187,7 @@ impl CatchUpRow {
             id,
             title,
             has_question: question.is_some(),
-            outcome: row.and_then(|row| recent_outcome(row, now)),
+            outcome: row.and_then(|row| latest_outcome(row, now)),
             next,
             original: work.map(|work| InputBookmark {
                 message: work.source_message_id,
@@ -191,20 +197,26 @@ impl CatchUpRow {
     }
 }
 
-fn recent_outcome(row: &ThreadSummary, now: i64) -> Option<(i64, String)> {
-    // Progress is dated by its verified receipt. Rechecks and advisory dates
-    // cannot move it into this window.
-    let progress = row
-        .outcome_before_checkpoint
+pub(super) fn verified_outcome(row: &ThreadSummary) -> Option<&ProgressMark> {
+    row.outcome_before_checkpoint
         .as_ref()
         .or(row.last_verified_progress.as_ref())
         .filter(|mark| {
-            mark.progress_kind != ProgressKind::Checkpoint
-                && matches!(
-                    mark.evidence.evidence.verification,
-                    Verification::Verified { .. }
-                )
-        });
+            matches!(
+                mark.progress_kind,
+                ProgressKind::Deliverable | ProgressKind::BlockerResolution
+            ) && matches!(
+                mark.evidence.evidence.verification,
+                Verification::Verified { .. }
+            ) && !mark.summary.trim().is_empty()
+        })
+}
+
+fn recent(at: i64, now: i64) -> bool {
+    at > 0 && at <= now && now - at < RECENT_VERIFIED_WORK_MS
+}
+
+fn latest_outcome(row: &ThreadSummary, now: i64) -> Option<(i64, String)> {
     let completions = row
         .brief
         .iter()
@@ -217,10 +229,8 @@ fn recent_outcome(row: &ThreadSummary, now: i64) -> Option<(i64, String)> {
             ))
         });
     completions
-        .chain(progress.map(|mark| (mark.occurred_ms, mark.summary.as_str())))
-        .filter(|(at, text)| {
-            *at > 0 && *at <= now && now - *at < RECENT_VERIFIED_WORK_MS && !text.trim().is_empty()
-        })
+        .chain(verified_outcome(row).map(|mark| (mark.occurred_ms, mark.summary.as_str())))
+        .filter(|(at, text)| *at > 0 && *at <= now && !text.trim().is_empty())
         .max_by_key(|(at, _)| *at)
         .map(|(at, text)| (at, text.to_owned()))
 }

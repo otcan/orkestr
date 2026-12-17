@@ -172,13 +172,7 @@ pub fn use_workspace_navigation(navigation: WorkspaceNavigation) {
                         _ => Tab::OrkestrSettings,
                     });
                 }
-                route @ (Route::Ledger
-                | Route::LedgerAll(_)
-                | Route::LedgerThreads
-                | Route::LedgerAlerts
-                | Route::LedgerOverview
-                | Route::LedgerGoals
-                | Route::LedgerCoverage) => {
+                route @ (Route::Ledger | Route::LedgerAll(_) | Route::LedgerAlerts) => {
                     wanted.set(None);
                     linked.set(None);
                     ledger_route.set(route);

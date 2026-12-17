@@ -79,9 +79,9 @@ export async function taskCenter({ page, state, origin, phone }) {
     }), 'catch-up fits the viewport');
   };
   const before = state.ledgerPosts.length;
-  await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await text('.heading-title h2', 'Task Center');
+  await text('.heading-title h2', 'Today');
   await text(top, outcome);
   await page.waitForSelector(questionLink(review), { visible: true });
   assert.equal(await page.$eval(questionLink(ask), node => node.textContent), ask.request.question);
@@ -206,7 +206,7 @@ export async function taskCenter({ page, state, origin, phone }) {
   let releaseCounters;
   state.taskCenterCountersBarrier = new Promise(resolve => { releaseCounters = resolve; });
   try {
-    await page.goto(`${origin}/#ledger`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/#ledger/all`, { waitUntil: 'domcontentloaded' });
     await text(top, outcome);
     await page.waitForFunction((requests, counters) => globalThis.orkestrLive?.current(requests) &&
       globalThis.orkestrLive?.current(counters), { timeout: 10000 }, WATCH, COUNTERS);
@@ -224,11 +224,8 @@ export async function taskCenter({ page, state, origin, phone }) {
     releaseCounters();
     delete state.taskCenterCountersBarrier;
   }
-  for (const route of ['overview', 'threads', 'goals', 'coverage', 'all?status=waiting']) {
-    await page.goto(`${origin}/#ledger/${route}`, { waitUntil: 'domcontentloaded' });
-    await text('.thread-overview', 'Nothing new to show.');
-    assert.equal(await page.$('.task-center-views, .task-center-counters'), null, 'legacy links use the same compact page');
-  }
+  await page.goto(`${origin}/#ledger/all?status=waiting`, { waitUntil: 'domcontentloaded' });
+  await text('.thread-overview', 'Nothing new to show.');
   await taskCenterGoals({ page, state, origin, phone });
   await currentWork({ page, state, origin, phone });
   await backgroundWork({ page, state, origin });
