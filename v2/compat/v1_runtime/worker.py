@@ -27,7 +27,7 @@ from . import deep_updates
 from . import needs_you, local_reply_mirror
 from . import parallel_watch
 from .peer_observation import before_send_refused, alert_held
-from . import adapter_commands, goals_command, model_recovery, switch_command
+from . import adapter_commands, goals_command, lanes_command, model_recovery, switch_command
 from .goals_tasks_client import GoalsTasksClient
 from .goals_footer import FooterCache
 from .notices import SILENT_FINAL_ACKNOWLEDGEMENT, TEMPLATES
@@ -1646,7 +1646,8 @@ class Worker:
         """One pass. Authenticated intake proceeds ahead of the serial execution."""
         self.refresh_goal_footer()
         try:
-            adapter_commands.drive(self, {"switch": switch_command.handle, "goals_tasks": goals_command.drive_one})
+            adapter_commands.drive(self, {"switch": switch_command.handle, "goals_tasks": goals_command.drive_one,
+                                           "lanes": lanes_command.handle})
         except Exception:
             pass  # Retried next pass; never blocks the binding.
         # Decide steering before independent Fast intake could admit the input.
