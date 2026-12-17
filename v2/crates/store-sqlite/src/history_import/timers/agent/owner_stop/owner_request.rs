@@ -122,6 +122,7 @@ mod tests {
             created_run: None,
             stop_cut: None,
             terminal_cut: Some(5),
+            legacy_activity_cut: None,
         }
     }
 

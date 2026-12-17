@@ -52,6 +52,7 @@ struct Timer {
     created_run: Option<String>,
     stop_cut: Option<i64>,
     terminal_cut: Option<i64>,
+    legacy_activity_cut: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -141,7 +142,16 @@ pub(super) async fn check(
             COALESCE((SELECT u.instruction FROM agent_timer_instruction_updates u
                       WHERE u.owner_id=t.owner_id AND u.namespace=t.namespace AND u.generation=d.generation
                       ORDER BY u.sequence DESC LIMIT 1), d.instruction) AS instruction,
-            t.schedule_json, g.stop_sequence AS stop_cut, json_extract(terminal.receipt,'$') AS terminal_cut
+            t.schedule_json, g.stop_sequence AS stop_cut, json_extract(terminal.receipt,'$') AS terminal_cut,
+            CASE WHEN t.state='stopped' AND terminal.command_id IS NULL THEN max(
+                COALESCE(g.stop_sequence,0),
+                COALESCE((SELECT max(i.scope_sequence) FROM dormant_timer_inputs i
+                          JOIN dormant_timer_input_guards ig USING(owner_id,namespace,generation)
+                          WHERE i.owner_id=t.owner_id AND i.namespace=t.namespace
+                            AND ig.conversation_id=target.conversation_id),0),
+                COALESCE((SELECT m.sequence FROM production_runs r JOIN messages m ON m.id=r.message_id
+                          WHERE r.id=a.created_run_id AND m.conversation_id=target.conversation_id),0)
+            ) END AS legacy_activity_cut
          FROM dormant_timer_targets target
          JOIN dormant_timers t ON t.owner_id=target.owner_id AND t.namespace=target.namespace
          LEFT JOIN agent_timers a ON a.owner_id=t.owner_id AND a.namespace=t.namespace
@@ -170,7 +180,11 @@ pub(super) async fn check(
         return Ok(false);
     }
 
-    let cuts = match timers.iter().filter_map(|timer| timer.stop_cut).min() {
+    let cuts = match timers
+        .iter()
+        .filter_map(|timer| timer.stop_cut.or(timer.legacy_activity_cut.map(|_| 0)))
+        .min()
+    {
         Some(after) => owner_cuts(tx, owner, conversation, after).await?,
         None => Vec::new(),
     };
@@ -220,21 +234,26 @@ pub(super) async fn check(
             Some(run) if needs_tasks => run_tasks(tx, run).await?,
             _ => Vec::new(),
         };
-        let boundary = if timer.state == "stopped" {
-            Some(timer.terminal_cut.unwrap_or(i64::MAX))
-        } else {
-            timer.stop_cut.and_then(|enabled| {
-                cuts.iter()
-                    .filter(|cut| {
-                        cut.sequence > enabled
-                            && (cut.namespace.as_deref() == Some(timer.namespace.as_str())
-                                || timer.created_run.as_deref() == Some(cut.run.as_str())
-                                || same_task(&tasks, &cut.tasks))
-                    })
-                    .map(|cut| cut.sequence)
-                    .max()
-            })
-        };
+        let boundary = timer.terminal_cut.or_else(|| {
+            let work_cut = timer
+                .stop_cut
+                .or(timer.legacy_activity_cut)
+                .and_then(|enabled| {
+                    cuts.iter()
+                        .filter(|cut| {
+                            cut.sequence > enabled
+                                && (cut.namespace.as_deref() == Some(timer.namespace.as_str())
+                                    || timer.created_run.as_deref() == Some(cut.run.as_str())
+                                    || same_task(&tasks, &cut.tasks))
+                        })
+                        .map(|cut| cut.sequence)
+                        .max()
+                });
+            // Older terminal controls recorded no sequence. Use the scoped
+            // Stop event when present and otherwise the last known timer
+            // activity, so a later explicit owner request can still replace it.
+            work_cut.max(timer.legacy_activity_cut)
+        });
         let Some(boundary) = boundary else {
             continue;
         };

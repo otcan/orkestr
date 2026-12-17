@@ -416,6 +416,8 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
+    // stop_current only reads the old grant. A renewal bypasses that check
+    // and closes the old generation below through Disable, cancelling its claims.
     let can_renew =
         owner_renewal || stop_current(tx, owner, namespace, generation, conversation).await?;
     if !owner_renewal && (same_instruction || (has_authority && (unfinished || !can_renew))) {

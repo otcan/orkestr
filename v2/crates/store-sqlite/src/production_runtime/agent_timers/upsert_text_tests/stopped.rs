@@ -2,6 +2,7 @@ use super::*;
 use crate::history_import::timers::{
     authority::DurableTimerEnable, TimerControl, TimerControlRequest, TimerEnableRequest,
 };
+use crate::HistoryError;
 use orkestr_v2_contracts::{ExecutionControlRequest, InputAuthor, MessageInput};
 
 #[path = "stopped/ledger.rs"]
@@ -224,13 +225,70 @@ async fn terminal_stop_matches_renames_and_unicode_within_the_same_conversation(
 }
 
 #[tokio::test]
+async fn owner_resume_clears_pause_without_rearming_a_terminal_stopped_timer() {
+    let f = setup().await;
+    let c = f.conversation.clone();
+    let namespace = owner_timer(&f, &c, "owner-resume").await;
+    f.store
+        .pause_timer(&f.token, &f.owner, namespace, Some(now_ms() + DAY))
+        .await
+        .unwrap();
+    terminal_stop(&f, namespace).await;
+    let stopped = f
+        .store
+        .dormant_timer_receipt(&f.token, &f.owner, namespace)
+        .await
+        .unwrap();
+    let policy = f
+        .store
+        .pause_timer(&f.token, &f.owner, namespace, None)
+        .await
+        .unwrap();
+    assert_eq!(policy.pause_until_ms, None);
+    assert!(matches!(
+        f.store
+            .enable_durable_timer(
+                &f.token,
+                &f.owner,
+                &DurableTimerEnable {
+                    timer: TimerEnableRequest {
+                        namespace,
+                        expected_revision: stopped.revision,
+                        request_key: "owner-enable-after-terminal-stop".into(),
+                        conversation_id: c,
+                    },
+                    instruction: "Explicit owner instruction to resume.".into(),
+                }
+            )
+            .await,
+        Err(HistoryError::Conflict)
+    ));
+    let current = f
+        .store
+        .dormant_timer_receipt(&f.token, &f.owner, namespace)
+        .await
+        .unwrap();
+    assert_eq!(current, stopped);
+    assert_eq!(current.state, TimerState::Stopped);
+    assert_eq!(current.next_due_ms, None);
+}
+
+#[tokio::test]
 async fn an_agent_cannot_control_an_owner_created_stopped_timer() {
     let f = setup().await;
     let c = f.conversation.clone();
     let g = grant(&f, &c).await;
     let namespace = owner_timer(&f, &c, "owner-stopped").await;
     terminal_stop(&f, namespace).await;
-    let (_, turn) = asking_turn(&f, &c, "owner-timer").await;
+    owner_request::write_input(
+        &f,
+        &c,
+        "owner-timer",
+        "Please resume the Owner owner-stopped timer.",
+        InputAuthor::Owner,
+    )
+    .await;
+    let turn = next_turn(&f, &c, "owner-timer").await;
     for op in [
         AgentTimerOperation::Cancel,
         AgentTimerOperation::Pause,

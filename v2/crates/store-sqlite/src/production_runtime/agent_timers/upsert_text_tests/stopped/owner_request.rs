@@ -3,7 +3,7 @@ use orkestr_v2_contracts::{
     MessageId, MessageRevisionKind, MessageRevisionRequest, MessageRevisionSource,
 };
 
-async fn write_input(
+pub(super) async fn write_input(
     f: &Case,
     c: &ConversationId,
     key: &str,
@@ -104,6 +104,7 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
     let request = upsert("set-daily", "Daily check", due, "Check the daily report.");
     let original = f.store.create_agent_timer(&g, &c, &request).await.unwrap();
     let namespace = original.timer.namespace;
+    let old_generation = generation(&f, namespace).await;
     finish(&f, &c, &initial, "Set.", "daily-start").await;
     fire(&f, namespace, 1).await;
     let firing = next_turn(&f, &c, "daily-firing").await;
@@ -168,6 +169,16 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
     assert!(resumed.changed);
     assert_eq!(resumed.timer.namespace, namespace);
     assert_eq!(resumed.timer.next_due_ms, Some(due));
+    let old_claims: Vec<i64> = sqlx::query_scalar(
+        "SELECT cancelled FROM dormant_timer_claims WHERE namespace=? AND generation=?",
+    )
+    .bind(namespace.to_string())
+    .bind(old_generation)
+    .fetch_all(&f.store.pool)
+    .await
+    .unwrap();
+    assert_eq!(old_claims, [1]);
+    assert!(generation(&f, namespace).await > old_generation);
     let detail = f
         .store
         .dormant_timer_detail(&f.token, &f.owner, namespace)
@@ -175,6 +186,55 @@ async fn new_owner_instruction_renews_a_timer_held_by_stop() {
         .unwrap();
     assert!(detail.durable_authority);
     finish(&f, &c, &turn, "Done.", "daily-restart").await;
+}
+
+#[tokio::test]
+async fn a_legacy_terminal_stop_still_requires_a_fresh_owner_request() {
+    for stop_event in [false, true] {
+        let f = setup().await;
+        let c = f.conversation.clone();
+        let g = grant(&f, &c).await;
+        let watcher = armed_watcher(&f, &c, &g).await;
+        let due = next_due(&f, watcher).await;
+        if stop_event {
+            fire(&f, watcher, 1).await;
+            let firing = next_turn(&f, &c, "firing-before-terminal-stop").await;
+            stop(&f, &c, firing).await;
+        }
+        terminal_stop(&f, watcher).await;
+        let legacy =
+            sqlx::query("DELETE FROM ledger_command_receipts WHERE scope=? AND kind='timer.stop'")
+                .bind(format!("timer-control:{watcher}"))
+                .execute(&f.store.pool)
+                .await
+                .unwrap();
+        assert_eq!(legacy.rows_affected(), 1);
+
+        let replacement = upsert("legacy-replacement", "Watcher", due, "Check.");
+        let unrelated = owner_turn(&f, &c, "unrelated-after-legacy-stop").await;
+        assert_eq!(
+            f.store.upsert_agent_timer(&g, &c, &replacement).await,
+            refused("agent_timer_owner_stopped")
+        );
+        finish(&f, &c, &unrelated, "Done.", "unrelated-after-legacy-stop").await;
+        write_input(
+            &f,
+            &c,
+            "legacy-restart",
+            "Restart Watcher.",
+            InputAuthor::Owner,
+        )
+        .await;
+        let restart = next_turn(&f, &c, "legacy-restart").await;
+        let replaced = f
+            .store
+            .upsert_agent_timer(&g, &c, &replacement)
+            .await
+            .unwrap();
+        assert!(replaced.changed);
+        assert_ne!(replaced.timer.namespace, watcher);
+        finish(&f, &c, &restart, "Done.", "legacy-restart").await;
+    }
 }
 
 #[tokio::test]
