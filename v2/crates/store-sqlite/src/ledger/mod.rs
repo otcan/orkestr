@@ -172,6 +172,8 @@ mod tests_wait;
 #[cfg(test)]
 mod tests_whatsapp;
 #[cfg(test)]
+mod tests_whatsapp_pasted;
+#[cfg(test)]
 mod tests_work;
 #[cfg(test)]
 mod tests_work_contract;

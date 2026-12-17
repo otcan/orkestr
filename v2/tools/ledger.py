@@ -73,6 +73,7 @@ HINTS = {
     'ledger_task_closed': 'The task is already closed.',
     'ledger_owner_paused': 'The owner paused this task; only the owner can resume it.',
     'ledger_source_not_owner': 'That message was not written by the owner.',
+    'ledger_source_unknown': 'No message with that id exists in this conversation: cite the Core message id of the owner message, not a WhatsApp or V1 id.',
     'ledger_binding_ambiguous': 'Several open requests fit that message; nothing was bound.',
     'ledger_unavailable': 'The ledger is unavailable right now.',
     'ledger_no_running_turn': 'No Deep turn of this conversation is running, so nothing can be recorded.',

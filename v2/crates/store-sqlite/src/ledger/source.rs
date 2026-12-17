@@ -4,6 +4,7 @@ use super::*;
 use crate::intake::ReplyContext;
 use sqlx::Row;
 
+pub(super) const UNKNOWN: ResourceError = ResourceError::Conflict("ledger_source_unknown");
 pub(super) const NOT_OWNER: ResourceError = ResourceError::Conflict("ledger_source_not_owner");
 
 /// A message attributed to the owner, including generic API inputs.
@@ -27,7 +28,22 @@ pub(super) async fn owner_message(
 ) -> Result<OwnerMessage> {
     let row = sqlx::query("SELECT m.text,(SELECT CAST(ROUND(unixepoch(e.occurred_at,'subsec')*1000) AS INTEGER) FROM events e WHERE e.message_id=m.id AND e.kind='message_accepted') AS accepted_ms,s.session_kind,s.service_credential_id,s.owner_input_source,substr(m.request_key,1,7)='ledger:' AS ledger_input FROM messages m JOIN message_authors a ON a.message_id=m.id AND a.author='owner' LEFT JOIN message_request_sources s ON s.message_id=m.id AND s.owner_id=m.owner_id WHERE m.id=? AND m.owner_id=? AND m.conversation_id=? AND m.actor_kind='owner'")
         .bind(message.to_string()).bind(owner).bind(conversation)
-        .fetch_optional(c).await.map_err(unavailable)?.ok_or(NOT_OWNER)?;
+        .fetch_optional(&mut *c).await.map_err(unavailable)?;
+    let Some(row) = row else {
+        // An id Core does not know in this conversation (a transport or V1
+        // message id, or another chat's message) is not a refused owner
+        // message: say so, so the caller can cite the Core message id.
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND owner_id=? AND conversation_id=?)",
+        )
+        .bind(message.to_string())
+        .bind(owner)
+        .bind(conversation)
+        .fetch_one(c)
+        .await
+        .map_err(unavailable)?;
+        return Err(if known { NOT_OWNER } else { UNKNOWN });
+    };
     let service_credential_id = row.get::<Option<String>, _>("service_credential_id");
     let adapter_session = row.get::<Option<&str>, _>("session_kind") == Some("service_browser")
         && service_credential_id.is_some();

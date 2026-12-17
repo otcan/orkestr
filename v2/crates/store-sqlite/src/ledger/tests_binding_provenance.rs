@@ -295,3 +295,37 @@ async fn the_agent_receives_notes_but_cannot_bind_them_as_owner_answers() {
     );
     lab.finish().await;
 }
+
+/// Speaking Radar R-13 (2026-12-11): the thread cited a transport id that is
+/// not a Core message. That is "unknown", not a refused owner message, so the
+/// thread learns to cite the Core id; nothing is bound either way.
+#[tokio::test]
+async fn an_id_core_does_not_know_is_unknown_not_a_refused_owner_message() {
+    let mut lab = Lab::new().await;
+    let task = lab.task("report").await;
+    let request = lab.open("ask", ask("address", Some(task))).await;
+    lab.message("hello", "Hello", Some(InputAuthor::Owner))
+        .await;
+    lab.next_turn("turn-unknown").await;
+    assert_eq!(
+        lab.agent(
+            "bind-unknown",
+            bind(request.id, 1, text("Main street 1"), Uuid::new_v4())
+        )
+        .await,
+        Err(ResourceError::Conflict("ledger_source_unknown"))
+    );
+    // A message that exists but is not the owner's stays "not owner".
+    let member = lab
+        .message("member", "Main street 1", Some(InputAuthor::Member))
+        .await;
+    assert_eq!(
+        lab.agent(
+            "bind-member",
+            bind(request.id, 1, text("Main street 1"), member)
+        )
+        .await,
+        Err(ResourceError::Conflict("ledger_source_not_owner"))
+    );
+    lab.finish().await;
+}

@@ -100,7 +100,7 @@ async fn direction_and_recovery_only_link_to_the_web() {
     lab.finish().await;
 }
 
-fn footer_request(
+pub(super) fn footer_request(
     key: &str,
     text: &str,
     items: &[(i64, i64)],
@@ -137,7 +137,7 @@ fn footer_request(
     }
 }
 
-async fn admit_request(lab: &Lab, credential: &str, request: MessageRequest) -> Uuid {
+pub(super) async fn admit_request(lab: &Lab, credential: &str, request: MessageRequest) -> Uuid {
     tokio::time::sleep(Duration::from_millis(5)).await;
     lab.store()
         .admit_message_request(credential, lab.case.owner(), &lab.c, request, None)
@@ -148,7 +148,7 @@ async fn admit_request(lab: &Lab, credential: &str, request: MessageRequest) -> 
         .0
 }
 
-async fn admit(
+pub(super) async fn admit(
     lab: &Lab,
     key: &str,
     text: &str,
@@ -165,7 +165,13 @@ async fn admit(
     .await
 }
 
-async fn owner_reply(lab: &Lab, key: &str, text: &str, items: &[(i64, i64)], quote: bool) -> Uuid {
+pub(super) async fn owner_reply(
+    lab: &Lab,
+    key: &str,
+    text: &str,
+    items: &[(i64, i64)],
+    quote: bool,
+) -> Uuid {
     admit(
         lab,
         key,

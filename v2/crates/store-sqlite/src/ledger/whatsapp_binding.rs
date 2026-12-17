@@ -17,6 +17,9 @@ pub(super) fn form<'a>(
     words: &'a str,
 ) -> Option<(&'a WhatsappLedgerItem, &'a str)> {
     let words = words.trim();
+    if let Some(pasted) = pasted_card_reply(evidence, words) {
+        return Some(pasted);
+    }
     if let Some((digits, answer)) = words.split_once(char::is_whitespace) {
         if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
             let number: i64 = digits.parse().ok()?;
@@ -30,6 +33,45 @@ pub(super) fn form<'a>(
         [item] if evidence.quoted => no_other_refs(words, item.number).map(|answer| (item, answer)),
         _ => None,
     }
+}
+
+/// The owner pasted the delivered footer card back and wrote the decision
+/// after `-->` (`29 · Approve ... Reply 29 yes / 29 no  --> YES`). Only the
+/// words after the last arrow are the answer, and the pasted part must be
+/// nothing but the footer: one numbered card the footer actually offered, its
+/// header and its closing line. Anything else in front of the arrow, a second
+/// card, or a reference to another request is no answer.
+fn pasted_card_reply<'a>(
+    evidence: &'a WhatsappLedgerReply,
+    words: &'a str,
+) -> Option<(&'a WhatsappLedgerItem, &'a str)> {
+    let (pasted, answer) = words.rsplit_once("-->")?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        return None;
+    }
+    let mut cards = Vec::new();
+    for line in pasted
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some((digits, _)) = line.split_once(" · ") {
+            if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                cards.push(digits.parse::<i64>().ok()?);
+                continue;
+            }
+        }
+        let line = line.trim_matches('*');
+        if !(line == "—" || line.starts_with("Needs you here") || line.starts_with("All open:")) {
+            return None;
+        }
+    }
+    let [number] = cards[..] else {
+        return None;
+    };
+    let item = evidence.items.iter().find(|item| item.number == number)?;
+    no_other_refs(answer, number).map(|answer| (item, answer))
 }
 
 fn no_other_refs(answer: &str, number: i64) -> Option<&str> {
