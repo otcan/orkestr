@@ -62,7 +62,7 @@ ENV RUSTUP_TOOLCHAIN=1.99.1
 COPY --from=dependency-inputs /dependency-inputs /src
 COPY --from=source /src/v2/vendor /src/v2/vendor
 RUN find /src/v2 -path /src/v2/vendor -prune -o -type f \( -name main.rs -o -name build.rs \) -empty \
-      -exec sh -c 'echo "fn main() {}" > "$1"' _ {} \; \
+      -exec sh -c 'echo "fn main() { }" > "$1"' _ {} \; \
     && cd /src/v2 \
     && cargo build --release --offline --locked -p orkestr-v2-server \
     && cargo build --profile wasm-release --offline --locked -p orkestr-v2-ui \
