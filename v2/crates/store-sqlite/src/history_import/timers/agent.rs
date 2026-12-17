@@ -9,14 +9,23 @@
 //! any other.
 use super::authority::{enable_durable_in, store_clock, DurableTimerEnable};
 use super::calendar_timer::{preview_schedule, CALENDAR_SOURCE};
-use super::instruction_update;
 use super::policy::{read_in, write_in, TimerPolicy, FOREVER_MS};
 use super::target::{import_for_in, listings_in};
 use super::*;
+use super::{input::stop_current, instruction_update};
 use orkestr_v2_contracts::{
     AgentTimerOperation, AgentTimerSchedule, AGENT_TIMER_MAX_HORIZON_MS, AGENT_TIMER_MAX_PAUSE_MS,
     AGENT_TIMER_MIN_INTERVAL_MS, AGENT_TIMER_MIN_LEAD_MS,
 };
+mod owner_stop;
+
+const INSTRUCTION_SUFFIX: &str = "\", set by this thread's agent with the agent timer tool. \
+The instruction below was written by the agent when it set the timer, not typed by the owner now.]\n\n";
+
+pub(crate) fn agent_timer_instruction(label: &str, text: &str) -> String {
+    let label = label.replace('"', "'");
+    format!("[Orkestr timer \"{label}{INSTRUCTION_SUFFIX}{text}")
+}
 
 /// `source_thread_id` of a timer created through the agent tool.
 pub const AGENT_SOURCE_THREAD: &str = "orkestr:agent";
@@ -36,8 +45,8 @@ pub enum AgentTimerRefusal {
     Ended,
     Dormant,
     OwnerPaused,
-    /// An upsert needs a new generation (a Stop invalidated this one) while
-    /// one of the timer's runs is unfinished (it would fence that run).
+    OwnerStopped,
+    /// An upsert would fence an unfinished run by issuing a new generation.
     Busy,
     Unavailable,
 }
@@ -56,6 +65,7 @@ impl AgentTimerRefusal {
             Self::Ended => "agent_timer_ended",
             Self::Dormant => "agent_timer_dormant",
             Self::OwnerPaused => "agent_timer_owner_paused",
+            Self::OwnerStopped => "agent_timer_owner_stopped",
             Self::Busy => "agent_timer_busy",
             Self::Unavailable => "agent_timer_unavailable",
         }
@@ -224,6 +234,19 @@ pub(crate) async fn agent_timer_create(
             Err(AgentTimerRefusal::Conflict)
         };
     }
+    owner_stop::check(
+        tx,
+        owner,
+        conversation,
+        None,
+        Some(owner_stop::Replacement {
+            label: new.label,
+            instruction: &new.instruction,
+            schedule: &new.schedule,
+            run: new.run_id,
+        }),
+    )
+    .await?;
     let now_ms = store_clock(tx).await?;
     let receipt = import_for_in(
         tx,
@@ -298,36 +321,54 @@ pub(crate) async fn agent_timer_by_label(
     }
 }
 
+pub(crate) struct AgentTimerEdit<'a> {
+    pub namespace: Uuid,
+    pub label: &'a str,
+    pub schedule: &'a TimerSchedule,
+    pub instruction: &'a str,
+    pub request_key: &'a str,
+    pub run_id: &'a str,
+}
+
 /// Move one agent timer of this conversation (found by
 /// `agent_timer_by_label`) to a new schedule and instruction. Returns whether
 /// anything changed. No new timer and no new provenance row: an upsert is
 /// not a create.
 ///
-/// The instruction of a timer generation is immutable, and a new generation
-/// fences every unfinished input of the old one (`ordinary_input_holds`), so:
-/// - no owner Stop since the timer was enabled (a runtime, release-train or
-///   operator Stop does not count, ORK-878) and the instruction is unchanged: the
-///   schedule is edited in place in the same generation (a fired one-shot is
-///   armed again). This is safe from the timer's own running turn.
-/// - no owner Stop since then and a new instruction while one of the timer's runs
-///   is still queued or running: the same in-place edit, and the new text is
-///   recorded for this generation's next firing (`instruction_update`). That
-///   admitted run is untouched. Unstarted old inputs are retired; a text-only
-///   edit schedules one replacement through the existing timer supervisor.
-/// - otherwise the timer is disabled, edited and enabled again under a new
-///   generation with the new instruction, which is refused (`Busy`) while
-///   one of its runs is still queued or running (an owner Stop already invalidated
-///   this generation, so it cannot be edited in place). A firing the Stop
-///   held is neither: it never runs, so it does not block the new generation.
+/// A new generation fences unfinished inputs of the old one. Keep the
+/// generation when the instruction is unchanged, a run is unfinished, or
+/// a conversation Stop still holds its scheduler authority. An in-place
+/// text edit retires unstarted inputs and leaves admitted runs alone.
+/// Otherwise, the timer can be disabled, edited and enabled anew.
+///
+/// A targeted owner Stop requires fresh owner authority for any edit.
 pub(crate) async fn agent_timer_reschedule(
     tx: &mut Transaction<'_, Sqlite>,
     owner: &OwnerId,
     conversation: &ConversationId,
-    namespace: Uuid,
-    schedule: &TimerSchedule,
-    instruction: &str,
-    request_key: &str,
+    edit: AgentTimerEdit<'_>,
 ) -> Step<bool> {
+    let AgentTimerEdit {
+        namespace,
+        label,
+        schedule,
+        instruction,
+        request_key,
+        run_id,
+    } = edit;
+    let owner_renewal = owner_stop::check(
+        tx,
+        owner,
+        conversation,
+        Some(namespace),
+        Some(owner_stop::Replacement {
+            label,
+            instruction,
+            schedule,
+            run: run_id,
+        }),
+    )
+    .await?;
     let now_ms = store_clock(tx).await?;
     let current = row(tx, owner, namespace).await?;
     let state = TimerState::parse(current.get("state"))?;
@@ -356,9 +397,6 @@ pub(crate) async fn agent_timer_reschedule(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    // No owner Stop since this generation's enable; a system Stop does not count.
-    let stop_current =
-        super::input::stop_current(tx, owner, namespace, generation, conversation).await?;
     // Runs of this timer still in progress, in any generation. A held firing
     // (an owner Stop, a retirement, a cancelled claim) never runs again, so it
     // is not in progress: counting it made the timer busy for good (ORK-795).
@@ -378,7 +416,11 @@ pub(crate) async fn agent_timer_reschedule(
         None => None,
     };
     let same_instruction = current_text.as_deref() == Some(instruction);
-    if stop_current && (same_instruction || (unfinished && has_authority)) {
+    // stop_current only reads the old grant. A renewal bypasses that check
+    // and closes the old generation below through Disable, cancelling its claims.
+    let can_renew =
+        owner_renewal || stop_current(tx, owner, namespace, generation, conversation).await?;
+    if !owner_renewal && (same_instruction || (has_authority && (unfinished || !can_renew))) {
         let schedule_unchanged =
             state == TimerState::Enabled && current.get::<String, _>("schedule_json") == encoded;
         if same_instruction && schedule_unchanged {
@@ -434,7 +476,10 @@ pub(crate) async fn agent_timer_reschedule(
             .execute(&mut **tx).await.map_err(db)?;
         return Ok(true);
     }
-    // A new generation: never while one of this timer's runs is unfinished.
+    // A new generation needs live or renewed scheduler authority and no unfinished runs.
+    if !can_renew {
+        return Err(AgentTimerRefusal::Ended);
+    }
     if unfinished {
         return Err(AgentTimerRefusal::Busy);
     }
@@ -527,9 +572,13 @@ pub(crate) async fn agent_timer_control(
     }
     let now_ms = store_clock(tx).await?;
     let live = receipt.state == TimerState::Enabled;
+    let cleanup = facts.created_by_agent && operation == AgentTimerOperation::Cancel;
+    if !cleanup {
+        owner_stop::check(tx, owner, conversation, Some(namespace), None).await?;
+    }
     match operation {
         AgentTimerOperation::Cancel => {
-            if !live {
+            if !(live || cleanup && receipt.state == TimerState::Exhausted) {
                 return Ok(false);
             }
             super::control::control_in_transaction(

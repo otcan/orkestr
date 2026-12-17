@@ -299,13 +299,12 @@ async fn a_later_generation_never_uses_a_recorded_text() {
     assert!(texts[1].ends_with("\n\nFresh grant."), "{}", texts[1]);
 }
 
-/// ORK-795 (2026-11-11): the owner's Stop holds the fired input
+/// ORK-795 (2026-11-11): a runtime Stop holds the fired input
 /// behind the stopped turn. That firing never runs, so it is not unfinished:
-/// it used to make every later reschedule `agent_timer_busy` for good. The
-/// Stop still invalidated this generation, so the change takes a new one; the
-/// held firing stays held and only the new generation's firing runs.
+/// it used to make every later reschedule `agent_timer_busy` for good.
+/// Editing the schedule and its text keeps the old firing held.
 #[tokio::test]
-async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
+async fn a_firing_held_by_a_runtime_stop_does_not_block_a_new_generation() {
     let f = setup().await;
     let c = conversation(&f, "text-stop").await;
     let g = grant(&f, &c).await;
@@ -313,7 +312,7 @@ async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
     let first = generation(&f, watcher).await;
     let stopped = owner_turn(&f, &c, "stopped").await;
     fire(&f, watcher, 1).await;
-    // The owner's Stop ends that turn and holds the fired input behind it.
+    // The runtime Stop ends that turn and holds the fired input behind it.
     let cancel = f
         .handle
         .request_cancel(&f.owner, &stopped.run.run_id, "stop")
@@ -376,5 +375,7 @@ async fn a_firing_held_by_a_stop_does_not_block_a_new_generation() {
     assert_eq!(held_inputs(&f, watcher).await, 1);
 }
 
+#[path = "upsert_text_tests/stopped.rs"]
+mod stopped;
 #[path = "upsert_text_tests/superseded.rs"]
 mod superseded;

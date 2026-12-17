@@ -31,8 +31,9 @@ use crate::conversation_resources::{now_ms, owned};
 use crate::history_import::timers::{
     agent::{
         agent_namespace, agent_schedule, agent_timer_by_label, agent_timer_control,
-        agent_timer_create, agent_timer_list, agent_timer_one, agent_timer_reschedule,
-        agent_timers_created_since, agent_timers_live, AgentTimerFacts, AgentTimerNew,
+        agent_timer_create, agent_timer_instruction as instruction, agent_timer_list,
+        agent_timer_one, agent_timer_reschedule, agent_timers_created_since, agent_timers_live,
+        AgentTimerEdit, AgentTimerFacts, AgentTimerNew,
     },
     authority::store_clock,
     local_time_label,
@@ -54,6 +55,8 @@ mod attachments_tests;
 mod grant;
 mod limits;
 pub(crate) use limits::daily_cap;
+mod receipt;
+use receipt::{Mutation, MutationKey};
 
 /// Audit outcome of an upsert that moved an existing timer (operation
 /// `create`, so the audit schema is unchanged). Counts toward the hourly cap,
@@ -105,17 +108,6 @@ async fn caller_in(
     })
 }
 
-/// The instruction every run of an agent-created timer receives.
-fn instruction(label: &str, text: &str) -> String {
-    let label: String = label
-        .chars()
-        .map(|c| if c == '"' { '\'' } else { c })
-        .collect();
-    format!(
-        "[Orkestr timer \"{label}\", set by this thread's agent with the agent timer tool. \
-The instruction below was written by the agent when it set the timer, not typed by the owner now.]\n\n{text}"
-    )
-}
 fn request_digest(request: &AgentTimerCreate) -> R<String> {
     let body = serde_json::to_string(&serde_json::json!([
         "orkestr.agent-timer.create.v1",
@@ -216,65 +208,77 @@ type Step<T> = std::result::Result<T, &'static str>;
 
 /// Settle one step inside its savepoint: an accepted step commits with its
 /// audit row and receipt; a refused one is rolled back entirely.
-#[allow(clippy::too_many_arguments)]
 async fn settle(
     mut savepoint: Transaction<'_, Sqlite>,
-    step: Step<bool>,
+    step: Step<Mutation>,
     caller: &Caller,
     conversation: &ConversationId,
     run: Option<&str>,
-    operation: &str,
-    namespace: Uuid,
-    request_key: &str,
-    accepted: &str,
+    key: &MutationKey<'_>,
 ) -> R<Step<AgentTimerReceipt>> {
-    let changed = match step {
-        Ok(changed) => changed,
+    let owner = &caller.owner;
+    let fresh = matches!(&step, Ok(Mutation::Fresh { .. }));
+    let (namespace, changed, outcome, snapshot) = match step {
+        Ok(Mutation::Fresh {
+            namespace,
+            changed,
+            outcome,
+        }) => (namespace, changed, outcome, None),
+        Ok(Mutation::Replay(timer)) => (timer.namespace, false, "replayed", Some(timer)),
+        Ok(Mutation::LegacyReplay(namespace)) => (namespace, false, "replayed", None),
         Err(code) => {
             savepoint.rollback().await.map_err(unavailable)?;
             return Ok(Err(code));
         }
     };
-    let owner = &caller.owner;
-    let now = store_clock(&mut savepoint)
-        .await
-        .map_err(|_| ResourceError::Unavailable)?;
-    let facts = match agent_timer_one(&mut savepoint, owner, conversation, namespace).await {
-        Ok(facts) => facts,
-        Err(refusal) => {
-            savepoint.rollback().await.map_err(unavailable)?;
-            return Ok(Err(refusal.code()));
+    let timer = match snapshot {
+        Some(timer) => timer,
+        None => {
+            let now = store_clock(&mut savepoint)
+                .await
+                .map_err(|_| ResourceError::Unavailable)?;
+            match agent_timer_one(&mut savepoint, owner, conversation, namespace).await {
+                Ok(facts) => view(&facts, now),
+                Err(refusal) => {
+                    savepoint.rollback().await.map_err(unavailable)?;
+                    return Ok(Err(refusal.code()));
+                }
+            }
         }
     };
+    if fresh {
+        // Creates have always checked the body. Moves and controls replay by key.
+        let digest = if outcome == UPSERTED {
+            None
+        } else {
+            key.digest
+        };
+        key.record(&mut savepoint, owner, conversation, &timer, digest)
+            .await?;
+    }
     audit(
         &mut savepoint,
         owner,
         conversation,
         run,
         caller.generation,
-        operation,
+        key.operation,
         Some(namespace),
-        request_key,
-        if changed { accepted } else { "replayed" },
+        key.request,
+        if changed { outcome } else { "replayed" },
     )
     .await?;
     savepoint.commit().await.map_err(unavailable)?;
-    Ok(Ok(AgentTimerReceipt {
-        changed,
-        timer: view(&facts, now),
-    }))
+    Ok(Ok(AgentTimerReceipt { changed, timer }))
 }
 /// Commit the settled step, or only the refusal's audit row.
-#[allow(clippy::too_many_arguments)]
 async fn finish(
     mut tx: Transaction<'_, Sqlite>,
     settled: Step<AgentTimerReceipt>,
     caller: &Caller,
     conversation: &ConversationId,
     run: Option<&str>,
-    operation: &str,
-    namespace: Uuid,
-    request_key: &str,
+    key: &MutationKey<'_>,
 ) -> R<AgentTimerReceipt> {
     match settled {
         Ok(receipt) => {
@@ -288,9 +292,9 @@ async fn finish(
                 conversation,
                 run,
                 caller.generation,
-                operation,
-                Some(namespace),
-                request_key,
+                key.operation,
+                Some(key.target),
+                key.request,
                 code,
             )
             .await?;
@@ -428,10 +432,16 @@ impl Store {
         let (mut tx, caller) = self.agent_timer_scope(grant, conversation, true).await?;
         let owner = caller.owner.clone();
         let namespace = agent_namespace(&owner, conversation, &request.request_key);
+        let key = MutationKey {
+            operation: "create",
+            target: namespace,
+            request: &request.request_key,
+            digest: Some(&digest),
+        };
         let running = running_deep(&mut tx, &owner, conversation).await?;
         let run = running.as_ref().map(|(run, _)| run.clone());
         let mut savepoint = tx.begin().await.map_err(unavailable)?;
-        let step: Step<bool> = async {
+        let step: Step<Mutation> = async {
             let (run, input) = running
                 .as_ref()
                 .map(|(run, input)| (run.as_str(), input.as_str()))
@@ -442,11 +452,14 @@ impl Store {
             {
                 return Err("agent_timer_conversation_unavailable");
             }
+            if let Some(replay) = key.replay(&mut savepoint, &owner, conversation).await? {
+                return Ok(replay);
+            }
             let prior: Option<String> = sqlx::query_scalar("SELECT request_digest FROM agent_timers WHERE owner_id=? AND conversation_id=? AND request_key=?")
                 .bind(owner.to_string()).bind(conversation.to_string()).bind(&request.request_key)
                 .fetch_optional(&mut *savepoint).await.map_err(|_| "agent_timer_unavailable")?;
             match prior {
-                Some(prior) if prior == digest => return Ok(false),
+                Some(prior) if prior == digest => return Ok(Mutation::LegacyReplay(namespace)),
                 Some(_) => return Err("agent_timer_conflict"),
                 None => {}
             }
@@ -481,32 +494,12 @@ impl Store {
                 },
             )
             .await
+            .map(|changed| Mutation::fresh(namespace, changed, "accepted"))
             .map_err(|r| r.code())
         }
         .await;
-        let settled = settle(
-            savepoint,
-            step,
-            &caller,
-            conversation,
-            run.as_deref(),
-            "create",
-            namespace,
-            &request.request_key,
-            "accepted",
-        )
-        .await?;
-        finish(
-            tx,
-            settled,
-            &caller,
-            conversation,
-            run.as_deref(),
-            "create",
-            namespace,
-            &request.request_key,
-        )
-        .await
+        let settled = settle(savepoint, step, &caller, conversation, run.as_deref(), &key).await?;
+        finish(tx, settled, &caller, conversation, run.as_deref(), &key).await
     }
 
     /// Upsert (`agent_timer.py upsert`): move the newest enabled or fired
@@ -528,10 +521,16 @@ impl Store {
         let (mut tx, caller) = self.agent_timer_scope(grant, conversation, true).await?;
         let owner = caller.owner.clone();
         let fresh = agent_namespace(&owner, conversation, &request.request_key);
+        let key = MutationKey {
+            operation: "create",
+            target: fresh,
+            request: &request.request_key,
+            digest: Some(&digest),
+        };
         let running = running_deep(&mut tx, &owner, conversation).await?;
         let run = running.as_ref().map(|(run, _)| run.clone());
         let mut savepoint = tx.begin().await.map_err(unavailable)?;
-        let step: Step<(Uuid, bool, &'static str)> = async {
+        let step: Step<Mutation> = async {
             let (run, input) = running
                 .as_ref()
                 .map(|(run, input)| (run.as_str(), input.as_str()))
@@ -542,12 +541,15 @@ impl Store {
             {
                 return Err("agent_timer_conversation_unavailable");
             }
-            // Replays: a key that created a timer, or that moved one.
+            if let Some(replay) = key.replay(&mut savepoint, &owner, conversation).await? {
+                return Ok(replay);
+            }
+            // Legacy replays used the create provenance or moving-upsert audit.
             let prior: Option<String> = sqlx::query_scalar("SELECT request_digest FROM agent_timers WHERE owner_id=? AND conversation_id=? AND request_key=?")
                 .bind(owner.to_string()).bind(conversation.to_string()).bind(&request.request_key)
                 .fetch_optional(&mut *savepoint).await.map_err(|_| "agent_timer_unavailable")?;
             match prior {
-                Some(prior) if prior == digest => return Ok((fresh, false, "accepted")),
+                Some(prior) if prior == digest => return Ok(Mutation::LegacyReplay(fresh)),
                 Some(_) => return Err("agent_timer_conflict"),
                 None => {}
             }
@@ -556,7 +558,7 @@ impl Store {
                 .fetch_optional(&mut *savepoint).await.map_err(|_| "agent_timer_unavailable")?;
             if let Some(namespace) = moved {
                 let namespace = Uuid::parse_str(&namespace).map_err(|_| "agent_timer_unavailable")?;
-                return Ok((namespace, false, UPSERTED));
+                return Ok(Mutation::LegacyReplay(namespace));
             }
             // Same chain cap as create: a timer turn never sets a recurring rule.
             if matches!(request.schedule, AgentTimerSchedule::Calendar { .. })
@@ -594,7 +596,7 @@ impl Store {
                 )
                 .await
                 .map_err(|r| r.code())?;
-                return Ok((fresh, changed, "accepted"));
+                return Ok(Mutation::fresh(fresh, changed, "accepted"));
             };
             // Arming a fired one-shot again adds a live timer.
             if state == TimerState::Exhausted
@@ -611,46 +613,25 @@ impl Store {
                 &mut savepoint,
                 &owner,
                 conversation,
-                namespace,
-                &schedule,
-                &text,
-                &request.request_key,
+                AgentTimerEdit {
+                    namespace,
+                    label: &stored,
+                    schedule: &schedule,
+                    instruction: &text,
+                    request_key: &request.request_key,
+                    run_id: run,
+                },
             )
             .await
             .map_err(|r| r.code())?;
             if changed {
                 hourly_cap(&mut savepoint, &owner, conversation, now).await?;
             }
-            Ok((namespace, changed, UPSERTED))
+            Ok(Mutation::fresh(namespace, changed, UPSERTED))
         }
         .await;
-        let (namespace, step, accepted) = match step {
-            Ok((namespace, changed, accepted)) => (namespace, Ok(changed), accepted),
-            Err(code) => (fresh, Err(code), "accepted"),
-        };
-        let settled = settle(
-            savepoint,
-            step,
-            &caller,
-            conversation,
-            run.as_deref(),
-            "create",
-            namespace,
-            &request.request_key,
-            accepted,
-        )
-        .await?;
-        let receipt = finish(
-            tx,
-            settled,
-            &caller,
-            conversation,
-            run.as_deref(),
-            "create",
-            namespace,
-            &request.request_key,
-        )
-        .await?;
+        let settled = settle(savepoint, step, &caller, conversation, run.as_deref(), &key).await?;
+        let receipt = finish(tx, settled, &caller, conversation, run.as_deref(), &key).await?;
         self.changes.wake_inbox(conversation);
         Ok(receipt)
     }
@@ -667,13 +648,20 @@ impl Store {
         if !request.is_valid() || namespace.is_nil() {
             return Err(ResourceError::Invalid);
         }
+        let operation = request.operation.text();
+        let key = MutationKey {
+            operation,
+            target: namespace,
+            request: &request.request_key,
+            digest: None,
+        };
         let (mut tx, caller) = self.agent_timer_scope(grant, conversation, true).await?;
         let owner = caller.owner.clone();
         let run = running_deep(&mut tx, &owner, conversation)
             .await?
             .map(|(run, _)| run);
         let mut savepoint = tx.begin().await.map_err(unavailable)?;
-        let step: Step<bool> = async {
+        let step: Step<Mutation> = async {
             run.as_deref().ok_or("agent_timer_no_running_turn")?;
             if unavailable_conversation(&mut savepoint, &owner, &conversation.to_string())
                 .await
@@ -681,14 +669,16 @@ impl Store {
             {
                 return Err("agent_timer_conversation_unavailable");
             }
-            // The same request key for the same step replays (a lost
-            // response is retried without skipping a second run).
+            if let Some(replay) = key.replay(&mut savepoint, &owner, conversation).await? {
+                return Ok(replay);
+            }
+            // Legacy control receipts have an audit key but no snapshot.
             let done: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_timer_audit WHERE owner_id=? AND conversation_id=? AND namespace=? AND operation=? AND request_key=? AND outcome='accepted'")
                 .bind(owner.to_string()).bind(conversation.to_string()).bind(namespace.to_string())
                 .bind(request.operation.text()).bind(&request.request_key)
                 .fetch_one(&mut *savepoint).await.map_err(|_| "agent_timer_unavailable")?;
             if done != 0 {
-                return Ok(false);
+                return Ok(Mutation::LegacyReplay(namespace));
             }
             agent_timer_control(
                 &mut savepoint,
@@ -700,33 +690,12 @@ impl Store {
                 &request.request_key,
             )
             .await
+            .map(|changed| Mutation::fresh(namespace, changed, "accepted"))
             .map_err(|r| r.code())
         }
         .await;
-        let operation = request.operation.text();
-        let settled = settle(
-            savepoint,
-            step,
-            &caller,
-            conversation,
-            run.as_deref(),
-            operation,
-            namespace,
-            &request.request_key,
-            "accepted",
-        )
-        .await?;
-        let receipt = finish(
-            tx,
-            settled,
-            &caller,
-            conversation,
-            run.as_deref(),
-            operation,
-            namespace,
-            &request.request_key,
-        )
-        .await?;
+        let settled = settle(savepoint, step, &caller, conversation, run.as_deref(), &key).await?;
+        let receipt = finish(tx, settled, &caller, conversation, run.as_deref(), &key).await?;
         self.changes.wake_inbox(conversation);
         Ok(receipt)
     }

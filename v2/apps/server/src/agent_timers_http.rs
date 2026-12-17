@@ -81,7 +81,7 @@ pub(crate) fn failure(error: ResourceError) -> Error {
                 ),
                 "agent_timer_busy" => (
                     StatusCode::CONFLICT,
-                    "That timer needs a fresh start after a Stop but one of its runs is unfinished: try again after that run",
+                    "That edit needs a new timer generation. Try again after the unfinished run",
                 ),
                 "agent_timer_timer_turn" => (
                     StatusCode::FORBIDDEN,
@@ -128,6 +128,10 @@ pub(crate) fn failure(error: ResourceError) -> Error {
                 "agent_timer_owner_paused" => (
                     StatusCode::CONFLICT,
                     "The owner paused this timer indefinitely; only the owner can change that",
+                ),
+                "agent_timer_owner_stopped" => (
+                    StatusCode::CONFLICT,
+                    "The owner stopped this timer. Owner action is required to restore its schedule",
                 ),
                 "agent_timer_conflict" => (
                     StatusCode::CONFLICT,

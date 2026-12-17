@@ -158,7 +158,24 @@ pub(super) async fn control_in_transaction(
     sqlx::query("UPDATE dormant_timers SET state=?,revision=?,generation=?,next_due_ms=NULL WHERE owner_id=? AND namespace=?")
         .bind(state).bind(rev).bind(generation).bind(owner.to_string()).bind(request.namespace.to_string()).execute(&mut **tx).await.map_err(unavailable)?;
     sqlx::query("INSERT INTO dormant_timer_controls(owner_id,namespace,request_key,semantic_digest,action,receipt_revision,generation) VALUES(?,?,?,?,?,?,?)")
-        .bind(owner.to_string()).bind(request.namespace.to_string()).bind(&request.request_key).bind(digest).bind(action).bind(rev).bind(generation).execute(&mut **tx).await.map_err(unavailable)?;
+        .bind(owner.to_string()).bind(request.namespace.to_string()).bind(&request.request_key).bind(&digest).bind(action).bind(rev).bind(generation).execute(&mut **tx).await.map_err(unavailable)?;
+    if matches!(request.action, TimerControl::Stop) {
+        // Stop is terminal, so each timer has at most one Stop receipt with a
+        // conversation sequence. An exact replay returns before this insert.
+        sqlx::query(
+            "INSERT INTO ledger_command_receipts(owner_id,scope,command_id,kind,digest,receipt,created_ms)
+             SELECT g.owner_id,'timer-control:'||g.namespace,'stop','timer.stop',?,json(c.sequence),
+                    CAST(unixepoch('subsec')*1000 AS INTEGER) FROM dormant_timer_targets g
+             JOIN conversations c ON c.owner_id=g.owner_id AND c.id=g.conversation_id
+             WHERE g.owner_id=? AND g.namespace=?",
+        )
+        .bind(digest)
+        .bind(owner.to_string())
+        .bind(request.namespace.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+    }
     let result = receipt(&row(tx, owner, request.namespace).await?)?;
     Ok(result)
 }
