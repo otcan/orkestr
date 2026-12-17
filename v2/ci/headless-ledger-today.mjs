@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { A, C } from './headless-workspace-mock.mjs';
 import { uuid } from './headless-workspace-fixtures.mjs';
 import { request } from './headless-needs-you.mjs';
+import { createLive, pushChanged } from './headless-live-channel-mock.mjs';
+
+const COUNTERS = '/api/v2/task-center/counters';
 
 export async function ledgerToday({ page, state, origin, screenshot }) {
-  const saved = { ledgerItems: state.ledgerItems, taskCenter: state.taskCenter };
+  const saved = { ledgerItems: state.ledgerItems, taskCenter: state.taskCenter, liveChannel: state.liveChannel };
   const question = request(41, A, 'Assistant', 'information', 'Which title should we use for the report?');
   const input = uuid(4201);
   const now = Date.now();
@@ -37,6 +40,7 @@ export async function ledgerToday({ page, state, origin, screenshot }) {
   const priorAlerts = alerts();
   try {
     state.ledgerItems = [question];
+    state.liveChannel = createLive();
     state.taskCenter = { goalPageSize: 2, rows: [], threads: [
       thread(A, 'Assistant'),
       thread(uuid(4204), 'Quiet thread'),
@@ -68,6 +72,17 @@ export async function ledgerToday({ page, state, origin, screenshot }) {
     assert.equal(await page.$eval('.today-all', link => link.textContent), 'All threads');
     await noOverflow();
     await screenshot('populated');
+
+    await page.waitForFunction(path => globalThis.orkestrLive?.current(path), {}, COUNTERS);
+    const updated = state.taskCenter.threads.at(-1);
+    const resolution = 'The missing sample arrived.';
+    delete updated.outcome_before_checkpoint;
+    updated.last_verified_progress = progress('blocker_resolution', resolution, Date.now());
+    state.taskCenterSequence += 1;
+    assert.ok(pushChanged(state, COUNTERS) > 0);
+    await page.waitForFunction((selector, text) => document.querySelector(selector)?.textContent.includes(text),
+      { timeout: 10000 }, changed, resolution);
+    assert.equal(await page.$$eval(`${today} ${changed} li`, rows => rows.length), 1);
 
     await page.click('.today-all');
     await page.waitForSelector('.thread-other > summary', { visible: true });

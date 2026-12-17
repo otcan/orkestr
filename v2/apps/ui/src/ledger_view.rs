@@ -53,16 +53,28 @@ fn Today() -> Element {
     let outcomes = use_resource(move || {
         let _ = (access.revision)();
         let session = access.session();
-        let now = *ledger.clock.peek();
+        let since = ledger
+            .clock
+            .peek()
+            .saturating_sub(VERIFIED_OUTCOME_WINDOW_MS);
         async move {
-            let result = read_outcomes(now).await;
+            let result = read_outcomes(since).await;
+            let checked_at = document::eval("return Date.now();")
+                .join::<f64>()
+                .await
+                .unwrap_or_default() as i64;
             if !access.current(session) {
                 return None;
             }
-            result.map_err(|error| access.read_error(error)).ok()
+            result
+                .map_err(|error| access.read_error(error))
+                .ok()
+                .map(|rows| (checked_at, rows))
         }
     });
-    let now = (ledger.clock)();
+    let outcomes = outcomes.read();
+    let loaded = outcomes.as_ref().and_then(Option::as_ref);
+    let now = (ledger.clock)().max(loaded.map_or(0, |(checked_at, _)| *checked_at));
     let snapshot = ledger.requests.snapshot.read();
     let questions = snapshot
         .as_ref()
@@ -78,12 +90,9 @@ fn Today() -> Element {
                 .map(move |item| (id, title.clone(), &item.request))
         })
         .collect();
-    let outcomes = outcomes.read();
-    let changed: Vec<_> = outcomes
-        .as_ref()
-        .and_then(Option::as_ref)
+    let changed: Vec<_> = loaded
         .into_iter()
-        .flatten()
+        .flat_map(|(_, rows)| rows)
         .filter(|row| in_window(row.at, now))
         .collect();
     rsx! {
@@ -144,7 +153,7 @@ fn in_window(at: i64, now: i64) -> bool {
     at > 0 && at <= now && now - at < VERIFIED_OUTCOME_WINDOW_MS
 }
 
-async fn read_outcomes(now: i64) -> Result<Vec<Outcome>, crate::transport::Failure> {
+async fn read_outcomes(since: i64) -> Result<Vec<Outcome>, crate::transport::Failure> {
     let mut outcomes = BTreeMap::new();
     let mut cursor = None;
     loop {
@@ -157,8 +166,7 @@ async fn read_outcomes(now: i64) -> Result<Vec<Outcome>, crate::transport::Failu
             })
             .await?;
         for row in page.rows {
-            let Some(mark) = verified_outcome(&row).filter(|mark| in_window(mark.occurred_ms, now))
-            else {
+            let Some(mark) = verified_outcome(&row).filter(|mark| mark.occurred_ms > since) else {
                 continue;
             };
             let evidence = &mark.evidence.evidence;
