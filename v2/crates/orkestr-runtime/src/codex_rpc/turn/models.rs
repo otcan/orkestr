@@ -70,14 +70,19 @@ impl Models {
     /// current one, after any native reroute or fallback): the policy notice
     /// names it.
     pub(super) fn refused(&mut self) {
-        if let Some(model) = &self.current {
-            self.pending.push_back(ExecutionModelObservation {
-                source: ExecutionModelSource::Refused,
-                model: model.clone(),
-                reasoning_effort: None,
-            });
+        if let Some(model) = self.current.clone() {
+            self.record_refused(model);
         }
     }
+
+    pub(super) fn record_refused(&mut self, model: String) {
+        self.pending.push_back(ExecutionModelObservation {
+            source: ExecutionModelSource::Refused,
+            model,
+            reasoning_effort: None,
+        });
+    }
+
     pub(super) fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }

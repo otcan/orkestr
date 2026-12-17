@@ -27,11 +27,7 @@ async fn newer_scoped_research_outcome_supersedes_the_old_wait_in_task_labels_an
         .unwrap();
     assert!(before.contains("old-source"));
     lab.case.running_turn(&lab.c, "research-turn").await;
-    let result = evidence(&lab, goal, task, "fresh-research").await;
-    let result = ContinuousGoalResult {
-        outcome: IterationOutcome::Progress,
-        ..result
-    };
+    let result = verified_evidence(&lab, goal, task, "fresh-research").await;
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     outcomes::submit(&lab, "new-outcome", result).await;
     outcomes::finish(&lab, "research").await;
@@ -89,10 +85,9 @@ async fn a_fresh_review_supersedes_a_failed_action_gate_until_it_is_reasserted()
         .unwrap();
     sqlx::query("UPDATE ledger_work_fields SET fields=json_remove(fields,'$.gates[0].recorded_ms') WHERE goal_id=?")
         .bind(goal.to_string()).execute(&lab.store().pool).await.unwrap();
-    let result = evidence(&lab, goal, task, "new-qualification").await;
+    let result = verified_evidence(&lab, goal, task, "new-qualification").await;
     let mut result = ContinuousGoalResult {
         expected_goal_revision: goal_page(&lab).await.revision,
-        outcome: IterationOutcome::Progress,
         ..result
     };
     result.iteration.outcome_metric = Some("Qualification checks passed".into());

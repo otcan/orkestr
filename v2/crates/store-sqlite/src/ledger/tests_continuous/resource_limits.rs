@@ -77,7 +77,7 @@ async fn continuous_hop_limit_stops_visibly_without_opening_a_settings_or_direct
     )
     .await;
     for key in ["first", "second"] {
-        let result = submit(&lab, key, evidence(&lab, goal, task, key).await).await;
+        let result = submit(&lab, key, verified_evidence(&lab, goal, task, key).await).await;
         lab.agent(&format!("{key}-next"), next(&result))
             .await
             .unwrap();

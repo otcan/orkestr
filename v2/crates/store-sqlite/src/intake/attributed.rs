@@ -225,7 +225,21 @@ pub(crate) async fn admit_with_request_source_in(
         )
         .await?;
     }
-    if !admission.duplicate && credential.is_some() && continuation_source_run_id.is_some() {
+    let retired_alias = !admission.duplicate
+        && crate::production_runtime::cut_release::host_results::retire_delivered_alias(
+            tx,
+            owner,
+            conversation,
+            &input.client_message_id,
+            &admission.receipt.message_id,
+        )
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+    if !retired_alias
+        && !admission.duplicate
+        && credential.is_some()
+        && continuation_source_run_id.is_some()
+    {
         crate::source_continuation::enqueue(
             &mut *tx,
             owner,

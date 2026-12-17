@@ -30,10 +30,11 @@ async fn missing(c: &mut Conn, owner: &str) -> Result<Vec<Missing>> {
          JOIN production_runs r ON r.id=q.admitted_run_id AND r.owner_id=i.owner_id
            AND r.conversation_id=i.conversation_id AND r.role='deep' AND r.deep_slot=0
          WHERE i.owner_id=? AND r.state IN ('succeeded','failed') AND NOT {revoked}
-           AND ({ELIGIBLE}) AND NOT ({LINKED_PAUSE})
+           AND ({}) AND NOT ({LINKED_PAUSE})
            AND i.rowid=(SELECT max(last.rowid) FROM ledger_goal_iterations last
              WHERE last.owner_id=i.owner_id AND last.goal_id=i.goal_id)
-         ORDER BY i.rowid LIMIT 4"
+         ORDER BY i.rowid LIMIT 4",
+        eligible()
     )).bind(owner).fetch_all(c).await.map_err(unavailable)
 }
 

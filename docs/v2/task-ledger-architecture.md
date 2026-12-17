@@ -1269,9 +1269,11 @@ applied `task-checkpoint` event sequence. The fingerprint of the checkpoint
 identifies repeated evidence even when its receipt or summary changes. Use
 `goal-iteration-result` with that evidence ID and the task, goal and policy
 revisions. Label the pass `measurement`, `outcome_delta`, or `action_changed`
-with `--kind`. A changed metric with new scoped evidence or a changed ordered
-`--priorities` list resets the streak. Measurement and repeated checks do
-not reset it even when the prose changes. An omitted kind is unknown. Use
+with `--kind`. A changed metric resets the streak when a fresh verified
+deliverable or blocker resolution mark supports it. A different action performed
+with a fresh scoped checkpoint also resets the streak. Reported outcomes,
+repeated checks, and changes to `--priorities` alone leave the streak intact.
+An omitted kind is unknown. Use
 the result receipt's `work.evidence_id` for `goal-iteration-decide` when the
 receipt leaves a decision pending.
 

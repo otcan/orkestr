@@ -27,6 +27,9 @@ impl Store {
             || request
                 .request_key
                 .starts_with(super::superseded_source::SUPERSEDED_SOURCE_KEY_PREFIX)
+            || request
+                .request_key
+                .starts_with(super::cut_release::host_results::RETIREMENT_KEY)
         {
             // Core's own retirement receipts keep their namespaces.
             return Err(RuntimeStoreError::InvalidInput);
@@ -160,6 +163,22 @@ async fn retire_row(
     if !eligible {
         return Ok(None);
     }
+    retire_inbox_row(tx, owner, conversation, message, input, request)
+        .await
+        .map(Some)
+}
+
+/// Record a retirement for an unadmitted inbox row the caller has already
+/// fenced against delivery in its writer transaction.
+pub(super) async fn retire_inbox_row(
+    tx: &mut SqliteConnection,
+    owner: &OwnerId,
+    conversation: &ConversationId,
+    message: &MessageId,
+    input: &sqlx::sqlite::SqliteRow,
+    request: &OwnerInputRetirementRequest,
+) -> Result<OwnerInputRetirementReceipt> {
+    let event: String = input.get("event_id");
     let clock: i64 =
         sqlx::query_scalar("SELECT CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)")
             .fetch_one(&mut *tx)
@@ -182,12 +201,12 @@ async fn retire_row(
         .bind(&request.request_key).bind(&request.reason).bind(clock)
         .bind(serde_json::to_string(&receipt).map_err(db)?)
         .execute(&mut *tx).await.map_err(db)?;
-    let changed=sqlx::query("UPDATE reasoning_inbox SET state='retired',claimant_session_id=NULL,claim_deadline_ms=NULL WHERE event_id=? AND state='queued'")
-        .bind(&event).execute(&mut *tx).await.map_err(db)?.rows_affected();
+    let changed=sqlx::query("UPDATE reasoning_inbox SET state='retired',claimant_session_id=NULL,claim_deadline_ms=NULL WHERE event_id=? AND state=? AND admitted_run_id IS NULL AND admitted_fixture_run_id IS NULL")
+        .bind(&event).bind(input.get::<&str, _>("state")).execute(&mut *tx).await.map_err(db)?.rows_affected();
     if changed != 1 {
         return Err(RuntimeStoreError::Conflict);
     }
-    Ok(Some(receipt))
+    Ok(receipt)
 }
 
 #[cfg(test)]

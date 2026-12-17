@@ -55,8 +55,6 @@ enum Scope {
     Any,
     /// Only a failed open (nothing of the window's own ever ran).
     FailedOpenOnly,
-    /// Only a plan that abandons nothing the owner could still accept.
-    NothingToAbandon,
 }
 
 pub(crate) enum ReconcileError {
@@ -253,7 +251,7 @@ impl Controller {
             window,
             Decision::AbandonUnaccepted,
             Actor::Server,
-            Scope::NothingToAbandon,
+            Scope::Any,
             None,
         )
         .await
@@ -375,11 +373,6 @@ impl Controller {
             && matches!(&plan, StrandedExecutionWindow::Pending(p) if p.open_failure_cause.is_none())
         {
             return Err("window ran turns; only its deadline or the owner decides");
-        }
-        if scope == Scope::NothingToAbandon
-            && matches!(&plan, StrandedExecutionWindow::Pending(p) if !p.abandoned_run_ids.is_empty())
-        {
-            return Err("an acceptable proposal remains; only its deadline or the owner decides");
         }
         let (outcome, run, event) = match &plan {
             StrandedExecutionWindow::Pending(p) => (
