@@ -1,0 +1,89 @@
+name: Cache prune
+
+# ORK-920: keep the repository's GitHub Actions cache under the 10 GiB limit so
+# a trusted-branch cache export or a train image build is never refused for
+# cache pressure. Deletes the least recently accessed caches until the total
+# reported by `gh cache list` (the live list, not the lagging usage API) is
+# under the budget. Caches that belong to a ref with a queued or running
+# workflow run are never deleted. Only this workflow holds actions: write.
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log what would be deleted without deleting anything
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Least privilege: no checkout, no contents access, no repository credentials besides the job token. The token
+    # may list and delete Actions caches and list workflow runs only.
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      BUDGET_BYTES: '6442450944'
+    steps:
+      - name: Delete least recently accessed caches down to the budget
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          gh cache list --limit 10000 --json id,key,ref,sizeInBytes,lastAccessedAt > "$work/caches.json"
+          {
+            gh api "repos/$GH_REPO/actions/runs?status=in_progress&per_page=100"
+            gh api "repos/$GH_REPO/actions/runs?status=queued&per_page=100"
+          } | jq -s '[.[].workflow_runs[]]' > "$work/runs.json"
+          # Refs and head commits of live runs: their caches stay.
+          jq -c --slurpfile runs "$work/runs.json" --argjson budget "$BUDGET_BYTES" '
+            ($runs[0] | [ .[] | (
+                if .event == "pull_request" and ((.pull_requests // []) | length) > 0
+                then "refs/pull/\(.pull_requests[0].number)/merge"
+                else empty end),
+              "refs/heads/\(.head_branch)", "refs/tags/\(.head_branch)" ] | unique) as $refs
+            | ($runs[0] | [ .[] | .head_sha ] | unique) as $shas
+            | def protected: . as $c | ($refs | index($c.ref)) != null
+                or ([$shas[] | select(. != null and . != "") | . as $s | ($c.key | contains($s))] | any);
+            . as $all
+            | ($all | map(.sizeInBytes) | add // 0) as $total
+            | {total: $total, count: ($all | length), protected: ($all | map(select(protected)) | length),
+               plan: ([foreach ($all | sort_by(.lastAccessedAt)[]) as $c ({left: $total, pick: null};
+                   if .left > $budget and ($c | protected | not)
+                   then {left: (.left - $c.sizeInBytes), pick: $c}
+                   else {left: .left, pick: null} end; .pick) | select(. != null)])}
+            ' "$work/caches.json" > "$work/plan.json"
+          jq -r '"before: \(.count) caches, \(.total) bytes, \(.protected) protected by live runs"' "$work/plan.json"
+          freed=0
+          failed=0
+          while IFS= read -r row; do
+            id="$(jq -r .id <<<"$row")"
+            size="$(jq -r .sizeInBytes <<<"$row")"
+            echo "$([ "$DRY_RUN" = true ] && echo would-delete || echo delete) id=$id size=$size last_accessed=$(jq -r .lastAccessedAt <<<"$row") ref=$(jq -r .ref <<<"$row") key=$(jq -r .key <<<"$row")"
+            if [ "$DRY_RUN" = true ]; then
+              freed=$((freed + size))
+            elif gh cache delete "$id"; then
+              freed=$((freed + size))
+            else
+              echo "delete failed id=$id"
+              failed=$((failed + 1))
+            fi
+          done < <(jq -c '.plan[]' "$work/plan.json")
+          total="$(jq -r .total "$work/plan.json")"
+          echo "after: $((total - freed)) bytes (budget $BUDGET_BYTES), freed $freed, failed deletions $failed, dry_run=${DRY_RUN:-false}"
+          if [ "$failed" -gt 0 ]; then exit 1; fi
+          if [ "$((total - freed))" -gt "$BUDGET_BYTES" ]; then
+            echo "::warning::cache still above budget: the remaining caches belong to live runs"
+          fi

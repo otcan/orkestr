@@ -35,6 +35,15 @@ function imageCacheReadPermissions(job, filename) {
     value.contents === "read" && value.actions === "read", "workflow_permissions");
   return true;
 }
+// The scheduled cache prune (ORK-920) is the only job allowed actions:write, and
+// only with nothing else: no checkout, no contents, no secrets.
+function cachePruneJob(job, filename) {
+  const value = job.permissions;
+  if (filename !== "cache-prune.yml" || !record(value) || !("actions" in value)) return false;
+  requirePolicy(Object.keys(value).join(",") === "actions" && value.actions === "write", "workflow_permissions");
+  requirePolicy((job.steps || []).every(step => record(step) && !("uses" in step)), "workflow_cache_prune_actions");
+  return true;
+}
 // Job-level attestation permissions: exactly contents:read + id-token:write +
 // attestations:write, only for an attestation job gated to trusted events that
 // runs no npm scripts and only uses the reviewed action subset.
@@ -185,7 +194,7 @@ export function validateWorkflow(source, filename = "") {
     requirePolicy(record(job), "workflow_runner");
     requirePolicy(!["uses", "secrets", "container", "services", "environment"].some(key => key in job), "workflow_privileged_job");
     if ("permissions" in job && (iosSimulator || (!attestationJob(job) && !publishJob(job, filename) &&
-        !imageCacheReadPermissions(job, filename)))) permissions(job.permissions);
+        !cachePruneJob(job, filename) && !imageCacheReadPermissions(job, filename)))) permissions(job.permissions);
     requirePolicy(githubHostedRunners.has(job["runs-on"]) || (iosSimulator && job["runs-on"] === "macos-15") ||
       awsRunnerJob(job, filename), "workflow_runner");
     requirePolicy(!job["continue-on-error"], "workflow_ignored_failure");
