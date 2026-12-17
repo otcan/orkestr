@@ -121,6 +121,90 @@ async fn evidence(
     }
 }
 
+async fn verified_evidence(
+    lab: &Lab,
+    goal: LedgerGoalId,
+    task: LedgerTaskId,
+    key: &str,
+) -> ContinuousGoalResult {
+    let mark = outcome_mark(lab, task, key).await;
+    ContinuousGoalResult {
+        goal_id: goal,
+        expected_goal_revision: 1,
+        expected_task_revision: mark.revision,
+        expected_policy_revision: 1,
+        evidence_id: mark.evidence_id.unwrap(),
+        outcome: IterationOutcome::Progress,
+        iteration: IterationAudit {
+            kind: IterationKind::OutcomeDelta,
+            outcome_metric: Some(format!("Verified deliverable for {key}")),
+            ..IterationAudit::default()
+        },
+    }
+}
+
+async fn outcome_mark(lab: &Lab, task: LedgerTaskId, key: &str) -> WorkRevision {
+    deliverable_mark(lab, &lab.c, &lab.grant, task, key).await
+}
+
+async fn deliverable_mark(
+    lab: &Lab,
+    conversation: &ConversationId,
+    grant: &str,
+    task: LedgerTaskId,
+    key: &str,
+) -> WorkRevision {
+    let deliverable = format!("{key}-deliverable");
+    let source = lab
+        .store()
+        .ledger_agent_command(
+            grant,
+            conversation,
+            &env(
+                &deliverable,
+                LedgerCommand::TaskCreate(create(&deliverable)),
+            ),
+        )
+        .await
+        .unwrap()
+        .task
+        .unwrap()
+        .id;
+    let completed = lab
+        .store()
+        .ledger_agent_command(
+            grant,
+            conversation,
+            &env(&format!("{key}-complete"), complete(source)),
+        )
+        .await
+        .unwrap();
+    lab.owner(
+        &format!("{key}-verify"),
+        LedgerCommand::WorkProgressRecord(WorkProgressRecord {
+            subject: WorkSubject::Task { id: task },
+            expected_revision: lab.detail(task).await.task.revision,
+            progress_kind: ProgressKind::Deliverable,
+            summary: "The synthetic check report is complete.".into(),
+            evidence: EvidenceInput {
+                kind: WorkEvidenceKind::Task,
+                source_id: source.to_string(),
+                source_ms: now_ms(),
+                verification: Verification::Verified {
+                    receipt: EvidenceReceipt::LedgerEvent {
+                        sequence: completed.event_sequence,
+                    },
+                },
+                reason: "The completion receipt records the synthetic report.".into(),
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .work
+    .unwrap()
+}
+
 fn next(result: &ContinuousGoalResult) -> LedgerCommand {
     LedgerCommand::ContinuousGoalDecide(ContinuousGoalDecide {
         goal_id: result.goal_id,
@@ -294,7 +378,7 @@ async fn continuous_negative_result_reaches_one_new_run_with_a_distinct_action()
     );
     // The new run can report its own result immediately, even before the
     // asynchronous observer updates the ledger's queue marker.
-    let next_result = evidence(&lab, goal, task, "clean-sample").await;
+    let next_result = verified_evidence(&lab, goal, task, "clean-sample").await;
     assert!(
         lab.agent(
             "second-result",
@@ -363,7 +447,7 @@ async fn recovery_waits_for_temporary_limits_and_plans_once_after_they_clear() {
 async fn execution_without_an_iteration_result_recovers_planning_without_replay() {
     let lab = Lab::new().await;
     let (goal, task) = setup(&lab, 2).await;
-    let result = evidence(&lab, goal, task, "failed").await;
+    let result = verified_evidence(&lab, goal, task, "failed").await;
     lab.agent(
         "result",
         LedgerCommand::ContinuousGoalResult(result.clone()),
@@ -451,6 +535,7 @@ mod admission;
 mod approval;
 mod audit;
 mod budgets;
+mod effectiveness;
 mod lifecycle;
 mod outcomes;
 mod resource_limits;

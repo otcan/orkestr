@@ -8,6 +8,7 @@ struct Latest {
     outcome: String,
     recorded_ms: i64,
     decision: Option<String>,
+    source_continuation_id: Option<String>,
     continuation_id: Option<String>,
     continuation_state: Option<String>,
     closed: Option<String>,
@@ -36,6 +37,13 @@ pub(in crate::ledger) async fn read(
     let wakes_used = used(c, owner, &goal).await?;
     let latest: Option<Latest> = sqlx::query_as(concat!(
         "SELECT i.evidence_id,coalesce(p.summary,e.reason) AS summary,i.outcome,i.recorded_ms,i.decision,
+          (SELECT source.id FROM ledger_system_continuations source
+           JOIN ledger_goal_iterations previous ON previous.owner_id=i.owner_id
+             AND previous.goal_id=i.goal_id AND previous.execution_id=source.id
+           WHERE source.owner_id=i.owner_id AND source.conversation_id=i.conversation_id
+             AND source.message_id=i.result_input_id AND source.state='admitted'
+             AND previous.rowid<i.rowid
+           ORDER BY previous.rowid DESC LIMIT 1) AS source_continuation_id,
           s.id AS continuation_id,
           CASE WHEN k.state='queued' AND inbox.admitted_run_id=r.id
                 AND r.state IN ('starting','running') THEN 'started'
@@ -154,6 +162,14 @@ pub(in crate::ledger) async fn read(
                     result: row.summary,
                     outcome: score.outcome,
                     kind: score.audit.kind,
+                    verified_outcome_change: score.verified_outcome_change,
+                    source_continuation_id: row
+                        .source_continuation_id
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(unavailable)?
+                        .map(LedgerContinuationId),
                     outcome_metric: score.audit.outcome_metric,
                     priorities: score.audit.priorities,
                     no_progress_passes: score.no_progress_passes,

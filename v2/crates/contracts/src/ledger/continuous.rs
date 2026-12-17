@@ -277,6 +277,13 @@ pub struct ContinuousIteration {
     pub outcome: IterationOutcome,
     #[serde(default)]
     pub kind: IterationKind,
+    /// True when a fresh verified outcome mark supports the change. Absent for
+    /// unknown results and older iterations that did not record verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_outcome_change: Option<bool>,
+    /// The execution continuation whose run produced this result, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_continuation_id: Option<LedgerContinuationId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_metric: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -7,6 +7,8 @@ const UNKNOWN: &str = "continuous_result_unknown";
 pub(super) struct Score {
     pub outcome: IterationOutcome,
     pub audit: IterationAudit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_outcome_change: Option<bool>,
     pub no_progress_passes: u8,
     pub unchanged: bool,
     pub command_digest: Option<String>,
@@ -32,6 +34,7 @@ impl Score {
             Stored::Legacy(outcome) => Self {
                 outcome,
                 audit: IterationAudit::default(),
+                verified_outcome_change: None,
                 no_progress_passes: 0,
                 unchanged: false,
                 command_digest: None,
@@ -49,7 +52,10 @@ impl Score {
 
     pub fn status(&self) -> &'static str {
         match (self.audit.kind, self.no_progress_passes) {
-            (IterationKind::OutcomeDelta, 0) => "Outcome changed",
+            (IterationKind::OutcomeDelta, 0) if self.verified_outcome_change == Some(true) => {
+                "Outcome changed"
+            }
+            (IterationKind::OutcomeDelta, _) => "Outcome reported",
             (IterationKind::ActionChanged, 0) => "Action changed",
             (IterationKind::Unknown, _) => "Unknown",
             (IterationKind::Measurement, _) => "Measurement only",
@@ -127,17 +133,28 @@ pub(super) async fn evaluate(
         IterationKind::OutcomeDelta
             if metric
                 .as_ref()
-                .is_none_or(|value| Some(value) != old_metric) =>
+                .is_some_and(|value| Some(value) != old_metric) =>
         {
-            // Reported checkpoint prose alone cannot establish an outcome
-            // delta. A concrete changed metric needs a fresh scoped mark.
+            // Policy edits reset the comparison, but cannot make old evidence fresh.
             sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks
-                WHERE owner_id=? AND evidence_id=? AND (? OR verified=1))",
+                "SELECT EXISTS(SELECT 1 FROM ledger_progress_marks p
+                 WHERE p.owner_id=?1 AND p.conversation_id=?2
+                   AND p.subject_kind='task' AND p.subject_id=?3 AND p.evidence_id=?4
+                   AND p.verified=1 AND p.kind IN ('deliverable','blocker_resolution')
+                   AND p.occurred_ms>coalesce((
+                     SELECT previous.recorded_ms FROM ledger_goal_iterations previous
+                     WHERE previous.owner_id=?1 AND previous.conversation_id=?2
+                       AND previous.task_id=?3 AND previous.goal_id=?5
+                     ORDER BY previous.rowid DESC LIMIT 1
+                   ),0)
+                   AND NOT EXISTS(SELECT 1 FROM ledger_goal_iterations credited
+                     WHERE credited.owner_id=?1 AND credited.goal_id=?5 AND credited.evidence_id=?4))",
             )
             .bind(log.owner)
+            .bind(&policy.conversation_id)
+            .bind(&policy.task_id)
             .bind(evidence.to_string())
-            .bind(metric.is_some())
+            .bind(goal)
             .fetch_one(&mut *c)
             .await
             .map_err(unavailable)?
@@ -213,6 +230,8 @@ pub(super) async fn evaluate(
     }
     Ok(Score {
         outcome,
+        verified_outcome_change: (audit.kind != IterationKind::Unknown)
+            .then_some(audit.kind == IterationKind::OutcomeDelta && progress),
         audit: IterationAudit {
             kind: audit.kind,
             outcome_metric: metric.or_else(|| old_metric.cloned()),
