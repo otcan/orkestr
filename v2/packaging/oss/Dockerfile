@@ -51,7 +51,25 @@ COPY --from=dependency-inputs /dependency-inputs /dependencies
 RUN cd /dependencies/v2 && cargo fetch --locked \
     && npm --prefix /dependencies ci --ignore-scripts --no-audit --no-fund
 
+# Compile every locked registry and vendored dependency once, from stub workspace
+# sources, with the exact cargo invocations build.py and bundle.sh use later. The
+# layer depends only on manifests, Cargo.lock, the toolchain and the vendored
+# patch crate, so ordinary source commits reuse it from the trusted-branch cache.
+# Only /build/target crosses into the build stage; the stub tree never does, so
+# no stub file can reach the shipped source tree.
+FROM dependencies AS dependency-build
+ENV RUSTUP_TOOLCHAIN=1.99.1
+COPY --from=dependency-inputs /dependency-inputs /src
+COPY --from=source /src/v2/vendor /src/v2/vendor
+RUN find /src/v2 -path /src/v2/vendor -prune -o -type f \( -name main.rs -o -name build.rs \) -empty \
+      -exec sh -c 'echo "fn main() {}" > "$1"' _ {} \; \
+    && cd /src/v2 \
+    && cargo build --release --offline --locked -p orkestr-v2-server \
+    && cargo build --profile wasm-release --offline --locked -p orkestr-v2-ui \
+         --no-default-features --features web,execution-controls --target wasm32-unknown-unknown
+
 FROM dependencies AS build
+COPY --from=dependency-build /build/target /build/target
 COPY --from=source /src /src
 RUN cp -a /dependencies/node_modules /src/node_modules \
     && python3 -I -S -B /src/v2/packaging/oss/build.py \

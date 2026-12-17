@@ -182,6 +182,28 @@ class LocalOriginTests(unittest.TestCase):
             with self.subTest(stage=name):
                 self.assertLessEqual(used, declared)
 
+    def test_dependency_precompile_matches_the_real_builds_and_never_leaks_stubs(self):
+        import re
+        dockerfile = (HERE / 'Dockerfile').read_text()
+        stage = dockerfile.split('FROM dependencies AS dependency-build', 1)[1].split('\nFROM ', 1)[0]
+        build_py, bundle_sh = (HERE / 'build.py').read_text(), (
+            HERE.parents[1] / 'apps/ui/scripts/bundle.sh').read_text()
+        # Same cargo invocations as the real build, or the layer cannot be reused.
+        self.assertIn("'cargo', 'build', '--release', '--offline', '--locked', '-p', 'orkestr-v2-server'", build_py)
+        self.assertIn('cargo build --release --offline --locked -p orkestr-v2-server', stage)
+        self.assertIn('--profile wasm-release --offline --locked -p orkestr-v2-ui', bundle_sh)
+        self.assertIn('--profile wasm-release --offline --locked -p orkestr-v2-ui', stage)
+        self.assertIn('--no-default-features --features web,execution-controls --target wasm32-unknown-unknown', stage)
+        self.assertIn('features=web,execution-controls', bundle_sh)
+        # Only the real vendored patch crate is copied; no commit-specific source.
+        self.assertEqual(re.findall(r'(?m)^COPY --from=source (\S+)', stage), ['/src/v2/vendor'])
+        # The build stage takes the compiled target directory and nothing else from it.
+        build = dockerfile.split('FROM dependencies AS build', 1)[1].split('\nFROM ', 1)[0]
+        self.assertEqual(re.findall(r'(?m)^COPY --from=dependency-build (.+)$', build), ['/build/target /build/target'])
+        self.assertNotIn('dependency-build /src', build)
+        # The ephemeral compiled-target layer is still deleted before the runtime copy.
+        self.assertIn('rm -rf /src/node_modules /build/target', build)
+
     def test_compose_needs_commit_only_for_builds(self):
         compose = (HERE / 'compose.yaml').read_text()
         self.assertIn('SOURCE_COMMIT: ${ORKESTR_SOURCE_COMMIT:-}', compose)
