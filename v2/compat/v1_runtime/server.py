@@ -12,7 +12,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 from . import input_revisions, instructions, local_inputs, participants, provisioning, reply_files, switch_command
-from . import goals_command
+from . import goals_command, lanes_command
 from .read_receipts import start as start_read_receipts
 from .config import load
 from .conversation_watch import ConversationWatch
@@ -269,7 +269,8 @@ class Handler(BaseHTTPRequestHandler):
         if switch is not None:
             command = {"kind": "switch", "text": switch[:1000], "conversation": config["conversation_id"]}
         elif not attachments:
-            command = goals_command.capture(text, config["conversation_id"])
+            command = (lanes_command.capture(text, config["conversation_id"]) or
+                       goals_command.capture(text, config["conversation_id"]))
         try:
             data, duplicate = binding.ledger.enqueue(dict(body, attachments=attachments), author, command)
         except Conflict as error:
